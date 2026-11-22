@@ -15,8 +15,9 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import onnx
-from onnx import NodeProto, helper, shape_inference
+from onnx import NodeProto, helper, numpy_helper, shape_inference
 
 
 @dataclass
@@ -170,6 +171,160 @@ def fuse_frequency_attention(model):
     graph.ClearField("value_info")
     onnx.checker.check_model(model)
     return len(replacements), model
+
+
+def fuse_skip_rms_norm(model):
+    """Fuse Add(a, b) -> RMSNorm into com.microsoft.SkipSimplifiedLayerNormalization."""
+    if not any(opset.domain == "com.microsoft" for opset in model.opset_import):
+        model.opset_import.append(helper.make_opsetid("com.microsoft", 1))
+    graph = model.graph
+    inits = {t.name: numpy_helper.to_array(t) for t in graph.initializer}
+    consts = {}
+    for node in graph.node:
+        if node.op_type == "Constant":
+            for attr in node.attribute:
+                if attr.name == "value":
+                    consts[node.output[0]] = numpy_helper.to_array(attr.t)
+
+    def get_scalar(name):
+        arr = inits.get(name, consts.get(name))
+        if arr is not None and arr.size == 1:
+            return float(arr.reshape(-1)[0])
+        return None
+
+    consumers = defaultdict(list)
+    for node in graph.node:
+        for inp in node.input:
+            consumers[inp].append(node)
+
+    removed_names = set()
+    replacements = {}
+    fused_count = 0
+
+    for add_node in graph.node:
+        if add_node.op_type != "Add" or add_node.domain:
+            continue
+        sum_name = add_node.output[0]
+        pows = [c for c in consumers[sum_name] if c.op_type == "Pow" and c.input[0] == sum_name and get_scalar(c.input[1]) == 2.0]
+        divs = [c for c in consumers[sum_name] if c.op_type == "Div" and c.input[0] == sum_name]
+        if len(pows) != 1 or len(divs) != 1:
+            continue
+        pow_node, div_node = pows[0], divs[0]
+        if len(consumers[pow_node.output[0]]) != 1:
+            continue
+        rm_node = consumers[pow_node.output[0]][0]
+        if rm_node.op_type != "ReduceMean" or len(consumers[rm_node.output[0]]) != 1:
+            continue
+        eps_add = consumers[rm_node.output[0]][0]
+        if eps_add.op_type != "Add" or len(consumers[eps_add.output[0]]) != 1:
+            continue
+        eps_val = get_scalar(eps_add.input[1]) if eps_add.input[0] == rm_node.output[0] else get_scalar(eps_add.input[0])
+        if eps_val is None:
+            continue
+        sqrt_node = consumers[eps_add.output[0]][0]
+        if sqrt_node.op_type != "Sqrt" or len(consumers[sqrt_node.output[0]]) != 1 or consumers[sqrt_node.output[0]][0] is not div_node:
+            continue
+        if div_node.input[1] != sqrt_node.output[0] or len(consumers[div_node.output[0]]) != 1:
+            continue
+        mul_node = consumers[div_node.output[0]][0]
+        if mul_node.op_type != "Mul":
+            continue
+        gamma_name = mul_node.input[1] if mul_node.input[0] == div_node.output[0] else mul_node.input[0]
+        if gamma_name not in inits:
+            continue
+
+        other_consumers = [c for c in consumers[sum_name] if c is not pow_node and c is not div_node]
+        outputs = [mul_node.output[0], "", "", sum_name] if other_consumers else [mul_node.output[0]]
+        replacements[add_node.name] = helper.make_node(
+            "SkipSimplifiedLayerNormalization",
+            [add_node.input[0], add_node.input[1], gamma_name],
+            outputs,
+            domain="com.microsoft",
+            name=f"{add_node.name}_SkipRMSNorm",
+            epsilon=eps_val,
+        )
+        for removed in (pow_node, rm_node, eps_add, sqrt_node, div_node, mul_node):
+            removed_names.add(removed.name)
+        fused_count += 1
+
+    new_nodes = []
+    for node in graph.node:
+        if node.name in replacements:
+            new_nodes.append(replacements[node.name])
+        elif node.name not in removed_names:
+            new_nodes.append(node)
+    graph.ClearField("node")
+    graph.node.extend(new_nodes)
+    return fused_count, model
+
+
+def strip_batch1_gru_transposes(model):
+    """Replace batch-1 bidirectional GRU transpose chains with zero-copy Reshapes.
+
+    PyTorch exports ``gru(x.unsqueeze(0)).squeeze(0)`` as
+    ``Unsqueeze -> Transpose([1,0,2]) -> GRU -> Transpose([0,2,1,3]) -> Reshape -> Transpose([1,0,2]) -> Squeeze``.
+    For static batch=1, layout=0, all transposes around batch=1 preserve memory layout and collapse to two Reshapes.
+    """
+    graph = model.graph
+    by_output = {out: node for node in graph.node for out in node.output}
+    consumers = defaultdict(list)
+    for node in graph.node:
+        for inp in node.input:
+            consumers[inp].append(node)
+
+    in_shape_name = "_gru_b1_in_shape"
+    out_shape_name = "_gru_b1_out_shape"
+    added_inits = False
+    removed = set()
+    replaced = {}
+    count = 0
+
+    for gru in list(graph.node):
+        if gru.op_type != "GRU":
+            continue
+        t_in = by_output.get(gru.input[0])
+        if t_in is None or t_in.op_type != "Transpose":
+            continue
+        u_in = by_output.get(t_in.input[0])
+        if u_in is None or u_in.op_type != "Unsqueeze":
+            continue
+        c1 = consumers[gru.output[0]]
+        if len(c1) != 1 or c1[0].op_type != "Transpose":
+            continue
+        t1 = c1[0]
+        c2 = consumers[t1.output[0]]
+        if len(c2) != 1 or c2[0].op_type != "Reshape":
+            continue
+        r1 = c2[0]
+        c3 = consumers[r1.output[0]]
+        if len(c3) != 1 or c3[0].op_type != "Transpose":
+            continue
+        t2 = c3[0]
+        c4 = consumers[t2.output[0]]
+        if len(c4) != 1 or c4[0].op_type != "Squeeze":
+            continue
+        sq = c4[0]
+
+        if not added_inits:
+            graph.initializer.append(numpy_helper.from_array(np.array([101, 1, 48], dtype=np.int64), in_shape_name))
+            graph.initializer.append(numpy_helper.from_array(np.array([101, 192], dtype=np.int64), out_shape_name))
+            added_inits = True
+
+        replaced[t_in.name] = helper.make_node("Reshape", [u_in.input[0], in_shape_name], [gru.input[0]], name=f"{gru.name}_in_reshape")
+        replaced[sq.name] = helper.make_node("Reshape", [gru.output[0], out_shape_name], [sq.output[0]], name=f"{gru.name}_out_reshape")
+        for rn in (u_in, t1, r1, t2):
+            removed.add(rn.name)
+        count += 1
+
+    new_nodes = []
+    for node in graph.node:
+        if node.name in replaced:
+            new_nodes.append(replaced[node.name])
+        elif node.name not in removed:
+            new_nodes.append(node)
+    graph.ClearField("node")
+    graph.node.extend(new_nodes)
+    return count, model
 
 
 def main():

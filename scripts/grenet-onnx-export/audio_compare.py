@@ -68,8 +68,8 @@ class StreamingModel:
         feed = dict(zip(self.names, (amplitude, phase, *self.state), strict=True))
         results = self.session.run(None, feed)
         next_state = results[3:]
-        slot = self.frame % self.history
         for index in self.deltas:
+            slot = self.frame % self.state[index].shape[-2]
             self.state[index][:, slot, :] = next_state[index]
             next_state[index] = self.state[index]
         self.state = next_state

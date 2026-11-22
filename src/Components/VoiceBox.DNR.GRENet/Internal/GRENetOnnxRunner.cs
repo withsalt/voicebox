@@ -5,8 +5,9 @@ using VoiceBox.DNR.GRENet.Models;
 namespace VoiceBox.DNR.GRENet.Internal;
 
 /// <summary>
-/// Stateful one-frame GRE-Net ONNX runner. The model exposes every temporal cache
-/// as an input/output tensor. Each hop consumes the preceding run's cache tensors directly.
+/// Stateful one-frame GRE-Net CPU ONNX runner.
+/// Pre-allocates double-buffered host tensors for full-state caches and persistent rings
+/// for frame-delta caches so per-hop inference performs zero managed or native tensor allocations.
 /// </summary>
 internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
 {
@@ -19,14 +20,21 @@ internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
     private readonly string[] _outputNames;
     private readonly float[] _ampInput;
     private readonly float[] _phaseInput;
-    private readonly float[][] _cacheBuffers;
+    private readonly float[] _ampOutput;
+    private readonly float[] _phaseOutput;
+    private readonly float[] _complexOutput;
     private readonly OrtValue _ampValue;
     private readonly OrtValue _phaseValue;
-    private readonly OrtValue[] _cacheValues;
-    private readonly OrtValue[] _inputValues;
-    private readonly int[] _outputLengths;
+    private readonly OrtValue _ampOutputValue;
+    private readonly OrtValue _phaseOutputValue;
+    private readonly OrtValue _complexOutputValue;
+    private readonly float[][][] _cacheBuffers;
+    private readonly OrtValue[][] _cacheValues;
+    private readonly OrtValue[][] _inputValues;
+    private readonly OrtValue[][] _outputValues;
     private readonly AttentionRing?[] _attentionRings;
-    private IDisposableReadOnlyCollection<OrtValue>? _previousOutputs;
+    private readonly int _cacheCount;
+    private int _bank;
 
     public GRENetCpuOnnxRunner(string modelPath, GRENetOptions onnxOptions)
     {
@@ -43,7 +51,7 @@ internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
             _runOptions = new RunOptions();
             var inputs = _session.InputMetadata;
             var outputs = _session.OutputMetadata;
-            // The bundled graph uses 35 inputs with per-layer FFN histories. Older exports use 29, 31 or 35.
+            // Supports 29-input streamlined exports as well as legacy 31- and 35-input exports.
             if (inputs.Count is not (29 or 31 or 35) || outputs.Count != inputs.Count + 1)
             {
                 throw new InvalidOperationException($"Unsupported GRE-Net signature: {inputs.Count} inputs, {outputs.Count} outputs.");
@@ -63,42 +71,72 @@ internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
                     $"GRE-Net model must expose {ExpectedFrequencyBins} frequency bins, got {FrequencyBins}.");
             }
 
-            _ampInput = new float[FrequencyBins];
-            _phaseInput = new float[FrequencyBins];
-            _ampValue = OrtValue.CreateTensorValueFromMemory(_ampInput, new long[] { 1, FrequencyBins, 1 });
-            _phaseValue = OrtValue.CreateTensorValueFromMemory(_phaseInput, new long[] { 1, FrequencyBins, 1 });
+            (_ampInput, _ampValue) = AllocateHostTensor(inputs[_inputNames[0]], FrequencyBins);
+            (_phaseInput, _phaseValue) = AllocateHostTensor(inputs[_inputNames[1]], FrequencyBins);
+            (_ampOutput, _ampOutputValue) = AllocateHostTensor(outputs[_outputNames[0]], FrequencyBins);
+            (_phaseOutput, _phaseOutputValue) = AllocateHostTensor(outputs[_outputNames[1]], FrequencyBins);
+            (_complexOutput, _complexOutputValue) = AllocateHostTensor(outputs[_outputNames[2]], FrequencyBins);
 
-            _cacheBuffers = new float[_inputNames.Length - 2][];
-            _cacheValues = new OrtValue[_cacheBuffers.Length];
-            _outputLengths = new int[_cacheBuffers.Length];
-            _attentionRings = new AttentionRing?[_cacheBuffers.Length];
-            for (int i = 0; i < _cacheBuffers.Length; i++)
+            _cacheCount = _inputNames.Length - 2;
+            _attentionRings = new AttentionRing?[_cacheCount];
+            _cacheBuffers = new float[2][][];
+            _cacheValues = new OrtValue[2][];
+            for (int bank = 0; bank < 2; bank++)
             {
-                NodeMetadata metadata = inputs[_inputNames[i + 2]];
-                long[] shape = ResolveShape(metadata, FrequencyBins);
-                int length = checked((int)shape.Aggregate(1L, (current, dimension) => current * dimension));
-                _cacheBuffers[i] = new float[length];
-                _cacheValues[i] = OrtValue.CreateTensorValueFromMemory(_cacheBuffers[i], shape);
-                _outputLengths[i] = length;
+                _cacheBuffers[bank] = new float[_cacheCount][];
+                _cacheValues[bank] = new OrtValue[_cacheCount];
+            }
+
+            for (int i = 0; i < _cacheCount; i++)
+            {
                 string inputName = _inputNames[i + 2];
                 string outputName = _outputNames[i + 3];
+                NodeMetadata inputMeta = inputs[inputName];
+                long[] inputShape = ResolveShape(inputMeta, FrequencyBins);
+                int inputLength = ComputeElementCount(inputShape);
+                _cacheBuffers[0][i] = new float[inputLength];
+                _cacheValues[0][i] = OrtValue.CreateTensorValueFromMemory(_cacheBuffers[0][i], inputShape);
+
                 if (outputName == $"{inputName}_frame")
                 {
-                    long[] frame = ResolveShape(outputs[outputName], FrequencyBins);
-                    if (shape.Length != 3 || frame.Length != 2 || frame[0] != shape[0] || frame[1] != shape[2])
+                    long[] frameShape = ResolveShape(outputs[outputName], FrequencyBins);
+                    if (inputShape.Length != 3 || frameShape.Length != 2 ||
+                        frameShape[0] != inputShape[0] || frameShape[1] != inputShape[2])
                     {
                         throw new InvalidOperationException($"Invalid GRE-Net attention ring shape for '{inputName}'.");
                     }
 
-                    _attentionRings[i] = new AttentionRing(_cacheBuffers[i], (int)shape[1], (int)shape[2]);
-                    _outputLengths[i] = checked((int)(frame[0] * frame[1]));
+                    int frameLength = ComputeElementCount(frameShape);
+                    _cacheBuffers[1][i] = new float[frameLength];
+                    _cacheValues[1][i] = OrtValue.CreateTensorValueFromMemory(_cacheBuffers[1][i], frameShape);
+                    _attentionRings[i] = new AttentionRing(_cacheBuffers[0][i], (int)inputShape[1], (int)inputShape[2]);
+                }
+                else
+                {
+                    _cacheBuffers[1][i] = new float[inputLength];
+                    _cacheValues[1][i] = OrtValue.CreateTensorValueFromMemory(_cacheBuffers[1][i], inputShape);
                 }
             }
 
-            _inputValues = new OrtValue[2 + _cacheValues.Length];
-            _inputValues[0] = _ampValue;
-            _inputValues[1] = _phaseValue;
-            Array.Copy(_cacheValues, 0, _inputValues, 2, _cacheValues.Length);
+            _inputValues = new OrtValue[2][];
+            _outputValues = new OrtValue[2][];
+            for (int bank = 0; bank < 2; bank++)
+            {
+                int outputBank = 1 - bank;
+                _inputValues[bank] = new OrtValue[_inputNames.Length];
+                _inputValues[bank][0] = _ampValue;
+                _inputValues[bank][1] = _phaseValue;
+                _outputValues[bank] = new OrtValue[_outputNames.Length];
+                _outputValues[bank][0] = _ampOutputValue;
+                _outputValues[bank][1] = _phaseOutputValue;
+                _outputValues[bank][2] = _complexOutputValue;
+                for (int i = 0; i < _cacheCount; i++)
+                {
+                    bool isRing = _attentionRings[i] is not null;
+                    _inputValues[bank][i + 2] = _cacheValues[isRing ? 0 : bank][i];
+                    _outputValues[bank][i + 3] = _cacheValues[isRing ? 1 : outputBank][i];
+                }
+            }
         }
         catch
         {
@@ -119,63 +157,45 @@ internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
 
         amplitude.CopyTo(_ampInput);
         phase.CopyTo(_phaseInput);
-        var results = _session.Run(_runOptions, _inputNames, _inputValues, _outputNames);
-        try
+        _session.Run(_runOptions, _inputNames, _inputValues[_bank], _outputNames, _outputValues[_bank]);
+        _ampOutput.AsSpan(0, FrequencyBins).CopyTo(outputAmplitude);
+        _phaseOutput.AsSpan(0, FrequencyBins).CopyTo(outputPhase);
+
+        for (int i = 0; i < _cacheCount; i++)
         {
-            results[0].GetTensorDataAsSpan<float>()[..FrequencyBins].CopyTo(outputAmplitude);
-            results[1].GetTensorDataAsSpan<float>()[..FrequencyBins].CopyTo(outputPhase);
-            for (int i = 0; i < _cacheValues.Length; i++)
-            {
-                if (results[i + 3].GetTensorDataAsSpan<float>().Length != _outputLengths[i])
-                {
-                    throw new InvalidOperationException($"GRE-Net cache {i} length mismatch.");
-                }
-            }
-        }
-        catch
-        {
-            results.Dispose();
-            throw;
+            _attentionRings[i]?.Append(_cacheBuffers[1][i]);
         }
 
-        for (int i = 0; i < _cacheValues.Length; i++)
-        {
-            if (_attentionRings[i] is AttentionRing ring)
-            {
-                ring.Append(results[i + 3].GetTensorDataAsSpan<float>());
-            }
-            else
-            {
-                _inputValues[i + 2] = results[i + 3];
-            }
-        }
-
-        _previousOutputs?.Dispose();
-        _previousOutputs = results;
+        _bank = 1 - _bank;
     }
 
     public void Reset()
     {
-        foreach (AttentionRing? ring in _attentionRings)
+        for (int i = 0; i < _cacheCount; i++)
         {
-            ring?.Clear();
+            if (_attentionRings[i] is AttentionRing ring)
+            {
+                ring.Clear();
+                Array.Clear(_cacheBuffers[1][i]);
+            }
+            else
+            {
+                Array.Clear(_cacheBuffers[0][i]);
+                Array.Clear(_cacheBuffers[1][i]);
+            }
         }
 
-        Array.Copy(_cacheValues, 0, _inputValues, 2, _cacheValues.Length);
-        _previousOutputs?.Dispose();
-        _previousOutputs = null;
+        _bank = 0;
     }
 
     public void Dispose()
     {
-        _previousOutputs?.Dispose();
-        _ampValue.Dispose();
+        DisposeValues(_cacheValues);
+        _complexOutputValue.Dispose();
+        _phaseOutputValue.Dispose();
+        _ampOutputValue.Dispose();
         _phaseValue.Dispose();
-        foreach (OrtValue cache in _cacheValues)
-        {
-            cache.Dispose();
-        }
-
+        _ampValue.Dispose();
         _runOptions.Dispose();
         _session.Dispose();
         _sessionOptions.Dispose();
@@ -202,6 +222,24 @@ internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
             Array.Clear(buffer);
             _slot = 0;
         }
+    }
+
+    private static (float[] Buffer, OrtValue Value) AllocateHostTensor(NodeMetadata metadata, int frequencyBins)
+    {
+        long[] shape = ResolveShape(metadata, frequencyBins);
+        float[] buffer = new float[ComputeElementCount(shape)];
+        return (buffer, OrtValue.CreateTensorValueFromMemory(buffer, shape));
+    }
+
+    private static int ComputeElementCount(long[] shape)
+    {
+        long total = 1;
+        for (int i = 0; i < shape.Length; i++)
+        {
+            total = checked(total * shape[i]);
+        }
+
+        return checked((int)total);
     }
 
     private static void RequireName(string actual, string expected)
@@ -236,18 +274,35 @@ internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
         return shape;
     }
 
-    private void DisposePartiallyInitialized()
+    private static void DisposeValues(OrtValue[][]? banks)
     {
-        if (_cacheValues is not null)
+        if (banks is null)
         {
-            foreach (OrtValue value in _cacheValues)
+            return;
+        }
+
+        foreach (OrtValue[]? bank in banks)
+        {
+            if (bank is null)
+            {
+                continue;
+            }
+
+            foreach (OrtValue? value in bank)
             {
                 value?.Dispose();
             }
         }
+    }
 
-        _ampValue?.Dispose();
+    private void DisposePartiallyInitialized()
+    {
+        DisposeValues(_cacheValues);
+        _complexOutputValue?.Dispose();
+        _phaseOutputValue?.Dispose();
+        _ampOutputValue?.Dispose();
         _phaseValue?.Dispose();
+        _ampValue?.Dispose();
         _runOptions?.Dispose();
         _session?.Dispose();
         _sessionOptions?.Dispose();

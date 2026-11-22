@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using VoiceBox.Core.Onnx;
@@ -6,8 +7,9 @@ using VoiceBox.DNR.GRENet.Models;
 namespace VoiceBox.DNR.GRENet.Internal;
 
 /// <summary>
-/// Keeps attention rings on the GPU and alternates banks for full-state caches.
-/// Only the two 201-bin frame outputs return to the CPU for ISTFT.
+/// Keeps attention and dilated-delay rings on the GPU and alternates banks for full-state caches.
+/// Uses a dedicated non-blocking CUDA stream and pinned host staging buffers so only the two
+/// 201-bin frame outputs synchronize back to the CPU while ring updates execute asynchronously.
 /// </summary>
 internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
 {
@@ -17,7 +19,12 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
     private readonly SessionOptions _sessionOptions;
     private readonly RunOptions _firstBankOptions;
     private readonly RunOptions _secondBankOptions;
+    private readonly bool _ownsPrimaryContext;
+    private readonly int _retainedDevice;
     private readonly nint _context;
+    private readonly nint _stream;
+    private readonly nint _outputReadyEvent;
+    private readonly nint _pinnedHostBuffer;
     private readonly OrtMemoryInfo _memoryInfo;
     private readonly OrtAllocator _allocator;
     private readonly OrtIoBinding[] _bindings;
@@ -49,9 +56,19 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
             throw new FileNotFoundException($"GRE-Net model file not found: {modelPath}", modelPath);
         }
 
-        _sessionOptions = CreateSessionOptions(options);
         try
         {
+            if (CanUseDedicatedStream(options))
+            {
+                (_retainedDevice, _context) = CudaDeviceMemory.RetainPrimaryContext(options.GpuDeviceId);
+                _ownsPrimaryContext = true;
+                using var scope = new CudaDeviceMemory.ContextScope(_context);
+                _stream = CudaDeviceMemory.CreateNonBlockingStream();
+                _outputReadyEvent = CudaDeviceMemory.CreateEvent();
+                _pinnedHostBuffer = CudaDeviceMemory.AllocPinnedHost(checked((nuint)(4 * ExpectedFrequencyBins * sizeof(float))));
+            }
+
+            _sessionOptions = CreateSessionOptions(options, _stream);
             _session = new InferenceSession(modelPath, _sessionOptions);
             _firstBankOptions = new RunOptions();
             _secondBankOptions = new RunOptions();
@@ -59,7 +76,7 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
             _secondBankOptions.AddRunConfigEntry("gpu_graph_id", "1");
             var inputs = _session.InputMetadata;
             var outputs = _session.OutputMetadata;
-            // The bundled graph uses 35 inputs with per-layer FFN histories. Older exports use 29, 31 or 35.
+            // Supports 29-input streamlined exports as well as legacy 31- and 35-input exports.
             if (inputs.Count is not (29 or 31 or 35) || outputs.Count != inputs.Count + 1)
             {
                 throw new InvalidOperationException($"Unsupported GRE-Net signature: {inputs.Count} inputs, {outputs.Count} outputs.");
@@ -120,7 +137,11 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
             }
 
             _ampPointer = CudaDeviceMemory.GetDevicePointer(_ampValue);
-            _context = CudaDeviceMemory.GetAllocationContext(_ampPointer);
+            if (!_ownsPrimaryContext)
+            {
+                _context = CudaDeviceMemory.GetAllocationContext(_ampPointer);
+            }
+
             _phasePointer = CudaDeviceMemory.GetDevicePointer(_phaseValue);
             _outputAmplitudePointer = CudaDeviceMemory.GetDevicePointer(_outputAmplitudeValue);
             _outputPhasePointer = CudaDeviceMemory.GetDevicePointer(_outputPhaseValue);
@@ -162,7 +183,7 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
 
     public int FrequencyBins { get; }
 
-    public void Run(ReadOnlySpan<float> amplitude, ReadOnlySpan<float> phase, Span<float> outputAmplitude, Span<float> outputPhase)
+    public unsafe void Run(ReadOnlySpan<float> amplitude, ReadOnlySpan<float> phase, Span<float> outputAmplitude, Span<float> outputPhase)
     {
         if (amplitude.Length != FrequencyBins || phase.Length != FrequencyBins ||
             outputAmplitude.Length != FrequencyBins || outputPhase.Length != FrequencyBins)
@@ -171,6 +192,34 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
         }
 
         using var scope = new CudaDeviceMemory.ContextScope(_context);
+        if (_stream != 0)
+        {
+            nuint spectrumBytes = (nuint)(FrequencyBins * sizeof(float));
+            nint inputAmpPtr = _pinnedHostBuffer;
+            nint inputPhasePtr = _pinnedHostBuffer + (nint)spectrumBytes;
+            nint outputAmpPtr = _pinnedHostBuffer + (nint)(2 * spectrumBytes);
+            nint outputPhasePtr = _pinnedHostBuffer + (nint)(3 * spectrumBytes);
+
+            amplitude.CopyTo(new Span<float>((void*)inputAmpPtr, FrequencyBins));
+            phase.CopyTo(new Span<float>((void*)inputPhasePtr, FrequencyBins));
+            CudaDeviceMemory.CopyHostToDeviceAsync(_ampPointer, inputAmpPtr, spectrumBytes, _stream);
+            CudaDeviceMemory.CopyHostToDeviceAsync(_phasePointer, inputPhasePtr, spectrumBytes, _stream);
+            _session.RunWithBinding(_bank == 0 ? _firstBankOptions : _secondBankOptions, _bindings[_bank]);
+            CudaDeviceMemory.CopyDeviceToHostAsync(outputAmpPtr, _outputAmplitudePointer, spectrumBytes, _stream);
+            CudaDeviceMemory.CopyDeviceToHostAsync(outputPhasePtr, _outputPhasePointer, spectrumBytes, _stream);
+            CudaDeviceMemory.RecordEvent(_outputReadyEvent, _stream);
+            foreach (ref var copy in _ringCopies.AsSpan())
+            {
+                copy.AppendAsync(_stream);
+            }
+
+            CudaDeviceMemory.SynchronizeEvent(_outputReadyEvent);
+            new ReadOnlySpan<float>((void*)outputAmpPtr, FrequencyBins).CopyTo(outputAmplitude);
+            new ReadOnlySpan<float>((void*)outputPhasePtr, FrequencyBins).CopyTo(outputPhase);
+            _bank = 1 - _bank;
+            return;
+        }
+
         CudaDeviceMemory.CopyHostToDevice(_ampPointer, amplitude);
         CudaDeviceMemory.CopyHostToDevice(_phasePointer, phase);
         OrtIoBinding binding = _bindings[_bank];
@@ -191,17 +240,36 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
     public void Reset()
     {
         using var scope = new CudaDeviceMemory.ContextScope(_context);
-        for (int bank = 0; bank < 2; bank++)
+        if (_stream != 0)
         {
-            for (int i = 0; i < _cacheCount; i++)
+            CudaDeviceMemory.SynchronizeStream(_stream);
+            for (int bank = 0; bank < 2; bank++)
             {
-                CudaDeviceMemory.Clear(_cachePointers[bank][i], _cacheBanks[bank][i].GetTensorSizeInBytes());
+                for (int i = 0; i < _cacheCount; i++)
+                {
+                    CudaDeviceMemory.ClearAsync(_cachePointers[bank][i], _cacheBanks[bank][i].GetTensorSizeInBytes(), _stream);
+                }
             }
+
+            CudaDeviceMemory.ClearAsync(_ampPointer, _ampValue.GetTensorSizeInBytes(), _stream);
+            CudaDeviceMemory.ClearAsync(_phasePointer, _phaseValue.GetTensorSizeInBytes(), _stream);
+            CudaDeviceMemory.SynchronizeStream(_stream);
+        }
+        else
+        {
+            for (int bank = 0; bank < 2; bank++)
+            {
+                for (int i = 0; i < _cacheCount; i++)
+                {
+                    CudaDeviceMemory.Clear(_cachePointers[bank][i], _cacheBanks[bank][i].GetTensorSizeInBytes());
+                }
+            }
+
+            CudaDeviceMemory.Clear(_ampPointer, _ampValue.GetTensorSizeInBytes());
+            CudaDeviceMemory.Clear(_phasePointer, _phaseValue.GetTensorSizeInBytes());
+            CudaDeviceMemory.FinishClearing();
         }
 
-        CudaDeviceMemory.Clear(_ampPointer, _ampValue.GetTensorSizeInBytes());
-        CudaDeviceMemory.Clear(_phasePointer, _phaseValue.GetTensorSizeInBytes());
-        CudaDeviceMemory.FinishClearing();
         foreach (ref var copy in _ringCopies.AsSpan())
         {
             copy.Reset();
@@ -212,6 +280,12 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
 
     public void Dispose()
     {
+        if (_stream != 0)
+        {
+            using var scope = new CudaDeviceMemory.ContextScope(_context);
+            CudaDeviceMemory.SynchronizeStream(_stream);
+        }
+
         foreach (OrtIoBinding binding in _bindings)
         {
             binding.Dispose();
@@ -229,22 +303,60 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
         _secondBankOptions.Dispose();
         _session.Dispose();
         _sessionOptions.Dispose();
+        ReleaseCudaResources();
     }
 
-    private static SessionOptions CreateSessionOptions(GRENetOptions options)
+    private static bool CanUseDedicatedStream(GRENetOptions options)
     {
-        if (options.SessionOptionsFactory is not null || options.CudaTuning is not null)
+        if (options.SessionOptionsFactory is not null)
+        {
+            return false;
+        }
+
+        Dictionary<string, string>? extra = options.CudaTuning?.AdditionalOptions;
+        return extra is null || !extra.ContainsKey("user_compute_stream");
+    }
+
+    private static SessionOptions CreateSessionOptions(GRENetOptions options, nint stream)
+    {
+        if (options.SessionOptionsFactory is not null)
         {
             return OnnxSessionFactory.Create(options, SessionPurpose.StaticShapes);
         }
 
-        var tuning = new CudaExecutionTuning
+        CudaExecutionTuning tuning;
+        if (options.CudaTuning is null)
         {
-            AdditionalOptions = new()
+            tuning = new CudaExecutionTuning
             {
-                ["enable_cuda_graph"] = "1",
-            },
-        };
+                AdditionalOptions = new()
+                {
+                    ["enable_cuda_graph"] = "1",
+                },
+            };
+        }
+        else
+        {
+            var mergedOptions = options.CudaTuning.AdditionalOptions is not null
+                ? new Dictionary<string, string>(options.CudaTuning.AdditionalOptions, StringComparer.Ordinal)
+                : new Dictionary<string, string>(StringComparer.Ordinal);
+            tuning = new CudaExecutionTuning
+            {
+                CudnnConvAlgoSearch = options.CudaTuning.CudnnConvAlgoSearch,
+                ArenaExtendStrategy = options.CudaTuning.ArenaExtendStrategy,
+                CudnnConvUseMaxWorkspace = options.CudaTuning.CudnnConvUseMaxWorkspace,
+                DoCopyInDefaultStream = options.CudaTuning.DoCopyInDefaultStream,
+                GpuMemLimitBytes = options.CudaTuning.GpuMemLimitBytes,
+                AdditionalOptions = mergedOptions,
+            };
+        }
+
+        if (stream != 0)
+        {
+            tuning.AdditionalOptions!["has_user_compute_stream"] = "1";
+            tuning.AdditionalOptions["user_compute_stream"] = ((ulong)stream).ToString(CultureInfo.InvariantCulture);
+        }
+
         return OnnxSessionFactory.CreateCuda(options.GpuDeviceId, options.ThreadsNum, tuning, SessionPurpose.StaticShapes);
     }
 
@@ -318,8 +430,42 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
         }
     }
 
+    private void ReleaseCudaResources()
+    {
+        if (!_ownsPrimaryContext)
+        {
+            return;
+        }
+
+        using (new CudaDeviceMemory.ContextScope(_context))
+        {
+            if (_pinnedHostBuffer != 0)
+            {
+                CudaDeviceMemory.FreePinnedHost(_pinnedHostBuffer);
+            }
+
+            if (_outputReadyEvent != 0)
+            {
+                CudaDeviceMemory.DestroyEvent(_outputReadyEvent);
+            }
+
+            if (_stream != 0)
+            {
+                CudaDeviceMemory.DestroyStream(_stream);
+            }
+        }
+
+        CudaDeviceMemory.ReleasePrimaryContext(_retainedDevice);
+    }
+
     private void DisposePartiallyInitialized()
     {
+        if (_stream != 0)
+        {
+            using var scope = new CudaDeviceMemory.ContextScope(_context);
+            CudaDeviceMemory.SynchronizeStream(_stream);
+        }
+
         if (_bindings is not null)
         {
             foreach (OrtIoBinding binding in _bindings)
@@ -344,5 +490,6 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
         _secondBankOptions?.Dispose();
         _session?.Dispose();
         _sessionOptions?.Dispose();
+        ReleaseCudaResources();
     }
 }

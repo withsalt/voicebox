@@ -41,7 +41,8 @@ class Harness:
         results = self.session.run(None, feed)
         next_state = results[3:]
         for index, _ in self.deltas:
-            self.state[index][:, self.frame % self.history, :] = next_state[index]
+            ring_slots = self.state[index].shape[-2]
+            self.state[index][:, self.frame % ring_slots, :] = next_state[index]
             next_state[index] = self.state[index]
         self.state = next_state
         self.frame += 1

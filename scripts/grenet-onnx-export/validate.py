@@ -61,12 +61,11 @@ def validate(source, model):
     state = [np.zeros(value.shape, dtype=np.float32) for value in inputs[2:]]
     deltas = [i for i, value in enumerate(session.get_outputs()[3:]) if value.name == names[i + 2] + "_frame"]
     dense = [layer for block in (stream.mpnet.dense_encoder, stream.mpnet.decoder) for _, layer in block.dense_block.dense_block]
-    cursor_index = names[2:].index("ts_attn_cursor")
+    cursor_index = names[2:].index("ts_attn_cursor") if "ts_attn_cursor" in names[2:] else None
     # Incremental rings contain 99 past frames. Older per-layer full-state rings also hold the current slot.
     split_rings = "ts_k_cache_1" in names
-    # The node-minimal export merges paired norm caches, so their per-hop state
-    # is no longer directly comparable to the reference module; outputs are.
-    merged_norms = "enc_norm_power_cache" in names
+    # Streamlined exports merge norm caches and project FFN histories, so check their outputs directly.
+    merged_norms = "enc_norm_power_cache" in names or "norm_power_cache" in names
     ring_name = "ts_k_cache_1" if split_rings else "ts_k_cache"
     history = state[names[2:].index(ring_name)].shape[-2]
     generator = np.random.default_rng(20261118)
@@ -84,7 +83,8 @@ def validate(source, model):
         actual = session.run(None, dict(zip(names, (amp, phase, *state), strict=True)))
         next_state = actual[3:]
         for i in deltas:
-            state[i][:, index % history, :] = next_state[i]
+            ring_slots = state[i].shape[-2]
+            state[i][:, index % ring_slots, :] = next_state[i]
             next_state[i] = state[i]
         ref_state, state = expected[3:], next_state
         # Compare phase on the unit circle so crossing +/-pi is continuous.
@@ -99,14 +99,15 @@ def validate(source, model):
         error_energy += np.sum(delta.astype(np.float64)**2)
         if index in (0, 1, 2, 3, 98, 99, 100, 198, 199, 200, frames - 1):
             cursor = (index + 1) % history
-            np.testing.assert_array_equal(state[cursor_index], [cursor])
-            if "ts_ang_in_history_1" in names:
-                assert_ffn_histories(dict(zip(names[2:], state, strict=True)), ref_state, index)
-            elif not merged_norms:
-                ref_caches = list(ref_state)
-                if deltas:
-                    ref_caches[:8] = [projected_history(layer, ref) for layer, ref in zip(dense, ref_state[:8], strict=True)]
-                assert_caches(names[2:], state, ref_caches, cursor, history, split_rings, index)
+            if cursor_index is not None:
+                np.testing.assert_array_equal(state[cursor_index], [cursor])
+                if "ts_ang_in_history_1" in names:
+                    assert_ffn_histories(dict(zip(names[2:], state, strict=True)), ref_state, index)
+                elif not merged_norms:
+                    ref_caches = list(ref_state)
+                    if deltas:
+                        ref_caches[:8] = [projected_history(layer, ref) for layer, ref in zip(dense, ref_state[:8], strict=True)]
+                    assert_caches(names[2:], state, ref_caches, cursor, history, split_rings, index)
     print(f"{frames} recurrent hops, complex spectrum max error {peak_error:.3g}, SNR {10*np.log10(signal_energy/error_energy):.2f} dB")
 
 

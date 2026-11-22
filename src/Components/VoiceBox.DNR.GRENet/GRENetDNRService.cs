@@ -215,8 +215,9 @@ public sealed class GRENetDNRService : IDigitalNoiseReductionService
         {
             float magnitude = MathF.Pow(MathF.Max(_enhancedAmplitude[i], 1e-9f), 1f / CompressFactor);
             magnitude = MathF.Min(magnitude, MaxLinearMagnitude);
-            _enhancedReal[i] = magnitude * MathF.Cos(_enhancedPhase[i]);
-            _enhancedImaginary[i] = magnitude * MathF.Sin(_enhancedPhase[i]);
+            (float sin, float cos) = MathF.SinCos(_enhancedPhase[i]);
+            _enhancedReal[i] = magnitude * cos;
+            _enhancedImaginary[i] = magnitude * sin;
         }
 
         _istft.Push(_enhancedReal, _enhancedImaginary, output);
