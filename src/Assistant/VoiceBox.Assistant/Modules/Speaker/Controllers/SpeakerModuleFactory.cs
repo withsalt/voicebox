@@ -27,8 +27,6 @@ internal sealed class SpeakerModuleFactory : ISpeakerModuleFactory
         _effectivePurposes = effectivePurposes;
     }
 
-    public SpeakerPurposeSet EffectivePurposes => _effectivePurposes;
-
     public ISpeakerModule Create(SpeakerCaptureDescriptor descriptor, int audioSampleRate, int audioChannels, ILogger logger)
         => new SpeakerModule(_speaker, _options, _effectivePurposes, descriptor, audioSampleRate, audioChannels, logger);
 }

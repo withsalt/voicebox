@@ -22,9 +22,7 @@ namespace VoiceBox.Assistant.Modules.Speaker.Controllers;
 /// </summary>
 internal sealed class SpeechGatedSpeakerVerifier : ISpeakerEvidenceProvider, IDisposable
 {
-    private readonly ISpeakerService _speaker;
     private readonly SpeakerVerificationPolicy _policy;
-    private readonly OwnerSpeakerProfileVariant _variant;
     private readonly ILogger _logger;
     private readonly SpeakerAudioTimelineBuffer _timeline;
     private readonly SpeakerEvidenceCache _cache;
@@ -48,9 +46,9 @@ internal sealed class SpeechGatedSpeakerVerifier : ISpeakerEvidenceProvider, IDi
         OwnerSpeakerProfileVariant variant,
         ILogger logger)
     {
-        _speaker = speaker ?? throw new ArgumentNullException(nameof(speaker));
+        ArgumentNullException.ThrowIfNull(speaker);
         _policy = policy ?? throw new ArgumentNullException(nameof(policy));
-        _variant = variant ?? throw new ArgumentNullException(nameof(variant));
+        ArgumentNullException.ThrowIfNull(variant);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _diagnostics = new SpeakerVerificationDiagnostics(logger);
         _banks = variant.Banks
@@ -85,8 +83,6 @@ internal sealed class SpeechGatedSpeakerVerifier : ISpeakerEvidenceProvider, IDi
 
     public SpeakerVerificationPolicy Policy => _policy;
 
-    public SpeakerAudioTimelineBuffer Timeline => _timeline;
-
     public SpeakerEvidenceCache Cache => _cache;
 
     public SpeakerInferenceScheduler Scheduler => _scheduler;
@@ -94,8 +90,6 @@ internal sealed class SpeechGatedSpeakerVerifier : ISpeakerEvidenceProvider, IDi
     public SpeakerSpeechPrefetchGate Prefetch => _prefetch;
 
     public SpeakerVerificationDiagnostics Diagnostics => _diagnostics;
-
-    public bool IsStarted => _scheduler.IsStarted;
 
     public void Start()
     {
@@ -106,16 +100,6 @@ internal sealed class SpeechGatedSpeakerVerifier : ISpeakerEvidenceProvider, IDi
         _lastTrimEpoch = 0;
         _lastTrimStart = long.MinValue;
         _scheduler.Start();
-        //foreach (SpeakerPurposePolicy purpose in _policy.EnabledPurposes)
-        //{
-        //    _logger.LogDebug(
-        //        "Speaker timing configuration: purpose={Purpose}, windowMs={WindowMs:F1}, hopMs={HopMs:F1}, " +
-        //        "minimumSpeechMs={MinimumSpeechMs:F1}, timeoutMs={TimeoutMs:F1}, windows={WindowCount}, required={RequiredMatches}.",
-        //        purpose.Purpose, _policy.WindowSamples * 1000d / _policy.SampleRate,
-        //        _policy.HopSamples * 1000d / _policy.SampleRate,
-        //        purpose.MinimumSpeechSamples * 1000d / _policy.SampleRate,
-        //        purpose.InferenceTimeout.TotalMilliseconds, purpose.WindowCount, purpose.RequiredMatches);
-        //}
     }
 
     public async Task StopAsync(CancellationToken cancellationToken = default)
@@ -625,7 +609,7 @@ internal sealed class SpeechGatedSpeakerVerifier : ISpeakerEvidenceProvider, IDi
 
         if (!_cache.TryGet(query.StreamEpoch, speechStart, end, out SpeakerWindowEvidence evidence))
         {
-            var job = new SpeakerInferenceJob(query.StreamEpoch, speechStart, end, priority, query.CandidateId, IsPrefetch: false, IsPrefix: true);
+            var job = new SpeakerInferenceJob(query.StreamEpoch, speechStart, end, priority, query.CandidateId, IsPrefetch: false);
             _scheduler.TrySchedule(in job);
             return false;
         }

@@ -8,7 +8,7 @@ using VoiceBox.Assistant.Runtime.Publications.Models;
 
 namespace VoiceBox.Assistant.Runtime.Publications.Dispatching;
 
-internal sealed class OrderedPublicationBoundary : IAssistantPublicEventSink, IAsyncDisposable
+internal sealed class OrderedPublicationBoundary : IAssistantTextStreamSink, IAsyncDisposable
 {
     private const string PublisherThreadName = "voicebox-assistant-publication-boundary";
 

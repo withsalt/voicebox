@@ -8,9 +8,6 @@ internal interface IActiveNearEndPlaybackPort
 {
     bool IsPlaybackActive { get; }
 
-    /// <summary>The turn whose reply currently owns device audio, or null.</summary>
-    long? ActiveOwnerTurnId { get; }
-
     bool TryDuckPlayback(long ownerTurnId, float gain, float originalGain);
 
     bool TryRestorePlayback(long ownerTurnId);

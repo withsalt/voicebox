@@ -14,7 +14,6 @@ internal sealed class SpeakerVerificationDiagnostics
     private readonly ILogger _logger;
     private readonly object _candidateLock = new();
     private readonly Dictionary<SpeakerCandidateId, CandidateObservation> _candidates = [];
-    private readonly long[] _reasons = new long[Enum.GetValues<SpeakerVerificationReason>().Length];
     private long _lastSummary;
     private long _queueWaitTicks;
     private long _queueWaitCount;
@@ -45,7 +44,6 @@ internal sealed class SpeakerVerificationDiagnostics
 
     public SpeakerVerificationDiagnostics(ILogger logger) => _logger = logger;
 
-    public long ReasonCount(SpeakerVerificationReason reason) => Volatile.Read(ref _reasons[(int)reason]);
     public void ObserveDecision(in SpeakerEvidenceQuery query, in SpeakerVerificationResult result)
     {
         long now;
@@ -118,27 +116,12 @@ internal sealed class SpeakerVerificationDiagnostics
         Interlocked.Increment(ref _queueWaitCount);
     }
 
-    public void RecordQualityRejected(in SpeakerWindowQuality quality)
-    {
-        Interlocked.Increment(ref _qualityRejected);
-
-        //_logger.LogDebug(
-        //    "Speaker window ineligible: finite={Finite}, rms={Rms:F4}, peak={Peak:F4}, speechRatio={SpeechRatio:P1}, clippingRatio={ClippingRatio:P3}, dcOffset={DcOffset:F4}, speechSamples={SpeechSamples}/{SampleCount}.",
-        //    quality.AllFinite,
-        //    quality.Rms,
-        //    quality.Peak,
-        //    quality.SpeechRatio,
-        //    quality.ClippingRatio,
-        //    quality.DcOffset,
-        //    quality.SpeechSamples,
-        //    quality.SampleCount);
-    }
+    public void RecordQualityRejected() => Interlocked.Increment(ref _qualityRejected);
 
     public void RecordQuery() => Interlocked.Increment(ref _queries);
 
-    public void RecordResult(SpeakerVerificationStatus status, SpeakerVerificationReason reason = SpeakerVerificationReason.None)
+    public void RecordResult(SpeakerVerificationStatus status, SpeakerVerificationReason reason)
     {
-        Interlocked.Increment(ref _reasons[(int)reason]);
         switch (status)
         {
             case SpeakerVerificationStatus.Match:

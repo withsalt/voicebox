@@ -131,7 +131,7 @@ internal sealed class AssistantCapabilityGraph
                     _timeProvider)
                 : null);
         runtime.Ownership = CreateOwnershipPlan();
-        ModuleWiring wiring = ModuleWiring.CreateDefault(runtime);
+        ModuleWiring wiring = ModuleWiring.CreateDefault();
         IReadOnlyList<AssistantLifecycleParticipant> lifecycle = CreateLifecyclePlan();
         return new AssistantComposition(runtime, wiring, new ModuleLifecyclePlan(lifecycle), CreateSnapshot());
     }

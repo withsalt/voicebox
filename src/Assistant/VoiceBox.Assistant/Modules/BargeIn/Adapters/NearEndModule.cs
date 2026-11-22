@@ -1,6 +1,5 @@
 using VoiceBox.Assistant.Modules.BargeIn.Buffering;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
-using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.BargeIn.State;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Adapters;
@@ -18,15 +17,9 @@ internal sealed class NearEndModule
 
     public required NearEndTimelineBuffer Timeline { get; init; }
 
-    public required NearEndEndpointTracker Endpoint { get; init; }
-
-    public required NearEndCandidateStateMachine Candidate { get; init; }
-
     public required NearEndCaptureStateMachine Capture { get; init; }
 
     public required NearEndConfirmationJournal Journal { get; init; }
 
     public required NearEndReplayBuffer Replay { get; init; }
-
-    public required PlaybackDuckingPolicy Ducking { get; init; }
 }

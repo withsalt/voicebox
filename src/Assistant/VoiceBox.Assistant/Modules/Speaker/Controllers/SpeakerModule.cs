@@ -3,7 +3,6 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Plans;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
-using VoiceBox.Assistant.Modules.Speaker.Diagnostics;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.Speaker.Profiles;
@@ -72,12 +71,7 @@ internal sealed class SpeakerModule : ISpeakerModule
 
     public SpeakerVerificationPolicy Policy => _verifier.Policy;
 
-    internal SpeakerVerificationDiagnostics Diagnostics => _verifier.Diagnostics;
-
     public void SetPlaybackActive(bool active) => _verifier.SetPlaybackActive(active);
-
-    /// <summary>Exposed for diagnostics and tests; never for the control plane.</summary>
-    internal SpeechGatedSpeakerVerifier Verifier => _verifier;
 
     public void Start()
     {
@@ -118,12 +112,11 @@ internal sealed class SpeakerModule : ISpeakerModule
         long streamEpoch,
         long startSample,
         long endSample,
-        long queryTimestampTicks,
         out SpeakerEvidenceQuery query)
-        => _verificationState.TryBuildQuery(version, streamEpoch, startSample, endSample, queryTimestampTicks, out query);
+        => _verificationState.TryBuildQuery(version, streamEpoch, startSample, endSample, out query);
 
-    bool ISpeakerVerificationStatePort.TryCompleteQuery(long version, long queryTimestampTicks, out SpeakerEvidenceQuery query)
-        => _verificationState.TryCompleteQuery(version, queryTimestampTicks, out query);
+    bool ISpeakerVerificationStatePort.TryCompleteQuery(long version, out SpeakerEvidenceQuery query)
+        => _verificationState.TryCompleteQuery(version, out query);
 
     bool ISpeakerVerificationStatePort.IsCurrent(long version) => _verificationState.IsCurrent(version);
 

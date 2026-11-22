@@ -131,7 +131,7 @@ internal static class AssistantRuntimeCompositionFactory
 
         BargeInDataPlaneController bargeInDataPlane = new(detector, journal, ingress, runScope);
 
-        AssistantRuntimePublicEventEffectHandler publicEventEffects = new(publications, logger, bargeInDataPlane, projection, journal);
+        AssistantRuntimePublicEventEffectHandler publicEventEffects = new(publications, bargeInDataPlane, projection, journal);
 
         // --- Turn observation owners that replace the retired observation store. ---------------
         int minimumDurationMs = bargeInOptions.MinDurationMs;
@@ -300,7 +300,6 @@ internal static class AssistantRuntimeCompositionFactory
             nearEndEndpoint,
             nearEndCaptureControl,
             bargeInInstalled,
-            identityRequired,
             logger);
         speakerGateHost.Bind(speechBoundary);
 
@@ -379,7 +378,6 @@ internal static class AssistantRuntimeCompositionFactory
             turnCompletion,
             bargeInDataPlane,
             nearEndReset,
-            playbackInterruption,
             recognitionTurns,
             tasks,
             inputGate,
@@ -453,7 +451,6 @@ internal static class AssistantRuntimeCompositionFactory
             speakerGate,
             bargeInDataPlane,
             nearEndReset,
-            playbackInterruption,
             publications,
             turnContexts,
             resamplers,

@@ -23,8 +23,6 @@ internal sealed class SpeakerAuthorizationPolicy : INearEndAuthorizationPolicy
     public bool ShouldOpenCandidate(in BargeInDecision decision)
         => NearEndDecisionRules.HasNearEndSpeechEvidence(in decision);
 
-    public bool IsAcousticallyAuthorized(in BargeInDecision decision) => false;
-
     public bool IsStrongNearEndDecision(in BargeInDecision decision)
         => NearEndDecisionRules.IsStrongNearEndDecision(in decision);
 }

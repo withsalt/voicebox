@@ -34,7 +34,6 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
     private bool _started;
     private bool _stopping;
     private long _overloadCount;
-    private long _jobsRun;
     private readonly Dictionary<SpeakerCandidateId, (long Epoch, long Start, long End)> _candidateWindows = [];
     private readonly int _prefetchCapacity;
     private int _queuedPrefetchCount;
@@ -63,8 +62,6 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
     }
 
     public long OverloadCount => Volatile.Read(ref _overloadCount);
-
-    public long JobsRun => Volatile.Read(ref _jobsRun);
 
     public int QueueDepth
     {
@@ -366,7 +363,6 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
     private SpeakerWindowEvidence RunJobCore(in SpeakerInferenceJob job, float[] scratch, out long embeddingTicks)
     {
         embeddingTicks = 0;
-        Interlocked.Increment(ref _jobsRun);
         int length = checked((int)(job.EndSampleExclusive - job.StartSample));
         if (length <= 0 || length > scratch.Length)
         {
@@ -383,16 +379,14 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         SpeakerWindowQuality quality = _quality.Evaluate(audio);
         if (!_quality.IsEligible(in quality))
         {
-            _diagnostics?.RecordQualityRejected(in quality);
+            _diagnostics?.RecordQualityRejected();
             return new SpeakerWindowEvidence(
                 job.StreamEpoch,
                 job.StartSample,
                 job.EndSampleExclusive,
                 SpeakerWindowEvidenceKind.Ineligible,
                 quality.AllFinite ? SpeakerVerificationReason.InsufficientSpeech : SpeakerVerificationReason.InvalidEmbedding,
-                embedding: null,
-                quality,
-                job.IsPrefix);
+                quality);
         }
 
         float[] embedding;
@@ -422,9 +416,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             job.EndSampleExclusive,
             SpeakerWindowEvidenceKind.Scored,
             SpeakerVerificationReason.None,
-            embedding,
-            quality,
-            job.IsPrefix);
+            quality);
         try
         {
             foreach ((SpeakerPurposeBank kind, SpeakerPrototypeBank bank) in _banks)
@@ -452,9 +444,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             job.EndSampleExclusive,
             SpeakerWindowEvidenceKind.Failed,
             reason,
-            embedding: null,
-            quality,
-            job.IsPrefix);
+            quality);
 
     private static bool IsFiniteNonZero(float[] embedding)
     {

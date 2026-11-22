@@ -18,15 +18,5 @@ internal interface IBargeInValidationTurnView
     /// <summary>0 when no playback interruption is being validated.</summary>
     long ValidationTurnId { get; }
 
-    /// <summary>The turn a pending validation would interrupt, or 0.</summary>
-    long InterruptedTurnId { get; }
-
-    /// <summary>
-    /// The response cancellation source that belongs to the validation context, when present.
-    /// Capture routing exposes it only as the semantic cancellation target of a validation feed;
-    /// ownership remains with the validation owner.
-    /// </summary>
-    CancellationTokenSource? ResponseCts { get; }
-
     bool IsValidating(long turnId);
 }

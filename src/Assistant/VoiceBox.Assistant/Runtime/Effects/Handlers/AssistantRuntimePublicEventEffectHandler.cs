@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Effects;
@@ -19,7 +18,6 @@ namespace VoiceBox.Assistant.Runtime.Effects.Handlers;
 internal sealed class AssistantRuntimePublicEventEffectHandler : IPublicEventEffectHandler
 {
     private readonly OrderedPublicationBoundary _publications;
-    private readonly ILogger _logger;
     private readonly IRuntimeFaultPublicationGate _faultPublication;
     private readonly IAssistantStateProjectionSink _stateProjection;
     private readonly BargeInDecisionJournal? _bargeInJournal;
@@ -27,13 +25,11 @@ internal sealed class AssistantRuntimePublicEventEffectHandler : IPublicEventEff
 
     public AssistantRuntimePublicEventEffectHandler(
         OrderedPublicationBoundary publications,
-        ILogger logger,
         IRuntimeFaultPublicationGate faultPublication,
         IAssistantStateProjectionSink stateProjection,
         BargeInDecisionJournal? bargeInJournal = null)
     {
         _publications = publications ?? throw new ArgumentNullException(nameof(publications));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _faultPublication = faultPublication ?? throw new ArgumentNullException(nameof(faultPublication));
         _stateProjection = stateProjection ?? throw new ArgumentNullException(nameof(stateProjection));
         _bargeInJournal = bargeInJournal;

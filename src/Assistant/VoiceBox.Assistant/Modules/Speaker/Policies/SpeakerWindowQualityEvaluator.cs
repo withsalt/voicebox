@@ -38,8 +38,6 @@ internal sealed class SpeakerWindowQualityEvaluator
         _maxDcOffset = maxDcOffset;
     }
 
-    public float MinFrameRms => _minFrameRms;
-
     public SpeakerWindowQuality Evaluate(ReadOnlySpan<float> window)
     {
         if (window.IsEmpty)

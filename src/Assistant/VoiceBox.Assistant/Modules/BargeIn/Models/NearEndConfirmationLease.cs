@@ -4,14 +4,13 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Models;
 
 /// <summary>
 /// One confirmation transaction. The lease carries every identity the data plane needs to accept
-/// or discard a late commit: operation id, candidate, owner turn, stream epoch and the immutable
-/// selection with its owned initial audio.
+/// or discard a late commit: operation id, candidate, owner turn and the immutable selection with
+/// its owned initial audio.
 /// </summary>
 internal readonly record struct NearEndConfirmationLease(
     long OperationId,
     SpeakerCandidateId CandidateId,
     long OwnerTurnId,
-    long StreamEpoch,
     ActiveNearEndPreRollSelection Selection,
     IReadOnlyList<float[]> InitialAudio,
     BargeInDecision Decision,
@@ -19,5 +18,4 @@ internal readonly record struct NearEndConfirmationLease(
     bool IdentityRequired,
     bool IdentityAuthorized,
     SpeakerVerificationResult SpeakerResult,
-    NearEndCapturePlan? CapturePlan = null,
-    long CandidateGeneration = 0);
+    NearEndCapturePlan? CapturePlan = null);

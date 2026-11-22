@@ -19,14 +19,7 @@ internal sealed class PlaybackDuckingPolicy
         Restore,
     }
 
-    public readonly record struct Command(
-        Kind Kind,
-        long Sequence,
-        long OwnerTurnId,
-        long StreamEpoch,
-        float Gain,
-        float OriginalGain,
-        long LastSpeechEndSample)
+    public readonly record struct Command(Kind Kind, long Sequence, long OwnerTurnId, float Gain, float OriginalGain)
     {
         public static Command None => default;
     }
@@ -34,19 +27,13 @@ internal sealed class PlaybackDuckingPolicy
     /// <summary>At most one restore followed by one duck can be produced by a single frame.</summary>
     public readonly record struct CommandBatch(Command First, Command Second)
     {
-        public static CommandBatch None => default;
-
         public bool IsEmpty => First.Kind == Kind.None && Second.Kind == Kind.None;
-
-        public bool ContainsDuck => First.Kind == Kind.Duck || Second.Kind == Kind.Duck;
     }
 
     private long _duckedOwnerTurnId;
     private long _duckedStreamEpoch;
     private long _lastSpeechEndSample;
     private long _sequence;
-
-    public long Sequence => _sequence;
 
     public bool IsDucked => _duckedOwnerTurnId != 0;
 
@@ -94,16 +81,7 @@ internal sealed class PlaybackDuckingPolicy
                 _duckedOwnerTurnId = ownerTurnId;
                 _duckedStreamEpoch = frame.StreamEpoch;
                 _lastSpeechEndSample = decision.EndSampleExclusive;
-                return new CommandBatch(
-                    first,
-                    new Command(
-                        Kind.Duck,
-                        sequence,
-                        ownerTurnId,
-                        frame.StreamEpoch,
-                        duckGain,
-                        frame.PlaybackGain,
-                        decision.EndSampleExclusive));
+                return new CommandBatch(first, new Command(Kind.Duck, sequence, ownerTurnId, duckGain, frame.PlaybackGain));
             }
 
             _lastSpeechEndSample = Math.Max(_lastSpeechEndSample, decision.EndSampleExclusive);
@@ -125,7 +103,7 @@ internal sealed class PlaybackDuckingPolicy
             return Command.None;
 
         long sequence = checked(++_sequence);
-        var command = new Command(Kind.Restore, sequence, _duckedOwnerTurnId, _duckedStreamEpoch, 0, 0, 0);
+        var command = new Command(Kind.Restore, sequence, _duckedOwnerTurnId, 0, 0);
         _duckedOwnerTurnId = 0;
         _duckedStreamEpoch = 0;
         _lastSpeechEndSample = 0;

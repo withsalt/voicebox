@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Core.Services.SpeakerService;
@@ -25,40 +24,12 @@ internal static class SpeakerProfileStore
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    public static OwnerSpeakerProfile Load(ISpeakerService service, VoiceAssistantSpeakerOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(service);
-        ArgumentNullException.ThrowIfNull(options);
-        return Load(service, options.ResolveProfilePath());
-    }
-
     public static OwnerSpeakerProfile Load(ISpeakerService service, string path)
     {
         ArgumentNullException.ThrowIfNull(service);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         return Decode(ReadDocument(path), service, path);
-    }
-
-    /// <summary>
-    /// Loads the profile if present, or returns null when no file exists. Any other problem is
-    /// surfaced so a corrupt or outdated profile is never silently treated as "not enrolled".
-    /// </summary>
-    public static OwnerSpeakerProfile? TryLoadExisting(ISpeakerService service, string path)
-    {
-        if (!File.Exists(path))
-            return null;
-        return Load(service, path);
-    }
-
-    public static async Task SaveAsync(
-        ISpeakerService service,
-        VoiceAssistantSpeakerOptions options,
-        OwnerSpeakerProfile profile,
-        CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        await SaveAsync(service, options.ResolveProfilePath(), profile, ct).ConfigureAwait(false);
     }
 
     public static async Task SaveAsync(ISpeakerService service, string path, OwnerSpeakerProfile profile, CancellationToken ct = default)
@@ -95,19 +66,6 @@ internal static class SpeakerProfileStore
         {
             try { File.Delete(tempPath); }
             catch { }
-        }
-    }
-
-    public static bool IsUsable(ISpeakerService service, VoiceAssistantSpeakerOptions options)
-    {
-        try
-        {
-            _ = Load(service, options);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
-        {
-            return false;
         }
     }
 

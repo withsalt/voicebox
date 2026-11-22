@@ -44,8 +44,6 @@ internal sealed class WakeupModule : IWakeupModule
 
     public AssistantTimelineRequirement TimelineRequirement => AssistantTimelineRequirement.ProcessedCaptureTimeline;
 
-    public WakeupAuthorizationOutcome LastDeniedOutcome => _gate.LastDeniedOutcome;
-
     public void Start() => _gate.Start();
 
     public void Stop() => _gate.Stop();

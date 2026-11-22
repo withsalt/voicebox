@@ -565,9 +565,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     [Fact]
     public void ModuleWiring_RejectsMissingEffectHandlersBeforeRuntimeStartup()
     {
-        AssistantComposition composition = CreateRequiredDuplexComposition();
-        AssistantCompositionException exception = Assert.Throws<AssistantCompositionException>(
-            () => new ModuleWiring(composition.RuntimePlan, []));
+        AssistantCompositionException exception = Assert.Throws<AssistantCompositionException>(() => new ModuleWiring([]));
         Assert.Equal("VBX-COMP-007", exception.Code);
     }
 

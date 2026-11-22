@@ -37,8 +37,6 @@ internal sealed class SpeakerAudioTimelineBuffer
 
     public int Capacity => _ring.Length;
 
-    public int SampleRate => _sampleRate;
-
     /// <summary>Incremented on every discontinuity; lets a consumer notice a gap without re-reading bounds.</summary>
     public int GapGeneration => Volatile.Read(ref _gapGeneration);
 

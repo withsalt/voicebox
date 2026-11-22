@@ -32,7 +32,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
-        public BargeInDecisionDiagnostics RecordConfirmed(SpeakingDecision decision, BargeInTriggerSource source)
+        public void RecordConfirmed(SpeakingDecision decision, BargeInTriggerSource source)
         {
             BargeInDecisionDiagnostics diagnostics = decision.ConfirmedBargeInDiagnostics;
             _journal.RememberTriggerSource(decision.TurnId, source);
@@ -55,8 +55,6 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers
                     diagnostics.PeakScoreDurationMs,
                     diagnostics.LastRejectReason ?? "none");
             }
-
-            return diagnostics;
         }
 
         public void LogDiscardedListeningCandidate(SpeechEndedDecision decision)

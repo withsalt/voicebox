@@ -11,18 +11,14 @@ internal sealed class SpeakerWindowEvidence
         long endSampleExclusive,
         SpeakerWindowEvidenceKind kind,
         SpeakerVerificationReason reason,
-        float[]? embedding,
-        SpeakerWindowQuality quality,
-        bool isPrefix = false)
+        SpeakerWindowQuality quality)
     {
         StreamEpoch = streamEpoch;
         StartSample = startSample;
         EndSampleExclusive = endSampleExclusive;
         Kind = kind;
         Reason = reason;
-        Embedding = embedding;
         Quality = quality;
-        IsPrefix = isPrefix;
     }
 
     public long StreamEpoch { get; }
@@ -30,9 +26,7 @@ internal sealed class SpeakerWindowEvidence
     public long EndSampleExclusive { get; }
     public SpeakerWindowEvidenceKind Kind { get; }
     public SpeakerVerificationReason Reason { get; }
-    public float[]? Embedding { get; }
     public SpeakerWindowQuality Quality { get; }
-    public bool IsPrefix { get; }
 
     public void SetScore(SpeakerPurposeBank bank, SpeakerWindowScore score) => _scores[bank] = score;
 

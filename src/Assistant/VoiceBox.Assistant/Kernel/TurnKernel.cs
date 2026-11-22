@@ -45,11 +45,7 @@ internal static class TurnKernel
     /// once per candidate and records who legitimately issued them; every later request for the
     /// same owner turn is a no-op at this level and again at the playback handler's owner check.
     /// </summary>
-    private static bool TryIssuePhysicalStop(
-        TurnSnapshot current,
-        long operationId,
-        PhysicalStopTrigger trigger,
-        List<AssistantEffect> effects)
+    private static bool TryIssuePhysicalStop(TurnSnapshot current, long operationId, List<AssistantEffect> effects)
     {
         if (current.PhysicalStopIssued || current.InterruptedTurnId <= 0)
             return false;
@@ -305,7 +301,7 @@ internal static class TurnKernel
         if (signal.Authorization == TurnAuthorizationStatus.NotRequired)
         {
             // KWS disabled: the acoustic interrupt is the whole authorization. Stop now, once.
-            TryIssuePhysicalStop(validating, signal.OperationId, PhysicalStopTrigger.AcousticInterrupt, effects);
+            TryIssuePhysicalStop(validating, signal.OperationId, effects);
             validating = validating with
             {
                 PhysicalStopIssued = true,
@@ -359,7 +355,7 @@ internal static class TurnKernel
             {
                 var effects = new List<AssistantEffect>(3);
                 bool issued = current.ConversationState == AssistantState.Speaking &&
-                    TryIssuePhysicalStop(current, signal.OperationId, PhysicalStopTrigger.SpeakerMatch, effects);
+                    TryIssuePhysicalStop(current, signal.OperationId, effects);
                 return Accepted(
                     current with
                     {
@@ -447,7 +443,7 @@ internal static class TurnKernel
         var accepted = new List<AssistantEffect>(5);
         // Defensive: every accepted path has already issued its stop through the identity gate;
         // this only closes a gap for a NotRequired candidate whose request predates the gate.
-        TryIssuePhysicalStop(current, signal.OperationId, PhysicalStopTrigger.AcousticInterrupt, accepted);
+        TryIssuePhysicalStop(current, signal.OperationId, accepted);
         // The interrupted turn's playback can already have completed while this validation was
         // still outstanding, which leaves the snapshot in Idle with the validation turn intact.
         // The published transition therefore has to read the state being left instead of assuming

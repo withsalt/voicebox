@@ -25,8 +25,6 @@ internal sealed class SpeakerVerificationPolicy
         float minFrameRms,
         bool prefixHighConfidenceEnabled,
         int prefixHighConfidenceSamples,
-        int wakeupPostTriggerEvidenceSamples,
-        int wakeupStrongScoreMargin,
         SpeakerPurposePolicy wakeup,
         SpeakerPurposePolicy bargeInCommand,
         SpeakerPurposePolicy singleTalk)
@@ -40,8 +38,6 @@ internal sealed class SpeakerVerificationPolicy
         MinFrameRms = minFrameRms;
         PrefixHighConfidenceEnabled = prefixHighConfidenceEnabled;
         PrefixHighConfidenceSamples = prefixHighConfidenceSamples;
-        WakeupPostTriggerEvidenceSamples = wakeupPostTriggerEvidenceSamples;
-        WakeupStrongScoreMargin = wakeupStrongScoreMargin;
         _wakeup = wakeup;
         _bargeInCommand = bargeInCommand;
         _singleTalk = singleTalk;
@@ -56,8 +52,6 @@ internal sealed class SpeakerVerificationPolicy
     public float MinFrameRms { get; }
     public bool PrefixHighConfidenceEnabled { get; }
     public int PrefixHighConfidenceSamples { get; }
-    public int WakeupPostTriggerEvidenceSamples { get; }
-    public int WakeupStrongScoreMargin { get; }
 
     public SpeakerPurposePolicy Get(SpeakerVerificationPurpose purpose)
         => purpose switch
@@ -71,10 +65,6 @@ internal sealed class SpeakerVerificationPolicy
     public float GetThreshold(SpeakerVerificationPurpose purpose) => Get(purpose).Threshold;
 
     public float GetHighConfidenceThreshold(SpeakerVerificationPurpose purpose) => Get(purpose).HighConfidenceThreshold;
-
-    public int GetRequiredMatches(SpeakerVerificationPurpose purpose) => Get(purpose).RequiredMatches;
-
-    public int GetWindowCount(SpeakerVerificationPurpose purpose) => Get(purpose).WindowCount;
 
     public IEnumerable<SpeakerPurposePolicy> EnabledPurposes
     {
@@ -182,8 +172,6 @@ internal sealed class SpeakerVerificationPolicy
             options.MinFrameRms,
             options.PrefixHighConfidenceEnabled,
             prefixSamples,
-            MillisecondsToSamples(speaker, options.WakeupPostTriggerEvidenceMs),
-            options.WakeupStrongScoreMargin,
             wakeup,
             bargeIn,
             singleTalk);

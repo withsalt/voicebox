@@ -40,8 +40,6 @@ internal sealed class WakeupSpeakerAuthorization
     /// <summary>The last speaker verdict observed for the current candidate, for diagnostics.</summary>
     public SpeakerVerificationResult LastResult => _lastResult;
 
-    public SpeakerCandidateId CandidateId => _candidateId;
-
     public void Reset()
     {
         _pendingReadyTimestamp = -1;
@@ -98,7 +96,6 @@ internal sealed class WakeupSpeakerAuthorization
             timeline.WakeDetectorStreamEpoch,
             timeline.ComputeCandidateStartCaptureSample(wakeStartSample),
             candidateEnd,
-            timestampTicks,
             InputComplete: inputComplete,
             FocusStartSample: hasFocus ? wakeStartSample : 0,
             FocusEndSampleExclusive: hasFocus ? focusEnd : 0,

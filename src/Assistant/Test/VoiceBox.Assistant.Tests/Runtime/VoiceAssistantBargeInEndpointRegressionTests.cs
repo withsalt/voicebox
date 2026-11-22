@@ -304,10 +304,9 @@ public sealed partial class VoiceAssistantLifecycleTests
         public long CurrentVersion => _state.CurrentVersion;
         public void BeginCandidate(SpeakerVerificationPurpose purpose) => _state.BeginCandidate(purpose);
         public void Reset() => _state.Reset();
-        public bool TryBuildQuery(long version, long epoch, long start, long end, long ticks, out SpeakerEvidenceQuery query)
-            => _state.TryBuildQuery(version, epoch, start, end, ticks, out query);
-        public bool TryCompleteQuery(long version, long ticks, out SpeakerEvidenceQuery query)
-            => _state.TryCompleteQuery(version, ticks, out query);
+        public bool TryBuildQuery(long version, long epoch, long start, long end, out SpeakerEvidenceQuery query)
+            => _state.TryBuildQuery(version, epoch, start, end, out query);
+        public bool TryCompleteQuery(long version, out SpeakerEvidenceQuery query) => _state.TryCompleteQuery(version, out query);
         public bool IsCurrent(long version) => _state.IsCurrent(version);
         public bool TryResolve(long version) => _state.TryResolve(version);
         public SpeakerCandidateId NewCandidateId() => _verifier.NewCandidateId();

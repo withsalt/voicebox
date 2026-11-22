@@ -892,7 +892,13 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
 
     private DtdProcessBatch Batch()
     {
-        return new DtdProcessBatch(_pushHopCount, _pushObservationCount, _pushObservationCount > 0, _probability, _smoothedProbability, _nearEndSpeech, _pushStateReset, _renderStatus);
+        return new DtdProcessBatch(
+            _pushHopCount,
+            _pushObservationCount,
+            _pushObservationCount > 0,
+            _nearEndSpeech,
+            _pushStateReset,
+            _renderStatus);
     }
 
     private void ResetPipeline()

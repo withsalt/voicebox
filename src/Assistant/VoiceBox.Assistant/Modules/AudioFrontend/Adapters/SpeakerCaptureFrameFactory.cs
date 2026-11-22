@@ -14,8 +14,6 @@ internal sealed class SpeakerCaptureFrameFactory
     public SpeakerCaptureFrameFactory(SpeakerCaptureDescriptor descriptor)
         => _descriptor = descriptor ?? throw new ArgumentNullException(nameof(descriptor));
 
-    public SpeakerCaptureDescriptor Descriptor => _descriptor;
-
     /// <summary>
     /// Slices the after-processor signal of a duplex frame onto its own source timeline. Returns
     /// false when the provider exposed no valid after-AEC timeline for this callback.

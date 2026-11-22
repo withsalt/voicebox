@@ -177,20 +177,4 @@ internal sealed class BoundedFractionalRenderBuffer
         _startSample = 0L;
         _endSampleExclusive = 0L;
     }
-
-    private float Read(long sample)
-    {
-        long num = sample - _startSample;
-        int num2 = (_writeIndex - _count + _samples.Length) % _samples.Length;
-        int num3 = (num2 + checked((int)num)) % _samples.Length;
-        return _samples[num3];
-    }
-
-    private bool IsValid(long sample)
-    {
-        long offset = sample - _startSample;
-        int oldest = (_writeIndex - _count + _samples.Length) % _samples.Length;
-        int index = (oldest + checked((int)offset)) % _samples.Length;
-        return _validity[index];
-    }
 }

@@ -8,6 +8,5 @@ namespace VoiceBox.Assistant.Modules.Speaker.Models;
 internal readonly record struct EvidenceWindowSelection(
     long FirstWindowStart,
     int WindowCount,
-    int AvailableCandidateWindowCount,
     int RetainedCandidateWindowCount,
     long RequiredEvidenceEnd);

@@ -216,7 +216,7 @@ internal sealed class AssistantControlSignalGateway :
             AssistantSignalSource.Recognition,
             cancellationToken).ConfigureAwait(false);
 
-    public async ValueTask<BargeInValidationControlResolution> ResolveValidationAsync(
+    public async ValueTask ResolveValidationAsync(
         long turnId,
         string? text,
         string reason,
@@ -224,11 +224,10 @@ internal sealed class AssistantControlSignalGateway :
         CancellationToken cancellationToken)
     {
         long operationId = _operations.NextOperationId();
-        AssistantControlSignalResult result = await EnqueueAsync(
+        await EnqueueAsync(
             AssistantSignal.ValidationResolved(turnId, operationId, text, reason, meaningful),
             AssistantSignalSource.Validation,
             cancellationToken).ConfigureAwait(false);
-        return new BargeInValidationControlResolution(result.Accepted);
     }
 
     public async ValueTask PublishValidatedRecognitionCompletedAsync(

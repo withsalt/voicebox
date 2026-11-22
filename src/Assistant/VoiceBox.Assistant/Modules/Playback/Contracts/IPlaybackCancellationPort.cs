@@ -9,9 +9,6 @@ namespace VoiceBox.Assistant.Modules.Playback.Contracts;
 /// </summary>
 internal interface IPlaybackCancellationPort
 {
-    /// <summary>Cancels the active request's synthesis without touching device audio.</summary>
-    void CancelActivePlayback();
-
     /// <summary>
     /// Stops and clears device audio of the active request only if it is owned by
     /// <paramref name="expectedOwnerTurnId"/> and has not been stopped yet.

@@ -43,7 +43,6 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
     private readonly VoiceAssistantListeningOptions _listeningOptions;
     private readonly IAssistantControlIngressTerminator _terminalFaults;
     private readonly bool _bargeInInstalled;
-    private readonly bool _speakerInstalled;
     private readonly ILogger _logger;
     private readonly INearEndEndpointPort _nearEndEndpoint;
     private readonly INearEndCaptureControlPort _nearEndCapture;
@@ -66,7 +65,6 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
         INearEndEndpointPort nearEndEndpoint,
         INearEndCaptureControlPort nearEndCapture,
         bool bargeInInstalled,
-        bool speakerInstalled,
         ILogger logger)
     {
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
@@ -85,7 +83,6 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
         _nearEndEndpoint = nearEndEndpoint ?? throw new ArgumentNullException(nameof(nearEndEndpoint));
         _nearEndCapture = nearEndCapture ?? throw new ArgumentNullException(nameof(nearEndCapture));
         _bargeInInstalled = bargeInInstalled;
-        _speakerInstalled = speakerInstalled;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 

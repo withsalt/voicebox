@@ -24,9 +24,7 @@ internal sealed class BargeInRuntimeOptions
         ActiveNearEndWindowMs = options.ActiveNearEndWindowMs;
         PlaybackMaxCandidateMs = options.PlaybackMaxCandidateMs;
         PlaybackRecognitionAudioLimitMs = options.PlaybackRecognitionAudioLimitMs;
-        ActiveNearEndPreRollMs = options.ActiveNearEndPreRollMs;
         ActiveNearEndEndSilenceMs = options.ActiveNearEndEndSilenceMs;
-        ActiveNearEndAudioDrainTimeoutMs = options.ActiveNearEndAudioDrainTimeoutMs;
         ActiveNearEndCooldownMs = options.ActiveNearEndCooldownMs;
         PlaybackDuckGain = options.PlaybackDuckGain;
         PlaybackDuckReleaseMs = options.PlaybackDuckReleaseMs;
@@ -49,11 +47,7 @@ internal sealed class BargeInRuntimeOptions
 
     public int PlaybackRecognitionAudioLimitMs { get; }
 
-    public int ActiveNearEndPreRollMs { get; }
-
     public int ActiveNearEndEndSilenceMs { get; }
-
-    public int ActiveNearEndAudioDrainTimeoutMs { get; }
 
     public int ActiveNearEndCooldownMs { get; }
 

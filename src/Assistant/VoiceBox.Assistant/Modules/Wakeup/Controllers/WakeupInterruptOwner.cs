@@ -3,7 +3,6 @@ using System.Diagnostics;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
-using VoiceBox.Assistant.Modules.Playback.Contracts;
 using VoiceBox.Assistant.Modules.Recognition.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
@@ -36,7 +35,6 @@ internal sealed class WakeupInterruptOwner : IWakeupDecisionSink
     private readonly TurnCompletionCoordinator _turns;
     private readonly IBargeInDataPlaneResetPort _bargeInDataPlane;
     private readonly INearEndResetPort _nearEndReset;
-    private readonly IPlaybackInterruptionPort _playbackInterruption;
     private readonly IRecognitionSessionCleanupPort _recognition;
     private readonly AssistantTaskSupervisor _tasks;
     private readonly InputGate _gate;
@@ -52,7 +50,6 @@ internal sealed class WakeupInterruptOwner : IWakeupDecisionSink
         TurnCompletionCoordinator turns,
         IBargeInDataPlaneResetPort bargeInDataPlane,
         INearEndResetPort nearEndReset,
-        IPlaybackInterruptionPort playbackInterruption,
         IRecognitionSessionCleanupPort recognition,
         AssistantTaskSupervisor tasks,
         InputGate gate,
@@ -65,7 +62,6 @@ internal sealed class WakeupInterruptOwner : IWakeupDecisionSink
         _turns = turns ?? throw new ArgumentNullException(nameof(turns));
         _bargeInDataPlane = bargeInDataPlane ?? throw new ArgumentNullException(nameof(bargeInDataPlane));
         _nearEndReset = nearEndReset ?? throw new ArgumentNullException(nameof(nearEndReset));
-        _playbackInterruption = playbackInterruption ?? throw new ArgumentNullException(nameof(playbackInterruption));
         _recognition = recognition ?? throw new ArgumentNullException(nameof(recognition));
         _tasks = tasks ?? throw new ArgumentNullException(nameof(tasks));
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));

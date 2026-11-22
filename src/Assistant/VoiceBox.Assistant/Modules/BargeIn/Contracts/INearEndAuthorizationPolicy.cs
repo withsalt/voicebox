@@ -18,9 +18,6 @@ internal interface INearEndAuthorizationPolicy
     /// <summary>Whether a fresh candidate may open on this detector decision.</summary>
     bool ShouldOpenCandidate(in BargeInDecision decision);
 
-    /// <summary>Whether the decision alone authorizes the interruption without speaker identity.</summary>
-    bool IsAcousticallyAuthorized(in BargeInDecision decision);
-
     /// <summary>Strong upstream evidence flag recorded on a speaker candidate.</summary>
     bool IsStrongNearEndDecision(in BargeInDecision decision);
 }

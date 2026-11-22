@@ -99,8 +99,6 @@ internal sealed class NearEndDataPlane
         _ducking = ducking ?? throw new ArgumentNullException(nameof(ducking));
     }
 
-    public bool IsIdentityRequired => _authorization.RequiresSpeaker;
-
     public long CommandAuthorizedCount => Volatile.Read(ref _commandAuthorizedCount);
 
     public long CommandDeniedCount => Volatile.Read(ref _commandDeniedCount);
@@ -1089,12 +1087,7 @@ internal sealed class NearEndDataPlane
                 return;
             case PlaybackDuckingPolicy.Kind.Duck:
                 NearEndEffectResult result = _effects.Execute(
-                    new NearEndEffect.DuckPlayback(
-                        command.OwnerTurnId,
-                        command.StreamEpoch,
-                        command.Gain,
-                        command.OriginalGain,
-                        command.Sequence));
+                    new NearEndEffect.DuckPlayback(command.OwnerTurnId, command.Gain, command.OriginalGain, command.Sequence));
                 if (!result.Succeeded)
                 {
                     lock (_lock)
@@ -1102,7 +1095,7 @@ internal sealed class NearEndDataPlane
                 }
                 return;
             case PlaybackDuckingPolicy.Kind.Restore:
-                _effects.Execute(new NearEndEffect.RestorePlayback(command.OwnerTurnId, command.StreamEpoch, command.Sequence));
+                _effects.Execute(new NearEndEffect.RestorePlayback(command.OwnerTurnId, command.Sequence));
                 return;
         }
     }
@@ -1278,7 +1271,7 @@ internal sealed class NearEndDataPlane
         }
     }
 
-    private bool TryBuildSpeakerQueryLocked(long generation, long timestamp, out SpeakerEvidenceQuery query)
+    private bool TryBuildSpeakerQueryLocked(long generation, out SpeakerEvidenceQuery query)
     {
         query = default;
         if (!_candidate.Active || _candidate.Authorized || !_candidate.IsCurrent(generation) || _candidate.MainStartSample < 0)
@@ -1294,7 +1287,6 @@ internal sealed class NearEndDataPlane
             _candidate.StreamEpoch,
             _candidate.MainStartSample,
             candidateEnd,
-            timestamp,
             InputComplete: inputComplete,
             StrongUpstreamEvidence: _candidate.StrongUpstreamEvidence,
             CandidateId: _candidate.CandidateId,
@@ -1312,7 +1304,7 @@ internal sealed class NearEndDataPlane
             SpeakerEvidenceQuery query;
             lock (_lock)
             {
-                if (!TryBuildSpeakerQueryLocked(generation, timestamp, out query))
+                if (!TryBuildSpeakerQueryLocked(generation, out query))
                     return false;
                 if (_candidate.SpeakerResult.IsFinal)
                 {
@@ -1375,15 +1367,6 @@ internal sealed class NearEndDataPlane
             decision.StartSample < 0 ||
             decision.EndSampleExclusive <= decision.StartSample)
         {
-            //_logger.LogDebug(
-            //    "主动近端 barge-in 未创建说话人候选: reason=invalid-decision-timeline, " +
-            //    "decision=[{DecisionStart},{DecisionEnd}), decisionEpoch={DecisionEpoch}, " +
-            //    "frameEpoch={FrameEpoch}, discontinuity={Discontinuity}.",
-            //    decision.StartSample,
-            //    decision.EndSampleExclusive,
-            //    decision.StreamEpoch,
-            //    frame.StreamEpoch,
-            //    decision.HasDiscontinuity || frame.HasDiscontinuity);
             return false;
         }
 
@@ -1572,7 +1555,6 @@ internal sealed class NearEndDataPlane
                 operationId,
                 _candidate.CandidateId,
                 _candidate.OwnerTurnId,
-                _candidate.StreamEpoch,
                 selection,
                 initialAudio,
                 decision,
@@ -1580,8 +1562,7 @@ internal sealed class NearEndDataPlane
                 _candidate.IdentityRequired,
                 _candidate.IdentityRequired && _candidate.Authorized,
                 _candidate.SpeakerResult,
-                committedPlan,
-                _candidate.Generation);
+                committedPlan);
             if (_journal.TryQueue(in lease))
             {
                 _replay.ResetNextSample(ready ? selection.SelectedEndSample : plan.StartSample);

@@ -12,7 +12,7 @@ internal sealed record ConversationTurnThinking(string Text) : ConversationTurnE
 
 internal sealed record ConversationTurnText(string Text, bool EndsTextSegment) : ConversationTurnEvent;
 
-internal sealed record ConversationTurnCompleted(Guid RequestId, string Text) : ConversationTurnEvent;
+internal sealed record ConversationTurnCompleted(Guid RequestId) : ConversationTurnEvent;
 
 internal sealed class ConversationProtocolException(string message) : Exception(message);
 
@@ -82,7 +82,7 @@ internal sealed class ConversationResponseAdapter
                         {
                             throw new ConversationProtocolException("The conversation completed update does not match its visible text.");
                         }
-                        yield return new ConversationTurnCompleted(requestId, completion.Text);
+                        yield return new ConversationTurnCompleted(requestId);
                         break;
                     default:
                         throw new ConversationProtocolException($"Unsupported conversation update '{update.GetType().Name}'.");

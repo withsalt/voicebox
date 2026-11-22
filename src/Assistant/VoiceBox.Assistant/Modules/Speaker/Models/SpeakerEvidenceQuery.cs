@@ -9,7 +9,6 @@ internal readonly record struct SpeakerEvidenceQuery(
     long StreamEpoch,
     long CandidateStartSample,
     long CandidateEndSampleExclusive,
-    long QueryTimestampTicks,
     bool InputComplete = false,
     long FocusStartSample = 0,
     long FocusEndSampleExclusive = 0,

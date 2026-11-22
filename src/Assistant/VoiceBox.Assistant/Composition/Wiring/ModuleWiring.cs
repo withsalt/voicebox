@@ -21,19 +21,15 @@ internal sealed class ModuleWiring
         new(AssistantEffectKind.CompleteTurn, AssistantEffectHandlerFamily.Runtime),
     ];
 
-    public ModuleWiring(AssistantRuntimePlan runtime, IReadOnlyList<AssistantEffectBinding> effectBindings)
+    public ModuleWiring(IReadOnlyList<AssistantEffectBinding> effectBindings)
     {
-        Runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         EffectBindings = Array.AsReadOnly(effectBindings.ToArray());
         ValidateEffectBindings(effectBindings);
     }
 
-    public AssistantRuntimePlan Runtime { get; }
-
     public IReadOnlyList<AssistantEffectBinding> EffectBindings { get; }
 
-    public static ModuleWiring CreateDefault(AssistantRuntimePlan runtime)
-        => new(runtime, DefaultEffectBindings);
+    public static ModuleWiring CreateDefault() => new(DefaultEffectBindings);
 
     private static void ValidateEffectBindings(IReadOnlyList<AssistantEffectBinding> bindings)
     {

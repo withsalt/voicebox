@@ -835,8 +835,8 @@ public sealed class NearEndStateOwnershipTests
 
         // A newer restore for owner B may arrive before the older restore for the owner that is
         // actually ducked. Cross-owner restores are independent and must both be applied.
-        executor.Execute(new NearEndEffect.RestorePlayback(OwnerTurnId: 6, StreamEpoch: 1, Sequence: 3));
-        executor.Execute(new NearEndEffect.RestorePlayback(OwnerTurnId: 5, StreamEpoch: 1, Sequence: 1));
+        executor.Execute(new NearEndEffect.RestorePlayback(OwnerTurnId: 6, Sequence: 3));
+        executor.Execute(new NearEndEffect.RestorePlayback(OwnerTurnId: 5, Sequence: 1));
 
         Assert.Equal([(6L, "restore"), (5L, "restore")], playback.Calls);
     }
@@ -847,10 +847,10 @@ public sealed class NearEndStateOwnershipTests
         var playback = new RecordingPlaybackPort();
         var executor = new NearEndEffectExecutor(playback, new NullSignalSink(), new NullRecognitionSink(), speakerEvidence: null);
 
-        executor.Execute(new NearEndEffect.DuckPlayback(5, 1, 0.2f, 1f, Sequence: 10));
-        executor.Execute(new NearEndEffect.RestorePlayback(5, 1, Sequence: 11));
+        executor.Execute(new NearEndEffect.DuckPlayback(5, 0.2f, 1f, Sequence: 10));
+        executor.Execute(new NearEndEffect.RestorePlayback(5, Sequence: 11));
         // A delayed duplicate of the older duck must not re-duck the owner after its restore.
-        executor.Execute(new NearEndEffect.DuckPlayback(5, 1, 0.2f, 1f, Sequence: 10));
+        executor.Execute(new NearEndEffect.DuckPlayback(5, 0.2f, 1f, Sequence: 10));
 
         Assert.Equal([(5L, "duck"), (5L, "restore")], playback.Calls);
     }
@@ -947,8 +947,6 @@ public sealed class NearEndStateOwnershipTests
 
         public bool IsPlaybackActive => true;
 
-        public long? ActiveOwnerTurnId => null;
-
         public bool TryDuckPlayback(long ownerTurnId, float gain, float originalGain)
         {
             Calls.Add((ownerTurnId, "duck"));
@@ -993,7 +991,6 @@ public sealed class NearEndStateOwnershipTests
             OperationId: operationId,
             CandidateId: new SpeakerCandidateId(9),
             OwnerTurnId: 4,
-            StreamEpoch: 1,
             Selection: ActiveNearEndPreRollSelection.Empty("test"),
             InitialAudio: [],
             Decision: default,

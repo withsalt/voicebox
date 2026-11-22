@@ -2661,7 +2661,6 @@ public sealed partial class VoiceAssistantLifecycleTests
             OperationId: 1,
             InitialAudio: [],
             Decision: default,
-            StreamEpoch: 1,
             Selection: new ActiveNearEndPreRollSelection(
                 "test",
                 Samples: 0,
@@ -2947,7 +2946,6 @@ public sealed partial class VoiceAssistantLifecycleTests
             OperationId: 1,
             InitialAudio: [],
             Decision: default,
-            StreamEpoch: 1,
             Selection: new ActiveNearEndPreRollSelection(
                 "test",
                 Samples: 0,
@@ -3079,7 +3077,6 @@ public sealed partial class VoiceAssistantLifecycleTests
             OperationId: 1,
             InitialAudio: [],
             Decision: default,
-            StreamEpoch: 1,
             Selection: new ActiveNearEndPreRollSelection(
                 "test",
                 Samples: 0,
@@ -3209,7 +3206,6 @@ public sealed partial class VoiceAssistantLifecycleTests
             OperationId: 1,
             InitialAudio: [],
             Decision: default,
-            StreamEpoch: 1,
             Selection: new ActiveNearEndPreRollSelection(
                 "test",
                 Samples: 4,
@@ -5255,8 +5251,6 @@ public sealed partial class VoiceAssistantLifecycleTests
 
         public bool IsPlaybackActive => isPlaybackActive();
 
-        public long? ActiveOwnerTurnId => isPlaybackActive() ? currentTurnId() : null;
-
         public bool TryDuckPlayback(long ownerTurnId, float gain, float originalGain) => false;
 
         public bool TryRestorePlayback(long ownerTurnId) => false;
@@ -5410,7 +5404,6 @@ public sealed partial class VoiceAssistantLifecycleTests
             OperationId: 1,
             CandidateId: default,
             OwnerTurnId: 1,
-            StreamEpoch: 1,
             Selection: new ActiveNearEndPreRollSelection(
                 "test",
                 Samples: checked((int)selectedEndSample),
@@ -5817,7 +5810,7 @@ public sealed partial class VoiceAssistantLifecycleTests
                         LatestNearEndSpeech = false,
                         RenderStatus = renderStatus,
                     };
-                    return new DtdProcessBatch(0, 0, false, 0, 0, false, StateReset: true, renderStatus);
+                    return new DtdProcessBatch(0, 0, false, false, StateReset: true, renderStatus);
                 }
 
                 ReadOnlySpan<float> capture = frame.CaptureBeforeAecValid.Span;
@@ -5869,8 +5862,6 @@ public sealed partial class VoiceAssistantLifecycleTests
                     HopCount: 1,
                     ObservationCount: 1,
                     HasObservation: true,
-                    Probability: _snapshot.LatestProbability,
-                    SmoothedProbability: _snapshot.LatestSmoothedProbability,
                     IsNearEndSpeech: nearEnd,
                     StateReset: false,
                     RenderStatus: renderStatus);

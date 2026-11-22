@@ -22,8 +22,6 @@ internal sealed class AcousticAuthorizationPolicy : INearEndAuthorizationPolicy
     public bool ShouldOpenCandidate(in BargeInDecision decision)
         => decision.Action == BargeInAction.Interrupt;
 
-    public bool IsAcousticallyAuthorized(in BargeInDecision decision) => true;
-
     public bool IsStrongNearEndDecision(in BargeInDecision decision)
         => NearEndDecisionRules.IsStrongNearEndDecision(in decision);
 }

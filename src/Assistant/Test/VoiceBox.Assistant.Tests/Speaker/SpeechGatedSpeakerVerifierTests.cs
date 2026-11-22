@@ -562,7 +562,6 @@ public sealed class SpeechGatedSpeakerVerifierTests : IDisposable
             streamEpoch,
             start,
             end,
-            QueryTimestampTicks: 1,
             InputComplete: inputComplete,
             CandidateId: new SpeakerCandidateId(candidateId));
 
@@ -572,7 +571,6 @@ public sealed class SpeechGatedSpeakerVerifierTests : IDisposable
             1,
             start,
             end,
-            QueryTimestampTicks: 1,
             InputComplete: inputComplete,
             CandidateId: new SpeakerCandidateId(candidateId));
 
@@ -587,7 +585,6 @@ public sealed class SpeechGatedSpeakerVerifierTests : IDisposable
             1,
             0,
             captureEnd,
-            QueryTimestampTicks: 1,
             FocusStartSample: focusStart,
             FocusEndSampleExclusive: focusEnd,
             StrongUpstreamEvidence: strongUpstream,

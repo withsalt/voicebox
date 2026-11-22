@@ -46,7 +46,6 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
     private readonly VadSpeakerGateCoordinator _speakerGate;
     private readonly BargeInDataPlaneController _bargeInDataPlane;
     private readonly INearEndResetPort _nearEndReset;
-    private readonly PlaybackInterruptionController _playbackInterruption;
     private readonly OrderedPublicationBoundary _publications;
     private readonly TurnContextStore _turnContexts;
     private readonly AudioResamplerPool _resamplers;
@@ -77,7 +76,6 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
         VadSpeakerGateCoordinator speakerGate,
         BargeInDataPlaneController bargeInDataPlane,
         INearEndResetPort nearEndReset,
-        PlaybackInterruptionController playbackInterruption,
         OrderedPublicationBoundary publications,
         TurnContextStore turnContexts,
         AudioResamplerPool resamplers,
@@ -104,7 +102,6 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
         _speakerGate = speakerGate ?? throw new ArgumentNullException(nameof(speakerGate));
         _bargeInDataPlane = bargeInDataPlane ?? throw new ArgumentNullException(nameof(bargeInDataPlane));
         _nearEndReset = nearEndReset ?? throw new ArgumentNullException(nameof(nearEndReset));
-        _playbackInterruption = playbackInterruption ?? throw new ArgumentNullException(nameof(playbackInterruption));
         _publications = publications ?? throw new ArgumentNullException(nameof(publications));
         _turnContexts = turnContexts ?? throw new ArgumentNullException(nameof(turnContexts));
         _resamplers = resamplers ?? throw new ArgumentNullException(nameof(resamplers));

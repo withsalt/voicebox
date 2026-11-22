@@ -1,5 +1,3 @@
-using VoiceBox.Assistant.Runtime.Control.Models;
-
 namespace VoiceBox.Assistant.Runtime.Control.Contracts;
 
 /// <summary>
@@ -8,12 +6,7 @@ namespace VoiceBox.Assistant.Runtime.Control.Contracts;
 /// </summary>
 internal interface IBargeInValidationControlSignalPort
 {
-    ValueTask<BargeInValidationControlResolution> ResolveValidationAsync(
-        long turnId,
-        string? text,
-        string reason,
-        bool meaningful,
-        CancellationToken cancellationToken);
+    ValueTask ResolveValidationAsync(long turnId, string? text, string reason, bool meaningful, CancellationToken cancellationToken);
 
     ValueTask PublishValidatedRecognitionCompletedAsync(
         long turnId,

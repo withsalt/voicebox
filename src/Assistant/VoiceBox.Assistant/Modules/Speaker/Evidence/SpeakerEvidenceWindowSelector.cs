@@ -17,8 +17,6 @@ internal sealed class SpeakerEvidenceWindowSelector
 
     public int WindowSamples => _policy.WindowSamples;
 
-    public int HopSamples => _policy.HopSamples;
-
     /// <summary>
     /// Computes the hop-aligned geometry available to a wakeup candidate. The verifier ranks the
     /// complete windows by speech coverage; this method supplies the candidate/required-end
@@ -39,8 +37,7 @@ internal sealed class SpeakerEvidenceWindowSelector
         long requiredEnd = checked(firstWindowEnd + (long)(windowCount - 1) * _policy.HopSamples);
         long availableEnd = Math.Min(query.CandidateEndSampleExclusive, retainedEnd);
         int availableCount = ComputeAvailableWindowCount(firstWindowStart, availableEnd, windowCount);
-        int candidateCount = ComputeAvailableWindowCount(firstWindowStart, query.CandidateEndSampleExclusive, windowCount);
-        return new EvidenceWindowSelection(firstWindowStart, availableCount, candidateCount, availableCount, requiredEnd);
+        return new EvidenceWindowSelection(firstWindowStart, availableCount, availableCount, requiredEnd);
     }
 
     /// <summary>The most recent complete windows inside the candidate; the selection slides as audio arrives.</summary>
@@ -49,7 +46,6 @@ internal sealed class SpeakerEvidenceWindowSelector
         long earliestWindowStart = AlignUp(query.CandidateStartSample, segmentOrigin, _policy.HopSamples);
         long earliestWindowEnd = checked(earliestWindowStart + _policy.WindowSamples);
         long requiredEnd = checked(earliestWindowEnd + (long)(windowCount - 1) * _policy.HopSamples);
-        int candidateCount = ComputeAvailableWindowCount(earliestWindowStart, query.CandidateEndSampleExclusive, int.MaxValue);
         int retainedCount = ComputeAvailableWindowCount(
             earliestWindowStart,
             Math.Min(query.CandidateEndSampleExclusive, retainedEnd),
@@ -58,7 +54,7 @@ internal sealed class SpeakerEvidenceWindowSelector
         long firstSelectedStart = selectedCount == 0
             ? earliestWindowStart
             : checked(earliestWindowStart + (long)(retainedCount - selectedCount) * _policy.HopSamples);
-        return new EvidenceWindowSelection(firstSelectedStart, selectedCount, candidateCount, retainedCount, requiredEnd);
+        return new EvidenceWindowSelection(firstSelectedStart, selectedCount, retainedCount, requiredEnd);
     }
 
     /// <summary>All complete hop-aligned windows whose end lies in <c>(afterEnd, retainedEnd]</c>, newest last.</summary>

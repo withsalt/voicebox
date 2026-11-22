@@ -22,7 +22,6 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers
         private readonly ILogger _logger;
         private long _ownedStops;
         private long _ignoredStops;
-        private long _duplicateStops;
 
         public PlaybackInterruptionController(
             IAssistantAudioOutput audio,
@@ -41,9 +40,6 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers
 
         /// <summary>Stops ignored because the expected owner no longer held the device audio.</summary>
         public long IgnoredStops => Volatile.Read(ref _ignoredStops);
-
-        /// <summary>Repeated stops for a request that was already stopped (idempotent no-ops).</summary>
-        public long DuplicateStops => Volatile.Read(ref _duplicateStops);
 
         public bool InterruptActiveResponse(long expectedOwnerTurnId, CancellationTokenSource? responseCts)
         {
@@ -88,7 +84,6 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers
                     _logger.LogDebug("physical-interrupt-issued: ownerTurnId={TurnId}.", expectedOwnerTurnId);
                     return true;
                 case PlaybackStopOutcome.AlreadyStopped:
-                    Interlocked.Increment(ref _duplicateStops);
                     return true;
                 default:
                     Interlocked.Increment(ref _ignoredStops);
@@ -101,8 +96,6 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers
         }
 
         public bool IsPlaybackActive => _audio.IsPlaying || _audio.CurrentQueueSize > 0;
-
-        public long? ActiveOwnerTurnId => _playbackCancellation.ActiveOwnerTurnId;
 
         public bool TryDuckPlayback(long ownerTurnId, float gain, float originalGain)
         {

@@ -109,9 +109,6 @@ internal sealed class PlaybackModule :
         _coordinator.TryStopActivePlayback();
     }
 
-    void IPlaybackCancellationPort.CancelActivePlayback()
-        => _coordinator.CancelActivePlayback();
-
     PlaybackStopOutcome IPlaybackCancellationPort.TryStopActivePlayback(long expectedOwnerTurnId)
         => _coordinator.TryStopActivePlayback(expectedOwnerTurnId);
 

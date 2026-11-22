@@ -142,7 +142,6 @@ public sealed partial class VoiceAssistantLifecycleTests
         var publications = new OrderedPublicationBoundary(new AssistantEventDispatcher(new object(), NullLogger.Instance));
         var publicEvents = new AssistantRuntimePublicEventEffectHandler(
             publications,
-            NullLogger.Instance,
             new AlwaysClaimFaultPublication(),
             new TurnStateProjection());
         ports.PublicEvents = publicEvents;

@@ -76,12 +76,9 @@ internal static class NearEndModuleFactory
             },
             DataPlane = dataPlane,
             Timeline = timeline,
-            Endpoint = endpoint,
-            Candidate = candidate,
             Capture = capture,
             Journal = journal,
             Replay = replay,
-            Ducking = ducking,
         };
     }
 }

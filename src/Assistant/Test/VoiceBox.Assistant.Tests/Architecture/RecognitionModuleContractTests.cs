@@ -993,10 +993,6 @@ public sealed class RecognitionModuleContractTests
 
         public long ValidationTurnId => turnId;
 
-        public long InterruptedTurnId => 0;
-
-        public CancellationTokenSource? ResponseCts => null;
-
         public bool IsValidating(long candidateTurnId) => candidateTurnId == turnId;
     }
 

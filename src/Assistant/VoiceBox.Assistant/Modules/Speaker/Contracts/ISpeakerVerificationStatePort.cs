@@ -16,15 +16,9 @@ internal interface ISpeakerVerificationStatePort
 
     void Reset();
 
-    bool TryBuildQuery(
-        long version,
-        long streamEpoch,
-        long startSample,
-        long endSample,
-        long queryTimestampTicks,
-        out SpeakerEvidenceQuery query);
+    bool TryBuildQuery(long version, long streamEpoch, long startSample, long endSample, out SpeakerEvidenceQuery query);
 
-    bool TryCompleteQuery(long version, long queryTimestampTicks, out SpeakerEvidenceQuery query);
+    bool TryCompleteQuery(long version, out SpeakerEvidenceQuery query);
 
     bool IsCurrent(long version);
 

@@ -63,13 +63,7 @@ internal sealed class SpeakerVerificationState : ISpeakerVerificationStatePort
             _evidence.Cancel(previous);
     }
 
-    public bool TryBuildQuery(
-        long version,
-        long streamEpoch,
-        long startSample,
-        long endSample,
-        long queryTimestampTicks,
-        out SpeakerEvidenceQuery query)
+    public bool TryBuildQuery(long version, long streamEpoch, long startSample, long endSample, out SpeakerEvidenceQuery query)
     {
         lock (_lock)
         {
@@ -85,13 +79,13 @@ internal sealed class SpeakerVerificationState : ISpeakerVerificationStatePort
                 endSample = Math.Max(endSample, existing.CandidateEndSampleExclusive);
             }
 
-            query = new SpeakerEvidenceQuery(_purpose, streamEpoch, startSample, endSample, queryTimestampTicks, CandidateId: _candidateId);
+            query = new SpeakerEvidenceQuery(_purpose, streamEpoch, startSample, endSample, CandidateId: _candidateId);
             _query = query;
             return true;
         }
     }
 
-    public bool TryCompleteQuery(long version, long queryTimestampTicks, out SpeakerEvidenceQuery query)
+    public bool TryCompleteQuery(long version, out SpeakerEvidenceQuery query)
     {
         lock (_lock)
         {
@@ -102,7 +96,6 @@ internal sealed class SpeakerVerificationState : ISpeakerVerificationStatePort
             query = current with
             {
                 InputComplete = true,
-                QueryTimestampTicks = queryTimestampTicks,
             };
             _query = query;
             return true;

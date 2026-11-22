@@ -27,12 +27,6 @@ internal readonly record struct SpeakerVerificationResult(
 {
     public bool IsFinal => Status != SpeakerVerificationStatus.Pending;
 
-    public bool IsDenied =>
-        Status is SpeakerVerificationStatus.Mismatch
-            or SpeakerVerificationStatus.InsufficientEvidence
-            or SpeakerVerificationStatus.Unavailable
-            or SpeakerVerificationStatus.Cancelled;
-
     /// <summary>Preserves the latest evidence when a caller's inference deadline expires.</summary>
     public SpeakerVerificationResult WithInferenceTimeout()
         => this with
@@ -109,16 +103,5 @@ internal readonly record struct SpeakerVerificationResult(
             AmbiguousWindows: ambiguousWindows,
             RejectedWindows: rejectedWindows,
             InvalidWindows: invalidWindows,
-            CandidateId: query.CandidateId);
-
-    public static SpeakerVerificationResult Cancelled(float threshold, in SpeakerEvidenceQuery query, SpeakerVerificationReason reason)
-        => new(
-            SpeakerVerificationStatus.Cancelled,
-            0,
-            threshold,
-            query.StreamEpoch,
-            query.CandidateStartSample,
-            query.CandidateEndSampleExclusive,
-            reason,
             CandidateId: query.CandidateId);
 }

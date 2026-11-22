@@ -116,10 +116,15 @@ internal sealed class AlwaysOwnerSpeakerModule : ISpeakerModule
     long ISpeakerVerificationStatePort.CurrentVersion => _state.CurrentVersion;
     void ISpeakerVerificationStatePort.BeginCandidate(SpeakerVerificationPurpose purpose) => _state.BeginCandidate(purpose);
     void ISpeakerVerificationStatePort.Reset() => _state.Reset();
-    bool ISpeakerVerificationStatePort.TryBuildQuery(long version, long streamEpoch, long startSample, long endSample, long queryTimestampTicks, out SpeakerEvidenceQuery query)
-        => _state.TryBuildQuery(version, streamEpoch, startSample, endSample, queryTimestampTicks, out query);
-    bool ISpeakerVerificationStatePort.TryCompleteQuery(long version, long queryTimestampTicks, out SpeakerEvidenceQuery query)
-        => _state.TryCompleteQuery(version, queryTimestampTicks, out query);
+    bool ISpeakerVerificationStatePort.TryBuildQuery(
+        long version,
+        long streamEpoch,
+        long startSample,
+        long endSample,
+        out SpeakerEvidenceQuery query)
+        => _state.TryBuildQuery(version, streamEpoch, startSample, endSample, out query);
+    bool ISpeakerVerificationStatePort.TryCompleteQuery(long version, out SpeakerEvidenceQuery query)
+        => _state.TryCompleteQuery(version, out query);
     bool ISpeakerVerificationStatePort.IsCurrent(long version) => _state.IsCurrent(version);
     bool ISpeakerVerificationStatePort.TryResolve(long version) => _state.TryResolve(version);
 

@@ -97,9 +97,6 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
-    /// <summary>KWS enabled: every playback interruption needs the current candidate's speaker Match.</summary>
-    public bool IsIdentityRequired => _identityRequired;
-
     /// <summary>
     /// Composition binds the recognition owner's preparation port once it exists. The two owners are mutually
     /// reachable — an accepted interruption defers a recognition transition, and a failed session
@@ -157,13 +154,7 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
             _ => null,
         };
 
-        return BargeInSemanticPlan.InterruptionRequested(
-            signal,
-            decision,
-            source,
-            initialAudio,
-            identity,
-            decision.ConfirmedBargeInDiagnostics);
+        return BargeInSemanticPlan.InterruptionRequested(signal, decision, source, initialAudio, identity);
     }
 
     public BargeInSemanticPlan CommitInterruptionRequested(BargeInSemanticPlan plan, KernelCommitResult kernel)

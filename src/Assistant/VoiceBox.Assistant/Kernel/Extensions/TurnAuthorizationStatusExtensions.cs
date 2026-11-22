@@ -8,8 +8,4 @@ internal static class TurnAuthorizationStatusExtensions
         => status is TurnAuthorizationStatus.DeniedMismatch
             or TurnAuthorizationStatus.DeniedInsufficientEvidence
             or TurnAuthorizationStatus.DeniedUnavailable;
-
-    /// <summary>Whether this status permits playback to be stopped and the command to proceed.</summary>
-    public static bool PermitsInterruption(this TurnAuthorizationStatus status)
-        => status is TurnAuthorizationStatus.NotRequired or TurnAuthorizationStatus.Authorized;
 }

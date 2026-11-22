@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging;
-using System.Diagnostics;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Models;
@@ -104,13 +103,7 @@ internal sealed class VadSpeakerGateCoordinator : ISpeakerGateBoundaryPort
             return Deny(SpeakerVerificationStatus.Unavailable, SpeakerVerificationReason.NotReady, latestAudioSamples: latestAudio.Length);
         }
 
-        if (!_verificationState.TryBuildQuery(
-                version,
-                streamEpoch,
-                startSample,
-                endSample,
-                Stopwatch.GetTimestamp(),
-                out SpeakerEvidenceQuery query))
+        if (!_verificationState.TryBuildQuery(version, streamEpoch, startSample, endSample, out SpeakerEvidenceQuery query))
             return Deny(SpeakerVerificationStatus.Unavailable, SpeakerVerificationReason.CandidateRangeInvalid, startSample, endSample);
 
         _lastQuery = query;
@@ -144,7 +137,7 @@ internal sealed class VadSpeakerGateCoordinator : ISpeakerGateBoundaryPort
         ISpeakerVerificationStatePort state = _verificationState!;
         long version = state.CurrentVersion;
         SpeakerVerificationPurpose purpose = ActivePurpose ?? SpeakerVerificationPurpose.BargeInCommand;
-        bool hasAlignedQuery = state.TryCompleteQuery(version, Stopwatch.GetTimestamp(), out SpeakerEvidenceQuery query);
+        bool hasAlignedQuery = state.TryCompleteQuery(version, out SpeakerEvidenceQuery query);
 
         if (!hasAlignedQuery)
         {
