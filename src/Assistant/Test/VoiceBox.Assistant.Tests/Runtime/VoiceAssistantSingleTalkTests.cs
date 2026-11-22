@@ -162,13 +162,24 @@ public sealed partial class VoiceAssistantLifecycleTests
         }
     }
 
-    [Fact]
-    public async Task SingleTalk_EnabledMismatch_CompletesWithoutSemanticTurn()
+    [Theory]
+    [InlineData(0, 0f)]
+    [InlineData(200, 0.02f)]
+    public async Task SingleTalk_MismatchesDoNotExtendContinuousConversation(int minDurationMs, float minRms)
     {
         var services = TestServices.Create();
         string profilePath = await services.WriteOwnerProfileAsync();
-        services.Asr.CompleteStart("session-1");
-        using var assistant = CreateSingleTalkAssistant(services, profilePath);
+        var time = new ManualTimerTimeProvider();
+        using var assistant = CreateSingleTalkAssistant(
+            services,
+            profilePath,
+            configure: options =>
+            {
+                options.Listening.MinDurationMs = minDurationMs;
+                options.Listening.MinRms = minRms;
+            },
+            continuousConversationIdleTimeout: TimeSpan.FromMinutes(1),
+            timeProvider: time);
         int userSpoke = 0;
         assistant.UserSpoke += (_, _) => userSpoke++;
 
@@ -177,12 +188,24 @@ public sealed partial class VoiceAssistantLifecycleTests
             await assistant.StartAsync();
             await EnterOwnerConversationAsync(services, assistant);
             services.Speaker.StreamingEmbedding = FakeSpeakerService.UnitEmbedding(1);
-            SpeakLocatedUtterance(services, FakeSpeakerService.OwnerAudio(16000));
-            await WaitUntilAsync(() => assistant.State == AssistantState.Idle && services.Asr.FinishCount >= 1);
+            for (int i = 1; i <= 2; i++)
+            {
+                time.Advance(TimeSpan.FromSeconds(20));
+                services.Asr.CompleteStart($"session-{i}");
+                SpeakLocatedUtterance(services, FakeSpeakerService.OwnerAudio(16000));
+                await WaitUntilAsync(() => assistant.State == AssistantState.Idle && services.Asr.FinishCount >= i);
+            }
 
+            time.Advance(TimeSpan.FromSeconds(19));
+            services.Audio.Emit([0f]);
+            Assert.Equal(AssistantWakeMode.ContinuousConversation, assistant.WakeMode);
+
+            time.Advance(TimeSpan.FromSeconds(1));
+            services.Audio.Emit([0f]);
+
+            Assert.Equal(AssistantWakeMode.WaitingForWakeWord, assistant.WakeMode);
             Assert.Equal(0, userSpoke);
             Assert.Empty(services.Llm.Prompts);
-            Assert.Equal(AssistantWakeMode.ContinuousConversation, assistant.WakeMode);
         }
         finally
         {
@@ -309,16 +332,20 @@ public sealed partial class VoiceAssistantLifecycleTests
     }
 
     [Fact]
-    public async Task SingleTalk_PendingTurn_DoesNotEndContinuousConversationOnIdleTimeout()
+    public async Task SingleTalk_ContinuousConversationTimesOutAfterReplyCompletes()
     {
         var services = TestServices.Create();
         string profilePath = await services.WriteOwnerProfileAsync();
+        var time = new ManualTimerTimeProvider();
+        TimeSpan idleTimeout = TimeSpan.FromMilliseconds(40);
         services.Asr.CompleteStart("session-1");
+        services.Tts.BlockBeforeFirstChunk = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var assistant = CreateSingleTalkAssistant(
             services,
             profilePath,
             configure: options => options.Speaker.Confirmation.InferenceTimeoutMs = 2_000,
-            continuousConversationIdleTimeout: TimeSpan.FromMilliseconds(40));
+            continuousConversationIdleTimeout: idleTimeout,
+            timeProvider: time);
         var replied = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         assistant.AssistantReplied += (_, e) => replied.TrySetResult(e.Text);
 
@@ -328,20 +355,34 @@ public sealed partial class VoiceAssistantLifecycleTests
             await EnterOwnerConversationAsync(services, assistant);
             services.Speaker.FeedBlock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             SpeakLocatedUtterance(services, FakeSpeakerService.OwnerAudio(16000));
-            await WaitUntilAsync(() => assistant.State is AssistantState.Listening or AssistantState.Recognizing);
+            await WaitUntilAsync(() => services.Asr.FinishCount == 1 && assistant.State == AssistantState.Recognizing);
 
-            await PumpSilentFramesUntilAsync(services, static () => false, maxFrames: 12);
+            time.Advance(idleTimeout);
+            services.Audio.Emit([0f]);
             Assert.Equal(AssistantWakeMode.ContinuousConversation, assistant.WakeMode);
-            Assert.True(
-                assistant.State is AssistantState.Listening or AssistantState.Recognizing,
-                $"Expected Listening or Recognizing, got {assistant.State}.");
+            Assert.Equal(AssistantState.Recognizing, assistant.State);
 
             services.Speaker.FeedBlock.TrySetResult();
+            await WaitUntilAsync(() => assistant.State == AssistantState.Speaking);
+            time.Advance(idleTimeout);
+            services.Audio.Emit([0f]);
+            Assert.Equal(AssistantWakeMode.ContinuousConversation, assistant.WakeMode);
+
+            services.Tts.BlockBeforeFirstChunk.TrySetResult();
             Assert.Equal("好的。", await replied.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+
+            time.Advance(idleTimeout - TimeSpan.FromMilliseconds(1));
+            services.Audio.Emit([0f]);
+            Assert.Equal(AssistantWakeMode.ContinuousConversation, assistant.WakeMode);
+
+            time.Advance(TimeSpan.FromMilliseconds(1));
+            services.Audio.Emit([0f]);
+            Assert.Equal(AssistantWakeMode.WaitingForWakeWord, assistant.WakeMode);
         }
         finally
         {
             services.Speaker.FeedBlock?.TrySetResult();
+            services.Tts.BlockBeforeFirstChunk.TrySetResult();
             TryDelete(profilePath);
         }
     }
@@ -350,11 +391,13 @@ public sealed partial class VoiceAssistantLifecycleTests
         TestServices services,
         string profilePath,
         Action<VoiceAssistantOptions>? configure = null,
-        TimeSpan? continuousConversationIdleTimeout = null)
+        TimeSpan? continuousConversationIdleTimeout = null,
+        TimeProvider? timeProvider = null)
         => services.CreateAssistant(
             enableWakeWord: true,
             useRealSpeaker: true,
             continuousConversationIdleTimeout: continuousConversationIdleTimeout,
+            timeProvider: timeProvider,
             configure: options =>
             {
                 options.Speaker.ProfilePath = profilePath;

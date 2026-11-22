@@ -19,7 +19,8 @@ internal readonly record struct AssistantSignal
         long admissionEpoch = 0,
         long sourceSequence = 0,
         long sourceTimestamp = 0,
-        bool suppressKernelProjection = false)
+        bool suppressKernelProjection = false,
+        bool wakeupReplayAuthorized = false)
     {
         Kind = kind;
         TurnId = turnId;
@@ -35,6 +36,7 @@ internal readonly record struct AssistantSignal
         SourceSequence = sourceSequence;
         SourceTimestamp = sourceTimestamp;
         SuppressKernelProjection = suppressKernelProjection;
+        WakeupReplayAuthorized = wakeupReplayAuthorized;
     }
 
     public AssistantSignalKind Kind { get; }
@@ -58,6 +60,8 @@ internal readonly record struct AssistantSignal
     public AssistantWakeupObservation Wakeup { get; }
 
     public long AdmissionEpoch { get; }
+
+    public bool WakeupReplayAuthorized { get; }
 
     /// <summary>Ingress sequence and source timestamp captured before queue admission.</summary>
     public long SourceSequence { get; }
@@ -87,7 +91,8 @@ internal readonly record struct AssistantSignal
             AdmissionEpoch,
             sourceSequence,
             sourceTimestamp,
-            SuppressKernelProjection);
+            SuppressKernelProjection,
+            WakeupReplayAuthorized);
 
     internal AssistantSignal WithKernelProjectionSuppressed()
         => new(
@@ -104,12 +109,16 @@ internal readonly record struct AssistantSignal
             AdmissionEpoch,
             SourceSequence,
             SourceTimestamp,
-            suppressKernelProjection: true);
+            suppressKernelProjection: true,
+            wakeupReplayAuthorized: WakeupReplayAuthorized);
 
     public static AssistantSignal SpeechStarted(bool enableBargeIn)
         => new(AssistantSignalKind.SpeechStarted, 0, 0, 0, false, default, null, null, default);
 
-    public static AssistantSignal SpeechStartedWithEndpointObservation(bool endpointObservationApplied, long admissionEpoch = 0)
+    public static AssistantSignal SpeechStartedWithEndpointObservation(
+        bool endpointObservationApplied,
+        long admissionEpoch,
+        bool wakeupReplayAuthorized)
         => new(
             AssistantSignalKind.SpeechStarted,
             0,
@@ -120,7 +129,8 @@ internal readonly record struct AssistantSignal
             null,
             null,
             default,
-            admissionEpoch: admissionEpoch);
+            admissionEpoch: admissionEpoch,
+            wakeupReplayAuthorized: wakeupReplayAuthorized);
 
     public static AssistantSignal SpeechEnded(
         long turnId,

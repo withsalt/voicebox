@@ -182,10 +182,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
                     }
 
                     ProcessSpeechBoundaryObservation(
-                        _speechBoundary.ProcessSpeechStarted(
-                            signal.Flag,
-                            _operations.NextOperationId(),
-                            _speechIngress.TryConsumeWakeupReplayAuthorization(signal.AdmissionEpoch)));
+                        _speechBoundary.ProcessSpeechStarted(signal.Flag, _operations.NextOperationId(), signal.WakeupReplayAuthorized));
                     _speechIngress.SettlePendingSpeechStart(signal.AdmissionEpoch);
                     DrainSpeechIngressAudio();
                     await _recognition.DrainAudioAsync();

@@ -3,10 +3,12 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Effects;
 using VoiceBox.Assistant.Kernel.Models;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
+using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Effects.Contracts;
 using VoiceBox.Assistant.Runtime.Effects.Execution;
 using VoiceBox.Assistant.Runtime.Telemetry;
@@ -18,7 +20,7 @@ namespace VoiceBox.Assistant.Runtime.TurnContext;
 /// context, applies the continuous-conversation wake policy and emits the resulting state
 /// publication. It never decides the transition itself.
 /// </summary>
-internal sealed class TurnCompletionCoordinator : ITurnCompletionPort
+internal sealed class TurnCompletionCoordinator : ITurnCompletionPort, ICommittedTurnObserver
 {
     private readonly TurnObservationRelease _release;
     private readonly PlaybackStartupGuard _startupGuard;
@@ -27,7 +29,6 @@ internal sealed class TurnCompletionCoordinator : ITurnCompletionPort
     private readonly IWakeupModule? _wakeup;
     private readonly VoiceAssistantConversationOptions _conversationOptions;
     private readonly TurnContextStore _turnContexts;
-    private readonly bool _wakeupInstalled;
     private readonly ILogger _logger;
 
     public TurnCompletionCoordinator(
@@ -45,13 +46,36 @@ internal sealed class TurnCompletionCoordinator : ITurnCompletionPort
         _wakeup = wakeup;
         _conversationOptions = conversationOptions ?? throw new ArgumentNullException(nameof(conversationOptions));
         _turnContexts = turnContexts ?? throw new ArgumentNullException(nameof(turnContexts));
-        _wakeupInstalled = wakeup is not null;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     /// <summary>Composition binds the closed effect runner once its typed handlers exist.</summary>
     public void BindEffects(AssistantEffectRunner effects)
         => _effects = effects ?? throw new ArgumentNullException(nameof(effects));
+
+    void ICommittedTurnObserver.OnTurnCommitted(TurnSignal signal, AssistantState state)
+    {
+        if (_wakeup is null || !_conversationOptions.ContinuousConversationEnabled)
+        {
+            return;
+        }
+
+        // 在发布 Idle 前刷新计时，避免上一轮回复刚结束就被采集线程判定超时。
+        bool isInteraction = signal.Kind switch
+        {
+            TurnSignalKind.SpeechStarted => signal.Authorization == TurnAuthorizationStatus.NotRequired,
+            TurnSignalKind.AuthorizationResolved => signal.Authorization == TurnAuthorizationStatus.Authorized &&
+                state is (AssistantState.Listening or AssistantState.Recognizing),
+            TurnSignalKind.PlaybackCompleted => true,
+            // 无可朗读文本的助手回合在生成完成时仍处于 Thinking。
+            TurnSignalKind.ResponseGenerated => state == AssistantState.Thinking,
+            _ => false,
+        };
+        if (isInteraction)
+        {
+            _wakeup.MarkUserActivity();
+        }
+    }
 
     void ITurnCompletionPort.CompleteTurn(long turnId)
         => TryCompleteTurn(turnId, endConversationRequested: false, publishStateTransition: false);
@@ -64,24 +88,18 @@ internal sealed class TurnCompletionCoordinator : ITurnCompletionPort
         _turnContexts.ReleaseIfNoResponseCts(turnId);
         _startupGuard.Clear();
         WakeupTimeoutDecision wakeModeDecision = default;
-        if (_wakeupInstalled)
+        if (_wakeup is not null)
         {
             if (endConversationRequested && _conversationOptions.ContinuousConversationEnabled)
             {
-                wakeModeDecision = _wakeup!.ReturnToWakeWord();
+                wakeModeDecision = _wakeup.ReturnToWakeWord();
             }
-            else if (_conversationOptions.ContinuousConversationEnabled)
-            {
-                // 回合完成视为一次交互: 连续对话窗口从"上一轮交互结束"起算,
-                // 否则长回复 (LLM+TTS 超过窗口时长) 一结束窗口立即过期。
-                _wakeup!.MarkUserActivity();
-            }
-            else if (!completedInterruptedTurn)
+            else if (!_conversationOptions.ContinuousConversationEnabled && !completedInterruptedTurn)
             {
                 // The completion snapshot above already resolved whether a validation is still
                 // outstanding. Re-reading it here would race with validation acceptance and could
                 // send the newly accepted turn back to wake-word mode.
-                wakeModeDecision = _wakeup!.ReturnToWakeWord();
+                wakeModeDecision = _wakeup.ReturnToWakeWord();
             }
         }
 

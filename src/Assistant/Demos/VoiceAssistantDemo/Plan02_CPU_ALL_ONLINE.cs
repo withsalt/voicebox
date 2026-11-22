@@ -92,7 +92,7 @@ namespace VoiceAssistantDemo
                     o.SampleRate = AudioDefaults.SampleRate;
                     o.ChannelCount = AudioDefaults.ChannelCount;
                     o.ModelPath = Path.Combine(AudioDefaults.WakeupKwsPath, "kws_streaming.onnx");
-                    o.Threshold = 0.5f;
+                    o.Threshold = 0.25f;
                 })
                 .AddCampPlusSpeakerService(o =>
                 {
@@ -102,6 +102,7 @@ namespace VoiceAssistantDemo
                     o.WindowMs = 500;
                     o.HopMs = 100;
                     o.ScoreSmoothing = 1.0f;
+                    o.Threshold = 0.5f;
                 })
                 .AddDoubaoOnlineASRService(options =>
                 {

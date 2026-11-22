@@ -70,19 +70,20 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver, IWakeupRep
     public void BeginWakeupReplay()
     {
         lock (_wakeupReplayLock)
-            // VAD may raise SpeechStarted after Observe returns because the boundary's event is
-            // admitted to the control loop. Publish the one-shot authorization immediately and
-            // consume it when that queued fact is reduced.
+        {
             _authorizedWakeupReplayEpoch = AdmissionEpoch;
+        }
     }
 
     public void EndWakeupReplay()
     {
-        // The authorization intentionally survives the synchronous replay call until the queued
-        // SpeechStarted observation is reduced by the control loop.
+        lock (_wakeupReplayLock)
+        {
+            _authorizedWakeupReplayEpoch = -1;
+        }
     }
 
-    public bool TryConsumeWakeupReplayAuthorization(long admissionEpoch)
+    private bool TryConsumeWakeupReplayAuthorization(long admissionEpoch)
     {
         lock (_wakeupReplayLock)
         {
@@ -104,8 +105,9 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver, IWakeupRep
         if (projectedState == AssistantState.Speaking || activeCapture)
             _nearEnd.ObserveEndpointSpeechStarted();
 
+        bool wakeupReplayAuthorized = TryConsumeWakeupReplayAuthorization(admissionEpoch);
         bool accepted = _controlIngress.TryEnqueueCritical(
-            AssistantSignal.SpeechStartedWithEndpointObservation(activeCapture, admissionEpoch),
+            AssistantSignal.SpeechStartedWithEndpointObservation(activeCapture, admissionEpoch, wakeupReplayAuthorized),
             Stopwatch.GetTimestamp(),
             AssistantSignalSource.CaptureCallback,
             out _);

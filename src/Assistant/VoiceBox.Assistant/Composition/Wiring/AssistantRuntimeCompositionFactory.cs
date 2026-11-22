@@ -293,7 +293,6 @@ internal static class AssistantRuntimeCompositionFactory
             speakerGate,
             diagnostics,
             startupGuard,
-            wakeup,
             inputGate,
             audioFormat,
             listeningOptions,
@@ -313,6 +312,7 @@ internal static class AssistantRuntimeCompositionFactory
             options.Conversation,
             turnContexts,
             logger);
+        turnWriter.AddCommittedObserver(turnCompletion);
 
         ActiveNearEndControlHandler nearEndHandler = new(
             ingress,

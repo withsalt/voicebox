@@ -13,7 +13,6 @@ using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
-using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
@@ -39,7 +38,6 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
     private readonly ISpeakerGateBoundaryPort _speakerGate;
     private readonly IBargeInCandidateDiagnosticsPort _diagnostics;
     private readonly IPlaybackStartupGuardView _startupGuard;
-    private readonly IWakeupModule? _wakeup;
     private readonly InputGate _gate;
     private readonly AssistantAudioFormat _audioFormat;
     private readonly VoiceAssistantListeningOptions _listeningOptions;
@@ -61,7 +59,6 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
         ISpeakerGateBoundaryPort speakerGate,
         IBargeInCandidateDiagnosticsPort diagnostics,
         IPlaybackStartupGuardView startupGuard,
-        IWakeupModule? wakeup,
         InputGate gate,
         AssistantAudioFormat audioFormat,
         VoiceAssistantListeningOptions listeningOptions,
@@ -81,7 +78,6 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
         _speakerGate = speakerGate ?? throw new ArgumentNullException(nameof(speakerGate));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _startupGuard = startupGuard ?? throw new ArgumentNullException(nameof(startupGuard));
-        _wakeup = wakeup;
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
         _audioFormat = audioFormat ?? throw new ArgumentNullException(nameof(audioFormat));
         _listeningOptions = listeningOptions ?? throw new ArgumentNullException(nameof(listeningOptions));
@@ -118,9 +114,6 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
                 turnId);
         }
 
-        // 注意: 不在此处刷新连续对话活跃时间 —— 候选可能是回声残差/噪声误报,
-        // 只有确认为真实语音 (StartListening / Confirmed*) 时才 MarkUserActivity,
-        // 否则误报会无限续期连续对话窗口。
         SpeechStartedDecision decision = ObserveSpeechStarted();
         switch (decision.Kind)
         {
@@ -535,7 +528,6 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
         if (!kernel.Accepted)
             return;
 
-        _wakeup?.MarkUserActivity();
         _gate.Open();
         PrepareListeningTurn(observation.TurnId);
     }

@@ -16,7 +16,7 @@ namespace VoiceBox.Assistant.Api.Configuration
         /// 连续对话模式下, 从最近一次交互 (确认的用户语音或助手回合完成) 起计算,
         /// 超过该时长没有新交互则回到待唤醒。超时只在真正空闲时判定:
         /// 回合进行中 (Listening/Recognizing/Thinking/Speaking) 或语音候选累积期间不会过期。
-        /// 默认 60 秒。
+        /// 启用身份复核时, 用户语音在复核通过后才计入交互。默认 30 秒。
         /// </summary>
         public TimeSpan ContinuousConversationIdleTimeout { get; set; } = TimeSpan.FromSeconds(30);
 

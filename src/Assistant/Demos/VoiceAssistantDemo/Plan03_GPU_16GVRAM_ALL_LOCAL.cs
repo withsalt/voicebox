@@ -129,7 +129,7 @@ namespace VoiceAssistantDemo
                     o.WindowMs = 500;   // 与非 LM 模型的 200 帧训练长度对齐
                     o.HopMs = 200;
                     o.ScoreSmoothing = 0.6f;
-                    o.Threshold = 0.3f;
+                    o.Threshold = 0.5f;
                     o.MinWindowRms = 0f;       // 不跳过静音窗，持续产出每个滑动窗口的结果
                 })
                 .AddConfucius4ASRService(options =>
