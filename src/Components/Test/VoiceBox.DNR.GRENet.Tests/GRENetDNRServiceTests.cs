@@ -149,7 +149,273 @@ public sealed class GRENetDNRServiceTests
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(30), $"GRE-Net processing took {stopwatch.Elapsed}.");
     }
 
+    [Fact]
+    public void NativeCpuMatchesOnnxRuntimeFallbackAcrossRingWrapsAndReset()
+    {
+        float[] input = CreateNoisySignal(210 * 200);
+        using var nativeService = new GRENetDNRService(Options.Create(new GRENetOptions
+        {
+            ExecutionProvider = OnnxExecutionProvider.Cpu,
+            ThreadsNum = 2,
+        }));
+        using var ortService = new GRENetDNRService(Options.Create(new GRENetOptions
+        {
+            ExecutionProvider = OnnxExecutionProvider.Cpu,
+            ThreadsNum = 2,
+            SessionOptionsFactory = () => OnnxSessionFactory.CreateCpu(2),
+        }));
+
+        float[] nativeFirst = nativeService.ProcessAll(input, chunkSize: 200);
+        float[] ortFirst = ortService.ProcessAll(input, chunkSize: 200);
+        AssertWaveformClose(ortFirst, nativeFirst, tolerance: 1e-5f);
+
+        nativeService.Reset();
+        ortService.Reset();
+        float[] nativeAfterReset = nativeService.ProcessAll(input, chunkSize: 137);
+        float[] ortAfterReset = ortService.ProcessAll(input, chunkSize: 137);
+        AssertWaveformClose(ortAfterReset, nativeAfterReset, tolerance: 1e-5f);
+    }
+
+    [Fact]
+    public void NativeCpuIsDeterministicAcrossThreadCounts()
+    {
+        float[] input = CreateNoisySignal(110 * 200);
+        float[] baseline;
+        using (var single = new GRENetDNRService(Options.Create(new GRENetOptions
+        {
+            ExecutionProvider = OnnxExecutionProvider.Cpu,
+            ThreadsNum = 1,
+        })))
+        {
+            baseline = single.ProcessAll(input, chunkSize: 200);
+        }
+
+        foreach (int threads in new[] { 2, 4, 6, 8 })
+        {
+            using var service = new GRENetDNRService(Options.Create(new GRENetOptions
+            {
+                ExecutionProvider = OnnxExecutionProvider.Cpu,
+                ThreadsNum = threads,
+            }));
+            float[] output = service.ProcessAll(input, chunkSize: 200);
+            AssertWaveformClose(baseline, output, tolerance: 1e-6f);
+        }
+    }
+
+    [Fact]
+    public void SteadyStateFastPathMatchesBufferedProcessingAndReset()
+    {
+        const int hopSize = 200;
+        float[] input = CreateNoisySignal(40 * hopSize);
+        using var fastService = CreateService();
+        using var bufferedService = CreateService();
+
+        float[] RunHopByHop(GRENetDNRService svc)
+        {
+            var output = new List<float>(input.Length);
+            var hop = new float[hopSize];
+            for (int offset = 0; offset < input.Length; offset += hopSize)
+            {
+                Array.Copy(input, offset, hop, 0, hopSize);
+                int produced = svc.Process(hop);
+                for (int i = 0; i < produced; i++)
+                {
+                    output.Add(hop[i]);
+                }
+            }
+
+            return output.ToArray();
+        }
+
+        float[] fastOut = RunHopByHop(fastService);
+        float[] bufferedOut = bufferedService.ProcessAll(input, chunkSize: hopSize * 2);
+        AssertWaveformClose(bufferedOut.AsSpan(0, fastOut.Length), fastOut, tolerance: 1e-6f);
+
+        fastService.Reset();
+        float[] fastAfterReset = RunHopByHop(fastService);
+        AssertWaveformClose(fastOut, fastAfterReset, tolerance: 1e-6f);
+    }
+
+    [Theory]
+    [InlineData(200, false)]
+    [InlineData(137, false)]
+    [InlineData(200, true)]
+    public void NonFiniteAndExtremeInputDoesNotPoisonStreamingState(int chunkSize, bool useOrtFallback)
+    {
+        var options = new GRENetOptions
+        {
+            ExecutionProvider = OnnxExecutionProvider.Cpu,
+            ThreadsNum = 2,
+            SessionOptionsFactory = useOrtFallback ? () => OnnxSessionFactory.CreateCpu(2) : null,
+        };
+        using var service = new GRENetDNRService(Options.Create(options));
+
+        // 130 hops: clean warmup, injected NaN / +/-Inf / extreme finite spikes, then >100 clean hops to prove full recovery.
+        float[] input = CreateNoisySignal(130 * 200);
+        input[5 * 200 + 17] = float.NaN;
+        input[8 * 200 + 42] = float.PositiveInfinity;
+        input[11 * 200 + 99] = float.NegativeInfinity;
+        input[15 * 200 + 3] = 1e20f;
+        input[19 * 200 + 111] = float.MaxValue;
+
+        float[] output = service.ProcessAll(input, chunkSize: chunkSize);
+
+        Assert.Equal(input.Length, output.Length);
+        Assert.All(output, sample => Assert.True(float.IsFinite(sample)));
+        float tailEnergy = 0f;
+        for (int i = 100 * 200; i < output.Length; i++)
+        {
+            tailEnergy += output[i] * output[i];
+        }
+
+        Assert.True(tailEnergy > 1e-3f, $"Expected recovered speech energy after transient glitches, got {tailEnergy}.");
+    }
+
+    [Fact]
+    public void LongRunningStreamingRemainsFiniteAndStableAcrossManyRingWraps()
+    {
+        using var service = CreateService();
+        const int totalHops = 600;
+        float[] input = CreateNoisySignal(totalHops * 200);
+        int[] chunkSizes = [200, 256, 73, 400, 137, 200, 512, 199];
+
+        int offset = 0;
+        int chunkIndex = 0;
+        long totalProduced = 0;
+        float maxAbs = 0f;
+        while (offset < input.Length)
+        {
+            int len = Math.Min(chunkSizes[chunkIndex++ % chunkSizes.Length], input.Length - offset);
+            float[] work = input.AsSpan(offset, len).ToArray();
+            int produced = service.Process(work);
+            Assert.InRange(produced, 0, len);
+            for (int i = 0; i < produced; i++)
+            {
+                Assert.True(float.IsFinite(work[i]));
+                maxAbs = MathF.Max(maxAbs, MathF.Abs(work[i]));
+            }
+
+            totalProduced += produced;
+            offset += len;
+        }
+
+        Assert.InRange(input.Length - totalProduced, service.DelaySamples, service.DelaySamples + service.FrameSize - 1);
+        Assert.InRange(maxAbs, 1e-4f, 10f);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DisposeIsIdempotentAndRejectsSubsequentCalls(bool useOrtFallback)
+    {
+        var service = new GRENetDNRService(Options.Create(new GRENetOptions
+        {
+            ExecutionProvider = OnnxExecutionProvider.Cpu,
+            ThreadsNum = 2,
+            SessionOptionsFactory = useOrtFallback ? () => OnnxSessionFactory.CreateCpu(2) : null,
+        }));
+
+        float[] hop = new float[200];
+        _ = service.Process(hop);
+        service.Dispose();
+        service.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => service.Process(hop));
+        Assert.Throws<ObjectDisposedException>(() => service.Reset());
+    }
+
+#if GRENET_CUDA_TESTS
+    [Fact]
+    public void CudaTuningPreservesReferenceAccuracy()
+    {
+        float[] input = CreateNoisySignal(40 * 200);
+        using var defaultCuda = new GRENetDNRService(Options.Create(new GRENetOptions
+        {
+            ExecutionProvider = OnnxExecutionProvider.Cuda,
+        }));
+        using var tunedCuda = new GRENetDNRService(Options.Create(new GRENetOptions
+        {
+            ExecutionProvider = OnnxExecutionProvider.Cuda,
+            CudaTuning = new CudaExecutionTuning
+            {
+                GpuMemLimitBytes = 2L * 1024 * 1024 * 1024,
+            },
+        }));
+
+        float[] expected = defaultCuda.ProcessAll(input, chunkSize: 200);
+        float[] actual = tunedCuda.ProcessAll(input, chunkSize: 200);
+        AssertWaveformClose(expected, actual, tolerance: 1e-5f);
+    }
+
+    [Fact]
+    public void CudaSessionOptionsFactoryFallbackMatchesDefaultCudaAndHandlesGlitchesAndDispose()
+    {
+        float[] input = CreateNoisySignal(60 * 200);
+        using var defaultCuda = new GRENetDNRService(Options.Create(new GRENetOptions
+        {
+            ExecutionProvider = OnnxExecutionProvider.Cuda,
+        }));
+        var fallbackCuda = new GRENetDNRService(Options.Create(new GRENetOptions
+        {
+            ExecutionProvider = OnnxExecutionProvider.Cuda,
+            SessionOptionsFactory = () => OnnxSessionFactory.CreateCuda(
+                0,
+                1,
+                new CudaExecutionTuning
+                {
+                    AdditionalOptions = new()
+                    {
+                        ["enable_cuda_graph"] = "1",
+                    },
+                },
+                SessionPurpose.StaticShapes),
+        }));
+
+        try
+        {
+            float[] expected = defaultCuda.ProcessAll(input, chunkSize: 200);
+            float[] actual = fallbackCuda.ProcessAll(input, chunkSize: 200);
+            AssertWaveformClose(expected, actual, tolerance: 1e-5f);
+
+            float[] glitchy = CreateNoisySignal(40 * 200);
+            glitchy[5 * 200 + 10] = float.NaN;
+            glitchy[10 * 200 + 20] = float.PositiveInfinity;
+            glitchy[15 * 200 + 30] = 1e20f;
+            float[] recovered = fallbackCuda.ProcessAll(glitchy, chunkSize: 200);
+            Assert.All(recovered, sample => Assert.True(float.IsFinite(sample)));
+        }
+        finally
+        {
+            fallbackCuda.Dispose();
+            fallbackCuda.Dispose();
+        }
+
+        Assert.Throws<ObjectDisposedException>(() => fallbackCuda.Reset());
+    }
+#endif
+
     private static GRENetDNRService CreateService() => new(Options.Create(new GRENetOptions()));
+
+    private static void AssertWaveformClose(ReadOnlySpan<float> expected, ReadOnlySpan<float> actual, float tolerance)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.InRange(MathF.Abs(expected[i] - actual[i]), 0f, tolerance);
+        }
+    }
+
+    private static float[] CreateNoisySignal(int length)
+    {
+        float[] signal = CreateSignal(length);
+        var noise = new Random(42);
+        for (int i = 0; i < signal.Length; i++)
+        {
+            signal[i] += 0.04f * (noise.NextSingle() - 0.5f);
+        }
+
+        return signal;
+    }
 
     private static float[] CreateSignal(int length)
     {

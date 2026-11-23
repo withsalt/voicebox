@@ -35,6 +35,7 @@ internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
     private readonly AttentionRing?[] _attentionRings;
     private readonly int _cacheCount;
     private int _bank;
+    private bool _disposed;
 
     public GRENetCpuOnnxRunner(string modelPath, GRENetOptions onnxOptions)
     {
@@ -149,6 +150,7 @@ internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
 
     public void Run(ReadOnlySpan<float> amplitude, ReadOnlySpan<float> phase, Span<float> outputAmplitude, Span<float> outputPhase)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         if (amplitude.Length != FrequencyBins || phase.Length != FrequencyBins ||
             outputAmplitude.Length != FrequencyBins || outputPhase.Length != FrequencyBins)
         {
@@ -171,6 +173,7 @@ internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
 
     public void Reset()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         for (int i = 0; i < _cacheCount; i++)
         {
             if (_attentionRings[i] is AttentionRing ring)
@@ -190,15 +193,13 @@ internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
 
     public void Dispose()
     {
-        DisposeValues(_cacheValues);
-        _complexOutputValue.Dispose();
-        _phaseOutputValue.Dispose();
-        _ampOutputValue.Dispose();
-        _phaseValue.Dispose();
-        _ampValue.Dispose();
-        _runOptions.Dispose();
-        _session.Dispose();
-        _sessionOptions.Dispose();
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        DisposeResources();
     }
 
     private sealed class AttentionRing(float[] buffer, int history, int width)
@@ -296,6 +297,17 @@ internal sealed class GRENetCpuOnnxRunner : IGRENetOnnxRunner
     }
 
     private void DisposePartiallyInitialized()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        DisposeResources();
+    }
+
+    private void DisposeResources()
     {
         DisposeValues(_cacheValues);
         _complexOutputValue?.Dispose();

@@ -37,8 +37,8 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
     private readonly OrtValue _outputComplexValue;
     private readonly string[] _inputNames;
     private readonly string[] _outputNames;
-    private readonly float[] _hostOutputAmplitude = new float[ExpectedFrequencyBins];
-    private readonly float[] _hostOutputPhase = new float[ExpectedFrequencyBins];
+    private readonly float[] _hostOutputAmplitude;
+    private readonly float[] _hostOutputPhase;
     private readonly ulong _ampPointer;
     private readonly ulong _phasePointer;
     private readonly ulong _outputAmplitudePointer;
@@ -47,6 +47,7 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
     private readonly bool[] _frameUpdates;
     private readonly CudaDeviceMemory.RingCopy[] _ringCopies;
     private int _bank;
+    private bool _disposed;
 
     public GRENetCudaOnnxRunner(string modelPath, GRENetOptions options)
     {
@@ -67,6 +68,9 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
                 _outputReadyEvent = CudaDeviceMemory.CreateEvent();
                 _pinnedHostBuffer = CudaDeviceMemory.AllocPinnedHost(checked((nuint)(4 * ExpectedFrequencyBins * sizeof(float))));
             }
+
+            _hostOutputAmplitude = _stream == 0 ? new float[ExpectedFrequencyBins] : [];
+            _hostOutputPhase = _stream == 0 ? new float[ExpectedFrequencyBins] : [];
 
             _sessionOptions = CreateSessionOptions(options, _stream);
             _session = new InferenceSession(modelPath, _sessionOptions);
@@ -185,6 +189,7 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
 
     public unsafe void Run(ReadOnlySpan<float> amplitude, ReadOnlySpan<float> phase, Span<float> outputAmplitude, Span<float> outputPhase)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         if (amplitude.Length != FrequencyBins || phase.Length != FrequencyBins ||
             outputAmplitude.Length != FrequencyBins || outputPhase.Length != FrequencyBins)
         {
@@ -222,6 +227,8 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
 
         CudaDeviceMemory.CopyHostToDevice(_ampPointer, amplitude);
         CudaDeviceMemory.CopyHostToDevice(_phasePointer, phase);
+        // Ensure pageable H2D DMA on stream 0 finishes before ORT runs on a non-blocking or user compute stream.
+        CudaDeviceMemory.SynchronizeStream(0);
         OrtIoBinding binding = _bindings[_bank];
         _session.RunWithBinding(_bank == 0 ? _firstBankOptions : _secondBankOptions, binding);
         binding.SynchronizeBoundOutputs();
@@ -239,6 +246,7 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
 
     public void Reset()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         using var scope = new CudaDeviceMemory.ContextScope(_context);
         if (_stream != 0)
         {
@@ -280,30 +288,13 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
 
     public void Dispose()
     {
-        if (_stream != 0)
+        if (_disposed)
         {
-            using var scope = new CudaDeviceMemory.ContextScope(_context);
-            CudaDeviceMemory.SynchronizeStream(_stream);
+            return;
         }
 
-        foreach (OrtIoBinding binding in _bindings)
-        {
-            binding.Dispose();
-        }
-
-        DisposeValues(_cacheBanks);
-        _outputComplexValue.Dispose();
-        _outputPhaseValue.Dispose();
-        _outputAmplitudeValue.Dispose();
-        _phaseValue.Dispose();
-        _ampValue.Dispose();
-        _allocator.Dispose();
-        _memoryInfo.Dispose();
-        _firstBankOptions.Dispose();
-        _secondBankOptions.Dispose();
-        _session.Dispose();
-        _sessionOptions.Dispose();
-        ReleaseCudaResources();
+        _disposed = true;
+        DisposeResources();
     }
 
     private static bool CanUseDedicatedStream(GRENetOptions options)
@@ -340,6 +331,8 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
             var mergedOptions = options.CudaTuning.AdditionalOptions is not null
                 ? new Dictionary<string, string>(options.CudaTuning.AdditionalOptions, StringComparer.Ordinal)
                 : new Dictionary<string, string>(StringComparer.Ordinal);
+            // Keep CUDA Graph enabled by default even when custom CudaTuning is provided unless explicitly overridden.
+            mergedOptions.TryAdd("enable_cuda_graph", "1");
             tuning = new CudaExecutionTuning
             {
                 CudnnConvAlgoSearch = options.CudaTuning.CudnnConvAlgoSearch,
@@ -416,17 +409,34 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
 
     private static void DisposeValues(IEnumerable<OrtValue[]> banks)
     {
-        foreach (OrtValue[] bank in banks)
+        foreach (OrtValue[]? bank in banks)
         {
             if (bank is null)
             {
                 continue;
             }
 
-            foreach (OrtValue value in bank)
+            foreach (OrtValue? value in bank)
             {
-                value?.Dispose();
+                DisposeQuietly(value);
             }
+        }
+    }
+
+    private static void DisposeQuietly(IDisposable? resource)
+    {
+        if (resource is null)
+        {
+            return;
+        }
+
+        try
+        {
+            resource.Dispose();
+        }
+        catch
+        {
+            // Keep tearing down remaining ORT and CUDA handles so primary context release is never skipped.
         }
     }
 
@@ -437,21 +447,28 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
             return;
         }
 
-        using (new CudaDeviceMemory.ContextScope(_context))
+        if (CudaDeviceMemory.TryPushContext(_context))
         {
-            if (_pinnedHostBuffer != 0)
+            try
             {
-                CudaDeviceMemory.FreePinnedHost(_pinnedHostBuffer);
-            }
+                if (_pinnedHostBuffer != 0)
+                {
+                    CudaDeviceMemory.FreePinnedHost(_pinnedHostBuffer);
+                }
 
-            if (_outputReadyEvent != 0)
-            {
-                CudaDeviceMemory.DestroyEvent(_outputReadyEvent);
-            }
+                if (_outputReadyEvent != 0)
+                {
+                    CudaDeviceMemory.DestroyEvent(_outputReadyEvent);
+                }
 
-            if (_stream != 0)
+                if (_stream != 0)
+                {
+                    CudaDeviceMemory.DestroyStream(_stream);
+                }
+            }
+            finally
             {
-                CudaDeviceMemory.DestroyStream(_stream);
+                CudaDeviceMemory.PopContextNoThrow();
             }
         }
 
@@ -460,17 +477,34 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
 
     private void DisposePartiallyInitialized()
     {
-        if (_stream != 0)
+        if (_disposed)
         {
-            using var scope = new CudaDeviceMemory.ContextScope(_context);
-            CudaDeviceMemory.SynchronizeStream(_stream);
+            return;
+        }
+
+        _disposed = true;
+        DisposeResources();
+    }
+
+    private void DisposeResources()
+    {
+        if (_stream != 0 && CudaDeviceMemory.TryPushContext(_context))
+        {
+            try
+            {
+                CudaDeviceMemory.TrySynchronizeStream(_stream);
+            }
+            finally
+            {
+                CudaDeviceMemory.PopContextNoThrow();
+            }
         }
 
         if (_bindings is not null)
         {
-            foreach (OrtIoBinding binding in _bindings)
+            foreach (OrtIoBinding? binding in _bindings)
             {
-                binding?.Dispose();
+                DisposeQuietly(binding);
             }
         }
 
@@ -479,17 +513,17 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
             DisposeValues(_cacheBanks);
         }
 
-        _outputComplexValue?.Dispose();
-        _outputPhaseValue?.Dispose();
-        _outputAmplitudeValue?.Dispose();
-        _phaseValue?.Dispose();
-        _ampValue?.Dispose();
-        _allocator?.Dispose();
-        _memoryInfo?.Dispose();
-        _firstBankOptions?.Dispose();
-        _secondBankOptions?.Dispose();
-        _session?.Dispose();
-        _sessionOptions?.Dispose();
+        DisposeQuietly(_outputComplexValue);
+        DisposeQuietly(_outputPhaseValue);
+        DisposeQuietly(_outputAmplitudeValue);
+        DisposeQuietly(_phaseValue);
+        DisposeQuietly(_ampValue);
+        DisposeQuietly(_allocator);
+        DisposeQuietly(_memoryInfo);
+        DisposeQuietly(_firstBankOptions);
+        DisposeQuietly(_secondBankOptions);
+        DisposeQuietly(_session);
+        DisposeQuietly(_sessionOptions);
         ReleaseCudaResources();
     }
 }

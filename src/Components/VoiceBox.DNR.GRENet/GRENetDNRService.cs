@@ -57,15 +57,23 @@ public sealed class GRENetDNRService : IDigitalNoiseReductionService
         ValidateOptions(configuration);
         string modelPath = ResolveModelPath(configuration);
         _runner = GRENetOnnxRunnerFactory.Create(modelPath, configuration);
-        if (_runner.FrequencyBins != WindowSize / 2 + 1)
+        try
         {
-            throw new InvalidOperationException("GRE-Net frequency-bin count does not match the configured analysis window.");
-        }
+            if (_runner.FrequencyBins != WindowSize / 2 + 1)
+            {
+                throw new InvalidOperationException("GRE-Net frequency-bin count does not match the configured analysis window.");
+            }
 
-        _dft = new RealDft(WindowSize);
-        _stft = new StreamingStft(WindowSize, HopSize, _dft);
-        _istft = new StreamingIstft(WindowSize, HopSize, _dft);
-        _delaySkipRemaining = DelaySamples;
+            _dft = new RealDft(WindowSize);
+            _stft = new StreamingStft(WindowSize, HopSize, _dft);
+            _istft = new StreamingIstft(WindowSize, HopSize, _dft);
+            _delaySkipRemaining = DelaySamples;
+        }
+        catch
+        {
+            _runner.Dispose();
+            throw;
+        }
     }
 
     public int Process(Span<float> buffer)
@@ -73,6 +81,14 @@ public sealed class GRENetDNRService : IDigitalNoiseReductionService
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            // Zero-copy steady-state fast path for the preferred 200-sample hop callback.
+            // _stft.Push copies all input samples before _istft.Push writes the output, so aliasing buffer is safe.
+            if (buffer.Length == HopSize && _frameInputCount == 0 && _pendingCount == 0 && _delaySkipRemaining == 0)
+            {
+                RunFrame(buffer, buffer);
+                return HopSize;
+            }
+
             int inputLength = buffer.Length;
             int produced = ProcessFrames(buffer);
             int producedOffset = 0;
@@ -117,10 +133,16 @@ public sealed class GRENetDNRService : IDigitalNoiseReductionService
                 return;
             }
 
-            _runner.Dispose();
-            _enhancedFrames = [];
-            _pendingOutput = [];
-            _disposed = true;
+            try
+            {
+                _runner.Dispose();
+            }
+            finally
+            {
+                _enhancedFrames = [];
+                _pendingOutput = [];
+                _disposed = true;
+            }
         }
     }
 
@@ -177,9 +199,9 @@ public sealed class GRENetDNRService : IDigitalNoiseReductionService
             offset += copied;
             if (_frameInputCount == HopSize)
             {
+                _frameInputCount = 0;
                 RunFrame(_frameInput, _enhancedFrames.AsSpan(outputLength, HopSize));
                 outputLength += HopSize;
-                _frameInputCount = 0;
             }
         }
 
@@ -202,15 +224,59 @@ public sealed class GRENetDNRService : IDigitalNoiseReductionService
 
     private void RunFrame(ReadOnlySpan<float> hop, Span<float> output)
     {
-        _stft.Push(hop, _analysisReal, _analysisImaginary);
+        if (ContainsNonFinite(hop))
+        {
+            Span<float> sanitizedHop = stackalloc float[HopSize];
+            for (int i = 0; i < HopSize; i++)
+            {
+                float sample = hop[i];
+                sanitizedHop[i] = float.IsFinite(sample) ? sample : 0f;
+            }
+
+            _stft.Push(sanitizedHop, _analysisReal, _analysisImaginary);
+        }
+        else
+        {
+            _stft.Push(hop, _analysisReal, _analysisImaginary);
+        }
+
         for (int i = 0; i < _analysisAmplitude.Length; i++)
         {
-            float magnitude = MathF.Sqrt(_analysisReal[i] * _analysisReal[i] + _analysisImaginary[i] * _analysisImaginary[i] + 1e-9f);
-            _analysisAmplitude[i] = MathF.Pow(magnitude, CompressFactor);
-            _analysisPhase[i] = MathF.Atan2(_analysisImaginary[i] + 1e-10f, _analysisReal[i] + 1e-5f);
+            float real = _analysisReal[i];
+            float imag = _analysisImaginary[i];
+            float sq = real * real + imag * imag + 1e-9f;
+            if (float.IsFinite(sq))
+            {
+                float magnitude = MathF.Sqrt(sq);
+                _analysisAmplitude[i] = MathF.Pow(magnitude, CompressFactor);
+                _analysisPhase[i] = MathF.Atan2(imag + 1e-10f, real + 1e-5f);
+            }
+            else if (float.IsFinite(real) && float.IsFinite(imag))
+            {
+                float scale = MathF.Max(MathF.Abs(real), MathF.Abs(imag));
+                float sr = real / scale;
+                float si = imag / scale;
+                _analysisAmplitude[i] = MathF.Pow(scale, CompressFactor) * MathF.Pow(sr * sr + si * si, CompressFactor * 0.5f);
+                _analysisPhase[i] = MathF.Atan2(imag, real);
+            }
+            else
+            {
+                _analysisAmplitude[i] = 0f;
+                _analysisPhase[i] = 0f;
+            }
         }
 
         _runner.Run(_analysisAmplitude, _analysisPhase, _enhancedAmplitude, _enhancedPhase);
+        if (ContainsNonFinite(_enhancedAmplitude) || ContainsNonFinite(_enhancedPhase))
+        {
+            // Recover streaming model/STFT state without altering caller delay or pending sample counts.
+            _stft.Reset();
+            _istft.Reset();
+            _runner.Reset();
+            output.Clear();
+            return;
+        }
+
         for (int i = 0; i < _enhancedAmplitude.Length; i++)
         {
             float magnitude = MathF.Pow(MathF.Max(_enhancedAmplitude[i], 1e-9f), 1f / CompressFactor);
@@ -221,6 +287,19 @@ public sealed class GRENetDNRService : IDigitalNoiseReductionService
         }
 
         _istft.Push(_enhancedReal, _enhancedImaginary, output);
+    }
+
+    private static bool ContainsNonFinite(ReadOnlySpan<float> values)
+    {
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (!float.IsFinite(values[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void ResetState()
