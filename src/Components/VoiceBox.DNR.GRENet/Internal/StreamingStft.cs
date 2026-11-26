@@ -1,5 +1,3 @@
-using System.Numerics;
-
 namespace VoiceBox.DNR.GRENet.Internal;
 
 internal sealed class StreamingStft
@@ -48,14 +46,7 @@ internal sealed class StreamingStft
 
         Array.Copy(_ring, _hopSize, _ring, 0, _windowSize - _hopSize);
         hop.CopyTo(_ring.AsSpan(_windowSize - _hopSize));
-        int i = 0;
-        int simdWidth = Vector<float>.Count;
-        for (; i + simdWidth <= _windowSize; i += simdWidth)
-        {
-            (new Vector<float>(_ring, i) * new Vector<float>(_window, i)).CopyTo(_windowed, i);
-        }
-
-        for (; i < _windowSize; i++)
+        for (int i = 0; i < _windowSize; i++)
         {
             _windowed[i] = _ring[i] * _window[i];
         }

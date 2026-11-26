@@ -54,12 +54,8 @@ internal static class CudaDeviceMemory
     {
         public ContextScope(nint context) => Check(CuCtxPushCurrent(context), "cuCtxPushCurrent");
 
-        public void Dispose() => _ = CuCtxPopCurrent(out _);
+        public void Dispose() => Check(CuCtxPopCurrent(out _), "cuCtxPopCurrent");
     }
-
-    public static bool TryPushContext(nint context) => CuCtxPushCurrent(context) == Success;
-
-    public static void PopContextNoThrow() => _ = CuCtxPopCurrent(out _);
 
     public static nint CreateNonBlockingStream()
     {
@@ -70,8 +66,6 @@ internal static class CudaDeviceMemory
     public static void DestroyStream(nint stream) => _ = CuStreamDestroy(stream);
 
     public static void SynchronizeStream(nint stream) => Check(CuStreamSynchronize(stream), "cuStreamSynchronize");
-
-    public static void TrySynchronizeStream(nint stream) => _ = CuStreamSynchronize(stream);
 
     public static nint CreateEvent()
     {
