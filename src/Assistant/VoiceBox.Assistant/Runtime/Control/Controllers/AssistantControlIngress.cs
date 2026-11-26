@@ -1,15 +1,10 @@
-using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.Queues;
 
 namespace VoiceBox.Assistant.Runtime.Control.Controllers;
 
-internal sealed class AssistantControlIngress :
-    IAssistantControlIngressReader,
-    IAssistantControlIngressTerminator,
-    IPublicationFaultSink,
-    IDisposable
+internal sealed class AssistantControlIngress : IAssistantControlIngressReader, IDisposable
 {
     private const int CriticalLaneCapacity = 8;
     private const int CompletionAndLifecycleLaneCapacity = 32;
@@ -56,9 +51,6 @@ internal sealed class AssistantControlIngress :
         ingressSequence = sequence;
         return true;
     }
-
-    void IPublicationFaultSink.Report(AssistantFailure failure)
-        => TryTerminate(failure, System.Diagnostics.Stopwatch.GetTimestamp(), out _);
 
     public bool TryEnqueueCritical(AssistantSignal signal, long sourceTimestamp, AssistantSignalSource source, out long ingressSequence)
     {

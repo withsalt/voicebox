@@ -2,11 +2,9 @@ using System.Diagnostics;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Signals;
-using VoiceBox.Assistant.Modules.BargeIn;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.Recognition.Contracts;
-using VoiceBox.Assistant.Modules.Speaker.Contracts;
-using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
+using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
@@ -22,7 +20,7 @@ namespace VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 /// Capture PCM that no session owns yet waits in a bounded queue until the control consumer has
 /// established its semantic ownership.
 /// </summary>
-internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver, IWakeupReplayAuthorizationPort
+internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
 {
     private const int DeferredSpeakingAudioCapacity = 256;
 
@@ -31,7 +29,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver, IWakeupRep
     private readonly ITurnStateView _turnState;
     private readonly IRecognitionAudioPort _recognitionAudio;
     private readonly INearEndEndpointPort _nearEnd;
-    private readonly ISpeakerGateCapturePort _speakerGate;
+    private readonly VadSpeakerGateCoordinator _speakerGate;
     private readonly VoiceAssistantListeningOptions _listeningOptions;
     private readonly BoundedMpscQueue<DeferredSpeakingAudio> _deferredSpeakingAudio = new(DeferredSpeakingAudioCapacity);
     private long _speechAdmissionEpoch;
@@ -47,7 +45,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver, IWakeupRep
         IRecognitionAudioPort recognitionAudio,
         VoiceAssistantListeningOptions listeningOptions,
         INearEndEndpointPort nearEnd,
-        ISpeakerGateCapturePort speakerGate)
+        VadSpeakerGateCoordinator speakerGate)
     {
         _controlIngress = controlIngress ?? throw new ArgumentNullException(nameof(controlIngress));
         _projection = projection ?? throw new ArgumentNullException(nameof(projection));

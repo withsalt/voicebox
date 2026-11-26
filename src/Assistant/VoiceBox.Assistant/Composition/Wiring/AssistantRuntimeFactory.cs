@@ -88,7 +88,7 @@ internal static class AssistantRuntimeFactory
                 benchmarkProbe);
             var runtime = new AssistantRuntime(services);
             if (eventSender is null)
-                services.HostSurface.BindSender(runtime);
+                services.Events.BindSender(runtime);
             return runtime;
         }
         catch

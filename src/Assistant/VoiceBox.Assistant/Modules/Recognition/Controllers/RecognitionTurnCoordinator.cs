@@ -3,9 +3,8 @@ using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Extensions;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
-using VoiceBox.Assistant.Modules.BargeIn;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
-using VoiceBox.Assistant.Modules.Recognition.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -22,14 +21,14 @@ namespace VoiceBox.Assistant.Modules.Recognition.Controllers;
 /// recognition-ready ledger and the supervised session tasks, and returns typed semantic plans
 /// for the control-loop router to commit instead of applying global transitions itself.
 /// </summary>
-internal sealed class RecognitionTurnCoordinator : IRecognitionPreparationPort, IRecognitionSessionCleanupPort
+internal sealed class RecognitionTurnCoordinator
 {
     private readonly RecognitionModule _recognition;
     private readonly RecognitionTurnOwner _recognitionTurn;
     private readonly ITurnStateView _turnState;
     private readonly TurnContextStore _turnContexts;
     private readonly ControlOperationRegistry _operations;
-    private readonly IBargeInTurnSupportPort _bargeIn;
+    private readonly BargeInTurnCoordinator _bargeIn;
     private readonly INearEndCaptureControlPort _nearEndCapture;
     private readonly AssistantTaskSupervisor _tasks;
     private readonly RuntimeRunScope _runScope;
@@ -38,7 +37,7 @@ internal sealed class RecognitionTurnCoordinator : IRecognitionPreparationPort, 
     private readonly HashSet<long> _deferredReadyTurns = [];
     private readonly object _deferredReadyLock = new();
     // Null exactly when barge-in is not installed; a validation turn is then unreachable.
-    private IBargeInRecognitionOutcomePort? _recognitionOutcome;
+    private readonly BargeInRecognitionOutcomeCoordinator? _recognitionOutcome;
     // The whole-utterance recognition result of a single-talk turn whose speaker verdict is still
     // pending. Control-loop owned: written and taken only on the control consumer.
     private TurnSignal? _parkedCompletion;
@@ -49,12 +48,13 @@ internal sealed class RecognitionTurnCoordinator : IRecognitionPreparationPort, 
         ITurnStateView turnState,
         TurnContextStore turnContexts,
         ControlOperationRegistry operations,
-        IBargeInTurnSupportPort bargeIn,
+        BargeInTurnCoordinator bargeIn,
         INearEndCaptureControlPort nearEndCapture,
         AssistantTaskSupervisor tasks,
         RuntimeRunScope runScope,
         InputGate gate,
-        ILogger logger)
+        ILogger logger,
+        BargeInRecognitionOutcomeCoordinator? recognitionOutcome = null)
     {
         _recognition = recognition ?? throw new ArgumentNullException(nameof(recognition));
         _recognitionTurn = recognitionTurn ?? throw new ArgumentNullException(nameof(recognitionTurn));
@@ -67,13 +67,6 @@ internal sealed class RecognitionTurnCoordinator : IRecognitionPreparationPort, 
         _runScope = runScope ?? throw new ArgumentNullException(nameof(runScope));
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    }
-
-    /// <summary>
-    /// Binds the recognition-outcome runner once both owners exist. Pass null when barge-in is not installed.
-    /// </summary>
-    public void Bind(IBargeInRecognitionOutcomePort? recognitionOutcome)
-    {
         _recognitionOutcome = recognitionOutcome;
     }
 
@@ -257,7 +250,7 @@ internal sealed class RecognitionTurnCoordinator : IRecognitionPreparationPort, 
         {
             // An interruption turn can only exist when barge-in is installed. Fail deterministically
             // rather than dereferencing an unbound runner.
-            IBargeInRecognitionOutcomePort recognitionOutcome = _recognitionOutcome
+            BargeInRecognitionOutcomeCoordinator recognitionOutcome = _recognitionOutcome
                 ?? throw new InvalidOperationException(
                     "A playback interruption turn was observed without an installed barge-in recognition outcome runner.");
             _gate.Close();

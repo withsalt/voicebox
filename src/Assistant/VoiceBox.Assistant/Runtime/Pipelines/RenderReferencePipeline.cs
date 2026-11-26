@@ -10,7 +10,7 @@ using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
-using VoiceBox.Assistant.Modules.Playback;
+using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Core.Services.AudioService.Models;
 
@@ -20,7 +20,7 @@ namespace VoiceBox.Assistant.Runtime.Pipelines;
 /// Render-reference data-plane path. Registered only when a playback barge-in detector is
 /// installed; otherwise the router has no render sink.
 /// </summary>
-internal sealed class RenderReferencePipeline : IRenderReferenceFrameSink
+internal sealed class RenderReferencePipeline
 {
     private readonly IPlaybackBargeInDetector _detector;
     private readonly AecMetricsSampler _aecMetrics;
@@ -32,8 +32,8 @@ internal sealed class RenderReferencePipeline : IRenderReferenceFrameSink
     private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
     private readonly ILogger _logger;
     private readonly IRuntimeLivenessView _runtime;
-    private readonly IPlaybackActivityView _playback;
-    private readonly IRenderAwareFaultSink _faults;
+    private readonly PlaybackInterruptionController _playback;
+    private readonly BargeInDataPlaneController _faults;
     private long _lastNearEndDiagnosticTicks;
 
     public RenderReferencePipeline(
@@ -47,8 +47,8 @@ internal sealed class RenderReferencePipeline : IRenderReferenceFrameSink
         VoiceAssistantBenchmarkProbe? benchmarkProbe,
         ILogger logger,
         IRuntimeLivenessView runtime,
-        IPlaybackActivityView playback,
-        IRenderAwareFaultSink faults)
+        PlaybackInterruptionController playback,
+        BargeInDataPlaneController faults)
     {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _aecMetrics = aecMetrics ?? throw new ArgumentNullException(nameof(aecMetrics));
@@ -104,7 +104,7 @@ internal sealed class RenderReferencePipeline : IRenderReferenceFrameSink
             }
 
             startupGuardActive = _playbackStartupGuard.IsActiveAt(frame.TimestampTicks);
-            playbackTransportActive = _playback.GetActivitySnapshot().IsActive;
+            playbackTransportActive = _playback.IsPlaybackActive;
             processingState = _nearEnd.GetProcessingState();
             // New candidates need an active reply to interrupt. An active capture, however, keeps
             // its decisions running after the owner-scoped stop has already silenced the reply: the
@@ -132,7 +132,7 @@ internal sealed class RenderReferencePipeline : IRenderReferenceFrameSink
         }
         catch (Exception ex)
         {
-            _faults.ReportFatalDetectorFault(ex);
+            _faults.HandleFatalDetectorFault(ex);
             return;
         }
 
@@ -162,7 +162,7 @@ internal sealed class RenderReferencePipeline : IRenderReferenceFrameSink
             decision,
             snapshot,
             startupGuardActive,
-            _playback.GetActivitySnapshot().IsActive,
+            _playback.IsPlaybackActive,
             nearEndDiagnostic,
             _turns.ConversationState,
             _turns.IsSpeakingWithoutPendingCandidate);

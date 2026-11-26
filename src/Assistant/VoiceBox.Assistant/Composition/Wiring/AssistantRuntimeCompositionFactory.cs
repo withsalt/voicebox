@@ -12,7 +12,6 @@ using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.Response.Adapters;
-using VoiceBox.Assistant.Modules.Response.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
@@ -26,7 +25,6 @@ using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
-using VoiceBox.Assistant.Runtime.Control.Adapters;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
@@ -101,13 +99,12 @@ internal static class AssistantRuntimeCompositionFactory
         TurnContextStore turnContexts = new(correlation);
         TurnSnapshotStore snapshots = new();
         TurnStateProjection projection = new();
-        RuntimeConversationStateMirror stateMirror = new();
         AssistantTaskSupervisor tasks = new(logger);
         AssistantControlLoopHost loopHost = new(ingress, timeProvider);
         ControlPlaneAvailability availability = new(runScope, ingress, loopHost);
 
         AssistantEventDispatcher events = new(eventSender, logger);
-        OrderedPublicationBoundary publications = new(events, timeProvider, faults: ingress, startWorker: false);
+        OrderedPublicationBoundary publications = new(events, faults: ingress, startWorker: false);
         BargeInDecisionJournal journal = new();
 
         AssistantControlSignalGateway controlSignals = new(
@@ -162,22 +159,13 @@ internal static class AssistantRuntimeCompositionFactory
         TurnObservationRelease observationRelease = new(snapshots, recognitionTurn, validation, candidates, turnContexts);
 
         // --- The single Kernel commit port. Effects are bound once their handlers exist. -------
-        AssistantControlLoopTurnWriter turnWriter = new(snapshots, projection, [stateMirror], publicEventEffects, loopHost, benchmarkProbe);
+        AssistantControlLoopTurnWriter turnWriter = new(snapshots, projection, [], publicEventEffects, loopHost, benchmarkProbe);
 
         // --- Capability modules. ----------------------------------------------------------------
-        ActiveNearEndSignalSink nearEndSignals = new(ingress, operations, benchmarkProbe);
-        PlaybackStartedIngressSink playbackStartedIngress = new(ingress);
-        ResponseTurnResources responseResources = new(turnContexts, turnContexts, snapshots, operations, availability, runScope);
-        responseResources.Bind(controlSignals);
+        ActiveNearEndSignalSink nearEndSignals = new(ingress, operations);
+        ResponseTurnResources responseResources = new(turnContexts, turnContexts, snapshots, operations, availability, runScope, controlSignals);
 
-        PlaybackModule playbackSessions = new(
-            runtimePlan.SpeechSynthesis,
-            audioOutput,
-            logger,
-            options,
-            resamplers,
-            playbackStartedIngress,
-            echoGuard);
+        PlaybackModule playbackSessions = new(runtimePlan.SpeechSynthesis, audioOutput, logger, options, resamplers, controlSignals, echoGuard);
         PlaybackInterruptionController playbackInterruption = new(audioOutput, startupGuard, playbackSessions, logger);
         ResponseModule responses = new(
             options,
@@ -201,6 +189,9 @@ internal static class AssistantRuntimeCompositionFactory
                     logger)
                 : null;
 
+        TurnCompletionCoordinator turnCompletion = new(observationRelease, startupGuard, controlSignals, wakeup, options.Conversation, turnContexts, logger);
+        turnWriter.AddCommittedObserver(turnCompletion);
+
         BargeInTurnCoordinator bargeInTurns = new(
             snapshots,
             candidates,
@@ -218,8 +209,8 @@ internal static class AssistantRuntimeCompositionFactory
             wakeup,
             options,
             identityRequired,
-            logger,
-            benchmarkProbe);
+            turnCompletion,
+            logger);
 
         NearEndPorts nearEndPorts = detector is null
             ? NearEndPorts.Disabled()
@@ -256,6 +247,10 @@ internal static class AssistantRuntimeCompositionFactory
         INearEndCaptureControlPort nearEndCaptureControl = nearEndPorts.CaptureControl;
         INearEndResetPort nearEndReset = nearEndPorts.Reset;
 
+        BargeInRecognitionOutcomeCoordinator? recognitionOutcome = detector is null
+            ? null
+            : new BargeInRecognitionOutcomeCoordinator(recognition, controlSignals, logger, echoGuard);
+
         RecognitionTurnCoordinator recognitionTurns = new(
             recognition,
             recognitionTurn,
@@ -267,7 +262,8 @@ internal static class AssistantRuntimeCompositionFactory
             tasks,
             runScope,
             inputGate,
-            logger);
+            logger,
+            recognitionOutcome);
         bargeInTurns.BindRecognition(recognitionTurns);
 
         VadSpeakerGateHost speakerGateHost = new(ingress, operations, tasks, runScope);
@@ -303,16 +299,6 @@ internal static class AssistantRuntimeCompositionFactory
             logger);
         speakerGateHost.Bind(speechBoundary);
 
-        TurnCompletionCoordinator turnCompletion = new(
-            observationRelease,
-            startupGuard,
-            controlSignals,
-            wakeup,
-            options.Conversation,
-            turnContexts,
-            logger);
-        turnWriter.AddCommittedObserver(turnCompletion);
-
         ActiveNearEndControlHandler nearEndHandler = new(
             ingress,
             nearEndConfirmations,
@@ -328,29 +314,16 @@ internal static class AssistantRuntimeCompositionFactory
             startupGuard,
             bargeInOptions.PlaybackStartupGuardMs);
 
-        BargeInRecognitionOutcomeCoordinator? recognitionOutcome = detector is null
-            ? null
-            : new BargeInRecognitionOutcomeCoordinator(recognition, controlSignals, logger, echoGuard, benchmarkProbe);
-        bargeInTurns.Bind(turnCompletion);
-        recognitionTurns.Bind(recognitionOutcome);
-
         // --- Closed effect dispatch. -------------------------------------------------------------
         AssistantEffectRunner effectRunner = new(
-            new AssistantEffectHandlers(
-                new InputGateEffectHandler(inputGate),
-                new RecognitionEffectHandler(recognition, turnContexts, controlSignals, tasks, operations, runScope),
-                new ResponseEffectHandler(
-                    responses,
-                    turnContexts,
-                    responseResources,
-                    tasks,
-                    logger,
-                    options.Conversation.ContinuousConversationEnabled,
-                    wakeup,
-                    benchmarkProbe),
-                new PlaybackEffectHandler(playbackInterruption, benchmarkProbe),
-                publicEventEffects,
-                new RuntimeOperationEffectHandler(responses, turnCompletion)));
+            inputGate,
+            new RecognitionEffectHandler(recognition, turnContexts, controlSignals, tasks, operations, runScope),
+            new ResponseEffectHandler(responses, turnContexts, responseResources, tasks, logger, options.Conversation.ContinuousConversationEnabled, wakeup),
+            playbackInterruption,
+            publicEventEffects,
+            responses,
+            turnCompletion,
+            benchmarkProbe);
         turnWriter.BindEffects(effectRunner);
         turnCompletion.BindEffects(effectRunner);
 
@@ -396,7 +369,7 @@ internal static class AssistantRuntimeCompositionFactory
             nearEndCapture,
             logger));
 
-        IRenderReferenceFrameSink[] renderSinks = detector is { } renderDetector
+        RenderReferencePipeline[] renderSinks = detector is { } renderDetector
             ? [new RenderReferencePipeline(
                 renderDetector,
                 aecMetrics,
@@ -438,7 +411,6 @@ internal static class AssistantRuntimeCompositionFactory
             lifecycleLock,
             runScope,
             moduleLifecycle,
-            stateMirror,
             loopHost,
             availability,
             controlSignals,
@@ -460,6 +432,7 @@ internal static class AssistantRuntimeCompositionFactory
             wakeupInstalled,
             backgroundBridge,
             logger);
+        turnWriter.AddCommittedObserver(runtimeLifecycle);
 
         AssistantFaultConverger faults = new(
             moduleLifecycle.StateMachine,
@@ -469,10 +442,10 @@ internal static class AssistantRuntimeCompositionFactory
             tasks,
             runScope,
             inputGate,
+            runtimeLifecycle,
             logger);
-        faults.Bind(runtimeLifecycle);
 
-        AssistantControlLoopRouter router2 = new(
+        AssistantControlLoopRouter controlLoopRouter = new(
             loopHost,
             operations,
             snapshots,
@@ -491,21 +464,17 @@ internal static class AssistantRuntimeCompositionFactory
             faults,
             tasks,
             runScope);
-        loopHost.Bind(router2);
-
-        AssistantRuntimeHostSurface publicSurface = new(
-            runtimeLifecycle,
-            events,
-            snapshots,
-            speechIngress,
-            turnContexts,
-            recognitionTurns,
-            wakeup);
+        loopHost.Bind(controlLoopRouter);
 
         var services = new AssistantRuntimeCompositionServices
         {
             Lifecycle = runtimeLifecycle,
-            HostSurface = publicSurface,
+            Events = events,
+            TurnState = snapshots,
+            SpeechBoundary = speechIngress,
+            TurnContexts = turnContexts,
+            Recognition = recognitionTurns,
+            Wakeup = wakeup,
             SpeechPlayback = playbackSessions,
         };
         // A failed constructor/bind must not leave a thread rooting the partial graph and sender.

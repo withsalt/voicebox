@@ -21,7 +21,7 @@ namespace VoiceBox.Assistant.Modules.Wakeup.Controllers;
 /// against the same capture interval reported by KWS; it never appends a second, independently
 /// scheduled copy of candidate audio.
 /// </summary>
-internal sealed class WakeupSessionGate : IDisposable, IWakeupDetectorActivationView
+internal sealed class WakeupSessionGate : IDisposable
 {
     private readonly WakeupModeState _modeState;
     private readonly WakeupPreRollTimeline _timeline;
@@ -430,5 +430,5 @@ internal sealed class WakeupSessionGate : IDisposable, IWakeupDetectorActivation
         _detector.Dispose();
     }
 
-    bool IWakeupDetectorActivationView.IsActive => IsDetectorActive();
+    internal bool IsActive => IsDetectorActive();
 }

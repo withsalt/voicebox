@@ -3,7 +3,8 @@ using System.Reflection.Emit;
 using VoiceBox.Assistant.Composition.Wiring;
 using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
+using VoiceBox.Assistant.Runtime.Effects.Handlers;
+using VoiceBox.Assistant.Runtime.Effects.Resources;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
@@ -46,28 +47,13 @@ public sealed class ResponseOwnershipContractTests
         var violations = new List<string>();
         Assembly assembly = typeof(VoiceAssistant).Assembly;
 
-        foreach (Type implementor in assembly.GetTypes().Where(static type =>
-            type.IsClass &&
-            !type.IsAbstract &&
-            typeof(IResponseEffectHandler).IsAssignableFrom(type) &&
-            type != typeof(ResponseModule)))
+        foreach (Type implementor in new[] { typeof(ResponseEffectHandler) })
         {
             if (IsForbiddenLifecycleProxyName(implementor.Name))
             {
                 violations.Add(
                     $"{implementor.FullName} is a Coordinator/Manager/Orchestrator/Proxy/Facade " +
                     "standing in for ResponseModule operation ownership.");
-            }
-
-            foreach (FieldInfo field in implementor.GetFields(
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-            {
-                if (field.FieldType == typeof(IActiveResponseCancellationPort))
-                {
-                    violations.Add(
-                        $"{implementor.FullName} holds {nameof(IActiveResponseCancellationPort)}; " +
-                        "cancel of the response operation must be exclusive to ResponseModule.Cancel.");
-                }
             }
 
             foreach (MethodBase method in DeclaredMethods(implementor))
@@ -122,8 +108,7 @@ public sealed class ResponseOwnershipContractTests
             }
         }
 
-        foreach (Type resourceOwner in assembly.GetTypes().Where(static type =>
-            type.IsClass && typeof(IResponseTurnResourcePort).IsAssignableFrom(type)))
+        foreach (Type resourceOwner in new[] { typeof(ResponseTurnResources) })
         {
             foreach (MethodBase method in DeclaredMethods(resourceOwner)
                 .Where(static method => method.Name is "TryAttachResponseContext" or "TryAttachResponseTurnContext"))

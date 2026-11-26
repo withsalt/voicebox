@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
 using VoiceBox.Assistant.Runtime.Lifecycle.Models;
 
 namespace VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
@@ -9,7 +8,7 @@ namespace VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 /// fault-observed set instead of racing background continuations. Effect handlers register their
 /// asynchronous work here rather than starting unmanaged tasks.
 /// </summary>
-internal sealed class AssistantTaskSupervisor : IEffectBackgroundScheduler
+internal sealed class AssistantTaskSupervisor
 {
     private readonly object _lock = new();
     private readonly Dictionary<Task, AssistantTaskRegistration> _tasks = new();
@@ -73,7 +72,7 @@ internal sealed class AssistantTaskSupervisor : IEffectBackgroundScheduler
         return task;
     }
 
-    void IEffectBackgroundScheduler.Schedule(string taskName, long ownerTurnId, Func<Task> work)
+    public void Schedule(string taskName, long ownerTurnId, Func<Task> work)
         => Track(Task.Run(work), taskName, ownerTurnId, AssistantTaskFaultPolicy.ObserveAndLog);
 
     public async Task WaitForCompletionAsync()

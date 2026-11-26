@@ -25,5 +25,11 @@ namespace VoiceBox.Assistant.Api.Configuration
         /// 会被整句丢弃 - 此类场景请调低该值或置 0。</para>
         /// </summary>
         public float MinRms { get; set; } = 0.02f;
+
+        internal VoiceAssistantListeningOptions Clone() => new()
+        {
+            MinDurationMs = MinDurationMs,
+            MinRms = MinRms,
+        };
     }
 }

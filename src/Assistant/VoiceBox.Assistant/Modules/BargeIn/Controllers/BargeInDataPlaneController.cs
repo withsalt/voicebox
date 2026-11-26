@@ -1,11 +1,6 @@
 using System.Diagnostics;
-using VoiceBox.Assistant.Modules.BargeIn.Contracts;
-using VoiceBox.Assistant.Modules.Playback;
-using VoiceBox.Assistant.Modules.TurnBoundary;
-using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
-using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 
@@ -16,7 +11,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 /// state, the near-end module's buffers and the decision journal. A detector fault converges
 /// exactly once as a terminal control-ingress fault instead of mutating any turn.
 /// </summary>
-internal sealed class BargeInDataPlaneController : IBargeInDataPlaneResetPort, IRenderAwareFaultSink, IRuntimeFaultPublicationGate
+internal sealed class BargeInDataPlaneController
 {
     private readonly IPlaybackBargeInDetector? _detector;
     private readonly BargeInDecisionJournal _journal;
@@ -80,7 +75,4 @@ internal sealed class BargeInDataPlaneController : IBargeInDataPlaneResetPort, I
             Stopwatch.GetTimestamp(),
             out _);
     }
-
-    void IRenderAwareFaultSink.ReportFatalDetectorFault(Exception exception)
-        => HandleFatalDetectorFault(exception);
 }

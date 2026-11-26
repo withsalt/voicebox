@@ -1,7 +1,6 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
 using VoiceBox.Assistant.Composition.Builder;
-using VoiceBox.Assistant.Composition.Wiring.Models;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Kernel.Effects;
 using Xunit;
@@ -74,9 +73,6 @@ public sealed partial class VoiceAssistantLifecycleTests
                 "CancelResponse", "ClearPlaybackQueue", "StopPlayback", "PublishStatefulEvent",
                 "CancelOperation", "CompleteTurn"],
             Enum.GetNames<AssistantEffectKind>());
-        Assert.Equal(
-            ["InputGate", "Recognition", "ResponseGeneration", "Playback", "PublicEventPublisher", "Runtime"],
-            Enum.GetNames<AssistantEffectHandlerFamily>());
         Assert.Equal(
             ["AudioCapture", "AudioPlayback", "CaptureTimeline", "SimultaneousCapturePlayback",
                 "RenderReference", "ProcessedCaptureTimeline", "AcousticProcessingDiagnostics",

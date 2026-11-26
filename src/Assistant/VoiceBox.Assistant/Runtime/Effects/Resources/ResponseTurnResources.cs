@@ -2,7 +2,6 @@ using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.TurnContext;
 
@@ -13,7 +12,7 @@ namespace VoiceBox.Assistant.Runtime.Effects.Resources;
 /// identity and the turn's cancellation source — and takes them back exactly once. It decides no
 /// semantic state; turn completion is submitted as a correlated signal like any other.
 /// </summary>
-internal sealed class ResponseTurnResources : IResponseTurnResourcePort
+internal sealed class ResponseTurnResources
 {
     private readonly TurnContextStore _turnContexts;
     private readonly ITurnResource _resources;
@@ -21,7 +20,7 @@ internal sealed class ResponseTurnResources : IResponseTurnResourcePort
     private readonly ControlOperationRegistry _operations;
     private readonly ControlPlaneAvailability _availability;
     private readonly RuntimeRunScope _runScope;
-    private AssistantControlSignalGateway? _controlSignals;
+    private readonly AssistantControlSignalGateway _controlSignals;
 
     public ResponseTurnResources(
         TurnContextStore turnContexts,
@@ -29,7 +28,8 @@ internal sealed class ResponseTurnResources : IResponseTurnResourcePort
         ITurnStateView turnState,
         ControlOperationRegistry operations,
         ControlPlaneAvailability availability,
-        RuntimeRunScope runScope)
+        RuntimeRunScope runScope,
+        AssistantControlSignalGateway controlSignals)
     {
         _turnContexts = turnContexts ?? throw new ArgumentNullException(nameof(turnContexts));
         _resources = resources ?? throw new ArgumentNullException(nameof(resources));
@@ -37,11 +37,8 @@ internal sealed class ResponseTurnResources : IResponseTurnResourcePort
         _operations = operations ?? throw new ArgumentNullException(nameof(operations));
         _availability = availability ?? throw new ArgumentNullException(nameof(availability));
         _runScope = runScope ?? throw new ArgumentNullException(nameof(runScope));
+        _controlSignals = controlSignals ?? throw new ArgumentNullException(nameof(controlSignals));
     }
-
-    /// <summary>Composition binds the gateway once the control plane exists.</summary>
-    public void Bind(AssistantControlSignalGateway controlSignals)
-        => _controlSignals = controlSignals ?? throw new ArgumentNullException(nameof(controlSignals));
 
     public CancellationToken RunToken => _runScope.Token;
 
@@ -77,7 +74,7 @@ internal sealed class ResponseTurnResources : IResponseTurnResourcePort
     public async ValueTask PublishTurnCompletedAsync(long turnId, bool endConversationRequested)
     {
         long operationId = _operations.NextOperationId();
-        await _controlSignals!.EnqueueAsync(
+        await _controlSignals.EnqueueAsync(
             AssistantSignal.ValidationTurnCompleted(turnId, operationId, endConversationRequested),
             AssistantSignalSource.Response,
             CancellationToken.None).ConfigureAwait(false);

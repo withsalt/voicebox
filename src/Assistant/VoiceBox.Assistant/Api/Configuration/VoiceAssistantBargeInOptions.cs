@@ -75,4 +75,24 @@ public sealed class VoiceAssistantBargeInOptions
 
     /// <summary>Render/capture timeline alignment settings for the double-talk detector.</summary>
     public VoiceAssistantRenderAlignmentOptions RenderAlignment { get; set; } = new();
+
+    internal VoiceAssistantBargeInOptions Clone() => new()
+    {
+        Enable = Enable,
+        MinDurationMs = MinDurationMs,
+        MinRms = MinRms,
+        PlaybackCandidateSuppressionMs = PlaybackCandidateSuppressionMs,
+        PlaybackMaxCandidateMs = PlaybackMaxCandidateMs,
+        PlaybackRecognitionAudioLimitMs = PlaybackRecognitionAudioLimitMs,
+        PlaybackStartupGuardMs = PlaybackStartupGuardMs,
+        PlaybackDuckGain = PlaybackDuckGain,
+        PlaybackDuckReleaseMs = PlaybackDuckReleaseMs,
+        ActiveNearEndWindowMs = ActiveNearEndWindowMs,
+        ActiveNearEndPreRollMs = ActiveNearEndPreRollMs,
+        ActiveNearEndEndSilenceMs = ActiveNearEndEndSilenceMs,
+        ActiveNearEndAudioDrainTimeoutMs = ActiveNearEndAudioDrainTimeoutMs,
+        ActiveNearEndCooldownMs = ActiveNearEndCooldownMs,
+        Dtd = Dtd?.Clone()!,
+        RenderAlignment = RenderAlignment?.Clone()!,
+    };
 }

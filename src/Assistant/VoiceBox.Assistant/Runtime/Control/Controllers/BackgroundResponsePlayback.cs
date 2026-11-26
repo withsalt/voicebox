@@ -1,10 +1,9 @@
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Models;
-using VoiceBox.Assistant.Modules.Response.Contracts;
 using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
+using VoiceBox.Assistant.Runtime.Effects.Resources;
 
 namespace VoiceBox.Assistant.Runtime.Control.Controllers;
 
@@ -13,7 +12,7 @@ internal sealed class BackgroundResponsePlayback(
     TurnSnapshotStore snapshots,
     AssistantControlSignalGateway control,
     ResponseModule responses,
-    IResponseTurnResourcePort resources) : IBackgroundResponsePlaybackPort
+    ResponseTurnResources resources)
 {
     public async Task PlayAsync(string text, CancellationToken cancellationToken)
     {

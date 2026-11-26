@@ -9,7 +9,6 @@ using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
 using VoiceBox.Assistant.Runtime.Effects.Execution;
 using VoiceBox.Assistant.Runtime.Telemetry;
 
@@ -20,11 +19,11 @@ namespace VoiceBox.Assistant.Runtime.TurnContext;
 /// context, applies the continuous-conversation wake policy and emits the resulting state
 /// publication. It never decides the transition itself.
 /// </summary>
-internal sealed class TurnCompletionCoordinator : ITurnCompletionPort, ICommittedTurnObserver
+internal sealed class TurnCompletionCoordinator : ICommittedTurnObserver
 {
     private readonly TurnObservationRelease _release;
     private readonly PlaybackStartupGuard _startupGuard;
-    private AssistantEffectRunner? _effects;
+    private IAssistantEffectExecutor? _effects;
     private readonly AssistantControlSignalGateway _controlSignals;
     private readonly IWakeupModule? _wakeup;
     private readonly VoiceAssistantConversationOptions _conversationOptions;
@@ -50,7 +49,7 @@ internal sealed class TurnCompletionCoordinator : ITurnCompletionPort, ICommitte
     }
 
     /// <summary>Composition binds the closed effect runner once its typed handlers exist.</summary>
-    public void BindEffects(AssistantEffectRunner effects)
+    public void BindEffects(IAssistantEffectExecutor effects)
         => _effects = effects ?? throw new ArgumentNullException(nameof(effects));
 
     void ICommittedTurnObserver.OnTurnCommitted(TurnSignal signal, AssistantState state)
@@ -77,7 +76,7 @@ internal sealed class TurnCompletionCoordinator : ITurnCompletionPort, ICommitte
         }
     }
 
-    void ITurnCompletionPort.CompleteTurn(long turnId)
+    public void CompleteTurn(long turnId)
         => TryCompleteTurn(turnId, endConversationRequested: false, publishStateTransition: false);
 
     public bool TryCompleteTurn(long turnId, bool endConversationRequested = false, bool publishStateTransition = true)

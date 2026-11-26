@@ -129,7 +129,7 @@ internal sealed class AssistantControlLoop
         // terminal control plane and cannot enqueue work after the loop has stopped. Test readers
         // that intentionally expose only the read contract still receive the synthetic callback.
         long faultSequence = _nextExpected;
-        if (_ingress is IAssistantControlIngressTerminator terminator &&
+        if (_ingress is AssistantControlIngress terminator &&
             terminator.TryTerminate(failure, _timeProvider.GetTimestamp(), out long latchedSequence) &&
             latchedSequence > 0)
         {

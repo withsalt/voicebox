@@ -1,6 +1,4 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.Recognition.Contracts;
@@ -14,26 +12,23 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers
     /// Finishes ASR after an interruption, filters filler and playback echo, then starts a new turn
     /// only when the recognized utterance is usable. Playback is not controlled here.
     /// </summary>
-    internal sealed class BargeInRecognitionOutcomeCoordinator : IBargeInRecognitionOutcomePort
+    internal sealed class BargeInRecognitionOutcomeCoordinator
     {
         private readonly IRecognitionCompletionPort _recognition;
         private readonly IBargeInValidationControlSignalPort _control;
         private readonly ILogger _logger;
         private readonly PlaybackTextEchoGuard _playbackTextEchoGuard;
-        private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
 
         public BargeInRecognitionOutcomeCoordinator(
             IRecognitionCompletionPort recognition,
             IBargeInValidationControlSignalPort control,
             ILogger logger,
-            PlaybackTextEchoGuard playbackTextEchoGuard,
-            VoiceAssistantBenchmarkProbe? benchmarkProbe = null)
+            PlaybackTextEchoGuard playbackTextEchoGuard)
         {
             _recognition = recognition ?? throw new ArgumentNullException(nameof(recognition));
             _control = control ?? throw new ArgumentNullException(nameof(control));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _playbackTextEchoGuard = playbackTextEchoGuard ?? throw new ArgumentNullException(nameof(playbackTextEchoGuard));
-            _benchmarkProbe = benchmarkProbe;
         }
 
         public async Task RunRecognitionOutcomeAsync(long turnId, string asrSessionId, TimeSpan speechDuration, CancellationToken runToken)
@@ -42,7 +37,6 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers
 
             try
             {
-                _benchmarkProbe?.ObserveControlTrace("recognition-outcome.begin", turnId);
                 RecognitionOutcome outcome = await _recognition.FinishAsync(
                     turnId,
                     asrSessionId,

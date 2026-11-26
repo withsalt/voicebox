@@ -48,5 +48,19 @@ namespace VoiceBox.Assistant.Api.Configuration
         /// 是否保留"强上游证据 + 当前普通窗"一票路径。默认开启；关闭前必须有 owner / 非 owner FAR 记录。
         /// </summary>
         public bool AllowStrongUpstreamOneVote { get; set; } = true;
+
+        internal SpeakerConfirmationOptions Clone() => new()
+        {
+            Enable = Enable,
+            MinimumSpeechMs = MinimumSpeechMs,
+            WindowCount = WindowCount,
+            RequiredMatches = RequiredMatches,
+            Threshold = Threshold,
+            HighConfidenceThreshold = HighConfidenceThreshold,
+            IndeterminateScoreMargin = IndeterminateScoreMargin,
+            InferenceTimeoutMs = InferenceTimeoutMs,
+            RecentOwnerPriorMs = RecentOwnerPriorMs,
+            AllowStrongUpstreamOneVote = AllowStrongUpstreamOneVote,
+        };
     }
 }

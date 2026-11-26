@@ -21,7 +21,13 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 /// side effect to <see cref="NearEndEffectExecutor"/> after releasing the lock. It owns no speaker
 /// algorithm, no turn-kernel state and no ASR session.
 /// </summary>
-internal sealed class NearEndDataPlane
+internal sealed class NearEndDataPlane :
+    INearEndCapturePort,
+    INearEndRenderPort,
+    INearEndEndpointPort,
+    INearEndConfirmationStore,
+    INearEndCaptureControlPort,
+    INearEndResetPort
 {
     private readonly BargeInRuntimeOptions _options;
     private readonly IActiveNearEndConversationView _conversation;
@@ -32,7 +38,7 @@ internal sealed class NearEndDataPlane
     private readonly INearEndAuthorizationPolicy _authorization;
     private readonly NearEndEffectExecutor _effects;
     private readonly TimeProvider _timeProvider;
-    private readonly NearEndTimelineBuffer _timeline;
+    private readonly NearEndTimelineBuffer _timelineBuffer;
     private readonly NearEndEndpointTracker _endpoint;
     private readonly NearEndCandidateStateMachine _candidate;
     private readonly NearEndCaptureStateMachine _capture;
@@ -90,7 +96,7 @@ internal sealed class NearEndDataPlane
         _authorization = authorization ?? throw new ArgumentNullException(nameof(authorization));
         _effects = effects ?? throw new ArgumentNullException(nameof(effects));
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _timeline = timeline ?? throw new ArgumentNullException(nameof(timeline));
+        _timelineBuffer = timeline ?? throw new ArgumentNullException(nameof(timeline));
         _endpoint = endpoint ?? throw new ArgumentNullException(nameof(endpoint));
         _candidate = candidate ?? throw new ArgumentNullException(nameof(candidate));
         _capture = capture ?? throw new ArgumentNullException(nameof(capture));
@@ -111,7 +117,7 @@ internal sealed class NearEndDataPlane
                 _candidate.Active,
                 _candidate.Authorized,
                 _candidate.Decision.EndSampleExclusive,
-                _timeline.EndSample,
+                _timelineBuffer.EndSample,
                 _capture.ActiveTurnId,
                 _lastCandidateOutcome,
                 _journal.HasQueued,
@@ -144,7 +150,7 @@ internal sealed class NearEndDataPlane
                 _endpoint.MarkCaptureSpeechActive();
                 // Synchronous VAD facts can lag the DTD endpoint in sample coordinates. A
                 // fresh onset must reopen capture even before recognition catches up to it.
-                _capture.TryResumeFromDrain(_timeline.StreamEpoch);
+                _capture.TryResumeFromDrain(_timelineBuffer.StreamEpoch);
                 return;
             }
 
@@ -163,7 +169,7 @@ internal sealed class NearEndDataPlane
             if (_capture.DirectFeed)
             {
                 _endpoint.MarkCaptureSpeechActive();
-                _capture.TryResumeFromDrain(_timeline.StreamEpoch);
+                _capture.TryResumeFromDrain(_timelineBuffer.StreamEpoch);
                 return;
             }
 
@@ -173,7 +179,7 @@ internal sealed class NearEndDataPlane
             if (!_endpoint.CandidateActive)
                 _endpoint.BeginCandidate();
 
-            if (_endpoint.CandidateGeneration == _timeline.Generation &&
+            if (_endpoint.CandidateGeneration == _timelineBuffer.Generation &&
                 _endpoint.TryLocate(audio, out long streamEpoch, out long startSample, out long endSample) &&
                 (_endpoint.CandidateStreamEpoch == 0 || _endpoint.CandidateStreamEpoch == streamEpoch))
             {
@@ -181,7 +187,7 @@ internal sealed class NearEndDataPlane
                 if (_journal.TryGetReplayRequest(out var lease) && lease.CapturePlan is { PreferEndpointVadStart: true } &&
                     TryGetEndpointVadCandidateStartLocked(lease.Decision, out _, out long onset, out _))
                 {
-                    _journal.RecordVadStart(_timeline.Generation, onset);
+                    _journal.RecordVadStart(_timelineBuffer.Generation, onset);
                 }
             }
             if (_pendingCapture is null)
@@ -196,15 +202,15 @@ internal sealed class NearEndDataPlane
     {
         lock (_lock)
         {
-            _endpoint.RecordUnowned(_timeline.Generation, _timeline.StreamEpoch, _timeline.EndSample);
+            _endpoint.RecordUnowned(_timelineBuffer.Generation, _timelineBuffer.StreamEpoch, _timelineBuffer.EndSample);
             // SpeechEnded arrived while the speaker verdict is still pending: the candidate's
             // input is complete, and the bounded wait for the verdict continues on its own.
             if (_candidate.Active &&
                 !_candidate.Authorized &&
-                _candidate.StreamEpoch == _timeline.StreamEpoch &&
-                _timeline.EndSample > _candidate.MainStartSample)
+                _candidate.StreamEpoch == _timelineBuffer.StreamEpoch &&
+                _timelineBuffer.EndSample > _candidate.MainStartSample)
             {
-                _candidate.MarkEndpointObserved(_timeline.EndSample);
+                _candidate.MarkEndpointObserved(_timelineBuffer.EndSample);
             }
         }
     }
@@ -219,15 +225,15 @@ internal sealed class NearEndDataPlane
         {
             if (_capture.DirectFeed && captureCommittedAfterEndpoint &&
                 (!_endpoint.UnownedObserved || _endpoint.UnownedProcessed ||
-                 _endpoint.UnownedGeneration != _timeline.Generation ||
-                 _endpoint.UnownedStreamEpoch != _timeline.StreamEpoch))
+                 _endpoint.UnownedGeneration != _timelineBuffer.Generation ||
+                 _endpoint.UnownedStreamEpoch != _timelineBuffer.StreamEpoch))
             {
                 // Commit already retired this queued endpoint, or a fresh onset superseded it.
                 return;
             }
 
-            long endpointSample = captureCommittedAfterEndpoint ? _endpoint.UnownedEndSample : _timeline.EndSample;
-            if (_capture.ActiveTurnId != 0 && EndpointPredatesSpeech(_timeline.StreamEpoch, endpointSample))
+            long endpointSample = captureCommittedAfterEndpoint ? _endpoint.UnownedEndSample : _timelineBuffer.EndSample;
+            if (_capture.ActiveTurnId != 0 && EndpointPredatesSpeech(_timelineBuffer.StreamEpoch, endpointSample))
             {
                 _endpoint.ClearUnowned();
                 _endpoint.ClearCandidate();
@@ -242,7 +248,7 @@ internal sealed class NearEndDataPlane
                 activeTurnId = _capture.ActiveTurnId;
                 // VAD already waited for its own silence threshold. Drain the observed primary
                 // audio now; in-flight endpoint observations and feeds still protect the tail.
-                _capture.BeginDrain(_timeline.StreamEpoch, _timeline.EndSample, hasDiscontinuity: false, _options.DrainTimeoutSamples);
+                _capture.BeginDrain(_timelineBuffer.StreamEpoch, _timelineBuffer.EndSample, hasDiscontinuity: false, _options.DrainTimeoutSamples);
                 finalize = _capture.TryClaimEndFinalization(out speechDuration, out drainOutcome);
 
                 _endpoint.ClearUnowned();
@@ -254,7 +260,7 @@ internal sealed class NearEndDataPlane
                 // otherwise ObserveCaptureStarted(endpointVad: true) would keep the capture
                 // speech-active forever and no drain could ever start.
                 if (!_endpoint.UnownedObserved)
-                    _endpoint.RecordUnowned(_timeline.Generation, _timeline.StreamEpoch, _timeline.EndSample);
+                    _endpoint.RecordUnowned(_timelineBuffer.Generation, _timelineBuffer.StreamEpoch, _timelineBuffer.EndSample);
                 _endpoint.MarkUnownedProcessed();
             }
             else if (_endpoint.UnownedObserved)
@@ -319,7 +325,7 @@ internal sealed class NearEndDataPlane
         lock (_lock)
         {
             CaptureRange sourceRange = frame.SourceRange;
-            discontinuity = _timeline.Add(audio, in sourceRange, frame.HasDiscontinuity);
+            discontinuity = _timelineBuffer.Add(audio, in sourceRange, frame.HasDiscontinuity);
             if (discontinuity)
             {
                 restore = _ducking.Restore();
@@ -331,7 +337,7 @@ internal sealed class NearEndDataPlane
                 if (_capture.ActiveTurnId == 0)
                     _capture.SetFeedWatermark(frame.SourceRange.EndSampleExclusive);
                 if (_pendingCapture is { } pendingCapture &&
-                    (pendingCapture.Plan.StreamEpoch != _timeline.StreamEpoch || pendingCapture.Plan.StartSample > _timeline.EndSample))
+                    (pendingCapture.Plan.StreamEpoch != _timelineBuffer.StreamEpoch || pendingCapture.Plan.StartSample > _timelineBuffer.EndSample))
                 {
                     // Old epoch coordinates never splice into the new stream. Keep the capture
                     // ownership and restart it at the new timeline end when it activates.
@@ -339,17 +345,17 @@ internal sealed class NearEndDataPlane
                     {
                         Plan = pendingCapture.Plan with
                         {
-                            StreamEpoch = _timeline.StreamEpoch,
-                            StartSample = _timeline.EndSample,
+                            StreamEpoch = _timelineBuffer.StreamEpoch,
+                            StartSample = _timelineBuffer.EndSample,
                         },
                     };
-                    if (_endpoint.UnownedObserved && _endpoint.UnownedStreamEpoch != _timeline.StreamEpoch)
+                    if (_endpoint.UnownedObserved && _endpoint.UnownedStreamEpoch != _timelineBuffer.StreamEpoch)
                         _endpoint.ClearUnowned();
                 }
             }
 
             observation = new MainAudioObservation(
-                _timeline.Generation,
+                _timelineBuffer.Generation,
                 frame.SourceRange.StreamEpoch,
                 frame.SourceRange.StartSample,
                 frame.SourceRange.EndSampleExclusive,
@@ -400,7 +406,7 @@ internal sealed class NearEndDataPlane
         NearEndCaptureStateMachine.FeedDecision feed;
         lock (_lock)
         {
-            feed = _capture.ReserveFeed(in observation, _timeline.Generation, _timeline.StreamEpoch);
+            feed = _capture.ReserveFeed(in observation, _timelineBuffer.Generation, _timelineBuffer.StreamEpoch);
         }
 
         if (!feed.Handled)
@@ -460,7 +466,7 @@ internal sealed class NearEndDataPlane
     public bool TryLocate(ReadOnlySpan<float> audio, out long streamEpoch, out long startSample, out long endSample)
     {
         lock (_lock)
-            return _timeline.TryLocate(audio, out streamEpoch, out startSample, out endSample);
+            return _timelineBuffer.TryLocate(audio, out streamEpoch, out startSample, out endSample);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -508,7 +514,7 @@ internal sealed class NearEndDataPlane
             double speechMs = capturePlan is not null
                 ? Math.Max(0, lease.Decision.AcceptedDurationMs)
                 : Math.Max(0, _audioFormat.SamplesToMilliseconds(confirmed.ConfirmedCandidateSamples));
-            committedStreamEpoch = _timeline.StreamEpoch;
+            committedStreamEpoch = _timelineBuffer.StreamEpoch;
             _captureSpeechEpoch = lease.Decision.StreamEpoch;
             _earliestEndpointSample = lease.Decision.LatestFrameAccepted
                 ? lease.Decision.EndSampleExclusive
@@ -520,7 +526,7 @@ internal sealed class NearEndDataPlane
                 NearEndCapturePlan pendingPlan = capturePlan!.Value;
                 if (pendingPlan.PreferEndpointVadStart &&
                     _journal.LocatedVadStart is { } located &&
-                    located.Generation == _timeline.Generation)
+                    located.Generation == _timelineBuffer.Generation)
                 {
                     pendingPlan = pendingPlan with
                     {
@@ -548,12 +554,12 @@ internal sealed class NearEndDataPlane
                 // coordinates belong to the retired epoch; rebase to the current timeline end
                 // instead of pinning the feed watermark to pre-restart samples.
                 rebasedAfterStreamEpochChange = lease.Selection.StreamEpoch != committedStreamEpoch;
-                firstFeedSample = rebasedAfterStreamEpochChange ? _timeline.EndSample : lease.Selection.SelectedEndSample;
+                firstFeedSample = rebasedAfterStreamEpochChange ? _timelineBuffer.EndSample : lease.Selection.SelectedEndSample;
                 _capture.Start(confirmed.TurnId, firstFeedSample, speechMs, lease.Selection.Source, lease.Selection.Samples);
                 // A restarted stream may never publish the old VAD endpoint, and an already-ended
                 // utterance cannot publish it again. Both cases must fall back to current DTD frames.
                 bool hasCurrentEndpoint = _endpoint.UnownedObserved &&
-                    _endpoint.UnownedGeneration == _timeline.Generation &&
+                    _endpoint.UnownedGeneration == _timelineBuffer.Generation &&
                     _endpoint.UnownedStreamEpoch == committedStreamEpoch;
                 _endpoint.ObserveCaptureStarted(lease.EndpointVadCandidate && !rebasedAfterStreamEpochChange && !hasCurrentEndpoint);
                 if (hasCurrentEndpoint && EndpointPredatesSpeech(committedStreamEpoch, _endpoint.UnownedEndSample))
@@ -564,10 +570,10 @@ internal sealed class NearEndDataPlane
                 bool endpointPredatesCaptureCommit =
                     _endpoint.UnownedObserved &&
                     _endpoint.UnownedProcessed &&
-                    _endpoint.UnownedGeneration == _timeline.Generation &&
-                    _endpoint.UnownedStreamEpoch == _timeline.StreamEpoch &&
+                    _endpoint.UnownedGeneration == _timelineBuffer.Generation &&
+                    _endpoint.UnownedStreamEpoch == _timelineBuffer.StreamEpoch &&
                     _endpoint.UnownedEndSample >= firstFeedSample &&
-                    _endpoint.UnownedEndSample <= Math.Max(_timeline.EndSample, firstFeedSample);
+                    _endpoint.UnownedEndSample <= Math.Max(_timelineBuffer.EndSample, firstFeedSample);
                 if (endpointPredatesCaptureCommit)
                 {
                     _endpoint.MarkCaptureSpeechEnded();
@@ -575,7 +581,7 @@ internal sealed class NearEndDataPlane
                     // boundary, so both it and any already-observed DTD tail are fixed facts. An
                     // endpoint before that boundary is stale: later DTD evidence already extended
                     // the candidate past it and must remain eligible for ASR.
-                    _capture.BeginDrain(_timeline.StreamEpoch, _timeline.EndSample, hasDiscontinuity: false, _options.DrainTimeoutSamples);
+                    _capture.BeginDrain(_timelineBuffer.StreamEpoch, _timelineBuffer.EndSample, hasDiscontinuity: false, _options.DrainTimeoutSamples);
                 }
 
                 // Keep a pending acknowledgement only when its endpoint reaches this capture's
@@ -595,8 +601,8 @@ internal sealed class NearEndDataPlane
                 confirmed.TurnId,
                 capturePlan!.Value.Source,
                 capturePlan.Value.StartSample,
-                _timeline.EndSample,
-                _timeline.StreamEpoch,
+                _timelineBuffer.EndSample,
+                _timelineBuffer.StreamEpoch,
                 _capture.DirectFeedsInFlight);
             TryActivatePendingCaptureOrdered();
             return true;
@@ -654,7 +660,7 @@ internal sealed class NearEndDataPlane
             }
             if (_capture.DirectFeedsInFlight != 0)
                 return false;
-            if (!_timeline.TryGetBounds(out long streamEpoch, out long retainedStartSample, out long endSample))
+            if (!_timelineBuffer.TryGetBounds(out long streamEpoch, out long retainedStartSample, out long endSample))
                 return false;
 
             bool rebased = streamEpoch != pending.Plan.StreamEpoch;
@@ -691,7 +697,7 @@ internal sealed class NearEndDataPlane
             }
 
             bool hasCurrentEndpoint = _endpoint.UnownedObserved &&
-                _endpoint.UnownedGeneration == _timeline.Generation &&
+                _endpoint.UnownedGeneration == _timelineBuffer.Generation &&
                 _endpoint.UnownedStreamEpoch == streamEpoch;
             _endpoint.ObserveCaptureStarted((locatedVad || pending.Plan.EndpointVadCandidate) && !rebased && !hasCurrentEndpoint);
             if (hasCurrentEndpoint && EndpointPredatesSpeech(streamEpoch, _endpoint.UnownedEndSample))
@@ -777,8 +783,8 @@ internal sealed class NearEndDataPlane
             if (_capture.ActiveTurnId != turnId)
                 return;
 
-            long streamEpoch = _timeline.StreamEpoch;
-            long endSample = _timeline.EndSample;
+            long streamEpoch = _timelineBuffer.StreamEpoch;
+            long endSample = _timelineBuffer.EndSample;
             if (_capture.Pending)
             {
                 _capture.ActivatePending(endSample, speechDurationMs: 0);
@@ -794,7 +800,7 @@ internal sealed class NearEndDataPlane
             "近端待采集超时收尾: turnId={TurnId}, planStart={PlanStart}, mainEnd={MainEnd}, finalized={Finalized}.",
             turnId,
             expired.Plan.StartSample,
-            _timeline.EndSample,
+            _timelineBuffer.EndSample,
             finalized);
         if (finalized)
             EndCapture(turnId, speechDuration, outcome);
@@ -898,7 +904,7 @@ internal sealed class NearEndDataPlane
             _candidate.Clear();
             CancelSpeakerWaitLocked();
             restore = _ducking.Restore();
-            _timeline.Clear();
+            _timelineBuffer.Clear();
             _capture.ResetFeedWatermark();
             // Playback start retires the previous reply's pending and acquired confirmations
             // together with their audio. A producer may still enqueue its now-stale operation.
@@ -1599,7 +1605,7 @@ internal sealed class NearEndDataPlane
                 ready,
                 plan.Source,
                 plan.StartSample,
-                _timeline.EndSample,
+                _timelineBuffer.EndSample,
                 plan.StreamEpoch);
         }
 
@@ -1674,7 +1680,7 @@ internal sealed class NearEndDataPlane
     {
         audio = [];
         selection = default;
-        if (!_timeline.TryGetBounds(out long streamEpoch, out long retainedStart, out long endSample))
+        if (!_timelineBuffer.TryGetBounds(out long streamEpoch, out long retainedStart, out long endSample))
             return false;
         if (streamEpoch != plan.StreamEpoch)
             return false;
@@ -1726,9 +1732,9 @@ internal sealed class NearEndDataPlane
         startSample = 0;
         waitForLocation = false;
         if (!_endpoint.CandidateActive ||
-            _endpoint.CandidateGeneration != _timeline.Generation ||
+            _endpoint.CandidateGeneration != _timelineBuffer.Generation ||
             _endpoint.CandidateStreamEpoch == 0 ||
-            _endpoint.CandidateStreamEpoch != _timeline.StreamEpoch ||
+            _endpoint.CandidateStreamEpoch != _timelineBuffer.StreamEpoch ||
             !NearEndDecisionRules.HasUsableTimeline(in decision) ||
             _endpoint.CandidateStreamEpoch != decision.StreamEpoch)
         {
@@ -1802,7 +1808,7 @@ internal sealed class NearEndDataPlane
         selectedStartSample = 0;
         selectedEndSample = 0;
         retryable = false;
-        if (!_timeline.TryGetBounds(out long retainedEpoch, out long retainedStart, out long end))
+        if (!_timelineBuffer.TryGetBounds(out long retainedEpoch, out long retainedStart, out long end))
         {
             retryable = true;
             return false;
@@ -1825,7 +1831,7 @@ internal sealed class NearEndDataPlane
         // 刚清空过 reservoir 或处理线程长期领先时，目标起点可能已经不在缓存内。
         // 已丢失的历史无法恢复，但仍应从最早可用样本开始，不能让整次打断失效。
         selectedStartSample = Math.Max(requestedStartSample, retainedStart);
-        if (!_timeline.TrySnapshotFrom(streamEpoch, selectedStartSample, maxSamples, out audio) || audio.Count == 0)
+        if (!_timelineBuffer.TrySnapshotFrom(streamEpoch, selectedStartSample, maxSamples, out audio) || audio.Count == 0)
         {
             selectedStartSample = 0;
             retryable = true;
@@ -1865,7 +1871,7 @@ internal sealed class NearEndDataPlane
                 return;
 
             var tail = new NearEndConfirmationTailFrame(
-                _timeline.Generation,
+                _timelineBuffer.Generation,
                 frame.StreamEpoch,
                 tailStart,
                 frame.EndSampleExclusive,
@@ -1906,16 +1912,16 @@ internal sealed class NearEndDataPlane
                     activeTurnId = _capture.ActiveTurnId;
                     if (activeTurnId == 0 || !_capture.DirectFeed)
                         return;
-                    if (tail.Generation != _timeline.Generation || tail.StreamEpoch != _timeline.StreamEpoch)
+                    if (tail.Generation != _timelineBuffer.Generation || tail.StreamEpoch != _timelineBuffer.StreamEpoch)
                     {
-                        discard = tail.Generation < _timeline.InvalidatedGeneration;
+                        discard = tail.Generation < _timelineBuffer.InvalidatedGeneration;
                         fault = !discard;
                     }
                     else
                     {
                         discard = false;
                         fault = false;
-                        if (!_timeline.TrySnapshotRange(tail.StreamEpoch, tail.StartSample, tail.EndSampleExclusive, out audio))
+                        if (!_timelineBuffer.TrySnapshotRange(tail.StreamEpoch, tail.StartSample, tail.EndSampleExclusive, out audio))
                         {
                             return;
                         }
@@ -1975,7 +1981,7 @@ internal sealed class NearEndDataPlane
             if (_capture.ActiveTurnId == 0 || !_capture.DirectFeed)
                 return false;
             return observation.StartSample != _capture.DirectFeedNextSample ||
-                observation.EndSample != _timeline.EndSample;
+                observation.EndSample != _timelineBuffer.EndSample;
         }
     }
 
@@ -1991,12 +1997,12 @@ internal sealed class NearEndDataPlane
             if (_capture.ActiveTurnId == 0 || !_capture.DirectFeed)
                 return;
             startSample = _capture.DirectFeedNextSample;
-            endSample = _timeline.EndSample;
+            endSample = _timelineBuffer.EndSample;
             if (endSample <= startSample)
                 return;
-            generation = _timeline.Generation;
-            streamEpoch = _timeline.StreamEpoch;
-            if (!_timeline.TrySnapshotRange(streamEpoch, startSample, endSample, out audio))
+            generation = _timelineBuffer.Generation;
+            streamEpoch = _timelineBuffer.StreamEpoch;
+            if (!_timelineBuffer.TrySnapshotRange(streamEpoch, startSample, endSample, out audio))
                 return;
         }
 

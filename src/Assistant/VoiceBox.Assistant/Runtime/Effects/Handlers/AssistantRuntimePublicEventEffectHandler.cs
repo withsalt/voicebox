@@ -4,8 +4,7 @@ using VoiceBox.Assistant.Kernel.Effects;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
-using VoiceBox.Assistant.Runtime.Contracts;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
+using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Core.Services.WakeupService.Models;
 
@@ -13,20 +12,20 @@ namespace VoiceBox.Assistant.Runtime.Effects.Handlers;
 
 /// <summary>
 /// Runtime-owned stateful public-event effect executor. Modules never see this type; the closed
-/// effect runner reaches it through the typed public-event handler family.
+/// effect runner reaches it directly.
 /// </summary>
-internal sealed class AssistantRuntimePublicEventEffectHandler : IPublicEventEffectHandler
+internal sealed class AssistantRuntimePublicEventEffectHandler
 {
     private readonly OrderedPublicationBoundary _publications;
-    private readonly IRuntimeFaultPublicationGate _faultPublication;
-    private readonly IAssistantStateProjectionSink _stateProjection;
+    private readonly BargeInDataPlaneController _faultPublication;
+    private readonly TurnStateProjection _stateProjection;
     private readonly BargeInDecisionJournal? _bargeInJournal;
     private long _lastPublicationSequence;
 
     public AssistantRuntimePublicEventEffectHandler(
         OrderedPublicationBoundary publications,
-        IRuntimeFaultPublicationGate faultPublication,
-        IAssistantStateProjectionSink stateProjection,
+        BargeInDataPlaneController faultPublication,
+        TurnStateProjection stateProjection,
         BargeInDecisionJournal? bargeInJournal = null)
     {
         _publications = publications ?? throw new ArgumentNullException(nameof(publications));

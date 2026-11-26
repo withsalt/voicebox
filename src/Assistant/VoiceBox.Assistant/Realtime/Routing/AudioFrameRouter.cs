@@ -1,6 +1,7 @@
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
+using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Realtime.Routing;
@@ -14,13 +15,13 @@ namespace VoiceBox.Assistant.Realtime.Routing;
 internal sealed class AudioFrameRouter
 {
     private readonly IProcessedCaptureFrameSink[] _processedCapture;
-    private readonly IRenderReferenceFrameSink[] _renderReference;
+    private readonly RenderReferencePipeline[] _renderReference;
     private readonly ISpeakerCaptureFrameSink[] _speakerCapture;
     private readonly SpeakerCaptureFrameFactory? _speakerFrames;
 
     public AudioFrameRouter(
         IReadOnlyList<IProcessedCaptureFrameSink> processedCapture,
-        IReadOnlyList<IRenderReferenceFrameSink>? renderReference = null,
+        IReadOnlyList<RenderReferencePipeline>? renderReference = null,
         IReadOnlyList<ISpeakerCaptureFrameSink>? speakerCapture = null,
         SpeakerCaptureFrameFactory? speakerFrames = null)
     {
@@ -53,7 +54,7 @@ internal sealed class AudioFrameRouter
                 speakerSinks[i].OnSpeakerCapture(in identity);
         }
 
-        IRenderReferenceFrameSink[] sinks = _renderReference;
+        RenderReferencePipeline[] sinks = _renderReference;
         for (int i = 0; i < sinks.Length; i++)
             sinks[i].OnRenderReference(in frame);
     }

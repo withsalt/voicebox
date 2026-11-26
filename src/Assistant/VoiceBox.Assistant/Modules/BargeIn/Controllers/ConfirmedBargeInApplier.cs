@@ -1,7 +1,7 @@
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.Recognition.Contracts;
+using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.TurnContext;
@@ -19,14 +19,14 @@ internal sealed class ConfirmedBargeInApplier
     private readonly ITurnStateView _turnState;
     private readonly SpeechCandidateOwner _candidates;
     private readonly BargeInValidationTurnOwner _validation;
-    private readonly IRecognitionTurnLifecyclePort _recognitionTurn;
+    private readonly RecognitionTurnOwner _recognitionTurn;
     private readonly ITurnResource _resources;
 
     public ConfirmedBargeInApplier(
         ITurnStateView turnState,
         SpeechCandidateOwner candidates,
         BargeInValidationTurnOwner validation,
-        IRecognitionTurnLifecyclePort recognitionTurn,
+        RecognitionTurnOwner recognitionTurn,
         ITurnResource resources)
     {
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));

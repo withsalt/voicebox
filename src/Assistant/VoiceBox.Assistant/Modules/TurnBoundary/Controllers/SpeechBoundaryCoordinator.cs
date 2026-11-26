@@ -7,15 +7,17 @@ using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.Recognition.Contracts;
-using VoiceBox.Assistant.Modules.Speaker.Contracts;
+using VoiceBox.Assistant.Modules.Recognition.Controllers;
+using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Contracts;
-using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Gates;
@@ -31,17 +33,17 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
 {
     private readonly ITurnStateView _turnState;
     private readonly TurnStateProjection _projection;
-    private readonly ISpeechCandidatePort _candidates;
-    private readonly IRecognitionBoundaryPort _recognitionTurn;
-    private readonly IBargeInValidationOwnershipPort _validation;
+    private readonly SpeechCandidateOwner _candidates;
+    private readonly RecognitionTurnOwner _recognitionTurn;
+    private readonly BargeInValidationTurnOwner _validation;
     private readonly IRecognitionAudioPort _recognitionAudio;
-    private readonly ISpeakerGateBoundaryPort _speakerGate;
-    private readonly IBargeInCandidateDiagnosticsPort _diagnostics;
+    private readonly VadSpeakerGateCoordinator _speakerGate;
+    private readonly BargeInDiagnosticsCoordinator _diagnostics;
     private readonly IPlaybackStartupGuardView _startupGuard;
     private readonly InputGate _gate;
     private readonly AssistantAudioFormat _audioFormat;
     private readonly VoiceAssistantListeningOptions _listeningOptions;
-    private readonly IAssistantControlIngressTerminator _terminalFaults;
+    private readonly AssistantControlIngress _terminalFaults;
     private readonly bool _bargeInInstalled;
     private readonly ILogger _logger;
     private readonly INearEndEndpointPort _nearEndEndpoint;
@@ -51,17 +53,17 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
     public SpeechBoundaryCoordinator(
         ITurnStateView turnState,
         TurnStateProjection projection,
-        ISpeechCandidatePort candidates,
-        IRecognitionBoundaryPort recognitionTurn,
-        IBargeInValidationOwnershipPort validation,
+        SpeechCandidateOwner candidates,
+        RecognitionTurnOwner recognitionTurn,
+        BargeInValidationTurnOwner validation,
         IRecognitionAudioPort recognitionAudio,
-        ISpeakerGateBoundaryPort speakerGate,
-        IBargeInCandidateDiagnosticsPort diagnostics,
+        VadSpeakerGateCoordinator speakerGate,
+        BargeInDiagnosticsCoordinator diagnostics,
         IPlaybackStartupGuardView startupGuard,
         InputGate gate,
         AssistantAudioFormat audioFormat,
         VoiceAssistantListeningOptions listeningOptions,
-        IAssistantControlIngressTerminator terminalFaults,
+        AssistantControlIngress terminalFaults,
         INearEndEndpointPort nearEndEndpoint,
         INearEndCaptureControlPort nearEndCapture,
         bool bargeInInstalled,

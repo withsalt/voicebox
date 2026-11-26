@@ -3,7 +3,6 @@ using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Gates;
-using VoiceBox.Assistant.Runtime.Lifecycle.Contracts;
 using VoiceBox.Assistant.Runtime.Lifecycle.Models;
 using VoiceBox.Assistant.Runtime.Telemetry;
 
@@ -23,8 +22,8 @@ internal sealed class AssistantFaultConverger
     private readonly AssistantTaskSupervisor _tasks;
     private readonly RuntimeRunScope _runScope;
     private readonly InputGate _gate;
+    private readonly AssistantRuntimeLifecycle _stop;
     private readonly ILogger _logger;
-    private IRuntimeStopPort? _stop;
     private int _stopScheduled;
 
     public AssistantFaultConverger(
@@ -35,6 +34,7 @@ internal sealed class AssistantFaultConverger
         AssistantTaskSupervisor tasks,
         RuntimeRunScope runScope,
         InputGate gate,
+        AssistantRuntimeLifecycle stop,
         ILogger logger)
     {
         _lifecycle = lifecycle ?? throw new ArgumentNullException(nameof(lifecycle));
@@ -44,10 +44,9 @@ internal sealed class AssistantFaultConverger
         _tasks = tasks ?? throw new ArgumentNullException(nameof(tasks));
         _runScope = runScope ?? throw new ArgumentNullException(nameof(runScope));
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
+        _stop = stop ?? throw new ArgumentNullException(nameof(stop));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
-
-    public void Bind(IRuntimeStopPort stop) => _stop = stop ?? throw new ArgumentNullException(nameof(stop));
 
     public void Converge(AssistantFailure failure)
     {
@@ -81,7 +80,7 @@ internal sealed class AssistantFaultConverger
     {
         try
         {
-            await _stop!.StopAsync().ConfigureAwait(false);
+            await _stop.StopAsync().ConfigureAwait(false);
         }
         catch (Exception stopError)
         {

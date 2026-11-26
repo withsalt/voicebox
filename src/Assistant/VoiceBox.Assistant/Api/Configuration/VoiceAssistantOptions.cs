@@ -1,6 +1,3 @@
-using System.Text.Json;
-using VoiceBox.Assistant.Composition.Configuration;
-
 namespace VoiceBox.Assistant.Api.Configuration
 {
     /// <summary>
@@ -76,21 +73,18 @@ namespace VoiceBox.Assistant.Api.Configuration
             target.BargeIn = BargeIn;
         }
 
-        internal VoiceAssistantOptions Clone()
+        internal VoiceAssistantOptions Clone() => new()
         {
-            // The DTD model settings carry a SessionOptionsFactory delegate that System.Text.Json
-            // cannot serialize; it is skipped by the shared clone contract and re-attached by
-            // reference here. A factory is a borrowed collaborator, so sharing it is correct, and
-            // dropping it would silently downgrade a caller-supplied ONNX session to the default.
-            string json = JsonSerializer.Serialize(this, AssistantOptionsCloneSerializer.Json);
-            VoiceAssistantOptions clone = JsonSerializer.Deserialize<VoiceAssistantOptions>(json, AssistantOptionsCloneSerializer.Json)
-                ?? throw new InvalidOperationException("VoiceAssistantOptions could not be cloned.");
-            if (BargeIn?.Dtd?.Model?.SessionOptionsFactory is { } sessionOptionsFactory && clone.BargeIn?.Dtd?.Model is { } clonedModel)
-            {
-                clonedModel.SessionOptionsFactory = sessionOptionsFactory;
-            }
-
-            return clone;
-        }
+            MinSentenceChars = MinSentenceChars,
+            TtsVoice = TtsVoice,
+            TtsSpeed = TtsSpeed,
+            PlaybackTailBufferMs = PlaybackTailBufferMs,
+            PlaybackPrerollMs = PlaybackPrerollMs,
+            Conversation = Conversation?.Clone()!,
+            Wakeup = Wakeup?.Clone()!,
+            Speaker = Speaker?.Clone()!,
+            Listening = Listening?.Clone()!,
+            BargeIn = BargeIn?.Clone()!,
+        };
     }
 }

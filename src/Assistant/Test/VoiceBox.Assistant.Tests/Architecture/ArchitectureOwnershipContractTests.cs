@@ -7,7 +7,6 @@ using VoiceBox.Assistant.Composition.Plans;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Runtime;
 using VoiceBox.Assistant.Runtime.Control.Models;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
 using VoiceBox.Assistant.Runtime.Effects.Execution;
 using VoiceBox.Assistant.Runtime.Effects.Handlers;
 using VoiceBox.Assistant.Runtime.Gates;
@@ -22,7 +21,7 @@ namespace VoiceBox.Assistant.Tests;
 public sealed partial class VoiceAssistantLifecycleTests
 {
     [Fact]
-    public void CapabilityGraph_UsesClosedRequiresProvidesEdgesAndOwnershipSnapshot()
+    public void CapabilityGraph_ProducesCapabilitiesAndOwnershipSnapshot()
     {
         var services = TestServices.Create();
         AssistantComposition composition = VoiceAssistant.CreateBuilder()
@@ -33,8 +32,8 @@ public sealed partial class VoiceAssistantLifecycleTests
             .UseTts(services.Tts)
             .BuildComposition();
 
-        Assert.Contains(composition.Snapshot.CapabilityEdges, edge => edge == "AudioFrontend:Provides:AudioCapture:0");
-        Assert.Contains(composition.Snapshot.CapabilityEdges, edge => edge == "Recognition:Requires:TurnBoundary:0");
+        Assert.Contains("AudioCapture", composition.Snapshot.Capabilities);
+        Assert.Contains("TurnBoundary", composition.Snapshot.Capabilities);
         Assert.DoesNotContain("StructuredToolUse", Enum.GetNames<AssistantCapability>());
         Assert.Contains("ResponseGeneration", Enum.GetNames<AssistantCapability>());
         Assert.Contains(composition.Snapshot.Ownership,
@@ -55,7 +54,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     }
 
     [Fact]
-    public void RuntimeEffectRunner_BindsSevenDistinctCapabilityFamilyHandlers()
+    public void RuntimeEffectRunner_BindsDedicatedRuntimeCollaborators()
     {
         var services = TestServices.Create();
         using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
@@ -68,23 +67,25 @@ public sealed partial class VoiceAssistantLifecycleTests
 
         object runtime = typeof(VoiceAssistant).GetField("_runtime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(assistant)!;
         object effectRunner = RuntimeGraphProbe.RequireField(runtime, "_effects");
-        var handlers = (AssistantEffectHandlers)effectRunner.GetType()
-            .GetField("_handlers", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(effectRunner)!;
+        Assert.IsType<AssistantEffectRunner>(effectRunner);
 
-        object?[] handlerInstances =
+        string[] requiredFields =
         [
-            handlers.InputGate,
-            handlers.Recognition,
-            handlers.ResponseGeneration,
-            handlers.Playback,
-            handlers.Events,
-            handlers.RuntimeEffects,
+            "_inputGate",
+            "_recognition",
+            "_responses",
+            "_playbackInterruption",
+            "_events",
+            "_responseModule",
+            "_turnCompletion",
         ];
+        object?[] collaborators = requiredFields
+            .Select(name => effectRunner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(effectRunner))
+            .ToArray();
 
-        Assert.DoesNotContain(handlerInstances, handler => handler is null);
-        Assert.DoesNotContain(handlerInstances, handler => ReferenceEquals(handler, runtime));
-        Assert.Equal(handlerInstances.Length, handlerInstances.Distinct(ReferenceEqualityComparer.Instance).Count());
+        Assert.DoesNotContain(collaborators, collaborator => collaborator is null);
+        Assert.DoesNotContain(collaborators, collaborator => ReferenceEquals(collaborator, runtime));
+        Assert.Equal(collaborators.Length, collaborators.Distinct(ReferenceEqualityComparer.Instance).Count());
     }
 
     [Fact]
@@ -525,19 +526,10 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void PublicEventEffects_AreBoundToDedicatedTypedHandler()
     {
         Assert.Contains(ShellSurface.Fields, field => field.FieldType == typeof(AssistantRuntimePublicEventEffectHandler));
+        Assert.DoesNotContain(typeof(AssistantRuntime).GetInterfaces(), type => type == typeof(IAssistantEffectExecutor));
 
-        Assert.DoesNotContain(typeof(AssistantRuntime).GetInterfaces(), type => type == typeof(IPublicEventEffectHandler));
-
-        string source = File.ReadAllText(Path.Combine(
-            FindRepositoryRoot(),
-            "src",
-            "Assistant",
-            "VoiceBox.Assistant",
-            "Runtime",
-            "Effects",
-            "Execution",
-            "AssistantEffectHandlers.cs"));
-        Assert.Contains("IPublicEventEffectHandler events", source, StringComparison.Ordinal);
+        string runner = ReadRuntimeSource("Effects", "Execution", "AssistantEffectRunner.cs");
+        Assert.Contains("AssistantRuntimePublicEventEffectHandler", runner, StringComparison.Ordinal);
         string factory = File.ReadAllText(Path.Combine(
             FindRepositoryRoot(),
             "src",
@@ -548,7 +540,6 @@ public sealed partial class VoiceAssistantLifecycleTests
             "AssistantRuntimeFactory.cs"));
         Assert.Contains("plan.Speaker.Create", factory, StringComparison.Ordinal);
         Assert.Contains("plan.Wakeup.Create", factory, StringComparison.Ordinal);
-        Assert.Contains("public IPublicEventEffectHandler Events { get; }", source, StringComparison.Ordinal);
         // The aggregate handler interface must stay deleted so no single object can claim every
         // capability family again.
         Assert.Null(typeof(VoiceAssistant).Assembly.GetType("VoiceBox.Assistant.Composition.IAssistantEffectHandlerSet"));

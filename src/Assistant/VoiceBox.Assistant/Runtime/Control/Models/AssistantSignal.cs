@@ -1,5 +1,6 @@
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Kernel.Signals;
 
 namespace VoiceBox.Assistant.Runtime.Control.Models;
 
@@ -231,5 +232,46 @@ internal readonly record struct AssistantSignal
         }
 
         return new AssistantSignal(kind, turnId, operationId, 0, false, default, null, null, failure);
+    }
+
+    public TurnSignal? ToTurnSignal(AssistantState conversationState, long sourceSequence = 0, long sourceTimestamp = 0)
+    {
+        TurnSignal? projected = Kind switch
+        {
+            AssistantSignalKind.WakeupModeChanged => TurnSignal.WakeupObserved(
+                OperationId,
+                Wakeup.FromMode,
+                Wakeup.ToMode,
+                hasWakeup: false,
+                keyword: string.Empty,
+                score: 0,
+                threshold: 0,
+                durationMs: 0,
+                startTimeMs: 0,
+                KernelWakeupTriggerKind.None),
+            AssistantSignalKind.RecognitionStarted when !SuppressKernelProjection => TurnSignal.RecognitionSessionReady(TurnId, OperationId),
+            AssistantSignalKind.RecognitionCompleted when !SuppressKernelProjection => TurnSignal.RecognitionCompleted(
+                TurnId,
+                OperationId,
+                Text ?? string.Empty,
+                TimeSpan.FromTicks(DurationTicks)),
+            AssistantSignalKind.RecognitionFailed => TurnSignal.RecognitionFailed(TurnId, OperationId, Failure.ToKernelFailure()),
+            AssistantSignalKind.ResponseSpeakableStarted => TurnSignal.PlaybackStarted(TurnId, OperationId),
+            AssistantSignalKind.BackgroundResponseStarted => TurnSignal.BackgroundResponseStarted(TurnId, OperationId),
+            AssistantSignalKind.ResponseCompleted => TurnSignal.ResponseGenerated(TurnId, OperationId, Text ?? string.Empty),
+            AssistantSignalKind.PlaybackCompleted => TurnSignal.PlaybackCompleted(TurnId, OperationId, Text ?? string.Empty, TimeSpan.FromTicks(DurationTicks)),
+            AssistantSignalKind.ResponseFailed => TurnSignal.OperationFailed(TurnId, OperationId, Failure.ToKernelFailure()),
+            AssistantSignalKind.OperationCanceled => TurnSignal.CancelRequested(TurnId, OperationId, "response-cancelled"),
+            AssistantSignalKind.ValidationCancelled => TurnSignal.CancelRequested(TurnId, OperationId, "barge-in-validation-cancelled"),
+            AssistantSignalKind.TurnCompleted when conversationState == AssistantState.Thinking =>
+                TurnSignal.CancelRequested(TurnId, OperationId, "response-completed-without-playback"),
+            AssistantSignalKind.TurnCompleted when conversationState is not AssistantState.Idle and not AssistantState.Speaking =>
+                TurnSignal.CancelRequested(TurnId, OperationId, "turn-completed"),
+            AssistantSignalKind.InterruptionResolved => TurnSignal.InterruptionResolved(TurnId, OperationId, Flag, Reason),
+            AssistantSignalKind.RuntimeFault => TurnSignal.RuntimeFaultObserved(Failure.ToKernelFailure()),
+            _ => null,
+        };
+
+        return projected is { } value ? value.WithSourceMetadata(sourceSequence, sourceTimestamp) : null;
     }
 }

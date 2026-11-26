@@ -30,5 +30,13 @@ namespace VoiceBox.Assistant.Api.Configuration
         /// 给中文短唤醒词留足余量, 避免 ASR 偶发少掉唤醒词开头。
         /// </summary>
         public int ReplayLeadInMs { get; set; } = 400;
+
+        internal VoiceAssistantWakeupOptions Clone() => new()
+        {
+            Enable = Enable,
+            ServiceName = ServiceName,
+            PreRollMs = PreRollMs,
+            ReplayLeadInMs = ReplayLeadInMs,
+        };
     }
 }

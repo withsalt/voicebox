@@ -65,5 +65,22 @@ namespace VoiceBox.Assistant.Api.Configuration
 
         internal string ResolveProfilePath()
             => Path.GetFullPath(Path.IsPathRooted(ProfilePath) ? ProfilePath : Path.Combine(AppContext.BaseDirectory, ProfilePath));
+
+        internal VoiceAssistantSpeakerOptions Clone() => new()
+        {
+            ServiceName = ServiceName,
+            ProfilePath = ProfilePath,
+            AudioRetentionMs = AudioRetentionMs,
+            InferenceQueueCapacity = InferenceQueueCapacity,
+            MaxRealtimeWindowMs = MaxRealtimeWindowMs,
+            PrefetchMaxWindows = PrefetchMaxWindows,
+            MinFrameRms = MinFrameRms,
+            PrefixHighConfidenceEnabled = PrefixHighConfidenceEnabled,
+            PrefixHighConfidenceMs = PrefixHighConfidenceMs,
+            WakeupPostTriggerEvidenceMs = WakeupPostTriggerEvidenceMs,
+            WakeupStrongScoreMargin = WakeupStrongScoreMargin,
+            Threshold = Threshold,
+            Confirmation = Confirmation?.Clone()!,
+        };
     }
 }

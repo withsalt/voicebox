@@ -2,13 +2,12 @@ using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.Playback.Contracts;
-using VoiceBox.Assistant.Modules.Recognition.Contracts;
+using VoiceBox.Assistant.Modules.Playback.Controllers;
+using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
@@ -26,20 +25,20 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 /// candidate's Match stops playback; otherwise acoustic confirmation does. Whole-utterance
 /// recognition then decides whether to start a response.
 /// </summary>
-internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveNearEndConversationView
+internal sealed class BargeInTurnCoordinator : IActiveNearEndConversationView
 {
     private readonly ITurnStateView _turnState;
     private readonly SpeechCandidateOwner _candidates;
     private readonly ConfirmedBargeInApplier _applier;
     private readonly BargeInValidationTurnOwner _validation;
-    private readonly IRecognitionTurnLifecyclePort _recognitionTurn;
+    private readonly RecognitionTurnOwner _recognitionTurn;
     private readonly BargeInDiagnosticsCoordinator _diagnostics;
     private readonly BargeInDecisionJournal _journal;
-    private readonly IPlaybackInterruptionPort _playbackInterruption;
+    private readonly PlaybackInterruptionController _playbackInterruption;
     private readonly TurnContextStore _turnContexts;
     private readonly ITurnResource _resources;
     // Bound by composition once the recognition owner exists; see BindRecognition.
-    private IRecognitionPreparationPort? _boundRecognitionPreparation;
+    private RecognitionTurnCoordinator? _boundRecognitionPreparation;
     private readonly AssistantControlSignalGateway _controlSignals;
     private readonly RuntimeRunScope _runScope;
     private readonly InputGate _gate;
@@ -47,10 +46,9 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
     private readonly VoiceAssistantOptions _options;
     private readonly VoiceAssistantConversationOptions _conversationOptions;
     private readonly bool _identityRequired;
-    private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
     private readonly bool _wakeupInstalled;
     private readonly ILogger _logger;
-    private TurnCompletionCoordinator? _turnCompletion;
+    private readonly TurnCompletionCoordinator _turnCompletion;
 
     public const string SpeakerMatchReason = "speaker-match";
     public const string AudioConfirmedReason = "audio-confirmed";
@@ -60,10 +58,10 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
         SpeechCandidateOwner candidates,
         ConfirmedBargeInApplier applier,
         BargeInValidationTurnOwner validation,
-        IRecognitionTurnLifecyclePort recognitionTurn,
+        RecognitionTurnOwner recognitionTurn,
         BargeInDiagnosticsCoordinator diagnostics,
         BargeInDecisionJournal journal,
-        IPlaybackInterruptionPort playbackInterruption,
+        PlaybackInterruptionController playbackInterruption,
         TurnContextStore turnContexts,
         ITurnResource resources,
         AssistantControlSignalGateway controlSignals,
@@ -72,8 +70,8 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
         IWakeupModule? wakeup,
         VoiceAssistantOptions options,
         bool identityRequired,
-        ILogger logger,
-        VoiceAssistantBenchmarkProbe? benchmarkProbe = null)
+        TurnCompletionCoordinator turnCompletion,
+        ILogger logger)
     {
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
         _candidates = candidates ?? throw new ArgumentNullException(nameof(candidates));
@@ -92,7 +90,7 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _conversationOptions = _options.Conversation;
         _identityRequired = identityRequired;
-        _benchmarkProbe = benchmarkProbe;
+        _turnCompletion = turnCompletion ?? throw new ArgumentNullException(nameof(turnCompletion));
         _wakeupInstalled = wakeup is not null;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -103,19 +101,14 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
     /// start unwinds a validation — so one of the two edges has to be closed here. Both sides of the
     /// cycle are narrow typed ports, never each other's concrete type.
     /// </summary>
-    public void BindRecognition(IRecognitionPreparationPort recognitionPreparation)
+    public void BindRecognition(RecognitionTurnCoordinator recognitionPreparation)
     {
         _boundRecognitionPreparation = recognitionPreparation ?? throw new ArgumentNullException(nameof(recognitionPreparation));
     }
 
-    private IRecognitionPreparationPort _recognitionPreparation
+    private RecognitionTurnCoordinator _recognitionPreparation
         => _boundRecognitionPreparation ?? throw new InvalidOperationException(
             "BindRecognition must be called before the barge-in owner handles a decision.");
-
-    public void Bind(TurnCompletionCoordinator turnCompletion)
-    {
-        _turnCompletion = turnCompletion ?? throw new ArgumentNullException(nameof(turnCompletion));
-    }
 
     public BargeInSemanticPlan ObserveConfirmedBargeIn(
         SpeakingDecision decision,
@@ -163,7 +156,6 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
             return default;
 
         SpeakingDecision decision = plan.Decision;
-        _benchmarkProbe?.ObserveControlTrace("barge-in.confirmed", decision.TurnId, detail: plan.Source.ToString());
         _diagnostics.RecordConfirmed(decision, plan.Source);
         _wakeup?.MarkUserActivity();
         if (!_applier.Apply(decision, plan.InitialAudio))
@@ -209,7 +201,6 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
                 SpeakerMatchReason);
         }
 
-        _benchmarkProbe?.ObserveControlTrace("physical-interrupt-issued.dtd", decision.TurnId);
         return ObserveValidatedBargeIn(
             decision.TurnId,
             text: null,
@@ -227,7 +218,6 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
             return ObserveRejectedBargeIn(plan.TurnId, text: null, reason: "command-denied-speaker-unavailable:kernel-rejected");
         }
 
-        _benchmarkProbe?.ObserveControlTrace("physical-interrupt-issued.speaker-match", plan.TurnId);
         _logger.LogDebug(
             "physical-interrupt-issued:speaker-match: turnId={TurnId}, interruptedTurnId={InterruptedTurnId}.",
             plan.TurnId,
@@ -376,7 +366,6 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
 
         if (plan.Kind == BargeInSemanticPlanKind.ValidationAccepted)
         {
-            _benchmarkProbe?.ObserveControlTrace("validation.accept.begin", plan.TurnId, detail: plan.Reason);
             _logger.LogDebug(
                 "播放期 barge-in 已接受: turnId={TurnId}, interruptedTurnId={InterruptedTurnId}, " +
                 "reason={Reason}, textPresent={TextPresent}.",
@@ -420,7 +409,7 @@ internal sealed class BargeInTurnCoordinator : IBargeInTurnSupportPort, IActiveN
     public void ProcessCompleteValidationTurn(long turnId, bool endConversationRequested)
     {
         CancellationTokenSource? responseCts = _turnState.IsCurrentTurn(turnId) ? _resources.GetOrCreate(turnId).ResponseCts : null;
-        bool completedCurrentTurn = _turnCompletion!.TryCompleteTurn(turnId, endConversationRequested, publishStateTransition: false);
+        bool completedCurrentTurn = _turnCompletion.TryCompleteTurn(turnId, endConversationRequested, publishStateTransition: false);
         if (completedCurrentTurn && responseCts?.IsCancellationRequested != true && _runScope.CanOpenInput && IsIdleWithoutCandidate)
         {
             _gate.Open();

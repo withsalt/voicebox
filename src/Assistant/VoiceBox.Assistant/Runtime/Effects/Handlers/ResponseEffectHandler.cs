@@ -1,35 +1,33 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Events;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Kernel.Effects;
 using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.Response.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
+using VoiceBox.Assistant.Runtime.Effects.Resources;
+using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.TurnContext;
 
 namespace VoiceBox.Assistant.Runtime.Effects.Handlers;
 
-internal sealed class ResponseEffectHandler : IResponseEffectHandler
+internal sealed class ResponseEffectHandler
 {
     private readonly ResponseModule _responses;
     private readonly TurnContextStore _turnContexts;
-    private readonly IResponseTurnResourcePort _turnResources;
-    private readonly IEffectBackgroundScheduler _scheduler;
+    private readonly ResponseTurnResources _turnResources;
+    private readonly AssistantTaskSupervisor _scheduler;
     private readonly ILogger _logger;
-    private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
     private readonly bool _continuousConversationEnabled;
     private readonly IWakeupModule? _wakeup;
 
     public ResponseEffectHandler(
         ResponseModule responses,
         TurnContextStore turnContexts,
-        IResponseTurnResourcePort turnResources,
-        IEffectBackgroundScheduler scheduler,
+        ResponseTurnResources turnResources,
+        AssistantTaskSupervisor scheduler,
         ILogger logger,
         bool continuousConversationEnabled,
-        IWakeupModule? wakeup,
-        VoiceAssistantBenchmarkProbe? benchmarkProbe = null)
+        IWakeupModule? wakeup)
     {
         _responses = responses ?? throw new ArgumentNullException(nameof(responses));
         _turnContexts = turnContexts ?? throw new ArgumentNullException(nameof(turnContexts));
@@ -38,7 +36,6 @@ internal sealed class ResponseEffectHandler : IResponseEffectHandler
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _continuousConversationEnabled = continuousConversationEnabled;
         _wakeup = wakeup;
-        _benchmarkProbe = benchmarkProbe;
     }
 
     public ValueTask GenerateResponseAsync(GenerateResponseEffect effect, CancellationToken cancellationToken)
@@ -51,7 +48,6 @@ internal sealed class ResponseEffectHandler : IResponseEffectHandler
     public ValueTask CancelResponseAsync(CancelResponseEffect effect, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        _benchmarkProbe?.ObserveControlTrace("effect.cancel-response", effect.TurnId, effect.OperationId);
         _responses.Cancel(effect.TurnId);
         return ValueTask.CompletedTask;
     }

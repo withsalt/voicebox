@@ -1,31 +1,30 @@
 using VoiceBox.Assistant.Kernel.Effects;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Models;
-using VoiceBox.Assistant.Runtime.Contracts;
-using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
+using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.TurnContext;
 
 namespace VoiceBox.Assistant.Runtime.Effects.Handlers;
 
-internal sealed class RecognitionEffectHandler : IRecognitionEffectHandler
+internal sealed class RecognitionEffectHandler
 {
     private readonly RecognitionModule _recognition;
     private readonly TurnContextStore _turnContexts;
-    private readonly IAssistantControlSignalSink _signals;
-    private readonly IEffectBackgroundScheduler _scheduler;
+    private readonly AssistantControlSignalGateway _signals;
+    private readonly AssistantTaskSupervisor _scheduler;
     private readonly ControlOperationRegistry _operations;
-    private readonly IRuntimeCancellationView _runtime;
+    private readonly RuntimeRunScope _runtime;
 
     public RecognitionEffectHandler(
         RecognitionModule recognition,
         TurnContextStore turnContexts,
-        IAssistantControlSignalSink signals,
-        IEffectBackgroundScheduler scheduler,
+        AssistantControlSignalGateway signals,
+        AssistantTaskSupervisor scheduler,
         ControlOperationRegistry operations,
-        IRuntimeCancellationView runtime)
+        RuntimeRunScope runtime)
     {
         _recognition = recognition ?? throw new ArgumentNullException(nameof(recognition));
         _turnContexts = turnContexts ?? throw new ArgumentNullException(nameof(turnContexts));
@@ -38,7 +37,7 @@ internal sealed class RecognitionEffectHandler : IRecognitionEffectHandler
     public ValueTask PrepareRecognitionAsync(PrepareRecognitionEffect effect, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        CancellationToken runToken = _runtime.RunToken;
+        CancellationToken runToken = _runtime.Token;
         runToken.ThrowIfCancellationRequested();
         _turnContexts.TryCreate(effect.TurnId);
         _scheduler.Schedule(
@@ -51,7 +50,7 @@ internal sealed class RecognitionEffectHandler : IRecognitionEffectHandler
     public ValueTask FinishRecognitionAsync(FinishRecognitionEffect effect, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        CancellationToken runToken = _runtime.RunToken;
+        CancellationToken runToken = _runtime.Token;
         runToken.ThrowIfCancellationRequested();
         _scheduler.Schedule("recognition.finish", effect.TurnId, () => FinishAsync(effect, runToken));
         return ValueTask.CompletedTask;

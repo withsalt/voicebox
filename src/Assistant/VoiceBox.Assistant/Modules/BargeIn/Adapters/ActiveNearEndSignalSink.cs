@@ -1,11 +1,5 @@
 using System.Diagnostics;
-using VoiceBox.Assistant.Api.Events;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.Recognition.Contracts;
-using VoiceBox.Assistant.Modules.TurnBoundary;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
@@ -21,23 +15,17 @@ internal sealed class ActiveNearEndSignalSink : IActiveNearEndSignalSink
 {
     private readonly AssistantControlIngress _ingress;
     private readonly ControlOperationRegistry _operations;
-    private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
 
-    public ActiveNearEndSignalSink(
-        AssistantControlIngress ingress,
-        ControlOperationRegistry operations,
-        VoiceAssistantBenchmarkProbe? benchmarkProbe)
+    public ActiveNearEndSignalSink(AssistantControlIngress ingress, ControlOperationRegistry operations)
     {
         _ingress = ingress ?? throw new ArgumentNullException(nameof(ingress));
         _operations = operations ?? throw new ArgumentNullException(nameof(operations));
-        _benchmarkProbe = benchmarkProbe;
     }
 
     public long NextOperationId() => _operations.NextOperationId();
 
     public bool TryEnqueueConfirmation(long operationId)
     {
-        _benchmarkProbe?.ObserveControlTrace("near-end.admission.begin", operationId: operationId);
         _operations.ArmInterruptionAdmission();
         bool accepted = _ingress.TryEnqueueCritical(
             AssistantSignal.ActiveNearEndInterruptionRequested(operationId),
@@ -49,10 +37,6 @@ internal sealed class ActiveNearEndSignalSink : IActiveNearEndSignalSink
             _operations.DisarmInterruptionAdmission();
             if (!_ingress.HasTerminalFault)
                 Terminate("VBX-CTRL-012", "confirmation-admission-failed");
-        }
-        else
-        {
-            _benchmarkProbe?.ObserveControlTrace("near-end.admission.accepted", operationId: operationId);
         }
 
         return accepted;

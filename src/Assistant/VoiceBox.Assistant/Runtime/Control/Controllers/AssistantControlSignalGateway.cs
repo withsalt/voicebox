@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Modules.Playback.Contracts;
 using VoiceBox.Assistant.Modules.Recognition.Models;
 using VoiceBox.Assistant.Modules.Response.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
@@ -17,10 +18,10 @@ namespace VoiceBox.Assistant.Runtime.Control.Controllers;
 /// the correlation gate, admits to the bounded ingress and awaits the consumer's verdict.
 /// </summary>
 internal sealed class AssistantControlSignalGateway :
-    IAssistantControlSignalSink,
     IResponseControlSignalPort,
     IRecognitionControlSignalPort,
-    IBargeInValidationControlSignalPort
+    IBargeInValidationControlSignalPort,
+    IPlaybackStartedSink
 {
     private readonly AssistantControlIngress _ingress;
     private readonly ControlOperationRegistry _operations;
@@ -274,6 +275,22 @@ internal sealed class AssistantControlSignalGateway :
         {
             _ingress.TryTerminate(
                 new AssistantFailure("VBX-CTRL-019", "capacity", "wakeup-control-plane", "wake-mode-admission-failed"),
+                Stopwatch.GetTimestamp(),
+                out _);
+        }
+    }
+
+    public void OnPlaybackStarted(long turnId)
+    {
+        if (_ingress.TryEnqueueCritical(AssistantSignal.PlaybackTransportStarted(turnId), Stopwatch.GetTimestamp(), AssistantSignalSource.Playback, out _))
+        {
+            return;
+        }
+
+        if (!_ingress.HasTerminalFault)
+        {
+            _ingress.TryTerminate(
+                new AssistantFailure("VBX-CTRL-021", "capacity", "playback-data-plane", "playback-start-admission-failed"),
                 Stopwatch.GetTimestamp(),
                 out _);
         }

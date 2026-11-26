@@ -142,9 +142,6 @@ public sealed partial class VoiceAssistantLifecycleTests
         Assert.Contains("WakeupGate", wakeupWithSpeaker.Snapshot.Capabilities);
         Assert.Contains("SpeakerEvidence", wakeupWithSpeaker.Snapshot.Capabilities);
         Assert.Contains("SpeakerCaptureTimeline", wakeupWithSpeaker.Snapshot.Capabilities);
-        Assert.Contains("Speaker:Requires:SpeakerCaptureTimeline:0", wakeupWithSpeaker.Snapshot.CapabilityEdges);
-        Assert.DoesNotContain("Speaker:Requires:ProcessedCaptureTimeline:0", wakeupWithSpeaker.Snapshot.CapabilityEdges);
-        Assert.Contains("Wakeup:Requires:SpeakerEvidence:0", wakeupWithSpeaker.Snapshot.CapabilityEdges);
 
         // Confirmation off: an installed speaker provider is ignored for online verification.
         AssistantComposition speakerWithoutKws = VoiceAssistant.CreateBuilder()
@@ -271,7 +268,8 @@ public sealed partial class VoiceAssistantLifecycleTests
             .AddSpeakerVerification(services.Speaker)
             .BuildComposition();
 
-        Assert.Contains("TurnBoundary:Requires:ProcessedCaptureTimeline:0", composition.Snapshot.CapabilityEdges);
-        Assert.DoesNotContain("Speaker:Requires:ProcessedCaptureTimeline:0", composition.Snapshot.CapabilityEdges);
+        Assert.Contains("ProcessedCaptureTimeline", composition.Snapshot.Capabilities);
+        Assert.Contains("SpeakerCaptureTimeline", composition.Snapshot.Capabilities);
+        Assert.Contains("SpeakerEvidence", composition.Snapshot.Capabilities);
     }
 }

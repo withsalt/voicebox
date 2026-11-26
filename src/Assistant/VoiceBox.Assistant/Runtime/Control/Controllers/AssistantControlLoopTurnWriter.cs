@@ -17,7 +17,7 @@ namespace VoiceBox.Assistant.Runtime.Control.Controllers;
 /// AssistantControlLoop consumer is the only one permitted to commit it, and every new value comes
 /// from the pure Kernel reduction of the current snapshot.
 /// </summary>
-internal sealed class AssistantControlLoopTurnWriter : ITurnSemanticCommitPort
+internal sealed class AssistantControlLoopTurnWriter
 {
     private readonly TurnSnapshotStore _snapshots;
     private readonly TurnStateProjection _projection;
@@ -25,7 +25,7 @@ internal sealed class AssistantControlLoopTurnWriter : ITurnSemanticCommitPort
     private readonly AssistantRuntimePublicEventEffectHandler _events;
     private readonly AssistantControlLoopHost _loopHost;
     private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
-    private AssistantEffectRunner? _effects;
+    private IAssistantEffectExecutor? _effects;
     private long _lastPublicationSequence;
 
     public AssistantControlLoopTurnWriter(
@@ -57,7 +57,7 @@ internal sealed class AssistantControlLoopTurnWriter : ITurnSemanticCommitPort
     public void AddCommittedObserver(ICommittedTurnObserver observer)
         => _committedObservers.Add(observer ?? throw new ArgumentNullException(nameof(observer)));
 
-    public void BindEffects(AssistantEffectRunner effects)
+    public void BindEffects(IAssistantEffectExecutor effects)
     {
         if (_effects is not null)
             throw new InvalidOperationException("Assistant effect runner was already bound.");

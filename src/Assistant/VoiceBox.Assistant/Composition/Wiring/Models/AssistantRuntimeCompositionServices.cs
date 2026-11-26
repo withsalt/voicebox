@@ -1,6 +1,11 @@
-using VoiceBox.Assistant.Modules.Playback.Contracts;
-using VoiceBox.Assistant.Runtime;
+using VoiceBox.Assistant.Modules.Playback.Controllers;
+using VoiceBox.Assistant.Modules.Recognition.Controllers;
+using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
+using VoiceBox.Assistant.Modules.Wakeup.Contracts;
+using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
+using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Runtime.TurnContext;
 
 namespace VoiceBox.Assistant.Composition.Wiring.Models;
 
@@ -11,6 +16,11 @@ namespace VoiceBox.Assistant.Composition.Wiring.Models;
 internal sealed class AssistantRuntimeCompositionServices
 {
     public required AssistantRuntimeLifecycle Lifecycle { get; init; }
-    public required AssistantRuntimeHostSurface HostSurface { get; init; }
-    public required ISpeechPlaybackControlPort SpeechPlayback { get; init; }
+    public required AssistantEventDispatcher Events { get; init; }
+    public required ITurnStateView TurnState { get; init; }
+    public required SpeechBoundaryIngress SpeechBoundary { get; init; }
+    public required TurnContextStore TurnContexts { get; init; }
+    public required RecognitionTurnCoordinator Recognition { get; init; }
+    public IWakeupModule? Wakeup { get; init; }
+    public required PlaybackModule SpeechPlayback { get; init; }
 }

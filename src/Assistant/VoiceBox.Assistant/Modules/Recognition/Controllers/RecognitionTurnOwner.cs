@@ -12,7 +12,7 @@ namespace VoiceBox.Assistant.Modules.Recognition.Controllers;
 /// Routes committed turn observations to the recognition module. This owner deliberately has no
 /// ASR/session/PCM storage of its own; <see cref="RecognitionModule"/> is the sole capture owner.
 /// </summary>
-internal sealed class RecognitionTurnOwner : IRecognitionBoundaryPort
+internal sealed class RecognitionTurnOwner
 {
     private readonly IRecognitionCaptureOwner _capture;
     private readonly ITurnStateView _turnState;

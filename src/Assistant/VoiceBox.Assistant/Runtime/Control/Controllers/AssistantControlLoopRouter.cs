@@ -14,7 +14,6 @@ using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
-using VoiceBox.Assistant.Runtime.Control.Projections;
 using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Lifecycle.Models;
@@ -32,7 +31,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
     private readonly AssistantControlLoopHost _loopHost;
     private readonly ControlOperationRegistry _operations;
     private readonly ITurnStateView _turnState;
-    private readonly ITurnSemanticCommitPort _kernel;
+    private readonly AssistantControlLoopTurnWriter _kernel;
     private readonly TurnStateProjection _projection;
     private readonly TurnContextStore _turnContexts;
     private readonly SpeechBoundaryIngress _speechIngress;
@@ -52,7 +51,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
         AssistantControlLoopHost loopHost,
         ControlOperationRegistry operations,
         ITurnStateView turnState,
-        ITurnSemanticCommitPort kernel,
+        AssistantControlLoopTurnWriter kernel,
         TurnStateProjection projection,
         TurnContextStore turnContexts,
         SpeechBoundaryIngress speechIngress,
@@ -323,7 +322,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
         try
         {
             _loopHost.MarkTerminated();
-            _kernel.Commit(TurnSignal.RuntimeFaultObserved(AssistantSignalKernelProjection.ProjectFailure(failure)));
+            _kernel.Commit(TurnSignal.RuntimeFaultObserved(failure.ToKernelFailure()));
             _faults.Converge(failure);
             return ValueTask.CompletedTask;
         }
@@ -351,8 +350,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
 
     private KernelCommitResult ProjectAndCommit(AssistantSignal signal, ControlEnvelope envelope)
     {
-        TurnSignal? projected = AssistantSignalKernelProjection.Project(
-            signal,
+        TurnSignal? projected = signal.ToTurnSignal(
             _turnState.ConversationState,
             signal.SourceSequence != 0 ? signal.SourceSequence : envelope.IngressSequence,
             signal.SourceTimestamp != 0 ? signal.SourceTimestamp : envelope.SourceTimestamp);

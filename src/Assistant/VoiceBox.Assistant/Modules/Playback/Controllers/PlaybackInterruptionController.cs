@@ -3,8 +3,6 @@ using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.Playback.Contracts;
 using VoiceBox.Assistant.Modules.Playback.Models;
-using VoiceBox.Assistant.Runtime.Contracts;
-using VoiceBox.Assistant.Runtime.Models;
 
 namespace VoiceBox.Assistant.Modules.Playback.Controllers
 {
@@ -14,11 +12,11 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers
     /// belongs to the expected owner turn. There is no fallback to an unscoped
     /// <c>ClearQueue()</c>. Temporary gain changes also go through the logical playback owner.
     /// </summary>
-    internal sealed class PlaybackInterruptionController : IActiveNearEndPlaybackPort, IPlaybackInterruptionPort, IPlaybackActivityView
+    internal sealed class PlaybackInterruptionController : IActiveNearEndPlaybackPort
     {
         private readonly IAssistantAudioOutput _audio;
         private readonly PlaybackStartupGuard _startupGuard;
-        private readonly IPlaybackCancellationPort _playbackCancellation;
+        private readonly PlaybackModule _playbackCancellation;
         private readonly ILogger _logger;
         private long _ownedStops;
         private long _ignoredStops;
@@ -26,7 +24,7 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers
         public PlaybackInterruptionController(
             IAssistantAudioOutput audio,
             PlaybackStartupGuard startupGuard,
-            IPlaybackCancellationPort playbackCancellation,
+            PlaybackModule playbackCancellation,
             ILogger logger)
         {
             _audio = audio ?? throw new ArgumentNullException(nameof(audio));
@@ -113,8 +111,5 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers
             _logger.LogDebug("playback-gain-restored: ownerTurnId={TurnId}.", ownerTurnId);
             return true;
         }
-
-        PlaybackActivitySnapshot IPlaybackActivityView.GetActivitySnapshot()
-            => new(IsPlaybackActive);
     }
 }

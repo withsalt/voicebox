@@ -9,7 +9,7 @@ using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Runtime;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
+using VoiceBox.Assistant.Runtime.Effects.Execution;
 using VoiceBox.Assistant.Runtime.Effects.Handlers;
 using VoiceBox.Assistant.Runtime.TurnContext;
 using Xunit;
@@ -83,7 +83,6 @@ public sealed class ControlLoopContractTests
         Assert.Null(assembly.GetType("VoiceBox.Assistant.Runtime.Control.ITurnSemanticRequestPort"));
         Assert.Null(assembly.GetType("VoiceBox.Assistant.Runtime.Control.TurnSemanticRequestPort"));
 
-        Type commitPort = Require(assembly, "VoiceBox.Assistant.Runtime.Control.Contracts.ITurnSemanticCommitPort");
         Type writer = Require(assembly, "VoiceBox.Assistant.Runtime.Control.Controllers.AssistantControlLoopTurnWriter");
         Type router = Require(assembly, "VoiceBox.Assistant.Runtime.Control.Controllers.AssistantControlLoopRouter");
         Type[] featureCoordinators =
@@ -97,11 +96,10 @@ public sealed class ControlLoopContractTests
         foreach (Type feature in featureCoordinators)
         {
             FieldInfo[] fields = feature.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-            Assert.DoesNotContain(fields, field => field.FieldType == commitPort || field.FieldType == writer);
+            Assert.DoesNotContain(fields, field => field.FieldType == writer);
         }
 
-        Assert.Contains(router.GetFields(BindingFlags.Instance | BindingFlags.NonPublic), field => field.FieldType == commitPort);
-        Assert.Equal(["Commit"], commitPort.GetMethods().Select(static method => method.Name).ToArray());
+        Assert.Contains(router.GetFields(BindingFlags.Instance | BindingFlags.NonPublic), field => field.FieldType == writer);
     }
 
     [Fact]
@@ -148,16 +146,8 @@ public sealed class ControlLoopContractTests
         AssertCalls(typeof(BargeInTurnCoordinator), "CommitInterruptionRequested", typeof(ConfirmedBargeInApplier), "Apply");
         AssertCalls(typeof(WakeupInterruptOwner), "ObserveInterrupt", typeof(TurnCompletionCoordinator), "TryObserveWakeupInterrupt");
         AssertCalls(typeof(WakeupInterruptOwner), "CommitInterrupt", typeof(TurnCompletionCoordinator), "CommitWakeupInterrupt");
-        AssertCalls(
-            typeof(RecognitionTurnCoordinator),
-            "ObserveResetAfterAsrStartFailure",
-            typeof(IBargeInTurnSupportPort),
-            "TryObserveAsrStartFailure");
-        AssertCalls(
-            typeof(RecognitionTurnCoordinator),
-            "CommitResetAfterAsrStartFailure",
-            typeof(IBargeInTurnSupportPort),
-            "CommitAsrStartFailure");
+        AssertCalls(typeof(RecognitionTurnCoordinator), "ObserveResetAfterAsrStartFailure", typeof(BargeInTurnCoordinator), "TryObserveAsrStartFailure");
+        AssertCalls(typeof(RecognitionTurnCoordinator), "CommitResetAfterAsrStartFailure", typeof(BargeInTurnCoordinator), "CommitAsrStartFailure");
         AssertDoesNotCall(
             typeof(RecognitionTurnCoordinator),
             "ObserveResetAfterAsrStartFailure",
@@ -248,18 +238,12 @@ public sealed class ControlLoopContractTests
     }
 
     [Fact]
-    public void AssistantRuntime_DoesNotImplementAnyEffectHandlerFamily()
+    public void AssistantRuntime_DoesNotImplementEffectExecution()
     {
-        // The shell may schedule and own resources, but each capability family must be answered
-        // by its own handler type (architecture §5#4).
+        Assert.DoesNotContain(typeof(AssistantRuntime).GetInterfaces(), type => type == typeof(IAssistantEffectExecutor));
         Assert.DoesNotContain(
-            typeof(AssistantRuntime).GetInterfaces(),
-            type => type == typeof(IInputGateEffectHandler) ||
-                type == typeof(IRecognitionEffectHandler) ||
-                type == typeof(IResponseEffectHandler) ||
-                type == typeof(IPlaybackEffectHandler) ||
-                type == typeof(IRuntimeEffectHandler) ||
-                type == typeof(IPublicEventEffectHandler));
+            typeof(AssistantRuntime).GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly),
+            field => field.FieldType == typeof(AssistantEffectRunner));
     }
 
     [Theory]

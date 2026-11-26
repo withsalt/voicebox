@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using System.Runtime.ExceptionServices;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
@@ -10,12 +11,11 @@ using VoiceBox.Assistant.Modules.Response.Adapters;
 using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Realtime.Resampling;
+using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
 using VoiceBox.Assistant.Runtime.Gates;
-using VoiceBox.Assistant.Runtime.Lifecycle.Contracts;
 using VoiceBox.Assistant.Runtime.Lifecycle.Models;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Runtime.Telemetry;
@@ -28,12 +28,11 @@ namespace VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 /// barriers on the control plane, the module topology hand-off, and the two lifecycle state
 /// publications TurnKernel does not model. Conversation semantics stay entirely with the Kernel.
 /// </summary>
-internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
+internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
 {
     private readonly object _lifecycleLock;
     private readonly RuntimeRunScope _runScope;
     private readonly AssistantRuntimeLifecycleCoordinator _modules;
-    private readonly RuntimeConversationStateMirror _stateMirror;
     private readonly AssistantControlLoopHost _loopHost;
     private readonly ControlPlaneAvailability _availability;
     private readonly AssistantControlSignalGateway _controlSignals;
@@ -56,6 +55,7 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
     private readonly ConversationBackgroundBridge? _backgroundBridge;
     private readonly ILogger _logger;
     private object _disposalOwner;
+    private int _publishedState = (int)AssistantState.Idle;
     private Task _startupTask = Task.CompletedTask;
     private Task? _stopTask;
 
@@ -63,7 +63,6 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
         object lifecycleLock,
         RuntimeRunScope runScope,
         AssistantRuntimeLifecycleCoordinator modules,
-        RuntimeConversationStateMirror stateMirror,
         AssistantControlLoopHost loopHost,
         ControlPlaneAvailability availability,
         AssistantControlSignalGateway controlSignals,
@@ -89,7 +88,6 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
         _lifecycleLock = lifecycleLock ?? throw new ArgumentNullException(nameof(lifecycleLock));
         _runScope = runScope ?? throw new ArgumentNullException(nameof(runScope));
         _modules = modules ?? throw new ArgumentNullException(nameof(modules));
-        _stateMirror = stateMirror ?? throw new ArgumentNullException(nameof(stateMirror));
         _loopHost = loopHost ?? throw new ArgumentNullException(nameof(loopHost));
         _availability = availability ?? throw new ArgumentNullException(nameof(availability));
         _controlSignals = controlSignals ?? throw new ArgumentNullException(nameof(controlSignals));
@@ -112,6 +110,17 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
         _backgroundBridge = backgroundBridge;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _disposalOwner = this;
+    }
+
+    private AssistantState PublishedState => (AssistantState)Volatile.Read(ref _publishedState);
+
+    void ICommittedTurnObserver.OnTurnCommitted(TurnSignal signal, AssistantState state)
+        => Interlocked.Exchange(ref _publishedState, (int)state);
+
+    private bool TryTransitionPublishedState(AssistantState to, out AssistantState old)
+    {
+        old = (AssistantState)Interlocked.Exchange(ref _publishedState, (int)to);
+        return old != to;
     }
 
     /// <summary>The facade is the object an ObjectDisposedException must name.</summary>
@@ -168,7 +177,7 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
                 throw new OperationCanceledException(startupCts.Token);
             _gate.Open();
 
-            bool stateChanged = _stateMirror.TryTransition(AssistantState.Idle, out AssistantState oldState);
+            bool stateChanged = TryTransitionPublishedState(AssistantState.Idle, out AssistantState oldState);
             _logger.LogInformation(AssistantRuntimeEventIds.Started, "VoiceAssistant started.");
             startupCompletion.TrySetResult();
 
@@ -203,7 +212,7 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
                 _runScope.ClearIfCurrent(runCts);
                 _runScope.MarkStopped();
                 _modules.FailStart();
-                stateChanged = _stateMirror.TryTransition(AssistantState.Stopped, out oldState);
+                stateChanged = TryTransitionPublishedState(AssistantState.Stopped, out oldState);
             }
 
             startupCompletion.TrySetResult();
@@ -281,7 +290,7 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
         stopCompletion = null;
         if (_stopTask is not null)
             return _stopTask;
-        if (!_runScope.IsStarted || _stateMirror.Current == AssistantState.Stopped || !_modules.BeginStop())
+        if (!_runScope.IsStarted || PublishedState == AssistantState.Stopped || !_modules.BeginStop())
         {
             return Task.CompletedTask;
         }
@@ -326,7 +335,7 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
         {
             lock (_lifecycleLock)
             {
-                if (ReferenceEquals(_stopTask, stopCompletion.Task) && _stateMirror.Current != AssistantState.Stopped)
+                if (ReferenceEquals(_stopTask, stopCompletion.Task) && PublishedState != AssistantState.Stopped)
                 {
                     _stopTask = null;
                 }
@@ -375,12 +384,9 @@ internal sealed class AssistantRuntimeLifecycle : IRuntimeStopPort
 
     private void TransitionToStopped()
     {
-        if (_stateMirror.TryTransition(AssistantState.Stopped, out AssistantState old))
+        if (TryTransitionPublishedState(AssistantState.Stopped, out AssistantState old))
             _turnCompletion.PublishStateChanged(0, old, AssistantState.Stopped);
     }
 
-    private void CancelActiveResponse()
-    {
-        ((IActiveResponseCancellationPort)_responses).CancelActiveResponse();
-    }
+    private void CancelActiveResponse() => _responses.CancelActiveResponse();
 }

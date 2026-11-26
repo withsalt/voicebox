@@ -3,8 +3,6 @@ using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
-using VoiceBox.Assistant.Modules.BargeIn;
-using VoiceBox.Assistant.Modules.Response.Contracts;
 using VoiceBox.Assistant.Modules.Response.Models;
 using VoiceBox.Assistant.Realtime.Resampling;
 using VoiceBox.Assistant.Modules.Playback.Contracts;
@@ -18,12 +16,7 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers;
 /// bounded queue backpressure, preroll, drain and the per-turn resampler lease. ResponseModule
 /// supplies speakable text; it does not create or dispose playback sessions directly.
 /// </summary>
-internal sealed class PlaybackModule :
-    IResponsePlaybackSessionFactory,
-    ISpeechPlaybackControlPort,
-    IPlaybackCancellationPort,
-    ISpeechPlaybackRequestExecutor,
-    IDisposable
+internal sealed class PlaybackModule : ISpeechPlaybackRequestExecutor, IDisposable
 {
     private readonly ISpeechSynthesisStreamPort _speechSynthesis;
     private readonly IAssistantAudioOutput _playback;
@@ -56,14 +49,6 @@ internal sealed class PlaybackModule :
         _coordinator = new SpeechPlaybackCoordinator(this, _devicePlayback);
     }
 
-    public IResponsePlaybackSession Create(long turnId)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (turnId <= 0)
-            throw new ArgumentOutOfRangeException(nameof(turnId), "Turn id must be positive.");
-        return new QueuedResponsePlaybackSession(this, turnId);
-    }
-
     /// <summary>
     /// Starts the single logical playback worker. The returned task represents the worker lifetime
     /// and is registered with <see cref="Runtime.Lifecycle.Controllers.AssistantTaskSupervisor"/> by the shell.
@@ -87,10 +72,7 @@ internal sealed class PlaybackModule :
         return await AwaitTextAsync(submission).ConfigureAwait(false);
     }
 
-    async ValueTask<SpeechEnqueueResult> ISpeechPlaybackControlPort.EnqueueSpeechAsync(
-        string text,
-        SpeechPlaybackQueuePosition queuePosition,
-        CancellationToken cancellationToken)
+    public async ValueTask<SpeechEnqueueResult> EnqueueSpeechAsync(string text, SpeechPlaybackQueuePosition queuePosition, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentNullException.ThrowIfNull(text);
@@ -103,22 +85,22 @@ internal sealed class PlaybackModule :
             queuePosition).ConfigureAwait(false);
     }
 
-    void ISpeechPlaybackControlPort.StopCurrentSpeechPlayback()
+    public void StopCurrentSpeechPlayback()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         _coordinator.TryStopActivePlayback();
     }
 
-    PlaybackStopOutcome IPlaybackCancellationPort.TryStopActivePlayback(long expectedOwnerTurnId)
+    public PlaybackStopOutcome TryStopActivePlayback(long expectedOwnerTurnId)
         => _coordinator.TryStopActivePlayback(expectedOwnerTurnId);
 
-    bool IPlaybackCancellationPort.TryDuckActivePlayback(long expectedOwnerTurnId, float gain, float originalGain)
+    public bool TryDuckActivePlayback(long expectedOwnerTurnId, float gain, float originalGain)
         => _coordinator.TryDuckActivePlayback(expectedOwnerTurnId, gain, originalGain);
 
-    bool IPlaybackCancellationPort.TryRestoreActivePlayback(long expectedOwnerTurnId)
+    public bool TryRestoreActivePlayback(long expectedOwnerTurnId)
         => _coordinator.TryRestoreActivePlayback(expectedOwnerTurnId);
 
-    long? IPlaybackCancellationPort.ActiveOwnerTurnId => _coordinator.ActiveOwnerTurnId;
+    public long? ActiveOwnerTurnId => _coordinator.ActiveOwnerTurnId;
 
     public void Dispose()
     {
@@ -174,23 +156,5 @@ internal sealed class PlaybackModule :
         if (!string.IsNullOrEmpty(text))
             yield return new SpeakableTextDelta(text);
         await Task.CompletedTask.ConfigureAwait(false);
-    }
-
-    private sealed class QueuedResponsePlaybackSession(PlaybackModule owner, long turnId) : IResponsePlaybackSession
-    {
-        private readonly PlaybackModule _owner = owner;
-        private readonly long _turnId = turnId;
-        private int _disposed;
-
-        public Task<string> PlayAsync(IAsyncEnumerable<SpeakableTextDelta> text, CancellationToken cancellationToken)
-        {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            return _owner.PlayAsync(_turnId, text, cancellationToken);
-        }
-
-        public void Dispose()
-        {
-            Interlocked.Exchange(ref _disposed, 1);
-        }
     }
 }

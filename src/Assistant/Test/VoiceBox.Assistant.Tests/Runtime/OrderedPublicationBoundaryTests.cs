@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Reflection;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Runtime.Publications;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Runtime.Publications.Models;
 using Xunit;
@@ -19,27 +18,23 @@ public sealed class OrderedPublicationBoundaryTests(ITestOutputHelper output)
     public async Task FaultedWorker_ReleasesUndeliverableEventsAndRejectsNewPublication(bool checkAdmission)
     {
         var dispatcher = new AssistantEventDispatcher(new object(), NullLogger.Instance);
-        var boundary = new OrderedPublicationBoundary(dispatcher, gapTimeout: TimeSpan.FromMilliseconds(20));
-        boundary.ReserveSequence();
-        long second = boundary.ReserveSequence();
-        var publication = new AssistantTextPublication(new AssistantTextEventArgs { Delta = "retained", IsThinking = false });
-        boundary.PublishCommitted(second, publication);
+        var boundary = new OrderedPublicationBoundary(dispatcher);
+        var text = new AssistantTextEventArgs { Delta = "retained", IsThinking = false };
+        boundary.InjectWorkerFaultForTest(new InvalidOperationException("worker-fault"));
         try
         {
             await Assert.ThrowsAsync<InvalidOperationException>(() => boundary.Completion.WaitAsync(TimeSpan.FromSeconds(2)));
             if (checkAdmission)
             {
                 long next = boundary.NextPublicationSequence;
-                Assert.Throws<InvalidOperationException>(() => boundary.PublishStream(publication));
-                Assert.Throws<InvalidOperationException>(() => boundary.PublishCommitted(second, publication));
-                Assert.Throws<InvalidOperationException>(() => boundary.ReserveSequence());
+                Assert.Throws<InvalidOperationException>(() => boundary.RaiseAssistantText(text));
                 Assert.Equal(next, boundary.NextPublicationSequence);
             }
             else
             {
-                var pending = (SortedDictionary<long, AssistantPublication>)typeof(OrderedPublicationBoundary)
-                    .GetField("_pending", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(boundary)!;
-                Assert.Empty(pending);
+                var queue = (Queue<PublicationEvent>)typeof(OrderedPublicationBoundary)
+                    .GetField("_queue", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(boundary)!;
+                Assert.Empty(queue);
             }
         }
         finally
@@ -76,18 +71,19 @@ public sealed class OrderedPublicationBoundaryTests(ITestOutputHelper output)
             }
         };
         await using var boundary = new OrderedPublicationBoundary(dispatcher);
-        var publication = new AssistantTextPublication(new AssistantTextEventArgs { Delta = "delta", IsThinking = false });
-        boundary.PublishStream(publication);
+        var args = new AssistantTextEventArgs { Delta = "delta", IsThinking = false };
+        boundary.RaiseAssistantText(args);
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
             for (int i = 0; i < count + 1_000; i++)
-                boundary.PublishStream(publication);
+                boundary.RaiseAssistantText(args);
         }
         finally
         {
             release.Set();
         }
+
         // This completion comes from the subscriber, so no Drain waiter needs progress sources
         // while the worker delivers the measured events.
         await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -111,21 +107,38 @@ public sealed class OrderedPublicationBoundaryTests(ITestOutputHelper output)
     public async Task SharedProgressSource_ReleasesAllConcurrentWaitersInOrder()
     {
         var dispatcher = new AssistantEventDispatcher(new object(), NullLogger.Instance);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
         int delivered = 0;
-        dispatcher.AssistantText += (_, _) => delivered++;
-        await using var boundary = new OrderedPublicationBoundary(dispatcher, gapTimeout: TimeSpan.FromSeconds(2));
-        var publication = new AssistantTextPublication(new AssistantTextEventArgs { Delta = "delta", IsThinking = false });
-        long[] sequences = Enumerable.Range(0, 32).Select(_ => boundary.ReserveSequence()).ToArray();
-        Task[] waiters = sequences.Select(sequence => boundary.WaitUntilDeliveredAsync(sequence)).ToArray();
-        foreach (long sequence in sequences.Reverse())
-            boundary.PublishCommitted(sequence, publication);
-        await Task.WhenAll(waiters).WaitAsync(TimeSpan.FromSeconds(2));
-        Assert.Equal(sequences.Length, delivered);
-        Assert.Equal(sequences[^1], boundary.DeliveredSequence);
+        dispatcher.AssistantText += (_, _) =>
+        {
+            if (Interlocked.Increment(ref delivered) == 1)
+            {
+                entered.TrySetResult();
+                release.Wait();
+            }
+        };
+        await using var boundary = new OrderedPublicationBoundary(dispatcher);
+        var args = new AssistantTextEventArgs { Delta = "delta", IsThinking = false };
+        long first = boundary.RaiseAssistantText(args);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            long[] sequences = Enumerable.Range(0, 32).Select(_ => boundary.RaiseAssistantText(args)).Prepend(first).ToArray();
+            Task[] waiters = sequences.Select(sequence => boundary.WaitUntilDeliveredAsync(sequence)).ToArray();
+            release.Set();
+            await Task.WhenAll(waiters).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(sequences.Length, delivered);
+            Assert.Equal(sequences[^1], boundary.DeliveredSequence);
+        }
+        finally
+        {
+            release.Set();
+        }
     }
 
     [Fact]
-    public async Task OutOfOrderArrival_ReleasesStrictlyByPublicationSequenceOnOneContext()
+    public async Task FifoArrival_ReleasesStrictlyInSequenceOnOneContext()
     {
         var dispatcher = new AssistantEventDispatcher(new object(), NullLogger.Instance);
         var observed = new List<(AssistantState State, int Thread)>();
@@ -135,13 +148,13 @@ public sealed class OrderedPublicationBoundaryTests(ITestOutputHelper output)
                 observed.Add((value.To, Environment.CurrentManagedThreadId));
         };
         await using var boundary = new OrderedPublicationBoundary(dispatcher);
-        long first = boundary.ReserveSequence();
-        long second = boundary.ReserveSequence();
 
-        boundary.PublishCommitted(second, new StateChangedPublication(AssistantState.Listening, AssistantState.Recognizing));
-        boundary.PublishCommitted(first, new StateChangedPublication(AssistantState.Idle, AssistantState.Listening));
+        long first = boundary.RaiseStateChanged(AssistantState.Idle, AssistantState.Listening);
+        long second = boundary.RaiseStateChanged(AssistantState.Listening, AssistantState.Recognizing);
         await boundary.DrainAsync().WaitAsync(TimeSpan.FromSeconds(1));
 
+        Assert.Equal(1, first);
+        Assert.Equal(2, second);
         Assert.Equal([AssistantState.Listening, AssistantState.Recognizing], observed.Select(static value => value.State));
         Assert.Single(observed.Select(static value => value.Thread).Distinct());
         Assert.Equal(boundary.PublisherThreadId, observed[0].Thread);
@@ -161,7 +174,7 @@ public sealed class OrderedPublicationBoundaryTests(ITestOutputHelper output)
         await using var boundary = new OrderedPublicationBoundary(dispatcher);
 
         long before = Stopwatch.GetTimestamp();
-        boundary.PublishStream(new StateChangedPublication(AssistantState.Idle, AssistantState.Listening));
+        boundary.RaiseStateChanged(AssistantState.Idle, AssistantState.Listening);
         TimeSpan producerElapsed = Stopwatch.GetElapsedTime(before);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
         Task drain = boundary.DrainAsync();
@@ -173,33 +186,16 @@ public sealed class OrderedPublicationBoundaryTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task ReservedSequenceGap_FaultsInsteadOfSkippingOrWaitingForever()
+    public async Task Drain_PropagatesWorkerFaultInsteadOfWaitingForProgressForever()
     {
         var dispatcher = new AssistantEventDispatcher(new object(), NullLogger.Instance);
-        var boundary = new OrderedPublicationBoundary(dispatcher, gapTimeout: TimeSpan.FromMilliseconds(20));
-        _ = boundary.ReserveSequence();
-        long second = boundary.ReserveSequence();
-        boundary.PublishCommitted(second, new StateChangedPublication(AssistantState.Idle, AssistantState.Listening));
-
-        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => boundary.Completion.WaitAsync(TimeSpan.FromSeconds(1)));
-        Assert.Contains("gap at 1", error.Message, StringComparison.Ordinal);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => boundary.DisposeAsync().AsTask());
-    }
-
-    [Fact]
-    public async Task Drain_PropagatesWorkerGapFaultInsteadOfWaitingForProgressForever()
-    {
-        var dispatcher = new AssistantEventDispatcher(new object(), NullLogger.Instance);
-        var boundary = new OrderedPublicationBoundary(dispatcher, gapTimeout: TimeSpan.FromMilliseconds(20));
-        _ = boundary.ReserveSequence();
-        long second = boundary.ReserveSequence();
-        boundary.PublishCommitted(second, new StateChangedPublication(AssistantState.Idle, AssistantState.Listening));
+        var boundary = new OrderedPublicationBoundary(dispatcher);
+        boundary.InjectWorkerFaultForTest(new InvalidOperationException("injected-drain-fault"));
 
         InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
             () => boundary.DrainAsync().WaitAsync(TimeSpan.FromSeconds(1)));
 
-        Assert.Contains("gap at 1", error.Message, StringComparison.Ordinal);
+        Assert.Contains("injected-drain-fault", error.Message, StringComparison.Ordinal);
         await Assert.ThrowsAsync<InvalidOperationException>(() => boundary.DisposeAsync().AsTask());
     }
 
@@ -213,28 +209,12 @@ public sealed class OrderedPublicationBoundaryTests(ITestOutputHelper output)
         dispatcher.StateChanged += (actual, _) => observedSender = actual;
         await using var boundary = new OrderedPublicationBoundary(dispatcher);
 
-        boundary.PublishStream(new StateChangedPublication(AssistantState.Idle, AssistantState.Listening));
+        boundary.RaiseStateChanged(AssistantState.Idle, AssistantState.Listening);
         await boundary.DrainAsync().WaitAsync(TimeSpan.FromSeconds(1));
 
         Assert.Same(sender, observedSender);
         Assert.Equal(1, boundary.DeliveredSequence);
         Assert.Equal(2, boundary.NextPublicationSequence);
-    }
-
-    [Fact]
-    public async Task InvalidCommittedSequence_IsRejectedWithoutReservingOrSkipping()
-    {
-        var dispatcher = new AssistantEventDispatcher(new object(), NullLogger.Instance);
-        await using var boundary = new OrderedPublicationBoundary(dispatcher);
-        var publication = new StateChangedPublication(AssistantState.Idle, AssistantState.Listening);
-
-        Assert.Throws<ArgumentOutOfRangeException>(() => boundary.PublishCommitted(0, publication));
-        Assert.Throws<ArgumentOutOfRangeException>(() => boundary.PublishCommitted(-1, publication));
-        Assert.Throws<ArgumentOutOfRangeException>(() => boundary.PublishCommitted(1, publication));
-        Assert.Equal(1, boundary.ReserveSequence());
-        Assert.Throws<ArgumentOutOfRangeException>(() => boundary.PublishCommitted(2, publication));
-        boundary.PublishCommitted(1, publication);
-        await boundary.DrainAsync().WaitAsync(TimeSpan.FromSeconds(1));
     }
 
     [Fact]
@@ -247,42 +227,8 @@ public sealed class OrderedPublicationBoundaryTests(ITestOutputHelper output)
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => boundary.WaitUntilDeliveredAsync(1));
         await boundary.WaitUntilDeliveredAsync(0).WaitAsync(TimeSpan.FromSeconds(1));
 
-        long sequence = boundary.PublishStream(new StateChangedPublication(AssistantState.Idle, AssistantState.Listening));
+        long sequence = boundary.RaiseStateChanged(AssistantState.Idle, AssistantState.Listening);
         await boundary.WaitUntilDeliveredAsync(sequence).WaitAsync(TimeSpan.FromSeconds(1));
         await boundary.WaitUntilDeliveredAsync(sequence).WaitAsync(TimeSpan.FromSeconds(1));
-    }
-
-    [Fact]
-    public async Task DisposeWithUnpublishedReservation_ReportsFinalDrainGap()
-    {
-        var dispatcher = new AssistantEventDispatcher(new object(), NullLogger.Instance);
-        var boundary = new OrderedPublicationBoundary(dispatcher);
-        _ = boundary.ReserveSequence();
-
-        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() => boundary.DisposeAsync().AsTask());
-        Assert.Contains("gap at 1 during drain", error.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task GapDeadlineUsesInjectedClockAcrossUnrelatedPublicationWakeups()
-    {
-        var dispatcher = new AssistantEventDispatcher(new object(), NullLogger.Instance);
-        var time = new ManualTimerTimeProvider();
-        time.Advance(TimeSpan.FromTicks(1));
-        var boundary = new OrderedPublicationBoundary(dispatcher, timeProvider: time, gapTimeout: TimeSpan.FromMilliseconds(20));
-        _ = boundary.ReserveSequence();
-        long second = boundary.ReserveSequence();
-        long third = boundary.ReserveSequence();
-
-        boundary.PublishCommitted(second, new StateChangedPublication(AssistantState.Idle, AssistantState.Listening));
-        await time.WaitForTimerCountAsync(1).WaitAsync(TimeSpan.FromSeconds(1));
-        time.Advance(TimeSpan.FromMilliseconds(10));
-        boundary.PublishCommitted(third, new StateChangedPublication(AssistantState.Listening, AssistantState.Recognizing));
-        await time.WaitForTimerCountAsync(2).WaitAsync(TimeSpan.FromSeconds(1));
-        time.Advance(TimeSpan.FromMilliseconds(10));
-
-        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => boundary.Completion.WaitAsync(TimeSpan.FromSeconds(1)));
-        Assert.Contains("gap at 1", error.Message, StringComparison.Ordinal);
     }
 }

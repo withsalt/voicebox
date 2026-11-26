@@ -9,7 +9,6 @@ using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Hosting.Configuration;
 using VoiceBox.Assistant.Hosting.Diagnostics;
 using VoiceBox.Assistant.Hosting.Lifecycle;
-using VoiceBox.Assistant.Hosting.Models;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.AudioService;
@@ -108,4 +107,8 @@ public static class VoiceAssistantServiceCollectionExtensions
 
         return builder;
     }
+
+    private sealed record VoiceAssistantHostInstance(VoiceAssistant Assistant, VoiceAssistantDiagnostics Diagnostics);
+
+    private sealed class VoiceAssistantBargeInModuleRegistration;
 }

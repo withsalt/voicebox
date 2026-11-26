@@ -3,11 +3,11 @@ using System.Diagnostics;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
-using VoiceBox.Assistant.Modules.Recognition.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
+using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
-using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -24,7 +24,7 @@ namespace VoiceBox.Assistant.Modules.Wakeup.Controllers;
 /// only admit a typed observation; the interruption itself is decided by the Kernel on the control
 /// consumer, and the abandoned turn's context is released by the runtime's turn owner.
 /// </summary>
-internal sealed class WakeupInterruptOwner : IWakeupDecisionSink
+internal sealed class WakeupInterruptOwner
 {
     private const int ObservationCapacity = 8;
 
@@ -33,9 +33,9 @@ internal sealed class WakeupInterruptOwner : IWakeupDecisionSink
     private readonly IWakeupModule? _wakeup;
     private readonly ITurnBoundarySource _turnBoundary;
     private readonly TurnCompletionCoordinator _turns;
-    private readonly IBargeInDataPlaneResetPort _bargeInDataPlane;
+    private readonly BargeInDataPlaneController _bargeInDataPlane;
     private readonly INearEndResetPort _nearEndReset;
-    private readonly IRecognitionSessionCleanupPort _recognition;
+    private readonly RecognitionTurnCoordinator _recognition;
     private readonly AssistantTaskSupervisor _tasks;
     private readonly InputGate _gate;
     private readonly ILogger _logger;
@@ -48,9 +48,9 @@ internal sealed class WakeupInterruptOwner : IWakeupDecisionSink
         IWakeupModule? wakeup,
         ITurnBoundarySource turnBoundary,
         TurnCompletionCoordinator turns,
-        IBargeInDataPlaneResetPort bargeInDataPlane,
+        BargeInDataPlaneController bargeInDataPlane,
         INearEndResetPort nearEndReset,
-        IRecognitionSessionCleanupPort recognition,
+        RecognitionTurnCoordinator recognition,
         AssistantTaskSupervisor tasks,
         InputGate gate,
         ILogger logger)

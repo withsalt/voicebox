@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
@@ -10,7 +10,7 @@ namespace VoiceBox.Assistant.Runtime.Control.Controllers;
 internal sealed class PlaybackStartedControlHandler
 {
     private readonly ITurnStateView _turnState;
-    private readonly IBargeInDecisionResetPort _bargeIn;
+    private readonly BargeInDataPlaneController _bargeIn;
     private readonly ITurnBoundarySource _turnBoundary;
     private readonly INearEndResetPort _nearEnd;
     private readonly PlaybackStartupGuard _startupGuard;
@@ -18,7 +18,7 @@ internal sealed class PlaybackStartedControlHandler
 
     public PlaybackStartedControlHandler(
         ITurnStateView turnState,
-        IBargeInDecisionResetPort bargeIn,
+        BargeInDataPlaneController bargeIn,
         ITurnBoundarySource turnBoundary,
         INearEndResetPort nearEnd,
         PlaybackStartupGuard startupGuard,

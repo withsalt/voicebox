@@ -11,7 +11,7 @@ namespace VoiceBox.Assistant.Modules.Speaker.Controllers;
 /// Verifies speaker identity for barge-in and optional idle single-talk candidates. It reports the
 /// verdict to the control loop; when identity checks are disabled, candidates pass without inference.
 /// </summary>
-internal sealed class VadSpeakerGateCoordinator : ISpeakerGateBoundaryPort
+internal sealed class VadSpeakerGateCoordinator
 {
     private readonly ISpeakerModule? _speaker;
     private readonly ISpeakerVerificationStatePort? _verificationState;

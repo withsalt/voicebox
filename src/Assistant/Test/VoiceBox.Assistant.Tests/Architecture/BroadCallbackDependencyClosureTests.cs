@@ -33,8 +33,7 @@ public sealed class BroadCallbackDependencyClosureTests
         "VoiceBox.Assistant.Composition.Builder.VoiceAssistantBuilder.AddBargeIn",
         "VoiceBox.Assistant.Composition.Builder.VoiceAssistantBuilder.UseOptions",
         "VoiceBox.Assistant.Runtime.Lifecycle.Controllers.AssistantRuntimeSubscriptionOwner..ctor",
-        "VoiceBox.Assistant.Runtime.Effects.Contracts.IEffectBackgroundScheduler.Schedule",
-        "VoiceBox.Assistant.Runtime.Lifecycle.Controllers.AssistantTaskSupervisor.VoiceBox.Assistant.Runtime.Effects.Contracts.IEffectBackgroundScheduler.Schedule",
+        "VoiceBox.Assistant.Runtime.Lifecycle.Controllers.AssistantTaskSupervisor.Schedule",
         "VoiceBox.Assistant.Modules.Speaker.Enrollment.SpeakerEnrollmentCoordinator.EnrollAsync",
         "VoiceBox.Assistant.Modules.Speaker.Enrollment.SpeakerEnrollmentCoordinator.EnrollCoreAsync",
         "VoiceBox.Assistant.Modules.Wakeup.Adapters.WakeupDetectorAdapter.Subscribe",
@@ -103,7 +102,6 @@ public sealed class BroadCallbackDependencyClosureTests
             typeof(INearEndEndpointPort),
             typeof(INearEndConfirmationStore),
             typeof(IRuntimeLivenessView),
-            typeof(IPlaybackActivityView),
         ];
         Assert.All(realtimePorts, port => Assert.DoesNotContain(
             port.GetMethods(),

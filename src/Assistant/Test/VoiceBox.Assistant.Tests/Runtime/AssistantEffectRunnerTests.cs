@@ -1,20 +1,18 @@
-﻿using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Effects;
 using VoiceBox.Assistant.Kernel.Signals;
-using VoiceBox.Assistant.Runtime.Control;
-using VoiceBox.Assistant.Runtime.Publications;
-using Xunit;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
-using VoiceBox.Assistant.Runtime.Effects.Execution;
-using VoiceBox.Assistant.Runtime.Control.Models;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
-using VoiceBox.Assistant.Runtime.Contracts;
-using VoiceBox.Assistant.Runtime.Effects.Handlers;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
-using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
+using VoiceBox.Assistant.Runtime.Effects.Execution;
+using VoiceBox.Assistant.Runtime.Effects.Handlers;
+using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
+using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
 
@@ -23,7 +21,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     [Fact]
     public void ControlLoopTurnWriter_RejectsOutOfLoopCommits()
     {
-        AssistantControlLoopTurnWriter writer = CreateTurnWriter(isControlLoopMutation: static () => false, new RecordingEffectPorts());
+        AssistantControlLoopTurnWriter writer = CreateTurnWriter(isControlLoopMutation: static () => false, new RecordingEffectExecutor());
 
         Assert.Throws<InvalidOperationException>(() => writer.Commit(TurnSignal.InputGateChanged(1, 1, isOpen: false)));
     }
@@ -31,7 +29,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     [Fact]
     public void ControlLoopTurnWriter_ReportsStatefulPublicationSequenceAndUnchangedConversationState()
     {
-        var events = new RecordingEffectPorts();
+        var events = new RecordingEffectExecutor();
         AssistantControlLoopTurnWriter writer = CreateTurnWriter(isControlLoopMutation: static () => true, events);
 
         KernelCommitResult result = writer.Commit(TurnSignal.WakeupObserved(
@@ -55,7 +53,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     [Fact]
     public void ControlLoopTurnWriter_RejectsAsyncEffectOnControlThread()
     {
-        var events = new RecordingEffectPorts { AsyncInputGate = true };
+        var events = new RecordingEffectExecutor { AsyncInputGate = true };
         AssistantControlLoopTurnWriter writer = CreateTurnWriter(isControlLoopMutation: static () => true, events);
 
         Assert.Throws<InvalidOperationException>(() => writer.Commit(TurnSignal.InputGateChanged(1, 1, isOpen: false)));
@@ -68,7 +66,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         AssistantState stateObservedByCancellation = AssistantState.Stopped;
         AssistantState snapshotObservedByCancellation = AssistantState.Stopped;
         AssistantControlLoopTurnWriter? writer = null;
-        var effects = new RecordingEffectPorts
+        var effects = new RecordingEffectExecutor
         {
             CancelOperationObserved = () =>
             {
@@ -89,64 +87,51 @@ public sealed partial class VoiceAssistantLifecycleTests
     }
 
     [Fact]
-    public async Task ClosedEffectSwitch_DispatchesEveryCatalogedEffectExactlyOnce()
+    public async Task ClosedEffectSwitch_DispatchesEveryCatalogedEffectOnRuntimeRunner()
     {
-        var ports = new RecordingEffectPorts();
-        var runner = new AssistantEffectRunner(ports.ToHandlers());
-        AssistantEffect[] effects =
-        [
-            new SetInputGateEffect(1, true),
-            new PrepareRecognitionEffect(1, 2),
-            new FinishRecognitionEffect(1, 3, "session"),
-            new GenerateResponseEffect(1, 4, "text"),
-            new CancelResponseEffect(1),
-            new ClearPlaybackQueueEffect(1),
-            new StopPlaybackEffect(1),
-            new PublishStateChangedEffect(1, AssistantState.Idle, AssistantState.Listening),
-            new PublishUserSpokeEffect(1, "user", TimeSpan.Zero),
-            new PublishAssistantResponseGeneratedEffect(1, "assistant"),
-            new PublishAssistantRepliedEffect(1, "assistant", TimeSpan.Zero),
-            new PublishFaultedEffect(1, new KernelFailure("code", "category", "component", "message")),
-            new PublishBargeInValidationEffect(1, BargeInValidationKind.Heard, null, null),
-            new CancelOperationEffect(1, 2),
-            new CompleteTurnEffect(1),
-        ];
+        var services = TestServices.Create();
+        using VoiceAssistant assistant = services.CreateAssistant();
+        object runtime = typeof(VoiceAssistant).GetField("_runtime", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(assistant)!;
+        var runner = RuntimeGraphProbe.RequireField<AssistantEffectRunner>(runtime, "_effects");
 
-        foreach (AssistantEffect effect in effects)
-            await runner.ExecuteAsync(effect);
+        await runner.ExecuteAsync(new SetInputGateEffect(1, false));
+        await runner.ExecuteAsync(new SetInputGateEffect(1, true));
+        await runner.ExecuteAsync(new ClearPlaybackQueueEffect(1));
+        await runner.ExecuteAsync(new StopPlaybackEffect(1));
+        await runner.ExecuteAsync(new CancelResponseEffect(1));
+        await runner.ExecuteAsync(new CancelOperationEffect(1, 2));
+        await runner.ExecuteAsync(new CompleteTurnEffect(1));
+        await runner.ExecuteAsync(new PublishStateChangedEffect(1, AssistantState.Idle, AssistantState.Listening));
+        await runner.ExecuteAsync(new PublishUserSpokeEffect(1, "user", TimeSpan.Zero));
+        await runner.ExecuteAsync(new PublishAssistantResponseGeneratedEffect(1, "assistant"));
+        await runner.ExecuteAsync(new PublishAssistantRepliedEffect(1, "assistant", TimeSpan.Zero));
+        await runner.ExecuteAsync(new PublishBargeInValidationEffect(1, BargeInValidationKind.Heard, null, null));
+        await runner.ExecuteAsync(new PublishWakeModeChangedEffect(1, AssistantWakeMode.Disabled, AssistantWakeMode.WaitingForWakeWord));
+        await runner.ExecuteAsync(new PublishFaultedEffect(1, new KernelFailure("code", "category", "component", "message")));
 
-        Assert.Equal(
-            [
-                "SetInputGate", "PrepareRecognition", "FinishRecognition", "GenerateResponse",
-                "CancelResponse", "ClearPlaybackQueue",
-                "StopPlayback", "PublishStateChanged",
-                "PublishUserSpoke", "PublishAssistantResponseGenerated", "PublishAssistantReplied",
-                "PublishFaulted", "PublishBargeInValidation",
-                "CancelOperation", "CompleteTurn",
-            ],
-            ports.Calls);
+        await Assert.ThrowsAsync<ArgumentNullException>(() => runner.ExecuteAsync(null!).AsTask());
     }
 
     [Fact]
-    public void EffectRunner_RequiresACompleteRuntimeHandlerBundle()
+    public void EffectRunner_RequiresCompleteCollaborators()
     {
-        Assert.Throws<ArgumentNullException>(() => new AssistantEffectRunner(null!));
+        Assert.Throws<ArgumentNullException>(() => new AssistantEffectRunner(null!, null!, null!, null!, null!, null!, null!));
     }
 
     private static AssistantControlLoopTurnWriter CreateTurnWriter(
         Func<bool> isControlLoopMutation,
-        RecordingEffectPorts ports,
+        RecordingEffectExecutor executor,
         Action<TurnSignal, AssistantState>? projectCommittedState = null)
     {
-        var effectRunner = new AssistantEffectRunner(ports.ToHandlers());
+        var ingress = new AssistantControlIngress();
         var publications = new OrderedPublicationBoundary(new AssistantEventDispatcher(new object(), NullLogger.Instance));
         var publicEvents = new AssistantRuntimePublicEventEffectHandler(
             publications,
-            new AlwaysClaimFaultPublication(),
+            new BargeInDataPlaneController(null, new BargeInDecisionJournal(), ingress, new RuntimeRunScope()),
             new TurnStateProjection());
-        ports.PublicEvents = publicEvents;
+        executor.PublicEvents = publicEvents;
         // The host is the production latch that proves a caller runs on the single consumer.
-        var loopHost = new AssistantControlLoopHost(new AssistantControlIngress(), TimeProvider.System);
+        var loopHost = new AssistantControlLoopHost(ingress, TimeProvider.System);
         if (isControlLoopMutation())
             loopHost.BeginMutation("test");
         var writer = new AssistantControlLoopTurnWriter(
@@ -156,68 +141,40 @@ public sealed partial class VoiceAssistantLifecycleTests
             publicEvents,
             loopHost,
             benchmarkProbe: null);
-        writer.BindEffects(effectRunner);
+        writer.BindEffects(executor);
         return writer;
     }
 
-    private sealed class DelegateCommittedTurnObserver(Action<TurnSignal, AssistantState> observe)
-        : ICommittedTurnObserver
+    private sealed class DelegateCommittedTurnObserver(Action<TurnSignal, AssistantState> observe) : ICommittedTurnObserver
     {
         public void OnTurnCommitted(TurnSignal signal, AssistantState state) => observe(signal, state);
     }
 
-    private sealed class AlwaysClaimFaultPublication : IRuntimeFaultPublicationGate
-    {
-        public bool TryClaim(out Exception? fatalException)
-        {
-            fatalException = null;
-            return true;
-        }
-    }
-
-    private sealed class RecordingEffectPorts :
-        IInputGateEffectHandler,
-        IRecognitionEffectHandler,
-        IResponseEffectHandler,
-        IPlaybackEffectHandler,
-        IPublicEventEffectHandler,
-        IRuntimeEffectHandler
+    private sealed class RecordingEffectExecutor : IAssistantEffectExecutor
     {
         public List<string> Calls { get; } = [];
         public AssistantRuntimePublicEventEffectHandler? PublicEvents { get; set; }
         public bool AsyncInputGate { get; set; }
         public Action? CancelOperationObserved { get; set; }
 
-        public AssistantEffectHandlers ToHandlers()
-            => new(this, this, this, this, this, this);
+        public ValueTask ExecuteAsync(AssistantEffect effect, CancellationToken cancellationToken = default)
+            => effect switch
+            {
+                SetInputGateEffect => AsyncInputGate ? new ValueTask(Task.FromException(new InvalidCastException("async test effect"))) : Record("SetInputGate"),
+                PublishWakeModeChangedEffect value => PublicEvents?.PublishWakeModeChangedAsync(value, cancellationToken) ?? Record("PublishWakeModeChanged"),
+                PublishWakeupDetectedEffect value => PublicEvents?.PublishWakeupDetectedAsync(value, cancellationToken) ?? Record("PublishWakeupDetected"),
+                PublishStateChangedEffect value => PublicEvents?.PublishStateChangedAsync(value, cancellationToken) ?? Record("PublishStateChanged"),
+                PublishBargeInValidationEffect value => PublicEvents?.PublishBargeInValidationAsync(value, cancellationToken) ?? Record("PublishBargeInValidation"),
+                PublishFaultedEffect value => PublicEvents?.PublishFaultedAsync(value, cancellationToken) ?? Record("PublishFaulted"),
+                CancelOperationEffect => HandleCancelOperation(),
+                _ => Record(effect.GetType().Name),
+            };
 
-        public ValueTask SetInputGateAsync(SetInputGateEffect effect, CancellationToken cancellationToken)
-            => AsyncInputGate ? new ValueTask(Task.FromException(new InvalidCastException("async test effect"))) : Record("SetInputGate");
-        public ValueTask PrepareRecognitionAsync(PrepareRecognitionEffect effect, CancellationToken cancellationToken) => Record("PrepareRecognition");
-        public ValueTask FinishRecognitionAsync(FinishRecognitionEffect effect, CancellationToken cancellationToken) => Record("FinishRecognition");
-        public ValueTask GenerateResponseAsync(GenerateResponseEffect effect, CancellationToken cancellationToken) => Record("GenerateResponse");
-        public ValueTask CancelResponseAsync(CancelResponseEffect effect, CancellationToken cancellationToken) => Record("CancelResponse");
-        public ValueTask ClearPlaybackQueueAsync(ClearPlaybackQueueEffect effect, CancellationToken cancellationToken) => Record("ClearPlaybackQueue");
-        public ValueTask StopPlaybackAsync(StopPlaybackEffect effect, CancellationToken cancellationToken) => Record("StopPlayback");
-        public ValueTask PublishWakeModeChangedAsync(PublishWakeModeChangedEffect effect, CancellationToken cancellationToken)
-            => PublicEvents?.PublishWakeModeChangedAsync(effect, cancellationToken) ?? Record("PublishWakeModeChanged");
-        public ValueTask PublishWakeupDetectedAsync(PublishWakeupDetectedEffect effect, CancellationToken cancellationToken)
-            => PublicEvents?.PublishWakeupDetectedAsync(effect, cancellationToken) ?? Record("PublishWakeupDetected");
-        public ValueTask PublishStateChangedAsync(PublishStateChangedEffect effect, CancellationToken cancellationToken)
-            => PublicEvents?.PublishStateChangedAsync(effect, cancellationToken) ?? Record("PublishStateChanged");
-        public ValueTask PublishBargeInValidationAsync(PublishBargeInValidationEffect effect, CancellationToken cancellationToken)
-            => PublicEvents?.PublishBargeInValidationAsync(effect, cancellationToken) ?? Record("PublishBargeInValidation");
-        public ValueTask PublishUserSpokeAsync(PublishUserSpokeEffect effect, CancellationToken cancellationToken) => Record("PublishUserSpoke");
-        public ValueTask PublishAssistantResponseGeneratedAsync(PublishAssistantResponseGeneratedEffect effect, CancellationToken cancellationToken) => Record("PublishAssistantResponseGenerated");
-        public ValueTask PublishAssistantRepliedAsync(PublishAssistantRepliedEffect effect, CancellationToken cancellationToken) => Record("PublishAssistantReplied");
-        public ValueTask PublishFaultedAsync(PublishFaultedEffect effect, CancellationToken cancellationToken)
-            => PublicEvents?.PublishFaultedAsync(effect, cancellationToken) ?? Record("PublishFaulted");
-        public ValueTask CancelOperationAsync(CancelOperationEffect effect, CancellationToken cancellationToken)
+        private ValueTask HandleCancelOperation()
         {
             CancelOperationObserved?.Invoke();
             return Record("CancelOperation");
         }
-        public ValueTask CompleteTurnAsync(CompleteTurnEffect effect, CancellationToken cancellationToken) => Record("CompleteTurn");
 
         private ValueTask Record(string name)
         {

@@ -18,4 +18,16 @@ public sealed class VoiceAssistantRenderAlignmentOptions
     public double MaximumDriftPpm { get; set; } = 250;
     public double MaximumDelaySlewPerSecond { get; set; } = 160;
     public double MinimumAlignmentConfidence { get; set; } = 0.55;
+
+    internal VoiceAssistantRenderAlignmentOptions Clone() => new()
+    {
+        DelayHintMaxAgeMs = DelayHintMaxAgeMs,
+        EstimateHoldoverMs = EstimateHoldoverMs,
+        MaxTrackedDelayMs = MaxTrackedDelayMs,
+        PathChangeThresholdMs = PathChangeThresholdMs,
+        DelayUpdateIntervalMs = DelayUpdateIntervalMs,
+        MaximumDriftPpm = MaximumDriftPpm,
+        MaximumDelaySlewPerSecond = MaximumDelaySlewPerSecond,
+        MinimumAlignmentConfidence = MinimumAlignmentConfidence,
+    };
 }

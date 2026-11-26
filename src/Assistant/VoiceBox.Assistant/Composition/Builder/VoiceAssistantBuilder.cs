@@ -1,5 +1,4 @@
 ﻿using Microsoft.Extensions.Logging;
-using System.Text.Json;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Graph;
 using VoiceBox.Assistant.Composition.Plans;
@@ -118,8 +117,9 @@ public sealed class VoiceAssistantBuilder
     }
 
     /// <summary>
-    /// Installs the owner-speaker provider. Online verification only becomes effective when KWS is
-    /// enabled through <see cref="AddWakeup"/>; without KWS the provider is never consulted at
+    /// Installs the owner-speaker provider. Online verification is enabled by
+    /// <see cref="SpeakerConfirmationOptions.Enable"/> across installed wakeup, barge-in, and
+    /// continuous-listening scenes; when confirmation is off, the provider is not consulted at
     /// runtime (standalone enrollment may still use it).
     /// </summary>
     public VoiceAssistantBuilder AddSpeakerVerification(ISpeakerService speaker)
@@ -154,10 +154,10 @@ public sealed class VoiceAssistantBuilder
         ArgumentNullException.ThrowIfNull(options);
         if (configure is not null)
         {
-            options = CloneBargeInOptions(options);
+            options = options.Clone();
             configure(options);
             EnsureBargeInUnset();
-            options = CloneBargeInOptions(options);
+            options = options.Clone();
         }
 
         options.Enable = true;
@@ -329,24 +329,6 @@ public sealed class VoiceAssistantBuilder
         => value ?? throw new AssistantCompositionException(code, $"Required role '{role}' is missing before Build.");
 
     private static VoiceAssistantOptions CloneOptions(VoiceAssistantOptions options) => options.Clone();
-
-    private static VoiceAssistantBargeInOptions CloneBargeInOptions(VoiceAssistantBargeInOptions options)
-    {
-        // Same delegate constraint as VoiceAssistantOptions.Clone: the shared clone contract skips
-        // the SessionOptionsFactory that System.Text.Json cannot round-trip, and it is re-attached
-        // by reference so AddBargeIn neither throws nor drops a caller's ONNX session.
-        string json = JsonSerializer.Serialize(options, AssistantOptionsCloneSerializer.Json);
-        VoiceAssistantBargeInOptions clone = JsonSerializer.Deserialize<VoiceAssistantBargeInOptions>(
-            json,
-            AssistantOptionsCloneSerializer.Json)
-            ?? throw new InvalidOperationException("VoiceAssistantBargeInOptions could not be cloned.");
-        if (options.Dtd?.Model?.SessionOptionsFactory is { } sessionOptionsFactory && clone.Dtd?.Model is { } clonedModel)
-        {
-            clonedModel.SessionOptionsFactory = sessionOptionsFactory;
-        }
-
-        return clone;
-    }
 
     private readonly record struct SplitAudioRegistration(IAudioRecordService Record, IAudioPlayService Playback);
 }

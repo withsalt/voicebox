@@ -13,7 +13,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers
     /// Records the acoustic decision that authorized a barge-in and emits compact diagnostics.
     /// The detector owns acoustic diagnostics; this coordinator only associates them with a turn.
     /// </summary>
-    internal sealed class BargeInDiagnosticsCoordinator : Contracts.IBargeInCandidateDiagnosticsPort
+    internal sealed class BargeInDiagnosticsCoordinator
     {
         private readonly VoiceAssistantListeningOptions _listeningOptions;
         private readonly AssistantAudioFormat _audioFormat;

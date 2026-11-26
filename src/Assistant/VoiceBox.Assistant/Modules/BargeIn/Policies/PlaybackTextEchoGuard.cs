@@ -8,7 +8,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies;
 /// Keeps the text scheduled for the current TTS response and detects ASR transcripts that
 /// are likely a replay of that text. This is a validation guard, not a replacement for AEC.
 /// </summary>
-internal sealed class PlaybackTextEchoGuard : IScheduledSpeechSink, Contracts.IPlaybackTextEchoResetPort
+internal sealed class PlaybackTextEchoGuard : IScheduledSpeechSink
 {
     private const int MaxRememberedCharacters = 8192;
     private const int MinimumExactMatchCharacters = 6;

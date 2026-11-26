@@ -4,15 +4,15 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
-using VoiceBox.Assistant.Modules.BargeIn.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
+using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Formatting;
 using VoiceBox.Assistant.Modules.Response.Adapters;
-using VoiceBox.Assistant.Modules.Response.Contracts;
 using VoiceBox.Assistant.Modules.Response.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
-using VoiceBox.Assistant.Runtime.Effects.Contracts;
+using VoiceBox.Assistant.Runtime.Effects.Resources;
 using VoiceBox.Assistant.Runtime.Publications.Contracts;
 
 namespace VoiceBox.Assistant.Modules.Response.Controllers;
@@ -21,18 +21,18 @@ namespace VoiceBox.Assistant.Modules.Response.Controllers;
 /// Owns one semantic response operation and coordinates the conversation stream with playback.
 /// It does not read or write conversation history, build prompts or choose model parameters.
 /// </summary>
-internal sealed class ResponseModule : IDisposable, IActiveResponseCancellationPort
+internal sealed class ResponseModule : IDisposable
 {
     private readonly VoiceAssistantOptions _options;
     private readonly bool _bargeInInstalled;
     private readonly ConversationResponseAdapter _conversation;
-    private readonly IResponsePlaybackSessionFactory _playbackSessions;
+    private readonly PlaybackModule _playbackSessions;
     private readonly IResponseControlSignalPort _control;
     private readonly IAssistantTextStreamSink _textStream;
     private readonly PlaybackStartupGuard _playbackStartupGuard;
     private readonly ILogger _logger;
-    private readonly IBargeInDecisionResetPort _bargeInDecisionReset;
-    private readonly IPlaybackTextEchoResetPort _playbackTextEchoGuard;
+    private readonly BargeInDataPlaneController _bargeInDecisionReset;
+    private readonly PlaybackTextEchoGuard _playbackTextEchoGuard;
     private readonly object _operationLock = new();
     private readonly Dictionary<long, ResponseOperation> _pendingResourceReleases = [];
     private ResponseOperation? _currentOperation;
@@ -42,13 +42,13 @@ internal sealed class ResponseModule : IDisposable, IActiveResponseCancellationP
         VoiceAssistantOptions options,
         bool bargeInInstalled,
         ConversationResponseAdapter conversation,
-        IResponsePlaybackSessionFactory playbackSessions,
+        PlaybackModule playbackSessions,
         IResponseControlSignalPort control,
         IAssistantTextStreamSink textStream,
         PlaybackStartupGuard playbackStartupGuard,
         ILogger logger,
-        IBargeInDecisionResetPort bargeInDecisionReset,
-        IPlaybackTextEchoResetPort playbackTextEchoGuard)
+        BargeInDataPlaneController bargeInDecisionReset,
+        PlaybackTextEchoGuard playbackTextEchoGuard)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _bargeInInstalled = bargeInInstalled;
@@ -72,7 +72,7 @@ internal sealed class ResponseModule : IDisposable, IActiveResponseCancellationP
         bool canEndContinuousConversation = false,
         bool recognitionAlreadyPublished = false,
         CancellationToken runtimeCancellationToken = default,
-        IResponseTurnResourcePort? turnResources = null,
+        ResponseTurnResources? turnResources = null,
         ReadOnlyMemory<float> audio = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -250,7 +250,7 @@ internal sealed class ResponseModule : IDisposable, IActiveResponseCancellationP
         long operationId,
         string text,
         CancellationToken cancellationToken,
-        IResponseTurnResourcePort turnResources)
+        ResponseTurnResources turnResources)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ResponseOperation operation = BeginOperation(turnId, operationId, cancellationToken, turnResources.RunToken, turnResources);
@@ -343,7 +343,7 @@ internal sealed class ResponseModule : IDisposable, IActiveResponseCancellationP
     /// lifecycle/effect collaborators receive this narrow port instead of reaching into
     /// TurnResourceSlot or ResponseTurnResources.
     /// </summary>
-    void IActiveResponseCancellationPort.CancelActiveResponse()
+    public void CancelActiveResponse()
     {
         ResponseOperation? operation;
         lock (_operationLock)
@@ -380,7 +380,7 @@ internal sealed class ResponseModule : IDisposable, IActiveResponseCancellationP
         long requestedOperationId,
         CancellationToken cancellationToken,
         CancellationToken runtimeCancellationToken,
-        IResponseTurnResourcePort? turnResources)
+        ResponseTurnResources? turnResources)
     {
         CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
@@ -400,7 +400,7 @@ internal sealed class ResponseModule : IDisposable, IActiveResponseCancellationP
         return operation;
     }
 
-    private void EndOperation(ResponseOperation operation, IResponseTurnResourcePort? turnResources)
+    private void EndOperation(ResponseOperation operation, ResponseTurnResources? turnResources)
     {
         lock (_operationLock)
         {
@@ -498,7 +498,7 @@ internal sealed class ResponseModule : IDisposable, IActiveResponseCancellationP
 
         public CancellationTokenSource Cancellation { get; } = cancellation;
 
-        public IResponseTurnResourcePort? Resources { get; set; }
+        public ResponseTurnResources? Resources { get; set; }
     }
 
     internal sealed class ResponseOperationAdmissionRejectedException : Exception

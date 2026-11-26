@@ -54,14 +54,13 @@ public sealed partial class VoiceAssistantLifecycleTests
         await assistant.StartAsync();
         var boundary = RuntimeGraphProbe.RequireField<OrderedPublicationBoundary>(assistant, "_publications");
         var run = RuntimeGraphProbe.RequireField<RuntimeRunScope>(assistant, "_runScope");
-        boundary.ReserveSequence();
-        boundary.RaiseAssistantText(new AssistantTextEventArgs { Delta = "gap", IsThinking = false });
+        boundary.InjectWorkerFaultForTest(new InvalidOperationException("injected publication worker fault"));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => boundary.Completion.WaitAsync(TimeSpan.FromSeconds(2)));
         await WaitUntilAsync(() => services.Audio.StopCount == 1);
         InvalidOperationException failure = await Assert.ThrowsAsync<InvalidOperationException>(
             () => assistant.StopAsync().WaitAsync(TimeSpan.FromSeconds(2)));
-        Assert.Contains("gap", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("injected publication worker fault", failure.Message, StringComparison.Ordinal);
         Assert.Equal(1, Volatile.Read(ref faultCount));
         Assert.Equal(AssistantState.Stopped, assistant.State);
         Assert.False(run.IsStarted);

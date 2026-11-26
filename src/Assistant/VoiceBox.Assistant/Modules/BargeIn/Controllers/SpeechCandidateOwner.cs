@@ -14,7 +14,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 /// the candidate buffer, its confirmation thresholds and the candidate kind. All of it is module
 /// private. Global Turn state is read from the committed Kernel snapshot and never written here.
 /// </summary>
-internal sealed class SpeechCandidateOwner : ICandidatePreRollSource, ISpeechCandidatePort
+internal sealed class SpeechCandidateOwner : ICandidatePreRollSource
 {
     private readonly object _lock = new();
     private readonly BargeInDetector _detector;

@@ -104,7 +104,6 @@ internal sealed class AssistantCapabilityGraph
         {
             VoiceAssistantOptionsValidator.ValidateSpeakerGeometry(_options, _speaker!, EffectiveSpeakerPurposes, "options");
         }
-        ValidateCapabilityEdges(CreateCapabilityEdges());
 
         var speechSynthesis = new SpeechSynthesisStreamAdapter(_speechSynthesis, _options.TtsVoice, _options.TtsSpeed);
         var audioFormat = new AssistantAudioFormat(_audio.Input, speechSynthesis);
@@ -131,9 +130,8 @@ internal sealed class AssistantCapabilityGraph
                     _timeProvider)
                 : null);
         runtime.Ownership = CreateOwnershipPlan();
-        ModuleWiring wiring = ModuleWiring.CreateDefault();
         IReadOnlyList<AssistantLifecycleParticipant> lifecycle = CreateLifecyclePlan();
-        return new AssistantComposition(runtime, wiring, new ModuleLifecyclePlan(lifecycle), CreateSnapshot());
+        return new AssistantComposition(runtime, new ModuleLifecyclePlan(lifecycle), CreateSnapshot());
     }
 
     private void ValidateAudioFormat()
@@ -262,17 +260,12 @@ internal sealed class AssistantCapabilityGraph
         if (_options.BargeIn.Enable)
             capabilities.Add(AssistantCapability.BargeIn);
 
-        var edges = CreateCapabilityEdges();
-
-        string[] diagnosticCapabilities = capabilities.Select(ToDiagnosticId).ToArray();
+        string[] diagnosticCapabilities = capabilities.Select(static capability => capability.ToString()).ToArray();
         return new AssistantCompositionSnapshot(
             _profile.ToString(),
             Array.AsReadOnly(diagnosticCapabilities),
             ComputeCapabilityGraphHash(diagnosticCapabilities))
         {
-            CapabilityEdges = Array.AsReadOnly(edges
-                .Select(static edge => $"{edge.ModuleId}:{edge.Kind}:{edge.Capability}:{edge.Order}")
-                .ToArray()),
             Ownership = CreateOwnershipPlan(),
         };
     }
@@ -286,153 +279,7 @@ internal sealed class AssistantCapabilityGraph
     private static string ComputeHex(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))
-            .ToLowerInvariant();
-    }
-
-    internal IReadOnlyList<CapabilityEdge> CreateCapabilityEdges()
-    {
-        var edges = new List<CapabilityEdge>
-        {
-            new("AudioFrontend", AssistantCapability.AudioCapture, CapabilityEdgeKind.Provides),
-            new("AudioFrontend", AssistantCapability.AudioPlayback, CapabilityEdgeKind.Provides),
-            new("AudioFrontend", AssistantCapability.CaptureTimeline, CapabilityEdgeKind.Provides),
-            new("TurnBoundary", AssistantCapability.AudioCapture, CapabilityEdgeKind.Requires),
-            new("TurnBoundary", AssistantCapability.TurnBoundary, CapabilityEdgeKind.Provides),
-            new("Recognition", AssistantCapability.TurnBoundary, CapabilityEdgeKind.Requires),
-            new("Recognition", AssistantCapability.SpeechRecognition, CapabilityEdgeKind.Provides),
-            new("ResponseGeneration", AssistantCapability.SpeechRecognition, CapabilityEdgeKind.Requires),
-            new("ResponseGeneration", AssistantCapability.ResponseGeneration, CapabilityEdgeKind.Provides),
-            new("SpeechSynthesis", AssistantCapability.ResponseGeneration, CapabilityEdgeKind.Requires),
-            new("SpeechSynthesis", AssistantCapability.SpeechSynthesis, CapabilityEdgeKind.Provides),
-        };
-
-        if (_audio.SupportsSimultaneousCapturePlayback)
-            edges.Add(new("AudioFrontend", AssistantCapability.SimultaneousCapturePlayback, CapabilityEdgeKind.Provides));
-        if (_audio.SupportsRenderReference)
-            edges.Add(new("AudioFrontend", AssistantCapability.RenderReference, CapabilityEdgeKind.Provides));
-        if (_audio.SupportsProcessedCaptureTimeline)
-        {
-            edges.Add(new("AudioFrontend", AssistantCapability.ProcessedCaptureTimeline, CapabilityEdgeKind.Provides));
-            edges.Add(new("AudioFrontend", AssistantCapability.CaptureProcessorStage, CapabilityEdgeKind.Provides));
-        }
-        if (_audio.SupportsSpeakerCaptureTimeline)
-            edges.Add(new("AudioFrontend", AssistantCapability.SpeakerCaptureTimeline, CapabilityEdgeKind.Provides));
-        if (_acousticDiagnostics is not null)
-            edges.Add(new("AudioFrontend", AssistantCapability.AcousticProcessingDiagnostics, CapabilityEdgeKind.Provides));
-        if (_options.BargeIn.Enable)
-        {
-            edges.Add(new("BargeIn", AssistantCapability.SimultaneousCapturePlayback, CapabilityEdgeKind.Requires));
-            edges.Add(new("BargeIn", AssistantCapability.RenderReference, CapabilityEdgeKind.Requires));
-            edges.Add(new("BargeIn", AssistantCapability.ProcessedCaptureTimeline, CapabilityEdgeKind.Requires));
-            if (OnlineSpeakerInstalled)
-                edges.Add(new("BargeIn", AssistantCapability.SpeakerEvidence, CapabilityEdgeKind.Requires));
-            edges.Add(new("BargeIn", AssistantCapability.BargeIn, CapabilityEdgeKind.Provides));
-        }
-        if (_wakeup is not null)
-        {
-            edges.Add(new("Wakeup", AssistantCapability.AudioCapture, CapabilityEdgeKind.Requires));
-            edges.Add(new("Wakeup", AssistantCapability.CaptureTimeline, CapabilityEdgeKind.Requires));
-            if (OnlineSpeakerInstalled)
-                edges.Add(new("Wakeup", AssistantCapability.SpeakerEvidence, CapabilityEdgeKind.Requires));
-            edges.Add(new("Wakeup", AssistantCapability.WakeupGate, CapabilityEdgeKind.Provides));
-        }
-        if (EffectiveSpeakerPurposes.SingleTalk)
-        {
-            edges.Add(new("TurnBoundary", AssistantCapability.ProcessedCaptureTimeline, CapabilityEdgeKind.Requires));
-        }
-        if (OnlineSpeakerInstalled)
-        {
-            // The identity tap, never the final processed capture: speaker evidence must not wait
-            // for, or be shaped by, an independent DNR.
-            edges.Add(new("Speaker", AssistantCapability.SpeakerCaptureTimeline, CapabilityEdgeKind.Requires));
-            edges.Add(new("Speaker", AssistantCapability.SpeakerEvidence, CapabilityEdgeKind.Provides));
-        }
-        return Array.AsReadOnly(edges.ToArray());
-    }
-
-    private static void ValidateCapabilityEdges(IReadOnlyList<CapabilityEdge> edges)
-    {
-        var provided = edges
-            .Where(static edge => edge.Kind == CapabilityEdgeKind.Provides)
-            .Select(static edge => edge.Capability)
-            .ToHashSet();
-        foreach (CapabilityEdge requirement in edges.Where(static edge => edge.Kind == CapabilityEdgeKind.Requires))
-        {
-            if (!provided.Contains(requirement.Capability))
-            {
-                throw new AssistantCompositionException(
-                    "VBX-COMP-010",
-                    $"Module '{requirement.ModuleId}' requires capability '{requirement.Capability}', but no module provides it.");
-            }
-        }
-
-        AssistantCapability[] uniqueCapabilities =
-        [
-            AssistantCapability.TurnBoundary,
-            AssistantCapability.SpeechRecognition,
-            AssistantCapability.ResponseGeneration,
-            AssistantCapability.SpeechSynthesis,
-            AssistantCapability.WakeupGate,
-            AssistantCapability.SpeakerEvidence,
-            AssistantCapability.BargeIn,
-        ];
-        foreach (AssistantCapability capability in uniqueCapabilities)
-        {
-            int providers = edges.Count(edge => edge.Kind == CapabilityEdgeKind.Provides && edge.Capability == capability);
-            if (providers > 1)
-            {
-                throw new AssistantCompositionException(
-                    "VBX-COMP-010",
-                    $"Capability '{capability}' must have a single provider; found {providers}.");
-            }
-        }
-
-        var providedByModule = new Dictionary<AssistantCapability, string>();
-        foreach (CapabilityEdge edge in edges.Where(static value => value.Kind == CapabilityEdgeKind.Provides))
-            providedByModule[edge.Capability] = edge.ModuleId;
-
-        var dependents = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        foreach (CapabilityEdge requirement in edges.Where(static value => value.Kind == CapabilityEdgeKind.Requires))
-        {
-            if (!providedByModule.TryGetValue(requirement.Capability, out string? provider))
-                continue;
-            if (!dependents.TryGetValue(requirement.ModuleId, out List<string>? providers))
-            {
-                providers = [];
-                dependents[requirement.ModuleId] = providers;
-            }
-
-            if (!providers.Contains(provider, StringComparer.Ordinal))
-                providers.Add(provider);
-        }
-
-        var visiting = new HashSet<string>(StringComparer.Ordinal);
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string moduleId in dependents.Keys)
-            DetectCapabilityCycle(moduleId, dependents, visiting, visited);
-    }
-
-    private static void DetectCapabilityCycle(
-        string moduleId,
-        Dictionary<string, List<string>> dependents,
-        HashSet<string> visiting,
-        HashSet<string> visited)
-    {
-        if (!visiting.Add(moduleId))
-        {
-            throw new AssistantCompositionException(
-                "VBX-COMP-010",
-                $"Capability graph contains a cyclic start dependency at module '{moduleId}'.");
-        }
-
-        if (visited.Add(moduleId) && dependents.TryGetValue(moduleId, out List<string>? providers))
-        {
-            foreach (string provider in providers)
-                DetectCapabilityCycle(provider, dependents, visiting, visited);
-        }
-
-        visiting.Remove(moduleId);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
     }
 
     private IReadOnlyList<ModuleOwnership> CreateOwnershipPlan()
@@ -464,26 +311,4 @@ internal sealed class AssistantCapabilityGraph
             ownership.Add(new ModuleOwnership("BargeIn.Module", ResourceOwnership.AssistantOwned));
         return Array.AsReadOnly(ownership.ToArray());
     }
-
-    private static string ToDiagnosticId(AssistantCapability capability)
-        => capability switch
-        {
-            AssistantCapability.AudioCapture => "AudioCapture",
-            AssistantCapability.AudioPlayback => "AudioPlayback",
-            AssistantCapability.CaptureTimeline => "CaptureTimeline",
-            AssistantCapability.SimultaneousCapturePlayback => "SimultaneousCapturePlayback",
-            AssistantCapability.RenderReference => "RenderReference",
-            AssistantCapability.ProcessedCaptureTimeline => "ProcessedCaptureTimeline",
-            AssistantCapability.AcousticProcessingDiagnostics => "AcousticProcessingDiagnostics",
-            AssistantCapability.CaptureProcessorStage => "CaptureProcessorStage",
-            AssistantCapability.SpeakerCaptureTimeline => "SpeakerCaptureTimeline",
-            AssistantCapability.TurnBoundary => "TurnBoundary",
-            AssistantCapability.SpeechRecognition => "SpeechRecognition",
-            AssistantCapability.ResponseGeneration => "ResponseGeneration",
-            AssistantCapability.SpeechSynthesis => "SpeechSynthesis",
-            AssistantCapability.WakeupGate => "WakeupGate",
-            AssistantCapability.SpeakerEvidence => "SpeakerEvidence",
-            AssistantCapability.BargeIn => "BargeIn",
-            _ => throw new ArgumentOutOfRangeException(nameof(capability), capability, null),
-        };
 }

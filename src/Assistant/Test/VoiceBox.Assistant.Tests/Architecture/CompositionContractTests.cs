@@ -70,10 +70,6 @@ public sealed partial class VoiceAssistantLifecycleTests
             "SpeakerCaptureTimeline",
         ],
         composition.Snapshot.Capabilities);
-        Assert.Equal(Enum.GetValues<KernelEffectKind>().Length, composition.Wiring.EffectBindings.Count);
-        Assert.All(
-            Enum.GetValues<KernelEffectKind>(),
-            effect => Assert.Single(composition.Wiring.EffectBindings, binding => binding.Effect == effect));
         Assert.Equal([AssistantLifecycleParticipant.AudioFrontend], composition.Lifecycle.StartOrder);
     }
 
@@ -250,7 +246,6 @@ public sealed partial class VoiceAssistantLifecycleTests
         Type[] factoryParameters = [.. compositionFactory.GetParameters().Select(static p => p.ParameterType)];
         Assert.Contains(typeof(AssistantRuntimePlan), factoryParameters);
         Assert.Contains(typeof(ModuleLifecyclePlan), factoryParameters);
-        Assert.DoesNotContain(typeof(ModuleWiring), factoryParameters);
         Assert.DoesNotContain(typeof(AssistantCapabilityGraph), factoryParameters);
         Assert.DoesNotContain(
             typeof(AssistantRuntime).GetFields(BindingFlags.Instance | BindingFlags.NonPublic),
@@ -560,13 +555,6 @@ public sealed partial class VoiceAssistantLifecycleTests
 
         VoiceAssistantBuilder duplicateRecognition = VoiceAssistant.CreateBuilder().UseAsr(services.Asr);
         AssertCompositionCode("VBX-COMP-002", () => duplicateRecognition.UseAsr(services.Asr));
-    }
-
-    [Fact]
-    public void ModuleWiring_RejectsMissingEffectHandlersBeforeRuntimeStartup()
-    {
-        AssistantCompositionException exception = Assert.Throws<AssistantCompositionException>(() => new ModuleWiring([]));
-        Assert.Equal("VBX-COMP-007", exception.Code);
     }
 
     private static void AssertZeroAudioFormatIsRejected(Action<FakeDuplexService, FakeDuplexService> configure)

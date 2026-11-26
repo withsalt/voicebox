@@ -5,7 +5,9 @@ using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
+using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
+using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Gates;
@@ -27,8 +29,8 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
     private readonly BargeInTurnCoordinator _turns;
     private readonly IRuntimeLivenessView _runtime;
     private readonly IPlaybackStartupGuardView _playbackStartupGuard;
-    private readonly IWakeupDecisionSink _wakeupDecisions;
-    private readonly IWakeupReplayAuthorizationPort _wakeupReplayAuthorization;
+    private readonly WakeupInterruptOwner _wakeupDecisions;
+    private readonly SpeechBoundaryIngress _wakeupReplayAuthorization;
     private readonly INearEndCapturePort _nearEnd;
     private readonly ILogger _logger;
 
@@ -40,8 +42,8 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         BargeInTurnCoordinator turns,
         IRuntimeLivenessView runtime,
         IPlaybackStartupGuardView playbackStartupGuard,
-        IWakeupDecisionSink wakeupDecisions,
-        IWakeupReplayAuthorizationPort wakeupReplayAuthorization,
+        WakeupInterruptOwner wakeupDecisions,
+        SpeechBoundaryIngress wakeupReplayAuthorization,
         INearEndCapturePort nearEnd,
         ILogger logger)
     {

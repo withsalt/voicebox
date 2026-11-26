@@ -1,4 +1,4 @@
-using VoiceBox.Assistant.Modules.Wakeup.Contracts;
+using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Core.Services.WakeupService;
 using VoiceBox.Core.Services.WakeupService.Models;
 
@@ -12,7 +12,7 @@ namespace VoiceBox.Assistant.Modules.Wakeup.Adapters;
 internal sealed class WakeupDetectorAdapter
 {
     private readonly IWakeupService _wakeup;
-    private readonly IWakeupDetectorActivationView _activation;
+    private readonly WakeupSessionGate _activation;
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _providerGate = new(1, 1);
 
@@ -24,7 +24,7 @@ internal sealed class WakeupDetectorAdapter
     // request a nested Stop/Start without waiting on the semaphore held by its own provider call.
     private int _providerThreadId;
 
-    public WakeupDetectorAdapter(IWakeupService wakeup, IWakeupDetectorActivationView activation)
+    public WakeupDetectorAdapter(IWakeupService wakeup, WakeupSessionGate activation)
     {
         _wakeup = wakeup ?? throw new ArgumentNullException(nameof(wakeup));
         _activation = activation ?? throw new ArgumentNullException(nameof(activation));

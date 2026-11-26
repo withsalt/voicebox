@@ -36,5 +36,12 @@ namespace VoiceBox.Assistant.Api.Configuration
             "停一下",
             "停下来",
         };
+
+        internal VoiceAssistantConversationOptions Clone() => new()
+        {
+            ContinuousConversationEnabled = ContinuousConversationEnabled,
+            ContinuousConversationIdleTimeout = ContinuousConversationIdleTimeout,
+            EndConversationKeywords = EndConversationKeywords is null ? null! : new List<string>(EndConversationKeywords),
+        };
     }
 }
