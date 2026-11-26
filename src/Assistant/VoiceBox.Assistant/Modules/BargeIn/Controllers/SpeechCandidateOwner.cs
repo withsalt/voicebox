@@ -21,7 +21,7 @@ internal sealed class SpeechCandidateOwner : ICandidatePreRollSource
     private readonly BargeInConfirmationPolicy _policy;
     private readonly BargeInConfirmationSettings? _listeningGate;
     private readonly ITurnStateView _turnState;
-    private readonly ITurnResource _resources;
+    private readonly TurnContextStore _resources;
     private SpeechCandidateKind _kind;
 
     public SpeechCandidateOwner(
@@ -29,7 +29,7 @@ internal sealed class SpeechCandidateOwner : ICandidatePreRollSource
         BargeInConfirmationPolicy policy,
         BargeInConfirmationSettings? listeningGate,
         ITurnStateView turnState,
-        ITurnResource resources)
+        TurnContextStore resources)
     {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _policy = policy ?? throw new ArgumentNullException(nameof(policy));

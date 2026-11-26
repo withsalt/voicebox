@@ -1,5 +1,5 @@
+using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Diagnostics.Benchmarking.Adapters;
 using VoiceBox.Assistant.Diagnostics.Benchmarking.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Core.Services.AECService;

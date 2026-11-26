@@ -15,34 +15,31 @@ namespace VoiceBox.Assistant.Runtime.Effects.Resources;
 internal sealed class ResponseTurnResources
 {
     private readonly TurnContextStore _turnContexts;
-    private readonly ITurnResource _resources;
     private readonly ITurnStateView _turnState;
     private readonly ControlOperationRegistry _operations;
-    private readonly ControlPlaneAvailability _availability;
+    private readonly AssistantControlLoop _controlLoop;
     private readonly RuntimeRunScope _runScope;
     private readonly AssistantControlSignalGateway _controlSignals;
 
     public ResponseTurnResources(
         TurnContextStore turnContexts,
-        ITurnResource resources,
         ITurnStateView turnState,
         ControlOperationRegistry operations,
-        ControlPlaneAvailability availability,
+        AssistantControlLoop controlLoop,
         RuntimeRunScope runScope,
         AssistantControlSignalGateway controlSignals)
     {
         _turnContexts = turnContexts ?? throw new ArgumentNullException(nameof(turnContexts));
-        _resources = resources ?? throw new ArgumentNullException(nameof(resources));
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
         _operations = operations ?? throw new ArgumentNullException(nameof(operations));
-        _availability = availability ?? throw new ArgumentNullException(nameof(availability));
+        _controlLoop = controlLoop ?? throw new ArgumentNullException(nameof(controlLoop));
         _runScope = runScope ?? throw new ArgumentNullException(nameof(runScope));
         _controlSignals = controlSignals ?? throw new ArgumentNullException(nameof(controlSignals));
     }
 
     public CancellationToken RunToken => _runScope.Token;
 
-    public bool IsShuttingDown => _availability.IsShuttingDown;
+    public bool IsShuttingDown => _controlLoop.IsShuttingDown;
 
     public bool TryAttachResponseContext(long turnId, CancellationTokenSource responseCts)
     {
@@ -52,14 +49,14 @@ internal sealed class ResponseTurnResources
         if (!_turnState.IsCurrentTurn(turnId))
             return false;
 
-        _resources.GetOrCreate(turnId).ResponseCts = responseCts;
+        _turnContexts.GetOrCreate(turnId).ResponseCts = responseCts;
         return true;
     }
 
     public void ReleaseResponseContext(long turnId, CancellationTokenSource responseCts)
     {
         ArgumentNullException.ThrowIfNull(responseCts);
-        TurnResources slot = _resources.GetOrCreate(turnId);
+        TurnResources slot = _turnContexts.GetOrCreate(turnId);
         if (_turnState.IsCurrentTurn(turnId) && ReferenceEquals(slot.ResponseCts, responseCts))
             slot.ResponseCts = null;
 

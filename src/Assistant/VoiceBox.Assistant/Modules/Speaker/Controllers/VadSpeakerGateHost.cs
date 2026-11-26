@@ -1,8 +1,9 @@
 using System.Diagnostics;
 using VoiceBox.Assistant.Kernel.Models;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
+using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -27,7 +28,7 @@ internal sealed class VadSpeakerGateHost : IVadSpeakerGateHost
     private readonly AssistantTaskSupervisor _tasks;
     private readonly RuntimeRunScope _runScope;
     private readonly CorrelatedObservationQueue<VadSpeakerGateVerdict> _observations;
-    private ITurnBoundaryEndpointSink? _speechEnded;
+    private SpeechBoundaryCoordinator? _speechEnded;
 
     public VadSpeakerGateHost(
         AssistantControlIngress ingress,
@@ -49,7 +50,7 @@ internal sealed class VadSpeakerGateHost : IVadSpeakerGateHost
     }
 
     /// <summary>Composition binds the turn boundary that owns the no-speaker fallback path.</summary>
-    public void Bind(ITurnBoundaryEndpointSink speechEnded)
+    public void Bind(SpeechBoundaryCoordinator speechEnded)
         => _speechEnded = speechEnded ?? throw new ArgumentNullException(nameof(speechEnded));
 
     public CancellationToken RunToken => _runScope.Token;
@@ -85,7 +86,7 @@ internal sealed class VadSpeakerGateHost : IVadSpeakerGateHost
                 out _))
         {
             _ingress.TryTerminate(
-                new AssistantFailure("VBX-CTRL-016", "capacity", "vad-speaker-data-plane", "speaker-gate-admission-failed"),
+                new KernelFailure("VBX-CTRL-016", "capacity", "vad-speaker-data-plane", "speaker-gate-admission-failed"),
                 Stopwatch.GetTimestamp(),
                 out _);
         }

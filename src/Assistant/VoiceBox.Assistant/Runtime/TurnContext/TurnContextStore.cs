@@ -7,7 +7,7 @@ namespace VoiceBox.Assistant.Runtime.TurnContext;
 /// Runtime-owned resources for active turns: operations, sessions and the recognized audio waiting
 /// for response handoff. Semantic state transitions remain decisions returned by the pure TurnKernel.
 /// </summary>
-internal sealed class TurnContextStore : IDisposable, ITurnResource, IRecognitionAudioSnapshot
+internal sealed class TurnContextStore : IDisposable, IRecognitionAudioSnapshot
 {
     private readonly object _lock = new();
     private readonly Dictionary<long, TurnContext> _contexts = [];
@@ -51,7 +51,7 @@ internal sealed class TurnContextStore : IDisposable, ITurnResource, IRecognitio
         }
     }
 
-    TurnResources ITurnResource.GetOrCreate(long turnId)
+    public TurnResources GetOrCreate(long turnId)
     {
         if (turnId < 0)
             throw new ArgumentOutOfRangeException(nameof(turnId));
@@ -72,7 +72,7 @@ internal sealed class TurnContextStore : IDisposable, ITurnResource, IRecognitio
         }
     }
 
-    bool ITurnResource.TryGet(long turnId, out TurnResources slot)
+    public bool TryGet(long turnId, out TurnResources slot)
     {
         if (turnId < 0)
         {
@@ -125,7 +125,7 @@ internal sealed class TurnContextStore : IDisposable, ITurnResource, IRecognitio
         _correlation.ForgetTurn(turnId);
     }
 
-    bool ITurnResource.TryRemoveResponseCts(CancellationTokenSource responseCts)
+    public bool TryRemoveResponseCts(CancellationTokenSource responseCts)
     {
         lock (_lock)
         {

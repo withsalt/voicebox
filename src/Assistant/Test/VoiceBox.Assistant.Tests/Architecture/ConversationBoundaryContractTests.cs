@@ -70,7 +70,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     {
         Assert.Equal(
             ["SetInputGate", "PrepareRecognition", "FinishRecognition", "GenerateResponse",
-                "CancelResponse", "ClearPlaybackQueue", "StopPlayback", "PublishStatefulEvent",
+                "CancelResponse", "StopPlayback", "PublishStatefulEvent",
                 "CancelOperation", "CompleteTurn"],
             Enum.GetNames<AssistantEffectKind>());
         Assert.Equal(

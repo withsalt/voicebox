@@ -7,9 +7,6 @@ namespace VoiceBox.Assistant.Api.Configuration
     /// </summary>
     public sealed class VoiceAssistantSpeakerOptions
     {
-        /// <summary>说话人服务的注册名。null 或空字符串表示使用默认说话人服务。</summary>
-        public string? ServiceName { get; set; }
-
         /// <summary>
         /// 本人 profile（owner-speaker-profile-v2）文件。相对路径以 <see cref="AppContext.BaseDirectory"/> 为基准。
         /// </summary>
@@ -68,7 +65,6 @@ namespace VoiceBox.Assistant.Api.Configuration
 
         internal VoiceAssistantSpeakerOptions Clone() => new()
         {
-            ServiceName = ServiceName,
             ProfilePath = ProfilePath,
             AudioRetentionMs = AudioRetentionMs,
             InferenceQueueCapacity = InferenceQueueCapacity,

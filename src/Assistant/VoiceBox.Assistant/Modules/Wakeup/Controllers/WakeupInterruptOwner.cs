@@ -34,7 +34,7 @@ internal sealed class WakeupInterruptOwner
     private readonly ITurnBoundarySource _turnBoundary;
     private readonly TurnCompletionCoordinator _turns;
     private readonly BargeInDataPlaneController _bargeInDataPlane;
-    private readonly INearEndResetPort _nearEndReset;
+    private readonly NearEndDataPlane? _nearEnd;
     private readonly RecognitionTurnCoordinator _recognition;
     private readonly AssistantTaskSupervisor _tasks;
     private readonly InputGate _gate;
@@ -49,7 +49,7 @@ internal sealed class WakeupInterruptOwner
         ITurnBoundarySource turnBoundary,
         TurnCompletionCoordinator turns,
         BargeInDataPlaneController bargeInDataPlane,
-        INearEndResetPort nearEndReset,
+        NearEndDataPlane? nearEnd,
         RecognitionTurnCoordinator recognition,
         AssistantTaskSupervisor tasks,
         InputGate gate,
@@ -61,7 +61,7 @@ internal sealed class WakeupInterruptOwner
         _turnBoundary = turnBoundary ?? throw new ArgumentNullException(nameof(turnBoundary));
         _turns = turns ?? throw new ArgumentNullException(nameof(turns));
         _bargeInDataPlane = bargeInDataPlane ?? throw new ArgumentNullException(nameof(bargeInDataPlane));
-        _nearEndReset = nearEndReset ?? throw new ArgumentNullException(nameof(nearEndReset));
+        _nearEnd = nearEnd;
         _recognition = recognition ?? throw new ArgumentNullException(nameof(recognition));
         _tasks = tasks ?? throw new ArgumentNullException(nameof(tasks));
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
@@ -158,7 +158,7 @@ internal sealed class WakeupInterruptOwner
         _wakeup?.MarkUserActivity();
         _turnBoundary.Reset();
         _bargeInDataPlane.ResetAll();
-        _nearEndReset.Reset();
+        _nearEnd?.Reset();
         if (plan.Decision.ReplayAudio is { Length: > 0 } replay)
             _turnBoundary.Observe(replay);
         if (!_turns.CommitWakeupInterrupt(interrupt))

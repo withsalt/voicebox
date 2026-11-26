@@ -36,7 +36,6 @@ internal sealed class BargeInTurnCoordinator : IActiveNearEndConversationView
     private readonly BargeInDecisionJournal _journal;
     private readonly PlaybackInterruptionController _playbackInterruption;
     private readonly TurnContextStore _turnContexts;
-    private readonly ITurnResource _resources;
     // Bound by composition once the recognition owner exists; see BindRecognition.
     private RecognitionTurnCoordinator? _boundRecognitionPreparation;
     private readonly AssistantControlSignalGateway _controlSignals;
@@ -63,7 +62,6 @@ internal sealed class BargeInTurnCoordinator : IActiveNearEndConversationView
         BargeInDecisionJournal journal,
         PlaybackInterruptionController playbackInterruption,
         TurnContextStore turnContexts,
-        ITurnResource resources,
         AssistantControlSignalGateway controlSignals,
         RuntimeRunScope runScope,
         InputGate gate,
@@ -82,7 +80,6 @@ internal sealed class BargeInTurnCoordinator : IActiveNearEndConversationView
         _journal = journal ?? throw new ArgumentNullException(nameof(journal));
         _playbackInterruption = playbackInterruption ?? throw new ArgumentNullException(nameof(playbackInterruption));
         _turnContexts = turnContexts ?? throw new ArgumentNullException(nameof(turnContexts));
-        _resources = resources ?? throw new ArgumentNullException(nameof(resources));
         _controlSignals = controlSignals ?? throw new ArgumentNullException(nameof(controlSignals));
         _runScope = runScope ?? throw new ArgumentNullException(nameof(runScope));
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
@@ -408,7 +405,7 @@ internal sealed class BargeInTurnCoordinator : IActiveNearEndConversationView
 
     public void ProcessCompleteValidationTurn(long turnId, bool endConversationRequested)
     {
-        CancellationTokenSource? responseCts = _turnState.IsCurrentTurn(turnId) ? _resources.GetOrCreate(turnId).ResponseCts : null;
+        CancellationTokenSource? responseCts = _turnState.IsCurrentTurn(turnId) ? _turnContexts.GetOrCreate(turnId).ResponseCts : null;
         bool completedCurrentTurn = _turnCompletion.TryCompleteTurn(turnId, endConversationRequested, publishStateTransition: false);
         if (completedCurrentTurn && responseCts?.IsCancellationRequested != true && _runScope.CanOpenInput && IsIdleWithoutCandidate)
         {

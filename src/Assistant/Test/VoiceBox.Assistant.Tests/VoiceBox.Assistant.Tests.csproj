@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -46,6 +46,11 @@
     <Compile Include="..\..\Demos\VoiceAssistantDemo\ConsoleUI\*.cs" Link="Demo\ConsoleUI\%(Filename)%(Extension)" />
     <Compile Include="..\..\Demos\VoiceAssistantDemo\Logging\*.cs" Link="Demo\Logging\%(Filename)%(Extension)" />
     <Compile Include="..\..\Demos\VoiceAssistantDemo\Presentation\*.cs" Link="Demo\Presentation\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- 验证 Benchmark 音频入口源码，避免引用可执行 Benchmark 项目及其 GPU 依赖。 -->
+  <ItemGroup>
+    <Compile Include="..\VoiceBox.Assistant.AecChallenge.Benchmark\Adapters\BenchmarkDuplexAudioIngress.cs" Link="Benchmark\BenchmarkDuplexAudioIngress.cs" />
   </ItemGroup>
 
 </Project>

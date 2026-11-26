@@ -7,7 +7,6 @@ internal enum AssistantEffectKind
     FinishRecognition,
     GenerateResponse,
     CancelResponse,
-    ClearPlaybackQueue,
     StopPlayback,
     PublishStatefulEvent,
     CancelOperation,

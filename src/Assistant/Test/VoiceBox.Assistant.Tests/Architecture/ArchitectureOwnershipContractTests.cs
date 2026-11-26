@@ -96,7 +96,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         Assert.NotNull(assembly.GetType("VoiceBox.Assistant.Modules.AudioFrontend.Contracts.IAssistantAudioOutput"));
         Assert.NotNull(assembly.GetType("VoiceBox.Assistant.Modules.AudioFrontend.Contracts.IRenderReferenceSource"));
         Assert.NotNull(assembly.GetType("VoiceBox.Assistant.Modules.AudioFrontend.Contracts.IProcessedCaptureSource"));
-        Assert.NotNull(assembly.GetType("VoiceBox.Assistant.Modules.AudioFrontend.Contracts.IAcousticProcessingDiagnostics"));
+        Assert.NotNull(assembly.GetType("VoiceBox.Assistant.Diagnostics.Metrics.AcousticProcessingDiagnosticsAdapter"));
         Assert.NotNull(assembly.GetType("VoiceBox.Assistant.Realtime.Routing.AudioFrameRouter"));
     }
 
@@ -354,7 +354,7 @@ public sealed partial class VoiceAssistantLifecycleTests
             .Build();
 
         object runtime = typeof(VoiceAssistant).GetField("_runtime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(assistant)!;
-        Assert.Null(RuntimeGraphProbe.FindField(runtime, "_dataPlane"));
+        Assert.Null(RuntimeGraphProbe.FindField(runtime, "_nearEnd"));
         Assert.Null(RuntimeGraphProbe.FindField(runtime, "_validationRunner"));
         Assert.DoesNotContain(
             runtime.GetType().GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
@@ -399,7 +399,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         Assert.NotNull(validationOwner);
 
         FieldInfo[] routerFields = recognitionRouter.GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.DoesNotContain(routerFields, field => field.FieldType == typeof(ITurnResource));
+        Assert.DoesNotContain(routerFields, field => field.FieldType == typeof(TurnContextStore));
         Assert.DoesNotContain(routerFields, field => field.FieldType == typeof(CancellationTokenSource));
         Assert.DoesNotContain(routerFields, field => field.FieldType == typeof(List<float[]>) || field.FieldType == typeof(Queue<float[]>));
         Assert.Contains(routerFields, field => field.FieldType.Name == "IRecognitionCaptureOwner");
@@ -419,7 +419,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         FieldInfo[] validationFields = validationOwner.GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.Contains(validationFields, field => field.Name == "_responseCts");
         Assert.Contains(validationFields, field => field.Name == "_pendingAudio");
-        Assert.DoesNotContain(validationFields, field => field.FieldType == typeof(ITurnResource));
+        Assert.DoesNotContain(validationFields, field => field.FieldType == typeof(TurnContextStore));
     }
 
     /// <summary>

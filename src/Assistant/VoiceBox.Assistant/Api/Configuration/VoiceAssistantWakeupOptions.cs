@@ -14,11 +14,6 @@ namespace VoiceBox.Assistant.Api.Configuration
         public bool Enable { get; set; } = false;
 
         /// <summary>
-        /// 唤醒词服务的注册名。null 或空字符串表示使用默认 <see cref="Core.Services.WakeupService.IWakeupService"/>。
-        /// </summary>
-        public string? ServiceName { get; set; }
-
-        /// <summary>
         /// 休眠期间保留多少毫秒最近麦克风音频。唤醒命中后会把这段音频补送给 VAD,
         /// 支持"唤醒词 + 后续命令"连在一句里说。默认 2500ms。
         /// </summary>
@@ -34,7 +29,6 @@ namespace VoiceBox.Assistant.Api.Configuration
         internal VoiceAssistantWakeupOptions Clone() => new()
         {
             Enable = Enable,
-            ServiceName = ServiceName,
             PreRollMs = PreRollMs,
             ReplayLeadInMs = ReplayLeadInMs,
         };

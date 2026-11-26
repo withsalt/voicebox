@@ -15,7 +15,7 @@ internal readonly record struct AssistantSignal
         AssistantState state,
         string? text,
         string? reason,
-        AssistantFailure failure,
+        KernelFailure failure,
         AssistantWakeupObservation wakeup = default,
         long admissionEpoch = 0,
         long sourceSequence = 0,
@@ -56,7 +56,7 @@ internal readonly record struct AssistantSignal
 
     public string? Reason { get; }
 
-    public AssistantFailure Failure { get; }
+    public KernelFailure Failure { get; }
 
     public AssistantWakeupObservation Wakeup { get; }
 
@@ -221,7 +221,7 @@ internal readonly record struct AssistantSignal
     public static AssistantSignal ValidationCancelled(long turnId, long operationId)
         => new(AssistantSignalKind.ValidationCancelled, turnId, operationId, 0, false, default, null, null, default);
 
-    public static AssistantSignal OperationFailed(AssistantSignalKind kind, long turnId, long operationId, AssistantFailure failure)
+    public static AssistantSignal OperationFailed(AssistantSignalKind kind, long turnId, long operationId, KernelFailure failure)
     {
         if (kind is not (AssistantSignalKind.RecognitionFailed or
             AssistantSignalKind.ResponseFailed or
@@ -255,12 +255,12 @@ internal readonly record struct AssistantSignal
                 OperationId,
                 Text ?? string.Empty,
                 TimeSpan.FromTicks(DurationTicks)),
-            AssistantSignalKind.RecognitionFailed => TurnSignal.RecognitionFailed(TurnId, OperationId, Failure.ToKernelFailure()),
+            AssistantSignalKind.RecognitionFailed => TurnSignal.RecognitionFailed(TurnId, OperationId, Failure),
             AssistantSignalKind.ResponseSpeakableStarted => TurnSignal.PlaybackStarted(TurnId, OperationId),
             AssistantSignalKind.BackgroundResponseStarted => TurnSignal.BackgroundResponseStarted(TurnId, OperationId),
             AssistantSignalKind.ResponseCompleted => TurnSignal.ResponseGenerated(TurnId, OperationId, Text ?? string.Empty),
             AssistantSignalKind.PlaybackCompleted => TurnSignal.PlaybackCompleted(TurnId, OperationId, Text ?? string.Empty, TimeSpan.FromTicks(DurationTicks)),
-            AssistantSignalKind.ResponseFailed => TurnSignal.OperationFailed(TurnId, OperationId, Failure.ToKernelFailure()),
+            AssistantSignalKind.ResponseFailed => TurnSignal.OperationFailed(TurnId, OperationId, Failure),
             AssistantSignalKind.OperationCanceled => TurnSignal.CancelRequested(TurnId, OperationId, "response-cancelled"),
             AssistantSignalKind.ValidationCancelled => TurnSignal.CancelRequested(TurnId, OperationId, "barge-in-validation-cancelled"),
             AssistantSignalKind.TurnCompleted when conversationState == AssistantState.Thinking =>
@@ -268,7 +268,7 @@ internal readonly record struct AssistantSignal
             AssistantSignalKind.TurnCompleted when conversationState is not AssistantState.Idle and not AssistantState.Speaking =>
                 TurnSignal.CancelRequested(TurnId, OperationId, "turn-completed"),
             AssistantSignalKind.InterruptionResolved => TurnSignal.InterruptionResolved(TurnId, OperationId, Flag, Reason),
-            AssistantSignalKind.RuntimeFault => TurnSignal.RuntimeFaultObserved(Failure.ToKernelFailure()),
+            AssistantSignalKind.RuntimeFault => TurnSignal.RuntimeFaultObserved(Failure),
             _ => null,
         };
 

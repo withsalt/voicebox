@@ -12,7 +12,7 @@ internal sealed class PlaybackStartedControlHandler
     private readonly ITurnStateView _turnState;
     private readonly BargeInDataPlaneController _bargeIn;
     private readonly ITurnBoundarySource _turnBoundary;
-    private readonly INearEndResetPort _nearEnd;
+    private readonly NearEndDataPlane? _nearEnd;
     private readonly PlaybackStartupGuard _startupGuard;
     private readonly int _startupGuardMs;
 
@@ -20,14 +20,14 @@ internal sealed class PlaybackStartedControlHandler
         ITurnStateView turnState,
         BargeInDataPlaneController bargeIn,
         ITurnBoundarySource turnBoundary,
-        INearEndResetPort nearEnd,
+        NearEndDataPlane? nearEnd,
         PlaybackStartupGuard startupGuard,
         int startupGuardMs)
     {
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
         _bargeIn = bargeIn ?? throw new ArgumentNullException(nameof(bargeIn));
         _turnBoundary = turnBoundary ?? throw new ArgumentNullException(nameof(turnBoundary));
-        _nearEnd = nearEnd ?? throw new ArgumentNullException(nameof(nearEnd));
+        _nearEnd = nearEnd;
         _startupGuard = startupGuard ?? throw new ArgumentNullException(nameof(startupGuard));
         _startupGuardMs = startupGuardMs;
     }
@@ -39,7 +39,7 @@ internal sealed class PlaybackStartedControlHandler
 
         _bargeIn.ResetDecisionState();
         _turnBoundary.Reset();
-        _nearEnd.ClearAudioReservoirs(turnId);
+        _nearEnd?.ClearAudioReservoirs(turnId);
         if (_startupGuardMs > 0)
             _startupGuard.Start(_startupGuardMs);
     }

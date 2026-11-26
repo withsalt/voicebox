@@ -10,17 +10,31 @@ namespace VoiceBox.Assistant.Tests;
 internal static class RuntimeGraphProbe
 {
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
-    private const int MaxDepth = 5;
+    private const int MaxDepth = 6;
 
     public static object RequireField(object root, string fieldName)
         => FindField(root, fieldName) ?? throw new Xunit.Sdk.XunitException($"Field '{fieldName}' was not found in the runtime graph.");
 
     public static T RequireField<T>(object root, string fieldName)
-        => (T)RequireField(root, fieldName);
+    {
+        if (Visit(root, node =>
+            {
+                FieldInfo? field = node.GetType().GetField(fieldName, Instance);
+                if (field is null)
+                    return null;
+                object? value = field.GetValue(node);
+                return value is T ? new object?[] { value } : null;
+            }, out object?[]? hit))
+        {
+            return (T)hit![0]!;
+        }
+
+        throw new Xunit.Sdk.XunitException($"Field '{fieldName}' of type '{typeof(T).Name}' was not found in the runtime graph.");
+    }
 
     public static object? FindField(object root, string fieldName)
     {
-        Visit(root, new HashSet<object>(ReferenceEqualityComparer.Instance), 0, node =>
+        Visit(root, node =>
         {
             FieldInfo? field = node.GetType().GetField(fieldName, Instance);
             return field is null ? null : new object?[] { field.GetValue(node) };
@@ -30,7 +44,7 @@ internal static class RuntimeGraphProbe
 
     public static object? InvokeMethod(object root, string methodName, params object?[] args)
     {
-        if (!Visit(root, new HashSet<object>(ReferenceEqualityComparer.Instance), 0, node =>
+        if (!Visit(root, node =>
             {
                 MethodInfo? method = node.GetType().GetMethod(methodName, Instance);
                 return method is null || method.GetParameters().Length != args.Length
@@ -44,24 +58,31 @@ internal static class RuntimeGraphProbe
         return result![0];
     }
 
-    private static bool Visit(object node, HashSet<object> visited, int depth, Func<object, object?[]?> probe, out object?[]? result)
+    private static bool Visit(object root, Func<object, object?[]?> probe, out object?[]? result)
     {
         result = null;
-        if (depth > MaxDepth || !visited.Add(node))
-            return false;
+        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var queue = new Queue<(object Node, int Depth)>();
+        if (visited.Add(root))
+            queue.Enqueue((root, 0));
 
-        result = probe(node);
-        if (result is not null)
-            return true;
-
-        foreach (FieldInfo field in node.GetType().GetFields(Instance))
+        while (queue.Count > 0)
         {
-            if (!IsWorthWalking(field.FieldType))
-                continue;
-            if (field.GetValue(node) is not object child)
-                continue;
-            if (Visit(child, visited, depth + 1, probe, out result))
+            (object node, int depth) = queue.Dequeue();
+            result = probe(node);
+            if (result is not null)
                 return true;
+
+            if (depth >= MaxDepth)
+                continue;
+
+            foreach (FieldInfo field in node.GetType().GetFields(Instance))
+            {
+                if (!IsWorthWalking(field.FieldType))
+                    continue;
+                if (field.GetValue(node) is object child && visited.Add(child))
+                    queue.Enqueue((child, depth + 1));
+            }
         }
 
         return false;

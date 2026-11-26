@@ -33,7 +33,7 @@ public sealed partial class VoiceAssistantLifecycleTests
                 options.Conversation.ContinuousConversationEnabled = continuousConversation;
             });
         var runtime = GetPrivateField<AssistantRuntime>(assistant, "_runtime");
-        var controlLoop = RuntimeGraphProbe.RequireField<AssistantControlLoopHost>(runtime, "_loopHost");
+        var controlLoop = RuntimeGraphProbe.RequireField<AssistantControlLoop>(runtime, "_controlLoop");
         int wakeups = 0;
         assistant.WakeupDetected += (_, _) => Interlocked.Increment(ref wakeups);
         await assistant.StartAsync();

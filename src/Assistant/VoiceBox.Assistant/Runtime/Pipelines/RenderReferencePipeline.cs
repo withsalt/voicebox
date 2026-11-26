@@ -28,7 +28,7 @@ internal sealed class RenderReferencePipeline
     private readonly VoiceAssistantBargeInOptions _bargeInOptions;
     private readonly TimeProvider _timeProvider;
     private readonly BargeInTurnCoordinator _turns;
-    private readonly INearEndRenderPort _nearEnd;
+    private readonly NearEndDataPlane _nearEnd;
     private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
     private readonly ILogger _logger;
     private readonly IRuntimeLivenessView _runtime;
@@ -43,7 +43,7 @@ internal sealed class RenderReferencePipeline
         VoiceAssistantBargeInOptions bargeInOptions,
         TimeProvider timeProvider,
         BargeInTurnCoordinator turns,
-        INearEndRenderPort nearEnd,
+        NearEndDataPlane nearEnd,
         VoiceAssistantBenchmarkProbe? benchmarkProbe,
         ILogger logger,
         IRuntimeLivenessView runtime,

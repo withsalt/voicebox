@@ -1,6 +1,8 @@
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.State;
 using VoiceBox.Assistant.Runtime;
@@ -50,7 +52,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         await heard.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         AssistantRuntime runtime = GetPrivateField<AssistantRuntime>(assistant, "_runtime");
-        INearEndEndpointPort endpoint = GetPrivateField<INearEndEndpointPort>(runtime, "_nearEnd");
+        NearEndDataPlane endpoint = GetPrivateField<NearEndDataPlane>(runtime, "_nearEnd");
         NearEndCaptureStateMachine capture = GetPrivateField<NearEndCaptureStateMachine>(endpoint, "_capture");
         long turnId = capture.ActiveTurnId;
         int finishCount = services.Asr.FinishCount;
@@ -94,7 +96,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndCapture_EndpointResumptionCannotReopenDiscontinuousDrain(long epoch)
     {
         var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
+        var faults = new List<KernelFailure>();
         int speechEnded = 0;
         var coordinator = CreateDataPlaneCoordinator(services, faults, (_, _) => speechEnded++);
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
@@ -116,7 +118,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_ConfirmationDoesNotSkipAudioObservedDuringCatchUpFeed()
     {
         var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
+        var faults = new List<KernelFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
         ObserveRecognitionAudio(coordinator, 4, [5f, 6f, 7f, 8f]);
@@ -154,7 +156,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_EndpointResumptionKeepsDelayedPcmPastOldDrainTarget(bool speechStarted, int firstResumedSamples)
     {
         var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
+        var faults = new List<KernelFailure>();
         int speechEnded = 0;
         var coordinator = CreateDataPlaneCoordinator(services, faults, (_, _) => speechEnded++);
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
@@ -197,7 +199,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_ReplayResumptionIsAppliedBeforeItsPcmReachesOldTarget()
     {
         var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
+        var faults = new List<KernelFailure>();
         int speechEnded = 0;
         var coordinator = CreateDataPlaneCoordinator(services, faults, (_, _) => speechEnded++);
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);

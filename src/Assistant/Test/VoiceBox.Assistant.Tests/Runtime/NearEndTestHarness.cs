@@ -9,7 +9,7 @@ using VoiceBox.Core.Services.AudioService.Models;
 namespace VoiceBox.Assistant.Tests;
 
 /// <summary>
-/// Typed seam over a composed near-end module. Tests drive the same ports the runtime uses and
+/// Typed seam over a composed near-end module. Tests drive the same data plane the runtime uses and
 /// observe state through the owners the module exposes, never through reflection.
 /// </summary>
 internal sealed class NearEndTestHarness
@@ -24,53 +24,46 @@ internal sealed class NearEndTestHarness
 
     public NearEndModule Module => _module;
 
-    public NearEndPorts Ports => _module.Ports;
-
     public NearEndDataPlane DataPlane => _module.DataPlane;
 
     public IRecognitionAudioPort RecognitionAudio { get; }
 
-    public INearEndConfirmationStore Confirmations => Ports.Confirmation;
+    public INearEndConfirmationStore Confirmations => DataPlane;
 
     public long CommandAuthorizedCount => DataPlane.CommandAuthorizedCount;
 
     public long CommandDeniedCount => DataPlane.CommandDeniedCount;
 
     public MainAudioObservation ObserveRecognitionAudio(in ProcessedCaptureFrame frame)
-        => Ports.Capture.ObserveRecognitionAudio(in frame);
+        => DataPlane.ObserveRecognitionAudio(in frame);
 
     public void FeedFromRecognitionAudio(ReadOnlySpan<float> audio, MainAudioObservation observation)
-        => Ports.Capture.FeedFromRecognitionAudio(audio, observation);
+        => DataPlane.FeedFromRecognitionAudio(audio, observation);
 
     public void ObserveDuplexAudio(in DuplexAudioFrame frame, bool playbackStartupGuardActive, bool latestNearEndSpeech = false)
-        => Ports.Render.ObserveDuplexAudio(in frame, playbackStartupGuardActive, latestNearEndSpeech);
+        => DataPlane.ObserveDuplexAudio(in frame, playbackStartupGuardActive, latestNearEndSpeech);
 
-    public void ObserveEndpointSpeechStarted() => Ports.Endpoint.ObserveEndpointSpeechStarted();
+    public void ObserveEndpointSpeechStarted() => DataPlane.ObserveEndpointSpeechStarted();
 
-    public void ObserveEndpointSpeechAudio(ReadOnlySpan<float> audio)
-        => Ports.Endpoint.ObserveEndpointSpeechAudio(audio);
+    public void ObserveEndpointSpeechAudio(ReadOnlySpan<float> audio) => DataPlane.ObserveEndpointSpeechAudio(audio);
 
-    public void ObserveUnownedEndpointSpeechEnded()
-        => Ports.Endpoint.ObserveUnownedEndpointSpeechEnded();
+    public void ObserveUnownedEndpointSpeechEnded() => DataPlane.ObserveUnownedEndpointSpeechEnded();
 
     public void ObserveEndpointSpeechEnded(bool captureCommittedAfterEndpoint = false)
-        => Ports.Endpoint.ObserveEndpointSpeechEnded(captureCommittedAfterEndpoint);
+        => DataPlane.ObserveEndpointSpeechEnded(captureCommittedAfterEndpoint);
 
-    public ActiveNearEndDiagnosticSnapshot GetDiagnosticSnapshot()
-        => Ports.Render.GetDiagnosticSnapshot();
+    public ActiveNearEndDiagnosticSnapshot GetDiagnosticSnapshot() => DataPlane.GetDiagnosticSnapshot();
 
-    public ActiveNearEndProcessingState GetProcessingState()
-        => Ports.Render.GetProcessingState();
+    public ActiveNearEndProcessingState GetProcessingState() => DataPlane.GetProcessingState();
 
     public bool TryLocate(ReadOnlySpan<float> audio, out long streamEpoch, out long startSample, out long endSample)
-        => Ports.Timeline.TryLocate(audio, out streamEpoch, out startSample, out endSample);
+        => DataPlane.TryLocate(audio, out streamEpoch, out startSample, out endSample);
 
-    public bool StopCapture(long turnId, bool startCooldown)
-        => Ports.CaptureControl.StopCapture(turnId, startCooldown);
+    public bool StopCapture(long turnId, bool startCooldown) => DataPlane.StopCapture(turnId, startCooldown);
 
-    public void Reset() => Ports.Reset.Reset();
+    public void Reset() => DataPlane.Reset();
 
-    public void ClearAudioReservoirs() => Ports.Reset.ClearAudioReservoirs();
+    public void ClearAudioReservoirs(long playbackTurnId = 0) => DataPlane.ClearAudioReservoirs(playbackTurnId);
 
     public bool TryAcquire(long operationId, out NearEndConfirmationLease lease)
         => Confirmations.TryAcquire(operationId, out lease);
@@ -99,8 +92,7 @@ internal sealed class NearEndTestHarness
             throw new InvalidOperationException("The confirmation lease could not be committed.");
     }
 
-    public void DiscardTakenConfirmation(in NearEndConfirmationLease lease)
-        => Confirmations.Abort(in lease);
+    public void DiscardTakenConfirmation(in NearEndConfirmationLease lease) => Confirmations.Abort(in lease);
 
     /// <summary>
     /// Seeds the confirmation transaction directly on its owner. This is explicit typed setup of

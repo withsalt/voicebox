@@ -1,3 +1,4 @@
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Runtime.Control.Models;
 
 namespace VoiceBox.Assistant.Runtime.Control.Contracts;
@@ -8,7 +9,7 @@ internal interface IAssistantControlLoopHandler
 
     ValueTask HandleAssistantSignalAsync(AssistantSignal signal, ControlEnvelope envelope, CancellationToken cancellationToken);
 
-    ValueTask HandleTerminalFaultAsync(AssistantFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken);
+    ValueTask HandleTerminalFaultAsync(KernelFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken);
 
     ValueTask HandleAbandonedAfterBarrierAsync(ControlEnvelope envelope, CancellationToken cancellationToken);
 }

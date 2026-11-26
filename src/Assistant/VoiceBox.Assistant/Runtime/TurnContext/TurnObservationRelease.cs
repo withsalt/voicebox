@@ -18,14 +18,14 @@ internal sealed class TurnObservationRelease
     private readonly RecognitionTurnOwner _recognitionTurn;
     private readonly BargeInValidationTurnOwner _validation;
     private readonly SpeechCandidateOwner _candidates;
-    private readonly ITurnResource _resources;
+    private readonly TurnContextStore _resources;
 
     public TurnObservationRelease(
         ITurnStateView turnState,
         RecognitionTurnOwner recognitionTurn,
         BargeInValidationTurnOwner validation,
         SpeechCandidateOwner candidates,
-        ITurnResource resources)
+        TurnContextStore resources)
     {
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
         _recognitionTurn = recognitionTurn ?? throw new ArgumentNullException(nameof(recognitionTurn));

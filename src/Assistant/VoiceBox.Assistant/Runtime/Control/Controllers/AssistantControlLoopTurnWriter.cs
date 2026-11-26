@@ -4,6 +4,7 @@ using VoiceBox.Assistant.Kernel;
 using VoiceBox.Assistant.Kernel.Effects;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
@@ -23,7 +24,7 @@ internal sealed class AssistantControlLoopTurnWriter
     private readonly TurnStateProjection _projection;
     private readonly List<ICommittedTurnObserver> _committedObservers;
     private readonly AssistantRuntimePublicEventEffectHandler _events;
-    private readonly AssistantControlLoopHost _loopHost;
+    private readonly AssistantControlLoop _controlLoop;
     private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
     private IAssistantEffectExecutor? _effects;
     private long _lastPublicationSequence;
@@ -33,18 +34,37 @@ internal sealed class AssistantControlLoopTurnWriter
         TurnStateProjection projection,
         IEnumerable<ICommittedTurnObserver> committedObservers,
         AssistantRuntimePublicEventEffectHandler events,
-        AssistantControlLoopHost loopHost,
+        AssistantControlLoop controlLoop,
         VoiceAssistantBenchmarkProbe? benchmarkProbe)
     {
         _snapshots = snapshots ?? throw new ArgumentNullException(nameof(snapshots));
         _projection = projection ?? throw new ArgumentNullException(nameof(projection));
         _committedObservers = [.. committedObservers ?? throw new ArgumentNullException(nameof(committedObservers))];
         _events = events ?? throw new ArgumentNullException(nameof(events));
-        _loopHost = loopHost ?? throw new ArgumentNullException(nameof(loopHost));
+        _controlLoop = controlLoop ?? throw new ArgumentNullException(nameof(controlLoop));
         _benchmarkProbe = benchmarkProbe;
     }
 
     public TurnSnapshot Snapshot => _snapshots.Snapshot;
+
+    public bool HasObserver => _benchmarkProbe is not null;
+
+    public void ObserveNearEndConfirmationBegin(long operationId)
+        => _benchmarkProbe?.ObserveControlTrace("near-end.confirmation.reduce.begin", operationId: operationId);
+
+    public void ObserveNearEndConfirmationEnd(
+        long operationId,
+        BargeInSemanticPlan plan,
+        ActiveNearEndDiagnosticSnapshot coordinator,
+        AssistantState assistantState,
+        bool isSpeakingWithoutPendingCandidate)
+    {
+        if (_benchmarkProbe is null)
+            return;
+        if (plan.Kind != BargeInSemanticPlanKind.None)
+            _benchmarkProbe.ObserveControlTrace("near-end.confirmation.reduced", plan.Decision.TurnId, operationId);
+        _benchmarkProbe.ObserveControlPlaneProgress(coordinator, assistantState, isSpeakingWithoutPendingCandidate);
+    }
 
     /// <summary>
     /// Composition binds the closed effect runner once its typed handlers exist. Kept separate
@@ -67,7 +87,7 @@ internal sealed class AssistantControlLoopTurnWriter
 
     public KernelCommitResult Commit(TurnSignal signal)
     {
-        if (!_loopHost.IsInMutation)
+        if (!_controlLoop.IsInMutation)
         {
             throw new InvalidOperationException("TurnKernel decisions must be committed by AssistantControlLoop.");
         }
@@ -94,6 +114,8 @@ internal sealed class AssistantControlLoopTurnWriter
 
         foreach (AssistantEffect effect in decision.Effects)
         {
+            if (_benchmarkProbe is not null)
+                ObserveEffectExecution(effect);
             ValueTask execution = _effects!.ExecuteAsync(effect);
             if (!execution.IsCompletedSuccessfully)
             {
@@ -109,6 +131,19 @@ internal sealed class AssistantControlLoopTurnWriter
             Accepted: true,
             StateChanged: previousState != decision.Next.ConversationState,
             PublicationSequence: Volatile.Read(ref _lastPublicationSequence));
+    }
+
+    private void ObserveEffectExecution(AssistantEffect effect)
+    {
+        switch (effect)
+        {
+            case CancelResponseEffect cancel:
+                _benchmarkProbe!.ObserveControlTrace("effect.cancel-response", cancel.TurnId, cancel.OperationId);
+                break;
+            case StopPlaybackEffect stop:
+                _benchmarkProbe!.ObserveControlTrace("effect.stop-playback", stop.TurnId, stop.OperationId);
+                break;
+        }
     }
 
 }

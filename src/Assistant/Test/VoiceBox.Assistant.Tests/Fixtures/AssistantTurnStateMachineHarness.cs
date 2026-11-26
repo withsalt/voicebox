@@ -24,7 +24,6 @@ internal sealed class AssistantTurnObservationStoreHarness
 {
     private readonly HarnessTurnState _turnState = new();
     private readonly TurnContextStore _turnContexts;
-    private readonly ITurnResource _resources;
     private readonly SpeechCandidateOwner _candidates;
     private readonly BargeInValidationTurnOwner _validation;
     private readonly TestRecognitionCaptureOwner _recognitionCapture;
@@ -53,7 +52,6 @@ internal sealed class AssistantTurnObservationStoreHarness
         ArgumentNullException.ThrowIfNull(bargeIn);
         ArgumentNullException.ThrowIfNull(policy);
         _turnContexts = new TurnContextStore(new OperationCorrelationGate());
-        _resources = _turnContexts;
         _candidates = new SpeechCandidateOwner(bargeIn, policy, listeningGate, _turnState, _turnContexts);
         _validation = new BargeInValidationTurnOwner(_turnState);
         _recognitionCapture = new TestRecognitionCaptureOwner();
@@ -70,7 +68,7 @@ internal sealed class AssistantTurnObservationStoreHarness
 
     public long ValidationTurnId => _validation.ValidationTurnId;
 
-    public ITurnResource Resources => _resources;
+    public TurnContextStore Resources => _turnContexts;
 
     /// <summary>
     /// Forces validation ownership the way a mutation test needs it, without going through the
@@ -313,12 +311,12 @@ internal sealed class AssistantTurnObservationStoreHarness
         if (!_turnState.IsCurrentTurn(turnId))
             return false;
 
-        _resources.GetOrCreate(turnId).ResponseCts = responseCts;
+        _turnContexts.GetOrCreate(turnId).ResponseCts = responseCts;
         return true;
     }
 
     public CancellationTokenSource? GetResponseCtsForTurn(long turnId)
-        => _turnState.IsCurrentTurn(turnId) ? _resources.GetOrCreate(turnId).ResponseCts : null;
+        => _turnState.IsCurrentTurn(turnId) ? _turnContexts.GetOrCreate(turnId).ResponseCts : null;
 
     public bool TrySetResponseCtsAndClearValidatedBargeIn(long turnId, CancellationTokenSource responseCts)
     {
@@ -326,7 +324,7 @@ internal sealed class AssistantTurnObservationStoreHarness
         if (!_turnState.IsCurrentTurn(turnId) || !_validation.IsValidating(turnId))
             return false;
 
-        _resources.GetOrCreate(turnId).ResponseCts = responseCts;
+        _turnContexts.GetOrCreate(turnId).ResponseCts = responseCts;
         _validation.ClearOwnership();
         _validation.ClearPendingAudio();
         _recognitionCapture.ClearCapturePending(turnId);
@@ -337,20 +335,20 @@ internal sealed class AssistantTurnObservationStoreHarness
     {
         bool completed = _validation.TryCompleteAccepted(turnId, out responseCts);
         if (completed && responseCts is null)
-            responseCts = _resources.GetOrCreate(turnId).ResponseCts;
+            responseCts = _turnContexts.GetOrCreate(turnId).ResponseCts;
         return completed;
     }
 
     public void CancelResponseCts()
     {
-        CancellationTokenSource? responseCts = _resources.GetOrCreate(_turnState.TurnId).ResponseCts;
+        CancellationTokenSource? responseCts = _turnContexts.GetOrCreate(_turnState.TurnId).ResponseCts;
         try { _ = responseCts?.CancelAsync(); }
         catch (ObjectDisposedException) { }
     }
 
     public void DisposeResponseCts(CancellationTokenSource responseCts)
     {
-        _resources.TryRemoveResponseCts(responseCts);
+        _turnContexts.TryRemoveResponseCts(responseCts);
         try { responseCts.Dispose(); }
         catch { }
     }
@@ -358,7 +356,7 @@ internal sealed class AssistantTurnObservationStoreHarness
     public bool TryClearResponseCtsForTurn(long turnId, CancellationTokenSource responseCts)
     {
         ArgumentNullException.ThrowIfNull(responseCts);
-        TurnResources slot = _resources.GetOrCreate(turnId);
+        TurnResources slot = _turnContexts.GetOrCreate(turnId);
         if (!_turnState.IsCurrentTurn(turnId) || !ReferenceEquals(slot.ResponseCts, responseCts))
             return false;
 
@@ -433,7 +431,7 @@ internal sealed class AssistantTurnObservationStoreHarness
             return false;
 
         Synchronize(AssistantState.Listening, turnId);
-        _resources.GetOrCreate(turnId).ResponseCts = responseCts;
+        _turnContexts.GetOrCreate(turnId).ResponseCts = responseCts;
         accepted = _validation.CommitAccepted(turnId, responseCts, clearValidationContext);
         if (accepted)
             _recognitionTurn.ClearActiveSessionId();

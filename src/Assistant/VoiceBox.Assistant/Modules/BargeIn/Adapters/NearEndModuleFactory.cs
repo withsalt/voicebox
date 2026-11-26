@@ -64,16 +64,6 @@ internal static class NearEndModuleFactory
 
         return new NearEndModule
         {
-            Ports = new NearEndPorts
-            {
-                Capture = dataPlane,
-                Render = dataPlane,
-                Endpoint = dataPlane,
-                Confirmation = dataPlane,
-                CaptureControl = dataPlane,
-                Reset = dataPlane,
-                Timeline = new NearEndTimelineAdapter(dataPlane),
-            },
             DataPlane = dataPlane,
             Timeline = timeline,
             Capture = capture,

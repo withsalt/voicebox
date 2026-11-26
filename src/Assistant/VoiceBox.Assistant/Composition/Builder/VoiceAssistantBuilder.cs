@@ -2,6 +2,7 @@
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Graph;
 using VoiceBox.Assistant.Composition.Plans;
+using VoiceBox.Assistant.Composition.Wiring.Models;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
@@ -154,7 +155,6 @@ public sealed class VoiceAssistantBuilder
         ArgumentNullException.ThrowIfNull(options);
         if (configure is not null)
         {
-            options = options.Clone();
             configure(options);
             EnsureBargeInUnset();
             options = options.Clone();
@@ -213,14 +213,8 @@ public sealed class VoiceAssistantBuilder
         ArgumentNullException.ThrowIfNull(benchmarkProbe);
         logger ??= _loggerFactory?.CreateLogger<VoiceAssistant>();
         AssistantComposition composition = BuildComposition(out VoiceAssistantOptions options);
-        return new VoiceAssistant(
-            composition,
-            options,
-            timeProvider,
-            benchmarkProbe,
-            logger,
-            playbackBargeInDetectorFactory,
-            speakerModuleFactory);
+        var overrides = new AssistantRuntimeOverrides(timeProvider, benchmarkProbe, playbackBargeInDetectorFactory, speakerModuleFactory);
+        return new VoiceAssistant(composition, options, logger, overrides);
     }
 
     /// <summary>Validates an options object with the same oracle used by every composition path.</summary>

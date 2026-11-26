@@ -1,3 +1,4 @@
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Runtime.Control.Models;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Contracts;
@@ -14,5 +15,5 @@ internal interface IActiveNearEndSignalSink
 
     void EnqueueSpeechEnded(long turnId, TimeSpan duration);
 
-    void ReportDataPlaneFault(AssistantFailure failure);
+    void ReportDataPlaneFault(KernelFailure failure);
 }

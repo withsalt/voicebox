@@ -96,7 +96,6 @@ public sealed partial class VoiceAssistantLifecycleTests
 
         await runner.ExecuteAsync(new SetInputGateEffect(1, false));
         await runner.ExecuteAsync(new SetInputGateEffect(1, true));
-        await runner.ExecuteAsync(new ClearPlaybackQueueEffect(1));
         await runner.ExecuteAsync(new StopPlaybackEffect(1));
         await runner.ExecuteAsync(new CancelResponseEffect(1));
         await runner.ExecuteAsync(new CancelOperationEffect(1, 2));
@@ -130,16 +129,16 @@ public sealed partial class VoiceAssistantLifecycleTests
             new BargeInDataPlaneController(null, new BargeInDecisionJournal(), ingress, new RuntimeRunScope()),
             new TurnStateProjection());
         executor.PublicEvents = publicEvents;
-        // The host is the production latch that proves a caller runs on the single consumer.
-        var loopHost = new AssistantControlLoopHost(ingress, TimeProvider.System);
+        // The control loop is the production latch that proves a caller runs on the single consumer.
+        var controlLoop = new AssistantControlLoop(ingress, new RuntimeRunScope(), TimeProvider.System);
         if (isControlLoopMutation())
-            loopHost.BeginMutation("test");
+            controlLoop.BeginMutation("test");
         var writer = new AssistantControlLoopTurnWriter(
             new TurnSnapshotStore(),
             new TurnStateProjection(),
             [new DelegateCommittedTurnObserver(projectCommittedState ?? ((_, _) => { }))],
             publicEvents,
-            loopHost,
+            controlLoop,
             benchmarkProbe: null);
         writer.BindEffects(executor);
         return writer;

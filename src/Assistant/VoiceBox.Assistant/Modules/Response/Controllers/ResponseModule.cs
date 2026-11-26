@@ -10,10 +10,10 @@ using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Formatting;
 using VoiceBox.Assistant.Modules.Response.Adapters;
 using VoiceBox.Assistant.Modules.Response.Models;
-using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Effects.Resources;
-using VoiceBox.Assistant.Runtime.Publications.Contracts;
+using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 
 namespace VoiceBox.Assistant.Modules.Response.Controllers;
 
@@ -27,8 +27,8 @@ internal sealed class ResponseModule : IDisposable
     private readonly bool _bargeInInstalled;
     private readonly ConversationResponseAdapter _conversation;
     private readonly PlaybackModule _playbackSessions;
-    private readonly IResponseControlSignalPort _control;
-    private readonly IAssistantTextStreamSink _textStream;
+    private readonly AssistantControlSignalGateway _control;
+    private readonly OrderedPublicationBoundary _textStream;
     private readonly PlaybackStartupGuard _playbackStartupGuard;
     private readonly ILogger _logger;
     private readonly BargeInDataPlaneController _bargeInDecisionReset;
@@ -43,8 +43,8 @@ internal sealed class ResponseModule : IDisposable
         bool bargeInInstalled,
         ConversationResponseAdapter conversation,
         PlaybackModule playbackSessions,
-        IResponseControlSignalPort control,
-        IAssistantTextStreamSink textStream,
+        AssistantControlSignalGateway control,
+        OrderedPublicationBoundary textStream,
         PlaybackStartupGuard playbackStartupGuard,
         ILogger logger,
         BargeInDataPlaneController bargeInDecisionReset,

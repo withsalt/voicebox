@@ -1,3 +1,4 @@
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Runtime.Control.Models;
 
@@ -21,7 +22,7 @@ internal abstract record NearEndEffect
 
     public sealed record CancelSpeakerCandidate(SpeakerCandidateId CandidateId) : NearEndEffect;
 
-    public sealed record ReportDataPlaneFault(AssistantFailure Failure) : NearEndEffect;
+    public sealed record ReportDataPlaneFault(KernelFailure Failure) : NearEndEffect;
 
     public sealed record ResetRecognition(long TurnId) : NearEndEffect;
 }

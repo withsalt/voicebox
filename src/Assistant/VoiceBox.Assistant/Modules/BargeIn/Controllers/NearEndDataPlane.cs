@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using System.Runtime.ExceptionServices;
 using VoiceBox.Assistant.Kernel.Models;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Buffering;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
@@ -8,6 +9,7 @@ using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.BargeIn.State;
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -21,13 +23,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 /// side effect to <see cref="NearEndEffectExecutor"/> after releasing the lock. It owns no speaker
 /// algorithm, no turn-kernel state and no ASR session.
 /// </summary>
-internal sealed class NearEndDataPlane :
-    INearEndCapturePort,
-    INearEndRenderPort,
-    INearEndEndpointPort,
-    INearEndConfirmationStore,
-    INearEndCaptureControlPort,
-    INearEndResetPort
+internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimelineLocator
 {
     private readonly BargeInRuntimeOptions _options;
     private readonly IActiveNearEndConversationView _conversation;
@@ -2105,8 +2101,7 @@ internal sealed class NearEndDataPlane :
         if (Interlocked.Exchange(ref _dataPlaneFaultReported, 1) != 0)
             return;
 
-        _effects.Execute(
-            new NearEndEffect.ReportDataPlaneFault(new AssistantFailure("VBX-CTRL-018", "capacity", "active-near-end-data-plane", detail)));
+        _effects.Execute(new NearEndEffect.ReportDataPlaneFault(new KernelFailure("VBX-CTRL-018", "capacity", "active-near-end-data-plane", detail)));
     }
 
     // ---------------------------------------------------------------------------------------

@@ -28,7 +28,7 @@ namespace VoiceBox.Assistant.Runtime.Control.Controllers;
 /// </summary>
 internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
 {
-    private readonly AssistantControlLoopHost _loopHost;
+    private readonly AssistantControlLoop _controlLoop;
     private readonly ControlOperationRegistry _operations;
     private readonly ITurnStateView _turnState;
     private readonly AssistantControlLoopTurnWriter _kernel;
@@ -38,8 +38,8 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
     private readonly SpeechBoundaryCoordinator _speechBoundary;
     private readonly RecognitionTurnCoordinator _recognition;
     private readonly BargeInTurnCoordinator _bargeInTurns;
-    private readonly ActiveNearEndControlHandler _nearEnd;
-    private readonly INearEndCaptureControlPort _nearEndCapture;
+    private readonly ActiveNearEndControlHandler _nearEndHandler;
+    private readonly NearEndDataPlane? _nearEnd;
     private readonly PlaybackStartedControlHandler _playbackStarted;
     private readonly WakeupInterruptOwner _wakeup;
     private readonly VadSpeakerGateHost _speakerGateHost;
@@ -48,7 +48,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
     private readonly RuntimeRunScope _runScope;
 
     public AssistantControlLoopRouter(
-        AssistantControlLoopHost loopHost,
+        AssistantControlLoop controlLoop,
         ControlOperationRegistry operations,
         ITurnStateView turnState,
         AssistantControlLoopTurnWriter kernel,
@@ -58,8 +58,8 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
         SpeechBoundaryCoordinator speechBoundary,
         RecognitionTurnCoordinator recognition,
         BargeInTurnCoordinator bargeInTurns,
-        ActiveNearEndControlHandler nearEnd,
-        INearEndCaptureControlPort nearEndCapture,
+        ActiveNearEndControlHandler nearEndHandler,
+        NearEndDataPlane? nearEnd,
         PlaybackStartedControlHandler playbackStarted,
         WakeupInterruptOwner wakeup,
         VadSpeakerGateHost speakerGateHost,
@@ -67,7 +67,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
         AssistantTaskSupervisor tasks,
         RuntimeRunScope runScope)
     {
-        _loopHost = loopHost ?? throw new ArgumentNullException(nameof(loopHost));
+        _controlLoop = controlLoop ?? throw new ArgumentNullException(nameof(controlLoop));
         _operations = operations ?? throw new ArgumentNullException(nameof(operations));
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
         _kernel = kernel ?? throw new ArgumentNullException(nameof(kernel));
@@ -77,8 +77,8 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
         _speechBoundary = speechBoundary ?? throw new ArgumentNullException(nameof(speechBoundary));
         _recognition = recognition ?? throw new ArgumentNullException(nameof(recognition));
         _bargeInTurns = bargeInTurns ?? throw new ArgumentNullException(nameof(bargeInTurns));
-        _nearEnd = nearEnd ?? throw new ArgumentNullException(nameof(nearEnd));
-        _nearEndCapture = nearEndCapture ?? throw new ArgumentNullException(nameof(nearEndCapture));
+        _nearEndHandler = nearEndHandler ?? throw new ArgumentNullException(nameof(nearEndHandler));
+        _nearEnd = nearEnd;
         _playbackStarted = playbackStarted ?? throw new ArgumentNullException(nameof(playbackStarted));
         _wakeup = wakeup ?? throw new ArgumentNullException(nameof(wakeup));
         _speakerGateHost = speakerGateHost ?? throw new ArgumentNullException(nameof(speakerGateHost));
@@ -95,7 +95,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
 
     public async ValueTask HandleAssistantSignalAsync(AssistantSignal signal, ControlEnvelope envelope, CancellationToken cancellationToken)
     {
-        _loopHost.BeginMutation("semantic work");
+        _controlLoop.BeginMutation("semantic work");
         try
         {
             CaptureKernelSignalMetadata(signal);
@@ -135,21 +135,30 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
                     break;
 
                 case AssistantSignalKind.ActiveNearEndInterruptionRequested:
-                    ProcessBargeInPlan(_nearEnd.ProcessInterruptionRequested(signal.OperationId));
+                    _kernel.ObserveNearEndConfirmationBegin(signal.OperationId);
+                    BargeInSemanticPlan nearEndPlan = _nearEndHandler.ProcessInterruptionRequested(signal.OperationId);
+                    if (_kernel.HasObserver)
+                    {
+                        _kernel.ObserveNearEndConfirmationEnd(
+                            signal.OperationId,
+                            nearEndPlan,
+                            _nearEnd?.GetDiagnosticSnapshot() ?? default,
+                            _bargeInTurns.ConversationState,
+                            _bargeInTurns.IsSpeakingWithoutPendingCandidate);
+                    }
+                    ProcessBargeInPlan(nearEndPlan);
                     break;
 
                 case AssistantSignalKind.ActiveNearEndSpeechEnded:
                     _ = _tasks.Track(
-                        _nearEnd.DrainSpeechAsync(signal.TurnId, TimeSpan.FromTicks(signal.DurationTicks), cancellationToken),
+                        _nearEndHandler.DrainSpeechAsync(signal.TurnId, TimeSpan.FromTicks(signal.DurationTicks), cancellationToken),
                         "active-near-end.speech-drain",
                         signal.TurnId,
                         AssistantTaskFaultPolicy.ObserveAndLog);
                     break;
 
                 case AssistantSignalKind.ActiveNearEndSpeechDrainCompleted:
-                    ProcessSpeechBoundaryObservation(_nearEnd.ProcessSpeechDrainCompleted(
-                        signal.TurnId,
-                        TimeSpan.FromTicks(signal.DurationTicks)));
+                    ProcessSpeechBoundaryObservation(_nearEndHandler.ProcessSpeechDrainCompleted(signal.TurnId, TimeSpan.FromTicks(signal.DurationTicks)));
                     break;
 
                 case AssistantSignalKind.PlaybackTransportStarted:
@@ -311,24 +320,24 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
         {
             _operations.SettleInterruptionAdmission(signal);
             _projection.Publish(_turnState.ConversationState);
-            _loopHost.EndMutation();
+            _controlLoop.EndMutation();
         }
     }
 
-    public ValueTask HandleTerminalFaultAsync(AssistantFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
+    public ValueTask HandleTerminalFaultAsync(KernelFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        _loopHost.BeginMutation("terminal fault work");
+        _controlLoop.BeginMutation("terminal fault work");
         try
         {
-            _loopHost.MarkTerminated();
-            _kernel.Commit(TurnSignal.RuntimeFaultObserved(failure.ToKernelFailure()));
+            _controlLoop.MarkTerminated();
+            _kernel.Commit(TurnSignal.RuntimeFaultObserved(failure));
             _faults.Converge(failure);
             return ValueTask.CompletedTask;
         }
         finally
         {
-            _loopHost.EndMutation();
+            _controlLoop.EndMutation();
         }
     }
 
@@ -489,14 +498,14 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
     private BargeInSemanticPlan CommitInterruptionRequestedAndReleaseCapture(BargeInSemanticPlan plan, KernelCommitResult kernel)
     {
         BargeInSemanticPlan next = _bargeInTurns.CommitInterruptionRequested(plan, kernel);
-        _nearEnd.CompleteBargeInPlan(plan, kernel.Accepted);
+        _nearEndHandler.CompleteBargeInPlan(plan, kernel.Accepted);
         return next;
     }
 
     private BargeInSemanticPlan CommitAuthorizationResolvedAndReleaseCapture(BargeInSemanticPlan plan, KernelCommitResult kernel)
     {
         BargeInSemanticPlan next = _bargeInTurns.CommitAuthorizationResolved(plan, kernel);
-        _nearEnd.CompleteBargeInPlan(plan, kernel.Accepted);
+        _nearEndHandler.CompleteBargeInPlan(plan, kernel.Accepted);
         return next;
     }
 
@@ -504,7 +513,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
     {
         _bargeInTurns.CommitValidationPlan(plan, kernel);
         if (kernel.Accepted && plan.Kind == BargeInSemanticPlanKind.ValidationRejected)
-            _nearEndCapture.StopCapture(plan.TurnId, startCooldown: true);
+            _nearEnd?.StopCapture(plan.TurnId, startCooldown: true);
         return default;
     }
 

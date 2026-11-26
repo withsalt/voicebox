@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
@@ -48,7 +49,7 @@ internal sealed class AssistantFaultConverger
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
-    public void Converge(AssistantFailure failure)
+    public void Converge(KernelFailure failure)
     {
         lock (_lifecycleLock)
             _lifecycle.MarkFaulted();

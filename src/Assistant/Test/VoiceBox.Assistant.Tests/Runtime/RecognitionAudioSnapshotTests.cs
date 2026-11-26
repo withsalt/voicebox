@@ -33,6 +33,6 @@ public sealed class RecognitionAudioSnapshotTests
         sink.Store(1, new float[] { 0.2f });
 
         Assert.True(contexts.TakeRecognitionAudio(1).IsEmpty);
-        Assert.False(((ITurnResource)contexts).TryGet(1, out _));
+        Assert.False(contexts.TryGet(1, out _));
     }
 }

@@ -31,7 +31,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
     private readonly IPlaybackStartupGuardView _playbackStartupGuard;
     private readonly WakeupInterruptOwner _wakeupDecisions;
     private readonly SpeechBoundaryIngress _wakeupReplayAuthorization;
-    private readonly INearEndCapturePort _nearEnd;
+    private readonly NearEndDataPlane? _nearEnd;
     private readonly ILogger _logger;
 
     public CaptureConversationPipeline(
@@ -44,7 +44,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         IPlaybackStartupGuardView playbackStartupGuard,
         WakeupInterruptOwner wakeupDecisions,
         SpeechBoundaryIngress wakeupReplayAuthorization,
-        INearEndCapturePort nearEnd,
+        NearEndDataPlane? nearEnd,
         ILogger logger)
     {
         _wakeup = wakeup;
@@ -56,7 +56,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         _playbackStartupGuard = playbackStartupGuard ?? throw new ArgumentNullException(nameof(playbackStartupGuard));
         _wakeupDecisions = wakeupDecisions ?? throw new ArgumentNullException(nameof(wakeupDecisions));
         _wakeupReplayAuthorization = wakeupReplayAuthorization ?? throw new ArgumentNullException(nameof(wakeupReplayAuthorization));
-        _nearEnd = nearEnd ?? throw new ArgumentNullException(nameof(nearEnd));
+        _nearEnd = nearEnd;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -132,7 +132,13 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                 // The startup guard suppresses authorization only. Keep the main-AEC
                 // timeline continuous so speech that starts during the guard remains
                 // available as recognition pre-roll once barge-in is confirmed.
-                _ = _nearEnd.ObserveRecognitionAudio(in frame);
+                _ = _nearEnd?.ObserveRecognitionAudio(in frame);
+                return;
+            }
+
+            if (_nearEnd is null)
+            {
+                _turnBoundary.Observe(raw);
                 return;
             }
 

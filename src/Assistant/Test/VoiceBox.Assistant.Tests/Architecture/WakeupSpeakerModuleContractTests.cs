@@ -102,7 +102,7 @@ public sealed class WakeupSpeakerModuleContractTests
         Assert.Contains(typeof(ISpeakerEvidenceProvider).GetMethods(), method => method.Name == "Cancel");
         // Speaker evidence is optional: Confirmation.Enable off keeps a keyword-only gate.
         System.Reflection.ParameterInfo speakerParameter = Assert.Single(
-            typeof(IWakeupModuleFactory).GetMethod(nameof(IWakeupModuleFactory.Create))!.GetParameters(),
+            typeof(WakeupModuleFactory).GetMethod(nameof(WakeupModuleFactory.Create))!.GetParameters(),
             parameter => parameter.ParameterType == typeof(ISpeakerEvidenceProvider));
         Assert.False(speakerParameter.HasDefaultValue);
         Assert.Contains(

@@ -1,18 +1,17 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Diagnostics.Metrics.Models;
-using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 
 namespace VoiceBox.Assistant.Diagnostics.Metrics
 {
     /// <summary>
-    /// Throttled reader for the optional acoustic diagnostics port. It holds only owned snapshots
+    /// Throttled reader for the optional acoustic diagnostics adapter. It holds only owned snapshots
     /// and never references a concrete echo-cancellation service.
     /// </summary>
     internal sealed class AecMetricsSampler
     {
         private const int SampleIntervalMs = 100;
 
-        private readonly IAcousticProcessingDiagnostics? _diagnostics;
+        private readonly AcousticProcessingDiagnosticsAdapter? _diagnostics;
         private readonly TimeProvider _timeProvider;
         private readonly ILogger _logger;
         private readonly object _lock = new();
@@ -21,7 +20,7 @@ namespace VoiceBox.Assistant.Diagnostics.Metrics
         private AcousticProcessingMetricsSnapshot _latest;
         private bool _hasLatest;
 
-        public AecMetricsSampler(IAcousticProcessingDiagnostics? diagnostics, ILogger logger, TimeProvider? timeProvider = null)
+        public AecMetricsSampler(AcousticProcessingDiagnosticsAdapter? diagnostics, ILogger logger, TimeProvider? timeProvider = null)
         {
             _diagnostics = diagnostics;
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));

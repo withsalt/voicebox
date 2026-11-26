@@ -11,5 +11,4 @@ internal enum PublicationEventKind
     AssistantText,
     AssistantResponseGenerated,
     AssistantReplied,
-    WorkerFault,
 }

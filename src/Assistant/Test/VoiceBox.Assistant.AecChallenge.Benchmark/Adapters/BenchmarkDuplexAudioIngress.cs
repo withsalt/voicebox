@@ -3,12 +3,12 @@ using VoiceBox.Core.Services.AECService;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
 
-namespace VoiceBox.Assistant.Diagnostics.Benchmarking.Adapters
+namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
 {
     /// <summary>
     /// Benchmark-only replacement for a hardware duplex service. It accepts dataset microphone
     /// and render frames, runs the configured production capture processor, then publishes the
-    /// same frame contracts consumed by <see cref="Runtime.AssistantRuntime"/>.
+    /// same frame contracts consumed by <see cref="VoiceBox.Assistant.Runtime.AssistantRuntime"/>.
     /// </summary>
     internal sealed class BenchmarkDuplexAudioIngress : IAudioDuplexService, ICapturePositionView
     {

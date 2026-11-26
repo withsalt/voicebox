@@ -1,6 +1,7 @@
 ﻿using System.Reflection;
 using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Runtime.Contracts;
 using Xunit;
 
@@ -97,14 +98,12 @@ public sealed class BroadCallbackDependencyClosureTests
 
         Type[] realtimePorts =
         [
-            typeof(INearEndCapturePort),
-            typeof(INearEndRenderPort),
-            typeof(INearEndEndpointPort),
+            typeof(NearEndDataPlane),
             typeof(INearEndConfirmationStore),
             typeof(IRuntimeLivenessView),
         ];
         Assert.All(realtimePorts, port => Assert.DoesNotContain(
-            port.GetMethods(),
+            port.GetMethods(BindingFlags.Instance | BindingFlags.Public),
             static method => method.ReturnType == typeof(CancellationTokenSource) ||
                 method.GetParameters().Any(parameter =>
                     parameter.ParameterType == typeof(CancellationTokenSource) ||

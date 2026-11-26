@@ -1,4 +1,5 @@
 ﻿using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Plans;
@@ -48,13 +49,15 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task PublicationWorkerFault_StillStopsModulesAndRetiresRunScope()
     {
         var services = TestServices.Create();
-        using var assistant = services.CreateAssistant();
+        var faultLogger = new ThrowingStateChangedErrorLogger(new InvalidOperationException("injected publication worker fault"));
+        using var assistant = services.CreateAssistant(logger: faultLogger);
         int faultCount = 0;
         assistant.Faulted += (_, _) => Interlocked.Increment(ref faultCount);
         await assistant.StartAsync();
+        assistant.StateChanged += (_, _) => throw new InvalidOperationException("subscriber");
         var boundary = RuntimeGraphProbe.RequireField<OrderedPublicationBoundary>(assistant, "_publications");
         var run = RuntimeGraphProbe.RequireField<RuntimeRunScope>(assistant, "_runScope");
-        boundary.InjectWorkerFaultForTest(new InvalidOperationException("injected publication worker fault"));
+        boundary.RaiseStateChanged(AssistantState.Idle, AssistantState.Listening);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => boundary.Completion.WaitAsync(TimeSpan.FromSeconds(2)));
         await WaitUntilAsync(() => services.Audio.StopCount == 1);
@@ -134,5 +137,24 @@ public sealed partial class VoiceAssistantLifecycleTests
         public uint ChannelCount => 1;
         public SampleFormat SampleFormat => SampleFormat.Float32;
         public bool IsCapturing => false;
+    }
+
+    private sealed class ThrowingStateChangedErrorLogger(Exception failure) : ILogger<VoiceAssistant>
+    {
+        private int _thrown;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Error &&
+                formatter(state, exception).Contains("StateChanged", StringComparison.Ordinal) &&
+                Interlocked.Exchange(ref _thrown, 1) == 0)
+            {
+                throw failure;
+            }
+        }
     }
 }

@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Diagnostics.Benchmarking.Adapters;
 using VoiceBox.Assistant.Diagnostics.Benchmarking.Contracts;
 using VoiceBox.Assistant.Diagnostics.Benchmarking.Models;
 using VoiceBox.Assistant.Diagnostics.Metrics;

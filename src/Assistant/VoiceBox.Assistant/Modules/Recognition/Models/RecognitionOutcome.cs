@@ -1,3 +1,4 @@
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Runtime.Control.Models;
 
 namespace VoiceBox.Assistant.Modules.Recognition.Models;
@@ -9,4 +10,4 @@ internal readonly record struct RecognitionOutcome(
     string? RawText,
     string Text,
     TimeSpan SpeechDuration,
-    AssistantFailure Failure);
+    KernelFailure Failure);

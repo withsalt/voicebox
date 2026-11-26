@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Diagnostics;
 using System.Reflection;
@@ -17,10 +18,11 @@ public sealed class OrderedPublicationBoundaryTests(ITestOutputHelper output)
     [InlineData(true)]
     public async Task FaultedWorker_ReleasesUndeliverableEventsAndRejectsNewPublication(bool checkAdmission)
     {
-        var dispatcher = new AssistantEventDispatcher(new object(), NullLogger.Instance);
+        var dispatcher = new AssistantEventDispatcher(new object(), new ThrowingErrorLogger(new InvalidOperationException("worker-fault")));
+        dispatcher.StateChanged += (_, _) => throw new InvalidOperationException("subscriber");
         var boundary = new OrderedPublicationBoundary(dispatcher);
         var text = new AssistantTextEventArgs { Delta = "retained", IsThinking = false };
-        boundary.InjectWorkerFaultForTest(new InvalidOperationException("worker-fault"));
+        boundary.RaiseStateChanged(AssistantState.Idle, AssistantState.Listening);
         try
         {
             await Assert.ThrowsAsync<InvalidOperationException>(() => boundary.Completion.WaitAsync(TimeSpan.FromSeconds(2)));
@@ -188,9 +190,10 @@ public sealed class OrderedPublicationBoundaryTests(ITestOutputHelper output)
     [Fact]
     public async Task Drain_PropagatesWorkerFaultInsteadOfWaitingForProgressForever()
     {
-        var dispatcher = new AssistantEventDispatcher(new object(), NullLogger.Instance);
+        var dispatcher = new AssistantEventDispatcher(new object(), new ThrowingErrorLogger(new InvalidOperationException("injected-drain-fault")));
+        dispatcher.StateChanged += (_, _) => throw new InvalidOperationException("subscriber");
         var boundary = new OrderedPublicationBoundary(dispatcher);
-        boundary.InjectWorkerFaultForTest(new InvalidOperationException("injected-drain-fault"));
+        boundary.RaiseStateChanged(AssistantState.Idle, AssistantState.Listening);
 
         InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
             () => boundary.DrainAsync().WaitAsync(TimeSpan.FromSeconds(1)));
@@ -230,5 +233,18 @@ public sealed class OrderedPublicationBoundaryTests(ITestOutputHelper output)
         long sequence = boundary.RaiseStateChanged(AssistantState.Idle, AssistantState.Listening);
         await boundary.WaitUntilDeliveredAsync(sequence).WaitAsync(TimeSpan.FromSeconds(1));
         await boundary.WaitUntilDeliveredAsync(sequence).WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    private sealed class ThrowingErrorLogger(Exception failure) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Error)
+                throw failure;
+        }
     }
 }

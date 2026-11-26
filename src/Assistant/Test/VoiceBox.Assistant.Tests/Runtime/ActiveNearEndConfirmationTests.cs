@@ -1,8 +1,9 @@
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
+using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
@@ -19,7 +20,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_RebasedConfirmationDoesNotInheritVadSpeech(long selectedEndSample)
     {
         var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
+        var faults = new List<KernelFailure>();
         var endedTurns = new List<long>();
         var coordinator = CreateDataPlaneCoordinator(services, faults, (turnId, _) => endedTurns.Add(turnId));
         ObserveRecognitionAudio(coordinator, 0, new float[selectedEndSample]);
@@ -52,7 +53,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndConfirmation_PlaybackBoundaryInvalidatesPendingAndAcquiredLeases(bool acquired)
     {
         var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
+        var faults = new List<KernelFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         ObserveRecognitionAudio(coordinator, 0, new float[320]);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(320));
@@ -86,7 +87,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndConfirmation_CannotInterruptADifferentOwner(long leaseOwner, long interruptedOwner)
     {
         var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
+        var faults = new List<KernelFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         ObserveRecognitionAudio(coordinator, 0, new float[320]);
         var lease = CreateConfirmationLease(320) with { OwnerTurnId = leaseOwner };
@@ -133,8 +134,7 @@ public sealed partial class VoiceAssistantLifecycleTests
                 confirmations,
                 turns,
                 new TestRecognitionAudioPort(services.Asr),
-                GetPrivateField<ITurnBoundaryEndpointSink>(runtime, "_speechBoundary"),
-                benchmarkProbe: null);
+                GetPrivateField<SpeechBoundaryCoordinator>(runtime, "_speechBoundary"));
 
             BargeInSemanticPlan plan = handler.ProcessInterruptionRequested(lease.OperationId);
 

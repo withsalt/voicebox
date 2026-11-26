@@ -8,7 +8,7 @@ using VoiceBox.Core.Services.WakeupService;
 namespace VoiceBox.Assistant.Modules.Wakeup.Controllers;
 
 /// <summary>Composition adapter that creates a wakeup module without exposing its provider type.</summary>
-internal sealed class WakeupModuleFactory : IWakeupModuleFactory
+internal sealed class WakeupModuleFactory
 {
     private readonly IWakeupService _wakeup;
     private readonly AssistantAudioFormat _audioFormat;

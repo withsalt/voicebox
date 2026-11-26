@@ -320,16 +320,14 @@ public sealed class TurnKernelTests
         Assert.Collection(
             interruptionRequested.Effects,
             effect => Assert.Equal(AssistantEffectKind.StopPlayback, effect.Kind),
-            effect => Assert.Equal(AssistantEffectKind.ClearPlaybackQueue, effect.Kind),
             effect => Assert.Equal(AssistantEffectKind.CancelResponse, effect.Kind),
             effect => Assert.Equal(AssistantEffectKind.PrepareRecognition, effect.Kind));
-        Assert.All(interruptionRequested.Effects.Take(3), effect => Assert.Equal(7, effect.TurnId));
+        Assert.All(interruptionRequested.Effects.Take(2), effect => Assert.Equal(7, effect.TurnId));
         TurnDecision interruptionHeard = TurnKernel.Reduce(speaking, TurnSignal.InterruptionRequested(7, 20, publishHeard: true));
         Assert.True(interruptionHeard.Accepted);
         Assert.Collection(
             interruptionHeard.Effects,
             effect => Assert.Equal(AssistantEffectKind.StopPlayback, effect.Kind),
-            effect => Assert.Equal(AssistantEffectKind.ClearPlaybackQueue, effect.Kind),
             effect => Assert.Equal(AssistantEffectKind.CancelResponse, effect.Kind),
             effect => Assert.Equal(AssistantEffectKind.PrepareRecognition, effect.Kind),
             effect =>
@@ -355,8 +353,7 @@ public sealed class TurnKernelTests
         Assert.Equal(41, pendingSpeaker.Next.CandidateId);
         Assert.False(pendingSpeaker.Next.PhysicalStopIssued);
         Assert.Equal(AssistantState.Speaking, pendingSpeaker.Next.ConversationState);
-        Assert.DoesNotContain(pendingSpeaker.Effects, static effect => effect.Kind is
-            AssistantEffectKind.CancelResponse or AssistantEffectKind.StopPlayback or AssistantEffectKind.ClearPlaybackQueue);
+        Assert.DoesNotContain(pendingSpeaker.Effects, static effect => effect.Kind is AssistantEffectKind.CancelResponse or AssistantEffectKind.StopPlayback);
         Assert.Collection(
             pendingSpeaker.Effects,
             effect => Assert.Equal(AssistantEffectKind.PrepareRecognition, effect.Kind),
@@ -429,14 +426,12 @@ public sealed class TurnKernelTests
         Assert.Collection(
             authorized.Effects,
             effect => Assert.Equal((AssistantEffectKind.StopPlayback, 7L), (effect.Kind, effect.TurnId)),
-            effect => Assert.Equal((AssistantEffectKind.ClearPlaybackQueue, 7L), (effect.Kind, effect.TurnId)),
             effect => Assert.Equal((AssistantEffectKind.CancelResponse, 7L), (effect.Kind, effect.TurnId)));
         // A duplicate Match for the same candidate is rejected and issues nothing more.
         AssertRejected(authorized.Next, TurnSignal.AuthorizationResolved(20, 32, TurnAuthorizationStatus.Authorized, 41));
         TurnDecision authorizedAccepted = TurnKernel.Reduce(authorized.Next, TurnSignal.InterruptionResolved(20, 33, accepted: true, reason: "speaker-match"));
         Assert.True(authorizedAccepted.Accepted);
-        Assert.DoesNotContain(authorizedAccepted.Effects, static effect => effect.Kind is
-            AssistantEffectKind.CancelResponse or AssistantEffectKind.StopPlayback or AssistantEffectKind.ClearPlaybackQueue);
+        Assert.DoesNotContain(authorizedAccepted.Effects, static effect => effect.Kind is AssistantEffectKind.CancelResponse or AssistantEffectKind.StopPlayback);
         Assert.Equal(AssistantState.Listening, authorizedAccepted.Next.ConversationState);
         Assert.Equal(TurnAuthorizationStatus.NotRequired, authorizedAccepted.Next.Authorization);
         Assert.False(authorizedAccepted.Next.PhysicalStopIssued);
@@ -528,7 +523,6 @@ public sealed class TurnKernelTests
         Assert.Collection(
             interruption.Effects,
             effect => Assert.Equal(7, Assert.IsType<StopPlaybackEffect>(effect).TurnId),
-            effect => Assert.Equal(7, Assert.IsType<ClearPlaybackQueueEffect>(effect).TurnId),
             effect => Assert.Equal(7, Assert.IsType<CancelResponseEffect>(effect).TurnId),
             effect =>
             {
@@ -629,8 +623,8 @@ public sealed class TurnKernelTests
     public void SignalAndEffects_AreClosedTypedOwnedValues()
     {
         Assert.Equal(17, Enum.GetValues<TurnSignalKind>().Length);
-        // Duck/Restore are gone: playback has exactly one physical side effect family (stop/clear).
-        Assert.Equal(10, Enum.GetValues<AssistantEffectKind>().Length);
+        // Duck/Restore are gone: playback has exactly one physical side effect (StopPlayback).
+        Assert.Equal(9, Enum.GetValues<AssistantEffectKind>().Length);
         Assert.DoesNotContain(Enum.GetNames<AssistantEffectKind>(), static name => name.Contains("Duck", StringComparison.Ordinal));
         Assert.DoesNotContain(Enum.GetNames<AssistantEffectKind>(), static name => name.Contains("Restore", StringComparison.Ordinal));
         Assert.DoesNotContain(

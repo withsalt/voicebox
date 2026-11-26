@@ -33,8 +33,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
     private readonly object _lifecycleLock;
     private readonly RuntimeRunScope _runScope;
     private readonly AssistantRuntimeLifecycleCoordinator _modules;
-    private readonly AssistantControlLoopHost _loopHost;
-    private readonly ControlPlaneAvailability _availability;
+    private readonly AssistantControlLoop _controlLoop;
     private readonly AssistantControlSignalGateway _controlSignals;
     private readonly ControlOperationRegistry _operations;
     private readonly AssistantControlIngress _ingress;
@@ -44,7 +43,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
     private readonly RecognitionTurnCoordinator _recognition;
     private readonly VadSpeakerGateCoordinator _speakerGate;
     private readonly BargeInDataPlaneController _bargeInDataPlane;
-    private readonly INearEndResetPort _nearEndReset;
+    private readonly NearEndDataPlane? _nearEnd;
     private readonly OrderedPublicationBoundary _publications;
     private readonly TurnContextStore _turnContexts;
     private readonly AudioResamplerPool _resamplers;
@@ -63,8 +62,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
         object lifecycleLock,
         RuntimeRunScope runScope,
         AssistantRuntimeLifecycleCoordinator modules,
-        AssistantControlLoopHost loopHost,
-        ControlPlaneAvailability availability,
+        AssistantControlLoop controlLoop,
         AssistantControlSignalGateway controlSignals,
         ControlOperationRegistry operations,
         AssistantControlIngress ingress,
@@ -74,7 +72,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
         RecognitionTurnCoordinator recognition,
         VadSpeakerGateCoordinator speakerGate,
         BargeInDataPlaneController bargeInDataPlane,
-        INearEndResetPort nearEndReset,
+        NearEndDataPlane? nearEnd,
         OrderedPublicationBoundary publications,
         TurnContextStore turnContexts,
         AudioResamplerPool resamplers,
@@ -88,8 +86,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
         _lifecycleLock = lifecycleLock ?? throw new ArgumentNullException(nameof(lifecycleLock));
         _runScope = runScope ?? throw new ArgumentNullException(nameof(runScope));
         _modules = modules ?? throw new ArgumentNullException(nameof(modules));
-        _loopHost = loopHost ?? throw new ArgumentNullException(nameof(loopHost));
-        _availability = availability ?? throw new ArgumentNullException(nameof(availability));
+        _controlLoop = controlLoop ?? throw new ArgumentNullException(nameof(controlLoop));
         _controlSignals = controlSignals ?? throw new ArgumentNullException(nameof(controlSignals));
         _operations = operations ?? throw new ArgumentNullException(nameof(operations));
         _ingress = ingress ?? throw new ArgumentNullException(nameof(ingress));
@@ -99,7 +96,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
         _recognition = recognition ?? throw new ArgumentNullException(nameof(recognition));
         _speakerGate = speakerGate ?? throw new ArgumentNullException(nameof(speakerGate));
         _bargeInDataPlane = bargeInDataPlane ?? throw new ArgumentNullException(nameof(bargeInDataPlane));
-        _nearEndReset = nearEndReset ?? throw new ArgumentNullException(nameof(nearEndReset));
+        _nearEnd = nearEnd;
         _publications = publications ?? throw new ArgumentNullException(nameof(publications));
         _turnContexts = turnContexts ?? throw new ArgumentNullException(nameof(turnContexts));
         _resamplers = resamplers ?? throw new ArgumentNullException(nameof(resamplers));
@@ -149,7 +146,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
 
         try
         {
-            _loopHost.EnsureStarted();
+            _controlLoop.EnsureStarted();
             await _controlSignals.EnqueueCommandAsync(RuntimeCommandKind.Start, ct).ConfigureAwait(false);
             _ = _tasks.Track(
                 _recognition.StartAudioPump(runCts.Token),
@@ -261,16 +258,16 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
         _operations.FailPending("disposed");
         try
         {
-            _loopHost.EnsureStarted();
-            if (_availability.CanEnqueueLifecycleCommand)
+            _controlLoop.EnsureStarted();
+            if (_controlLoop.CanEnqueueLifecycleCommand)
                 _controlSignals.EnqueueCommandAsync(RuntimeCommandKind.Dispose).GetAwaiter().GetResult();
         }
         catch { }
 
-        _loopHost.RequestStop();
+        _controlLoop.RequestStop();
         _recognition.ClearDeferred();
-        _loopHost.WaitForCompletion();
-        _loopHost.Dispose();
+        _controlLoop.WaitForCompletion();
+        _controlLoop.Dispose();
         try { _ingress.Dispose(); } catch { }
         try { _publications.DrainAsync().GetAwaiter().GetResult(); } catch { }
         try { _publications.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
@@ -347,13 +344,13 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
 
     private async Task StopRuntimeAsync()
     {
-        if (_availability.CanEnqueueLifecycleCommand)
+        if (_controlLoop.CanEnqueueLifecycleCommand)
             await _controlSignals.EnqueueCommandAsync(RuntimeCommandKind.Stop).ConfigureAwait(false);
         _logger.LogDebug("VoiceAssistant stopping...");
         _gate.Close();
         _speakerGate.Reset();
         _bargeInDataPlane.ResetAll();
-        _nearEndReset.Reset();
+        _nearEnd?.Reset();
         _runScope.Cancel();
         _recognition.ClearDeferred();
         CancelActiveResponse();

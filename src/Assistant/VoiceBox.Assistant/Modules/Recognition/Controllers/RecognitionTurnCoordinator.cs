@@ -29,7 +29,7 @@ internal sealed class RecognitionTurnCoordinator
     private readonly TurnContextStore _turnContexts;
     private readonly ControlOperationRegistry _operations;
     private readonly BargeInTurnCoordinator _bargeIn;
-    private readonly INearEndCaptureControlPort _nearEndCapture;
+    private readonly NearEndDataPlane? _nearEnd;
     private readonly AssistantTaskSupervisor _tasks;
     private readonly RuntimeRunScope _runScope;
     private readonly InputGate _gate;
@@ -49,7 +49,7 @@ internal sealed class RecognitionTurnCoordinator
         TurnContextStore turnContexts,
         ControlOperationRegistry operations,
         BargeInTurnCoordinator bargeIn,
-        INearEndCaptureControlPort nearEndCapture,
+        NearEndDataPlane? nearEnd,
         AssistantTaskSupervisor tasks,
         RuntimeRunScope runScope,
         InputGate gate,
@@ -62,7 +62,7 @@ internal sealed class RecognitionTurnCoordinator
         _turnContexts = turnContexts ?? throw new ArgumentNullException(nameof(turnContexts));
         _operations = operations ?? throw new ArgumentNullException(nameof(operations));
         _bargeIn = bargeIn ?? throw new ArgumentNullException(nameof(bargeIn));
-        _nearEndCapture = nearEndCapture ?? throw new ArgumentNullException(nameof(nearEndCapture));
+        _nearEnd = nearEnd;
         _tasks = tasks ?? throw new ArgumentNullException(nameof(tasks));
         _runScope = runScope ?? throw new ArgumentNullException(nameof(runScope));
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
@@ -386,7 +386,7 @@ internal sealed class RecognitionTurnCoordinator
 
         TakeDeferred(plan.TurnId);
         if (isValidationTurn)
-            _nearEndCapture.StopCapture(plan.TurnId, startCooldown: true);
+            _nearEnd?.StopCapture(plan.TurnId, startCooldown: true);
 
         if (isValidationTurn && plan.HasSemanticSignal)
         {

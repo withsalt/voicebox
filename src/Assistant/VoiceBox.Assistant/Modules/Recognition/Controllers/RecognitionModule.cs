@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Models;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.Recognition.Contracts;
 using VoiceBox.Assistant.Modules.Recognition.Formatting;
@@ -12,7 +13,7 @@ using VoiceBox.Assistant.Runtime.Control.Models;
 
 namespace VoiceBox.Assistant.Modules.Recognition.Controllers;
 
-internal sealed class RecognitionModule : IRecognitionAudioPort, IRecognitionCompletionPort, IRecognitionCaptureOwner
+internal sealed class RecognitionModule : IRecognitionAudioPort, IRecognitionCaptureOwner
 {
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(5);
     private const int ActiveAudioCapacity = 256;
@@ -115,7 +116,7 @@ internal sealed class RecognitionModule : IRecognitionAudioPort, IRecognitionCom
                 await CleanupProviderSessionAsync(session, providerSessionId).ConfigureAwait(false);
 
             _logger.LogError(ex, "启动 ASR 会话失败。");
-            var failure = new AssistantFailure("VBX-CTRL-011", "operation", "recognition", "session-start-failed");
+            var failure = new KernelFailure("VBX-CTRL-011", "operation", "recognition", "session-start-failed");
             session.MarkTerminal();
             await _control.PublishRecognitionFailedAsync(
                 new RecognitionOutcome(
@@ -851,7 +852,7 @@ internal sealed class RecognitionModule : IRecognitionAudioPort, IRecognitionCom
                 null,
                 string.Empty,
                 speechDuration,
-                new AssistantFailure("VBX-CTRL-012", "cancellation", "recognition", "session-cancelled"));
+                new KernelFailure("VBX-CTRL-012", "cancellation", "recognition", "session-cancelled"));
         }
         catch (Exception ex)
         {
@@ -863,7 +864,7 @@ internal sealed class RecognitionModule : IRecognitionAudioPort, IRecognitionCom
                 null,
                 string.Empty,
                 speechDuration,
-                new AssistantFailure("VBX-CTRL-013", "operation", "recognition", "session-failed"));
+                new KernelFailure("VBX-CTRL-013", "operation", "recognition", "session-failed"));
         }
         finally
         {
@@ -1003,7 +1004,7 @@ internal sealed class RecognitionModule : IRecognitionAudioPort, IRecognitionCom
                             new RecognitionOutcome(
                                 session.TurnId, session.OperationId, RecognitionOutcomeKind.Failed,
                                 null, string.Empty, TimeSpan.Zero,
-                                new AssistantFailure("VBX-CTRL-013", "operation", "recognition", "audio-feed-failed")),
+                                new KernelFailure("VBX-CTRL-013", "operation", "recognition", "audio-feed-failed")),
                             cancellationToken).ConfigureAwait(false);
                     }
                 }

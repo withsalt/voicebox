@@ -1,10 +1,10 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
-using VoiceBox.Assistant.Modules.Recognition.Contracts;
+using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Formatting;
 using VoiceBox.Assistant.Modules.Recognition.Models;
-using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Control.Controllers;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Controllers
 {
@@ -14,14 +14,14 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers
     /// </summary>
     internal sealed class BargeInRecognitionOutcomeCoordinator
     {
-        private readonly IRecognitionCompletionPort _recognition;
-        private readonly IBargeInValidationControlSignalPort _control;
+        private readonly RecognitionModule _recognition;
+        private readonly AssistantControlSignalGateway _control;
         private readonly ILogger _logger;
         private readonly PlaybackTextEchoGuard _playbackTextEchoGuard;
 
         public BargeInRecognitionOutcomeCoordinator(
-            IRecognitionCompletionPort recognition,
-            IBargeInValidationControlSignalPort control,
+            RecognitionModule recognition,
+            AssistantControlSignalGateway control,
             ILogger logger,
             PlaybackTextEchoGuard playbackTextEchoGuard)
         {

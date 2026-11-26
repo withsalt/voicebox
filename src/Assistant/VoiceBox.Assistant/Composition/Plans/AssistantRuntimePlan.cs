@@ -1,11 +1,12 @@
 using VoiceBox.Assistant.Conversation.Abstractions;
+using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.Playback.Contracts;
 using VoiceBox.Assistant.Modules.Recognition.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
-using VoiceBox.Assistant.Modules.Wakeup.Contracts;
+using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 
 namespace VoiceBox.Assistant.Composition.Plans;
 
@@ -17,9 +18,9 @@ internal sealed class AssistantRuntimePlan
         IRecognitionProviderAdapter recognition,
         IConversationSession responseGeneration,
         ISpeechSynthesisStreamPort speechSynthesis,
-        IWakeupModuleFactory? wakeup,
+        WakeupModuleFactory? wakeup,
         ISpeakerModuleFactory? speaker,
-        IAcousticProcessingDiagnostics? acousticDiagnostics,
+        AcousticProcessingDiagnosticsAdapter? acousticDiagnostics,
         IPlaybackBargeInDetectorFactory? playbackBargeInDetectorFactory)
     {
         Audio = audio ?? throw new ArgumentNullException(nameof(audio));
@@ -43,11 +44,11 @@ internal sealed class AssistantRuntimePlan
 
     public ISpeechSynthesisStreamPort SpeechSynthesis { get; }
 
-    public IWakeupModuleFactory? Wakeup { get; }
+    public WakeupModuleFactory? Wakeup { get; }
 
     public ISpeakerModuleFactory? Speaker { get; }
 
-    public IAcousticProcessingDiagnostics? AcousticDiagnostics { get; }
+    public AcousticProcessingDiagnosticsAdapter? AcousticDiagnostics { get; }
 
     /// <summary>
     /// Concrete render-aware detector selection is a composition decision; the Runtime consumes

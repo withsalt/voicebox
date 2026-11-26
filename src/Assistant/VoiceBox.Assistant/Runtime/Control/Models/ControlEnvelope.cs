@@ -1,3 +1,4 @@
+using VoiceBox.Assistant.Kernel.Signals;
 namespace VoiceBox.Assistant.Runtime.Control.Models;
 
 internal readonly record struct ControlEnvelope
@@ -9,7 +10,7 @@ internal readonly record struct ControlEnvelope
         ControlEnvelopeKind kind,
         RuntimeCommand command,
         AssistantSignal signal,
-        AssistantFailure failure)
+        KernelFailure failure)
     {
         IngressSequence = ingressSequence;
         SourceTimestamp = sourceTimestamp;
@@ -32,7 +33,7 @@ internal readonly record struct ControlEnvelope
 
     public AssistantSignal Signal { get; }
 
-    public AssistantFailure Failure { get; }
+    public KernelFailure Failure { get; }
 
     public static ControlEnvelope FromCommand(
         long ingressSequence,
@@ -55,7 +56,7 @@ internal readonly record struct ControlEnvelope
             signal.WithIngressMetadata(ingressSequence, sourceTimestamp),
             default);
 
-    public static ControlEnvelope FromTerminalFault(long ingressSequence, long sourceTimestamp, AssistantFailure failure)
+    public static ControlEnvelope FromTerminalFault(long ingressSequence, long sourceTimestamp, KernelFailure failure)
         => new(
             ingressSequence,
             sourceTimestamp,

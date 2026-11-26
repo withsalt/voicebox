@@ -54,7 +54,6 @@ internal static class TurnKernel
         // reply still active so its queued PCM is removed deterministically, before cancellation
         // of the response source can retire the playback request on its own.
         effects.Add(new StopPlaybackEffect(current.InterruptedTurnId, operationId));
-        effects.Add(new ClearPlaybackQueueEffect(current.InterruptedTurnId, operationId));
         effects.Add(new CancelResponseEffect(current.InterruptedTurnId, operationId));
         return true;
     }
@@ -546,9 +545,8 @@ internal static class TurnKernel
         if (wakeupInterrupt && current.ConversationState is AssistantState.Speaking or AssistantState.Thinking)
         {
             // An authorized in-session wake word stops the interrupted reply through the same
-            // owner-scoped playback effects as a barge-in; there is no module-side stop path.
+            // owner-scoped playback effect as a barge-in; there is no module-side stop path.
             cancelled.Add(new StopPlaybackEffect(signal.TurnId, signal.OperationId));
-            cancelled.Add(new ClearPlaybackQueueEffect(signal.TurnId, signal.OperationId));
         }
         cancelled.Add(new CompleteTurnEffect(signal.TurnId, signal.OperationId));
         cancelled.Add(new PublishStateChangedEffect(signal.TurnId, current.ConversationState, AssistantState.Idle, signal.OperationId));

@@ -3,7 +3,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Graph;
 using VoiceBox.Assistant.Composition.Plans;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
@@ -27,16 +26,13 @@ internal static class AssistantRuntimeFactory
         VoiceAssistantOptions options,
         ILogger? logger = null,
         object? eventSender = null,
-        TimeProvider? timeProvider = null,
-        VoiceAssistantBenchmarkProbe? benchmarkProbe = null,
-        IPlaybackBargeInDetectorFactory? playbackBargeInDetectorFactory = null,
-        ISpeakerModuleFactory? speakerModuleFactory = null)
+        AssistantRuntimeOverrides? overrides = null)
     {
         ArgumentNullException.ThrowIfNull(composition);
         ArgumentNullException.ThrowIfNull(options);
 
         ILogger resolvedLogger = logger ?? NullLogger<AssistantRuntime>.Instance;
-        TimeProvider resolvedTime = timeProvider ?? TimeProvider.System;
+        TimeProvider resolvedTime = overrides?.TimeProvider ?? TimeProvider.System;
         AssistantRuntimePlan plan = composition.RuntimePlan;
         var audioFormat = new AssistantAudioFormat(plan.Audio.Input, plan.SpeechSynthesis);
 
@@ -48,7 +44,7 @@ internal static class AssistantRuntimeFactory
         IWakeupModule? wakeup = null;
         try
         {
-            IPlaybackBargeInDetectorFactory? detectorFactory = playbackBargeInDetectorFactory ?? plan.PlaybackBargeInDetectorFactory;
+            IPlaybackBargeInDetectorFactory? detectorFactory = overrides?.PlaybackBargeInDetectorFactory ?? plan.PlaybackBargeInDetectorFactory;
             if (detectorFactory is not null)
             {
                 detector = detectorFactory.Create()
@@ -67,7 +63,7 @@ internal static class AssistantRuntimeFactory
                 SpeakerCaptureDescriptor identityTap = plan.Audio.SpeakerCapture
                     ?? throw new InvalidOperationException(
                         "Online speaker verification is planned but the audio frontend exposes no identity tap.");
-                speaker = speakerModuleFactory is not null
+                speaker = overrides?.SpeakerModuleFactory is { } speakerModuleFactory
                     ? speakerModuleFactory.Create(identityTap, audioFormat.AudioSampleRate, audioFormat.AudioChannels, resolvedLogger)
                     : plan.Speaker.Create(identityTap, audioFormat.AudioSampleRate, audioFormat.AudioChannels, resolvedLogger);
             }
@@ -85,7 +81,7 @@ internal static class AssistantRuntimeFactory
                 options,
                 resolvedLogger,
                 resolvedTime,
-                benchmarkProbe);
+                overrides?.BenchmarkProbe);
             var runtime = new AssistantRuntime(services);
             if (eventSender is null)
                 services.Events.BindSender(runtime);

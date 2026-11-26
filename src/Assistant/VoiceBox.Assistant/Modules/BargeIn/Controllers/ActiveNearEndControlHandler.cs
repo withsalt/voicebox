@@ -1,11 +1,11 @@
 using System.Diagnostics;
 using VoiceBox.Assistant.Api.Events;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Kernel.Models;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.Recognition.Contracts;
-using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
+using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -19,26 +19,23 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 internal sealed class ActiveNearEndControlHandler
 {
     private readonly AssistantControlIngress _ingress;
-    private readonly INearEndConfirmationStore _confirmations;
+    private readonly INearEndConfirmationStore? _confirmations;
     private readonly BargeInTurnCoordinator _bargeInTurns;
     private readonly IRecognitionAudioPort _recognition;
-    private readonly ITurnBoundaryEndpointSink _speechBoundary;
-    private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
+    private readonly SpeechBoundaryCoordinator _speechBoundary;
 
     public ActiveNearEndControlHandler(
         AssistantControlIngress ingress,
-        INearEndConfirmationStore confirmations,
+        INearEndConfirmationStore? confirmations,
         BargeInTurnCoordinator bargeInTurns,
         IRecognitionAudioPort recognition,
-        ITurnBoundaryEndpointSink speechBoundary,
-        VoiceAssistantBenchmarkProbe? benchmarkProbe)
+        SpeechBoundaryCoordinator speechBoundary)
     {
         _ingress = ingress ?? throw new ArgumentNullException(nameof(ingress));
-        _confirmations = confirmations ?? throw new ArgumentNullException(nameof(confirmations));
+        _confirmations = confirmations;
         _bargeInTurns = bargeInTurns ?? throw new ArgumentNullException(nameof(bargeInTurns));
         _recognition = recognition ?? throw new ArgumentNullException(nameof(recognition));
         _speechBoundary = speechBoundary ?? throw new ArgumentNullException(nameof(speechBoundary));
-        _benchmarkProbe = benchmarkProbe;
     }
 
     /// <summary>
@@ -47,10 +44,9 @@ internal sealed class ActiveNearEndControlHandler
     /// </summary>
     public BargeInSemanticPlan ProcessInterruptionRequested(long operationId)
     {
-        _benchmarkProbe?.ObserveControlTrace("near-end.confirmation.reduce.begin", operationId: operationId);
         NearEndConfirmationLease lease = default;
         SpeakingDecision confirmed = default;
-        bool tookConfirmation = _confirmations.TryAcquire(operationId, out lease);
+        bool tookConfirmation = _confirmations is not null && _confirmations.TryAcquire(operationId, out lease);
         // A KWS-enabled candidate reaches the control plane only after its own speaker Match; a
         // KWS-disabled one only after an acoustic Interrupt. Both are re-checked against the current
         // snapshot here, and the stop itself is issued by the Kernel, never by this handler.
@@ -63,11 +59,9 @@ internal sealed class ActiveNearEndControlHandler
                 lease.Decision,
                 lease.IdentityRequired && lease.IdentityAuthorized,
                 out confirmed) &&
-            _confirmations.TryCommit(in lease, in confirmed);
+            _confirmations!.TryCommit(in lease, in confirmed);
         if (confirmedNearEnd)
         {
-            _benchmarkProbe?.ObserveControlTrace("near-end.confirmation.reduced", confirmed.TurnId, operationId);
-            ObserveBenchmarkProgress();
             return _bargeInTurns.ObserveConfirmedBargeIn(
                 confirmed,
                 BargeInTriggerSource.NearEndWindow,
@@ -78,8 +72,7 @@ internal sealed class ActiveNearEndControlHandler
         }
 
         if (tookConfirmation)
-            _confirmations.Abort(in lease);
-        ObserveBenchmarkProgress();
+            _confirmations!.Abort(in lease);
         return default;
     }
 
@@ -117,7 +110,7 @@ internal sealed class ActiveNearEndControlHandler
         if (kernelAccepted || plan.TurnId <= 0)
             return;
 
-        _confirmations.AbortCapture(plan.TurnId);
+        _confirmations?.AbortCapture(plan.TurnId);
     }
 
     public SpeechBoundaryObservation ProcessSpeechDrainCompleted(long turnId, TimeSpan duration)
@@ -131,15 +124,6 @@ internal sealed class ActiveNearEndControlHandler
         return default;
     }
 
-    private void ObserveBenchmarkProgress()
-        => _benchmarkProbe?.ObserveControlPlaneProgress(
-            _confirmations.GetDiagnosticSnapshot(),
-            _bargeInTurns.ConversationState,
-            _bargeInTurns.IsSpeakingWithoutPendingCandidate);
-
     private void Terminate(string code, string messageKey)
-        => _ingress.TryTerminate(
-            new AssistantFailure(code, "capacity", "active-near-end-data-plane", messageKey),
-            Stopwatch.GetTimestamp(),
-            out _);
+        => _ingress.TryTerminate(new KernelFailure(code, "capacity", "active-near-end-data-plane", messageKey), Stopwatch.GetTimestamp(), out _);
 }

@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
-using VoiceBox.Assistant.Runtime.Publications.Contracts;
 using VoiceBox.Assistant.Runtime.Publications.Models;
 
 namespace VoiceBox.Assistant.Runtime.Publications.Dispatching;
@@ -13,7 +13,7 @@ namespace VoiceBox.Assistant.Runtime.Publications.Dispatching;
 /// never stall audio callbacks, the control loop, or response streaming, while preserving exact
 /// causal order and supporting the first-visible-delta delivery barrier.
 /// </summary>
-internal sealed class OrderedPublicationBoundary : IAssistantTextStreamSink, IAsyncDisposable
+internal sealed class OrderedPublicationBoundary : IAsyncDisposable
 {
     private const string PublisherThreadName = "voicebox-assistant-publication-boundary";
 
@@ -105,9 +105,6 @@ internal sealed class OrderedPublicationBoundary : IAssistantTextStreamSink, IAs
 
     public long RaiseAssistantReplied(AssistantReplyEventArgs args)
         => Enqueue(PublicationEventKind.AssistantReplied, args ?? throw new ArgumentNullException(nameof(args)));
-
-    internal long InjectWorkerFaultForTest(Exception exception)
-        => Enqueue(PublicationEventKind.WorkerFault, exception ?? throw new ArgumentNullException(nameof(exception)));
 
     public async Task DrainAsync(CancellationToken cancellationToken = default)
     {
@@ -307,8 +304,6 @@ internal sealed class OrderedPublicationBoundary : IAssistantTextStreamSink, IAs
             case PublicationEventKind.AssistantReplied:
                 _publisher.RaiseAssistantReplied((AssistantReplyEventArgs)item.Payload!);
                 break;
-            case PublicationEventKind.WorkerFault:
-                throw (Exception)item.Payload!;
             default:
                 throw new ArgumentOutOfRangeException(nameof(item), item.Kind, null);
         }
@@ -335,7 +330,7 @@ internal sealed class OrderedPublicationBoundary : IAssistantTextStreamSink, IAs
             Exception = exception,
         });
         _faults.TryTerminate(
-            new AssistantFailure(
+            new KernelFailure(
                 "VBX-CTRL-021",
                 "runtime",
                 "OrderedPublicationBoundary",

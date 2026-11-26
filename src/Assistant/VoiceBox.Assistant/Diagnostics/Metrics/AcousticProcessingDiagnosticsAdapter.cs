@@ -1,5 +1,4 @@
 using VoiceBox.Assistant.Diagnostics.Metrics.Models;
-using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Core.Services.AcousticProcessing;
 
 namespace VoiceBox.Assistant.Diagnostics.Metrics;
@@ -8,7 +7,7 @@ namespace VoiceBox.Assistant.Diagnostics.Metrics;
 /// Anti-corruption adapter that exposes a provider metrics source as the Assistant-owned acoustic
 /// diagnostics port. Runtime modules receive only normalized immutable snapshots.
 /// </summary>
-internal sealed class AcousticProcessingDiagnosticsAdapter : IAcousticProcessingDiagnostics
+internal sealed class AcousticProcessingDiagnosticsAdapter
 {
     private readonly IAcousticProcessingMetricsSource _source;
 

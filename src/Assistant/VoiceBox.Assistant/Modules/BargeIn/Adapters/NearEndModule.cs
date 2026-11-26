@@ -5,14 +5,11 @@ using VoiceBox.Assistant.Modules.BargeIn.State;
 namespace VoiceBox.Assistant.Modules.BargeIn.Adapters;
 
 /// <summary>
-/// One composed near-end module: its typed ports plus the state owners. Composition uses only
-/// <see cref="Ports"/>; the component references exist so state-machine invariant tests can drive
-/// one owner directly without reflection.
+/// One composed near-end module: its data plane plus the internal state owners. State-machine
+/// invariant tests drive those owners directly without reflection.
 /// </summary>
 internal sealed class NearEndModule
 {
-    public required NearEndPorts Ports { get; init; }
-
     public required NearEndDataPlane DataPlane { get; init; }
 
     public required NearEndTimelineBuffer Timeline { get; init; }

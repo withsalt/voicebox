@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.Playback.Contracts;
 using VoiceBox.Assistant.Modules.Recognition.Models;
 using VoiceBox.Assistant.Modules.Response.Models;
@@ -17,16 +18,12 @@ namespace VoiceBox.Assistant.Runtime.Control.Controllers;
 /// to the control loop. It owns no Turn state and takes no decision: it stamps identity, applies
 /// the correlation gate, admits to the bounded ingress and awaits the consumer's verdict.
 /// </summary>
-internal sealed class AssistantControlSignalGateway :
-    IResponseControlSignalPort,
-    IRecognitionControlSignalPort,
-    IBargeInValidationControlSignalPort,
-    IPlaybackStartedSink
+internal sealed class AssistantControlSignalGateway : IRecognitionControlSignalPort, IPlaybackStartedSink
 {
     private readonly AssistantControlIngress _ingress;
     private readonly ControlOperationRegistry _operations;
     private readonly OperationCorrelationGate _correlation;
-    private readonly ControlPlaneAvailability _availability;
+    private readonly AssistantControlLoop _controlLoop;
     private readonly ITurnStateView _turnState;
     private readonly TurnContextStore _turnContexts;
     private readonly InputGate _inputGate;
@@ -36,7 +33,7 @@ internal sealed class AssistantControlSignalGateway :
         AssistantControlIngress ingress,
         ControlOperationRegistry operations,
         OperationCorrelationGate correlation,
-        ControlPlaneAvailability availability,
+        AssistantControlLoop controlLoop,
         ITurnStateView turnState,
         TurnContextStore turnContexts,
         InputGate inputGate,
@@ -45,7 +42,7 @@ internal sealed class AssistantControlSignalGateway :
         _ingress = ingress ?? throw new ArgumentNullException(nameof(ingress));
         _operations = operations ?? throw new ArgumentNullException(nameof(operations));
         _correlation = correlation ?? throw new ArgumentNullException(nameof(correlation));
-        _availability = availability ?? throw new ArgumentNullException(nameof(availability));
+        _controlLoop = controlLoop ?? throw new ArgumentNullException(nameof(controlLoop));
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
         _turnContexts = turnContexts ?? throw new ArgumentNullException(nameof(turnContexts));
         _inputGate = inputGate ?? throw new ArgumentNullException(nameof(inputGate));
@@ -84,7 +81,7 @@ internal sealed class AssistantControlSignalGateway :
         AssistantSignalSource source,
         CancellationToken cancellationToken)
     {
-        if (!_availability.IsAcceptingSignals)
+        if (!_controlLoop.IsAcceptingSignals)
             throw new OperationCanceledException("Assistant control signal was rejected during shutdown.");
 
         if (!_correlation.TryAdmit(signal.TurnId, signal.OperationId, signal.Kind))
@@ -122,9 +119,9 @@ internal sealed class AssistantControlSignalGateway :
         }
     }
 
-    bool IResponseControlSignalPort.IsCurrentTurn(long turnId) => _turnState.IsCurrentTurn(turnId);
+    public bool IsCurrentTurn(long turnId) => _turnState.IsCurrentTurn(turnId);
 
-    void IResponseControlSignalPort.OpenInputForBargeIn(long turnId)
+    public void OpenInputForBargeIn(long turnId)
     {
         if (_turnState.IsCurrentTurn(turnId) && _runScope.CanOpenInput)
             _inputGate.Open();
@@ -194,7 +191,7 @@ internal sealed class AssistantControlSignalGateway :
                 AssistantSignalKind.ResponseFailed,
                 turnId,
                 operationId,
-                new AssistantFailure("VBX-RESP-001", "response", "ResponseModule", failure ?? "response-failed"));
+                new KernelFailure("VBX-RESP-001", "response", "ResponseModule", failure ?? "response-failed"));
         await EnqueueAsync(signal, AssistantSignalSource.Response, cancellationToken).ConfigureAwait(false);
     }
 
@@ -274,7 +271,7 @@ internal sealed class AssistantControlSignalGateway :
             !_ingress.HasTerminalFault)
         {
             _ingress.TryTerminate(
-                new AssistantFailure("VBX-CTRL-019", "capacity", "wakeup-control-plane", "wake-mode-admission-failed"),
+                new KernelFailure("VBX-CTRL-019", "capacity", "wakeup-control-plane", "wake-mode-admission-failed"),
                 Stopwatch.GetTimestamp(),
                 out _);
         }
@@ -290,7 +287,7 @@ internal sealed class AssistantControlSignalGateway :
         if (!_ingress.HasTerminalFault)
         {
             _ingress.TryTerminate(
-                new AssistantFailure("VBX-CTRL-021", "capacity", "playback-data-plane", "playback-start-admission-failed"),
+                new KernelFailure("VBX-CTRL-021", "capacity", "playback-data-plane", "playback-start-admission-failed"),
                 Stopwatch.GetTimestamp(),
                 out _);
         }

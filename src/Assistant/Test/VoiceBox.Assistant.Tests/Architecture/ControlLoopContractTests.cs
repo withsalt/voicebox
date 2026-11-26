@@ -148,16 +148,8 @@ public sealed class ControlLoopContractTests
         AssertCalls(typeof(WakeupInterruptOwner), "CommitInterrupt", typeof(TurnCompletionCoordinator), "CommitWakeupInterrupt");
         AssertCalls(typeof(RecognitionTurnCoordinator), "ObserveResetAfterAsrStartFailure", typeof(BargeInTurnCoordinator), "TryObserveAsrStartFailure");
         AssertCalls(typeof(RecognitionTurnCoordinator), "CommitResetAfterAsrStartFailure", typeof(BargeInTurnCoordinator), "CommitAsrStartFailure");
-        AssertDoesNotCall(
-            typeof(RecognitionTurnCoordinator),
-            "ObserveResetAfterAsrStartFailure",
-            typeof(INearEndCaptureControlPort),
-            "StopCapture");
-        AssertCalls(
-            typeof(RecognitionTurnCoordinator),
-            "CommitResetAfterAsrStartFailure",
-            typeof(INearEndCaptureControlPort),
-            "StopCapture");
+        AssertDoesNotCall(typeof(RecognitionTurnCoordinator), "ObserveResetAfterAsrStartFailure", typeof(NearEndDataPlane), "StopCapture");
+        AssertCalls(typeof(RecognitionTurnCoordinator), "CommitResetAfterAsrStartFailure", typeof(NearEndDataPlane), "StopCapture");
         AssertCalls(typeof(BargeInTurnCoordinator), "ObserveValidatedBargeIn", validation, "TryObserveValidated");
         AssertCalls(typeof(BargeInTurnCoordinator), "CommitValidationPlan", validation, "CommitAccepted");
         AssertCalls(typeof(BargeInTurnCoordinator), "ObserveRejectedBargeIn", validation, "TryObserveRejection");
@@ -185,8 +177,8 @@ public sealed class ControlLoopContractTests
         FieldInfo[] fields = typeof(ResponseModule).GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         string[] fieldTypes = fields.Select(static field => field.FieldType.FullName ?? field.FieldType.Name).ToArray();
 
-        Assert.Contains("VoiceBox.Assistant.Runtime.Control.Contracts.IResponseControlSignalPort", fieldTypes);
-        Assert.Contains("VoiceBox.Assistant.Runtime.Publications.Contracts.IAssistantTextStreamSink", fieldTypes);
+        Assert.Contains("VoiceBox.Assistant.Runtime.Control.Controllers.AssistantControlSignalGateway", fieldTypes);
+        Assert.Contains("VoiceBox.Assistant.Runtime.Publications.Dispatching.OrderedPublicationBoundary", fieldTypes);
         Assert.DoesNotContain("VoiceBox.Assistant.State.IResponseTurnControlPort", fieldTypes);
         Assert.DoesNotContain("VoiceBox.Assistant.Runtime.Publications.IAssistantPublicEventSink", fieldTypes);
     }
@@ -209,7 +201,7 @@ public sealed class ControlLoopContractTests
             BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         string[] fieldTypes = fields.Select(static field => field.FieldType.FullName ?? field.FieldType.Name).ToArray();
 
-        Assert.Contains("VoiceBox.Assistant.Runtime.Control.Contracts.IBargeInValidationControlSignalPort", fieldTypes);
+        Assert.Contains("VoiceBox.Assistant.Runtime.Control.Controllers.AssistantControlSignalGateway", fieldTypes);
         Assert.DoesNotContain(typeof(ResponseModule).FullName!, fieldTypes);
         Assert.DoesNotContain("VoiceBox.Assistant.State.IBargeInValidationTurnControlPort", fieldTypes);
         Assert.DoesNotContain("VoiceBox.Assistant.Runtime.Publications.IAssistantPublicEventSink", fieldTypes);

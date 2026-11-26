@@ -70,7 +70,7 @@ public sealed class RecognitionModuleContractTests
             field => field.FieldType == typeof(IRecognitionAudioPort));
         Assert.Contains(
             typeof(BargeInRecognitionOutcomeCoordinator).GetFields(BindingFlags.Instance | BindingFlags.NonPublic),
-            field => field.FieldType == typeof(IRecognitionCompletionPort));
+            field => field.FieldType == typeof(RecognitionModule));
         Assert.Contains(ShellSurface.Fields, field => field.FieldType == typeof(IRecognitionAudioPort));
 
         foreach (Type consumer in new[]

@@ -40,7 +40,7 @@ public sealed partial class VoiceAssistantLifecycleTests
             await WakeAsOwnerAsync(services, assistant);
             await SpeakOwnerCommandUntilSpeakingAsync(services, assistant);
             var runtime = GetPrivateField<VoiceBox.Assistant.Runtime.AssistantRuntime>(assistant, "_runtime");
-            var nearEnd = RuntimeGraphProbe.RequireField<NearEndDataPlane>(runtime, "_dataPlane");
+            var nearEnd = RuntimeGraphProbe.RequireField<NearEndDataPlane>(runtime, "_nearEnd");
             services.PlaybackDetector.NearEndSpeechOverride = false;
             services.Speaker.StreamingEmbedding = FakeSpeakerService.UnitEmbedding(owner ? 0 : 1);
             services.Speaker.FeedEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);

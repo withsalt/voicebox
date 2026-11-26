@@ -2,7 +2,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using VoiceBox.Assistant.Composition.Wiring;
 using VoiceBox.Assistant.Modules.Response.Controllers;
-using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Effects.Handlers;
 using VoiceBox.Assistant.Runtime.Effects.Resources;
 using Xunit;
@@ -13,7 +13,7 @@ namespace VoiceBox.Assistant.Tests;
 /// <c>ResponseModule</c> consumes the generate/cancel response effects and uniquely owns the
 /// current response operation, as every module owns its own session and operation state. These
 /// tests prove exclusive create / cancel / complete / fail ownership. They do not assert that
-/// <c>AssistantRuntime</c> stays off <see cref="IResponseControlSignalPort"/>; that is covered by
+/// <c>AssistantRuntime</c> stays off <see cref="AssistantControlSignalGateway"/>; that is covered by
 /// the control-loop contracts.
 /// </summary>
 public sealed class ResponseOwnershipContractTests
@@ -38,8 +38,8 @@ public sealed class ResponseOwnershipContractTests
         Assert.NotNull(owner.GetMethod("BeginOperation", BindingFlags.Instance | BindingFlags.NonPublic));
 
         HashSet<MethodBase> ownerCalls = CollectCalls(owner);
-        Assert.Contains(ownerCalls, method => method.Name == nameof(IResponseControlSignalPort.PublishResponseCompletedAsync));
-        Assert.Contains(ownerCalls, method => method.Name == nameof(IResponseControlSignalPort.PublishResponseTerminatedAsync));
+        Assert.Contains(ownerCalls, method => method.Name == nameof(AssistantControlSignalGateway.PublishResponseCompletedAsync));
+        Assert.Contains(ownerCalls, method => method.Name == nameof(AssistantControlSignalGateway.PublishResponseTerminatedAsync));
         Assert.Contains(
             ownerCalls,
             method => method.DeclaringType == typeof(CancellationTokenSource) && method.Name is "Cancel" or "CancelAsync");
@@ -88,7 +88,7 @@ public sealed class ResponseOwnershipContractTests
         {
             if (type.IsInterface || IsOwnedBy(type, owner))
                 continue;
-            if (typeof(IResponseControlSignalPort).IsAssignableFrom(type))
+            if (type == typeof(AssistantControlSignalGateway))
                 continue;
 
             foreach (MethodBase method in DeclaredMethods(type))
@@ -96,9 +96,9 @@ public sealed class ResponseOwnershipContractTests
                 foreach (MethodBase callee in GetCalledMethods(method))
                 {
                     if (callee.Name is
-                            nameof(IResponseControlSignalPort.PublishResponseCompletedAsync) or
-                            nameof(IResponseControlSignalPort.PublishResponseTerminatedAsync) &&
-                        callee.DeclaringType == typeof(IResponseControlSignalPort))
+                            nameof(AssistantControlSignalGateway.PublishResponseCompletedAsync) or
+                            nameof(AssistantControlSignalGateway.PublishResponseTerminatedAsync) &&
+                        callee.DeclaringType == typeof(AssistantControlSignalGateway))
                     {
                         violations.Add(
                             $"{Format(method)} publishes response complete/fail; " +

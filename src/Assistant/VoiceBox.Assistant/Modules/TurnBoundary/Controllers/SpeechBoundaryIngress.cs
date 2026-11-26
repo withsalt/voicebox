@@ -2,7 +2,7 @@ using System.Diagnostics;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Signals;
-using VoiceBox.Assistant.Modules.BargeIn.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
@@ -28,7 +28,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
     private readonly TurnStateProjection _projection;
     private readonly ITurnStateView _turnState;
     private readonly IRecognitionAudioPort _recognitionAudio;
-    private readonly INearEndEndpointPort _nearEnd;
+    private readonly NearEndDataPlane? _nearEnd;
     private readonly VadSpeakerGateCoordinator _speakerGate;
     private readonly VoiceAssistantListeningOptions _listeningOptions;
     private readonly BoundedMpscQueue<DeferredSpeakingAudio> _deferredSpeakingAudio = new(DeferredSpeakingAudioCapacity);
@@ -44,7 +44,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
         ITurnStateView turnState,
         IRecognitionAudioPort recognitionAudio,
         VoiceAssistantListeningOptions listeningOptions,
-        INearEndEndpointPort nearEnd,
+        NearEndDataPlane? nearEnd,
         VadSpeakerGateCoordinator speakerGate)
     {
         _controlIngress = controlIngress ?? throw new ArgumentNullException(nameof(controlIngress));
@@ -52,7 +52,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
         _recognitionAudio = recognitionAudio ?? throw new ArgumentNullException(nameof(recognitionAudio));
         _listeningOptions = listeningOptions ?? throw new ArgumentNullException(nameof(listeningOptions));
-        _nearEnd = nearEnd ?? throw new ArgumentNullException(nameof(nearEnd));
+        _nearEnd = nearEnd;
         _speakerGate = speakerGate ?? throw new ArgumentNullException(nameof(speakerGate));
     }
 
@@ -99,9 +99,9 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
         // the following PCM/DTD frames. The turn transition remains queued.
         long admissionEpoch = AdmissionEpoch;
         AssistantState projectedState = _projection.Current;
-        bool activeCapture = _nearEnd.GetProcessingState().HasActiveCapture;
+        bool activeCapture = _nearEnd?.GetProcessingState().HasActiveCapture == true;
         if (projectedState == AssistantState.Speaking || activeCapture)
-            _nearEnd.ObserveEndpointSpeechStarted();
+            _nearEnd?.ObserveEndpointSpeechStarted();
 
         bool wakeupReplayAuthorized = TryConsumeWakeupReplayAuthorization(admissionEpoch);
         bool accepted = _controlIngress.TryEnqueueCritical(
@@ -121,13 +121,13 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
             return;
 
         long admissionEpoch = AdmissionEpoch;
-        bool activeNearEndCapture = _nearEnd.GetProcessingState().HasActiveCapture;
+        bool activeNearEndCapture = _nearEnd?.GetProcessingState().HasActiveCapture == true;
         if (_projection.Current == AssistantState.Speaking || activeNearEndCapture)
         {
             // Preserve the VAD-aligned timeline for a DTD confirmation that may be committed
             // later, without allowing this data-plane observation to bypass the queued VAD
             // state-machine transition.
-            _nearEnd.ObserveEndpointSpeechAudio(e.Audio);
+            _nearEnd?.ObserveEndpointSpeechAudio(e.Audio);
         }
 
         // Active near-end capture owns the ASR feed from the primary AEC timeline. The VAD callback
@@ -142,7 +142,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
         if (!_deferredSpeakingAudio.TryWrite(new DeferredSpeakingAudio(admissionEpoch, e.Audio)))
         {
             _controlIngress.TryTerminate(
-                new AssistantFailure("VBX-CTRL-007", "capacity", "speech-audio-data-plane", "deferred-speaking-overflow"),
+                new KernelFailure("VBX-CTRL-007", "capacity", "speech-audio-data-plane", "deferred-speaking-overflow"),
                 Stopwatch.GetTimestamp(),
                 out _);
         }
@@ -153,15 +153,15 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
     public void OnSpeechEnded(object? sender, TurnBoundarySpeechEventArgs e)
     {
         long admissionEpoch = AdmissionEpoch;
-        bool endpointObservationApplied = _nearEnd.GetProcessingState().HasActiveCapture;
+        bool endpointObservationApplied = _nearEnd?.GetProcessingState().HasActiveCapture == true;
         if (endpointObservationApplied)
         {
-            _nearEnd.ObserveEndpointSpeechEnded();
+            _nearEnd!.ObserveEndpointSpeechEnded();
             _speakerGate.Reset();
             return;
         }
 
-        _nearEnd.ObserveUnownedEndpointSpeechEnded();
+        _nearEnd?.ObserveUnownedEndpointSpeechEnded();
 
         _controlIngress.TryEnqueueCritical(
             AssistantSignal.SpeechEnded(0, e.Duration, endpointObservationApplied: false, admissionEpoch),
@@ -216,7 +216,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
 
         Volatile.Write(ref _speechAudioDrainScheduled, 0);
         _controlIngress.TryTerminate(
-            new AssistantFailure("VBX-CTRL-014", "capacity", "speech-audio-data-plane", "audio-availability-admission-failed"),
+            new KernelFailure("VBX-CTRL-014", "capacity", "speech-audio-data-plane", "audio-availability-admission-failed"),
             Stopwatch.GetTimestamp(),
             out _);
     }

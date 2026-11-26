@@ -20,14 +20,14 @@ internal sealed class ConfirmedBargeInApplier
     private readonly SpeechCandidateOwner _candidates;
     private readonly BargeInValidationTurnOwner _validation;
     private readonly RecognitionTurnOwner _recognitionTurn;
-    private readonly ITurnResource _resources;
+    private readonly TurnContextStore _resources;
 
     public ConfirmedBargeInApplier(
         ITurnStateView turnState,
         SpeechCandidateOwner candidates,
         BargeInValidationTurnOwner validation,
         RecognitionTurnOwner recognitionTurn,
-        ITurnResource resources)
+        TurnContextStore resources)
     {
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
         _candidates = candidates ?? throw new ArgumentNullException(nameof(candidates));

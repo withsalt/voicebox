@@ -15,7 +15,7 @@ internal sealed class VadSpeakerGateCoordinator
 {
     private readonly ISpeakerModule? _speaker;
     private readonly ISpeakerVerificationStatePort? _verificationState;
-    private readonly ISpeechTimelineLocator _timeline;
+    private readonly ISpeechTimelineLocator? _timeline;
     private readonly IVadSpeakerGateHost _host;
     private readonly ILogger _logger;
     private readonly bool _singleTalkEffective;
@@ -31,13 +31,13 @@ internal sealed class VadSpeakerGateCoordinator
     // -1 when no candidate is active; otherwise the SpeakerVerificationPurpose of the candidate.
     private int _activePurpose = -1;
 
-    public VadSpeakerGateCoordinator(ISpeakerModule? speaker, IVadSpeakerGateHost host, ISpeechTimelineLocator timeline, ILogger logger,
+    public VadSpeakerGateCoordinator(ISpeakerModule? speaker, IVadSpeakerGateHost host, ISpeechTimelineLocator? timeline, ILogger logger,
         TimeProvider? timeProvider = null)
     {
         _speaker = speaker;
         _verificationState = speaker;
         _host = host ?? throw new ArgumentNullException(nameof(host));
-        _timeline = timeline ?? throw new ArgumentNullException(nameof(timeline));
+        _timeline = timeline;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _singleTalkEffective = speaker is not null && speaker.Policy.Get(SpeakerVerificationPurpose.SingleTalk).Enabled;
@@ -96,7 +96,7 @@ internal sealed class VadSpeakerGateCoordinator
             return BargeInSpeakerGateStatus.Match;
         long version = _verificationState.CurrentVersion;
 
-        if (!_timeline.TryLocate(latestAudio, out long streamEpoch, out long startSample, out long endSample))
+        if (_timeline is null || !_timeline.TryLocate(latestAudio, out long streamEpoch, out long startSample, out long endSample))
         {
             // The identity ring and the processed reservoir share the source timeline; without a
             // locate there is no interval to verify, which is an availability problem, not a mismatch.

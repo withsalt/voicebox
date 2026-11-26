@@ -23,15 +23,11 @@ namespace VoiceBox.Assistant.Tests;
 public sealed class RenderAwareDataPlaneContractTests
 {
     [Fact]
-    public void RuntimeUsesConsumerSpecificNearEndPorts_AndDataPlaneOwnsNoKernelState()
+    public void DataPlaneTypes_OwnNoRuntimeOrKernelState()
     {
         FieldInfo[] runtimeFields = ShellSurface.Fields;
 
-        Assert.Contains(runtimeFields, field => field.FieldType == typeof(INearEndCapturePort));
-        Assert.Contains(runtimeFields, field => field.FieldType == typeof(INearEndRenderPort));
-        Assert.Contains(runtimeFields, field => field.FieldType == typeof(INearEndEndpointPort));
         Assert.DoesNotContain(runtimeFields, field => field.FieldType.Name == "IActiveNearEndModule");
-        Assert.DoesNotContain(runtimeFields, field => field.FieldType == typeof(NearEndDataPlane));
 
         Type[] dataPlaneTypes =
         [
@@ -60,32 +56,20 @@ public sealed class RenderAwareDataPlaneContractTests
     }
 
     [Fact]
-    public void NearEndFacetsAreTypedDataPlaneBoundaries()
+    public void NearEndDataPlane_ExposesTypedInFrameBoundaries()
     {
-        Type[] facets =
-        [
-            typeof(INearEndCapturePort),
-            typeof(INearEndRenderPort),
-            typeof(INearEndEndpointPort),
-            typeof(INearEndConfirmationStore),
-            typeof(ISpeechTimelineLocator),
-            typeof(INearEndCaptureControlPort),
-            typeof(INearEndResetPort),
-        ];
-        Assert.All(facets, facet => Assert.True(facet.IsInterface));
-        PropertyInfo[] ports = typeof(NearEndPorts).GetProperties();
-        Assert.All(facets, facet => Assert.Contains(ports, port => port.PropertyType == facet));
+        Assert.True(typeof(INearEndConfirmationStore).IsAssignableFrom(typeof(NearEndDataPlane)));
+        Assert.True(typeof(ISpeechTimelineLocator).IsAssignableFrom(typeof(NearEndDataPlane)));
 
-        MethodInfo duplex = typeof(INearEndRenderPort).GetMethod(nameof(INearEndRenderPort.ObserveDuplexAudio))!;
+        MethodInfo duplex = typeof(NearEndDataPlane).GetMethod(nameof(NearEndDataPlane.ObserveDuplexAudio))!;
         Assert.Equal(typeof(DuplexAudioFrame).MakeByRefType(), duplex.GetParameters()[0].ParameterType);
-        Assert.Equal(typeof(ProcessedCaptureFrame).MakeByRefType(),
-            typeof(INearEndCapturePort).GetMethod(nameof(INearEndCapturePort.ObserveRecognitionAudio))!
-                .GetParameters()[0].ParameterType);
-        Assert.All(facets, facet => Assert.DoesNotContain(
-            facet.GetMethods(),
+        MethodInfo recognition = typeof(NearEndDataPlane).GetMethod(nameof(NearEndDataPlane.ObserveRecognitionAudio))!;
+        Assert.Equal(typeof(ProcessedCaptureFrame).MakeByRefType(), recognition.GetParameters()[0].ParameterType);
+        Assert.DoesNotContain(
+            typeof(NearEndDataPlane).GetMethods(BindingFlags.Instance | BindingFlags.Public),
             method => method.GetParameters().Any(parameter =>
                 parameter.ParameterType == typeof(IAudioDuplexService) ||
-                parameter.ParameterType == typeof(AssistantRuntime))));
+                parameter.ParameterType == typeof(AssistantRuntime)));
     }
 
     [Fact]

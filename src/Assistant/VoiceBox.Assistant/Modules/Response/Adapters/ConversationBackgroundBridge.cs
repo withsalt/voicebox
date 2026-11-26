@@ -2,7 +2,7 @@ using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
-using VoiceBox.Assistant.Runtime.Publications.Contracts;
+using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 
 namespace VoiceBox.Assistant.Modules.Response.Adapters;
 
@@ -15,13 +15,13 @@ internal sealed class ConversationBackgroundBridge(
     IConversationBackgroundOutput output,
     ConversationResponseAdapter conversation,
     BackgroundResponsePlayback playback,
-    IAssistantTextStreamSink textStream,
+    OrderedPublicationBoundary textStream,
     ILogger logger)
 {
     private readonly IConversationBackgroundOutput _output = output ?? throw new ArgumentNullException(nameof(output));
     private readonly ConversationResponseAdapter _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
     private readonly BackgroundResponsePlayback _playback = playback ?? throw new ArgumentNullException(nameof(playback));
-    private readonly IAssistantTextStreamSink _textStream = textStream ?? throw new ArgumentNullException(nameof(textStream));
+    private readonly OrderedPublicationBoundary _textStream = textStream ?? throw new ArgumentNullException(nameof(textStream));
     private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
     public async Task RunAsync(CancellationToken cancellationToken)

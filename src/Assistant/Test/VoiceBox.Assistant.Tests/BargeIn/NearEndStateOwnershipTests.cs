@@ -1,3 +1,4 @@
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Buffering;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
@@ -970,7 +971,7 @@ public sealed class NearEndStateOwnershipTests
         {
         }
 
-        public void ReportDataPlaneFault(AssistantFailure failure)
+        public void ReportDataPlaneFault(KernelFailure failure)
         {
         }
     }

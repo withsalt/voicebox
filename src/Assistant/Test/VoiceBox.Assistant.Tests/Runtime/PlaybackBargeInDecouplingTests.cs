@@ -342,12 +342,12 @@ public sealed partial class VoiceAssistantLifecycleTests
         Assert.True(harness.GetDiagnosticSnapshot().ConfirmationPending);
 
         // The interrupted reply's own TTS boundary cannot erase its queued pre-roll...
-        harness.Ports.Reset.ClearAudioReservoirs(playbackTurnId: 1);
+        harness.ClearAudioReservoirs(playbackTurnId: 1);
         Assert.True(harness.GetDiagnosticSnapshot().ConfirmationPending);
         Assert.True(harness.TryAcquire(confirmationOperationId, out _));
 
         // ...but a later reply retires the taken confirmation together with its audio.
-        harness.Ports.Reset.ClearAudioReservoirs(playbackTurnId: 2);
+        harness.ClearAudioReservoirs(playbackTurnId: 2);
         Assert.False(harness.GetDiagnosticSnapshot().ConfirmationPending);
         Assert.False(harness.TryAcquire(confirmationOperationId, out _));
     }
@@ -561,7 +561,7 @@ public sealed partial class VoiceAssistantLifecycleTests
             await WakeAsOwnerAsync(services, assistant);
             await SpeakOwnerCommandUntilSpeakingAsync(services, assistant);
             var runtime = GetPrivateField<VoiceBox.Assistant.Runtime.AssistantRuntime>(assistant, "_runtime");
-            var nearEnd = RuntimeGraphProbe.RequireField<NearEndDataPlane>(runtime, "_dataPlane");
+            var nearEnd = RuntimeGraphProbe.RequireField<NearEndDataPlane>(runtime, "_nearEnd");
             services.PlaybackDetector.NearEndSpeechOverride = false;
             services.Speaker.StreamingEmbedding = FakeSpeakerService.UnitEmbedding(0);
             services.Speaker.FeedEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

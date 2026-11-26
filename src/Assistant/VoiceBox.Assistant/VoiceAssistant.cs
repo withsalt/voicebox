@@ -6,8 +6,7 @@ using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Composition.Builder;
 using VoiceBox.Assistant.Composition.Graph;
 using VoiceBox.Assistant.Composition.Wiring;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
+using VoiceBox.Assistant.Composition.Wiring.Models;
 using VoiceBox.Assistant.Runtime;
 
 namespace VoiceBox.Assistant
@@ -21,33 +20,10 @@ namespace VoiceBox.Assistant
     {
         private readonly AssistantRuntime _runtime;
 
-        internal VoiceAssistant(AssistantComposition composition, VoiceAssistantOptions options, ILogger<VoiceAssistant>? logger = null)
+        internal VoiceAssistant(AssistantComposition composition, VoiceAssistantOptions options, ILogger<VoiceAssistant>? logger = null, AssistantRuntimeOverrides? overrides = null)
         {
             ArgumentNullException.ThrowIfNull(composition);
-            _runtime = AssistantRuntimeFactory.Create(composition, options, logger, eventSender: this);
-        }
-
-        internal VoiceAssistant(
-            AssistantComposition composition,
-            VoiceAssistantOptions options,
-            TimeProvider timeProvider,
-            VoiceAssistantBenchmarkProbe benchmarkProbe,
-            ILogger<VoiceAssistant>? logger = null,
-            IPlaybackBargeInDetectorFactory? playbackBargeInDetectorFactory = null,
-            Modules.Speaker.Contracts.ISpeakerModuleFactory? speakerModuleFactory = null)
-        {
-            ArgumentNullException.ThrowIfNull(composition);
-            ArgumentNullException.ThrowIfNull(timeProvider);
-            ArgumentNullException.ThrowIfNull(benchmarkProbe);
-            _runtime = AssistantRuntimeFactory.Create(
-                composition,
-                options,
-                logger,
-                eventSender: this,
-                timeProvider,
-                benchmarkProbe,
-                playbackBargeInDetectorFactory,
-                speakerModuleFactory);
+            _runtime = AssistantRuntimeFactory.Create(composition, options, logger, eventSender: this, overrides);
         }
 
         /// <summary>Create a typed, immutable assistant composition.</summary>
@@ -62,10 +38,7 @@ namespace VoiceBox.Assistant
         /// completion task finishes after the request has been fully played or cancelled. Queue
         /// placement affects only requests that are waiting and never interrupts current playback.
         /// </summary>
-        public ValueTask<SpeechEnqueueResult> EnqueueSpeechAsync(
-            string text,
-            SpeechPlaybackQueuePosition queuePosition = SpeechPlaybackQueuePosition.Tail,
-            CancellationToken cancellationToken = default)
+        public ValueTask<SpeechEnqueueResult> EnqueueSpeechAsync(string text, SpeechPlaybackQueuePosition queuePosition = SpeechPlaybackQueuePosition.Tail, CancellationToken cancellationToken = default)
             => _runtime.EnqueueSpeechAsync(text, queuePosition, cancellationToken);
 
         /// <summary>Compatibility overload that appends to the queue.</summary>

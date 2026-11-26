@@ -100,22 +100,13 @@ internal static class AssistantRuntimeCompositionFactory
         TurnSnapshotStore snapshots = new();
         TurnStateProjection projection = new();
         AssistantTaskSupervisor tasks = new(logger);
-        AssistantControlLoopHost loopHost = new(ingress, timeProvider);
-        ControlPlaneAvailability availability = new(runScope, ingress, loopHost);
+        AssistantControlLoop controlLoop = new(ingress, runScope, timeProvider);
 
         AssistantEventDispatcher events = new(eventSender, logger);
         OrderedPublicationBoundary publications = new(events, faults: ingress, startWorker: false);
         BargeInDecisionJournal journal = new();
 
-        AssistantControlSignalGateway controlSignals = new(
-            ingress,
-            operations,
-            correlation,
-            availability,
-            snapshots,
-            turnContexts,
-            inputGate,
-            runScope);
+        AssistantControlSignalGateway controlSignals = new(ingress, operations, correlation, controlLoop, snapshots, turnContexts, inputGate, runScope);
 
         // --- Shared value objects and playback/diagnostics collaborators. ----------------------
         AssistantAudioFormat audioFormat = new(runtimePlan.Audio.Input, runtimePlan.SpeechSynthesis);
@@ -159,11 +150,11 @@ internal static class AssistantRuntimeCompositionFactory
         TurnObservationRelease observationRelease = new(snapshots, recognitionTurn, validation, candidates, turnContexts);
 
         // --- The single Kernel commit port. Effects are bound once their handlers exist. -------
-        AssistantControlLoopTurnWriter turnWriter = new(snapshots, projection, [], publicEventEffects, loopHost, benchmarkProbe);
+        AssistantControlLoopTurnWriter turnWriter = new(snapshots, projection, [], publicEventEffects, controlLoop, benchmarkProbe);
 
         // --- Capability modules. ----------------------------------------------------------------
         ActiveNearEndSignalSink nearEndSignals = new(ingress, operations);
-        ResponseTurnResources responseResources = new(turnContexts, turnContexts, snapshots, operations, availability, runScope, controlSignals);
+        ResponseTurnResources responseResources = new(turnContexts, snapshots, operations, controlLoop, runScope, controlSignals);
 
         PlaybackModule playbackSessions = new(runtimePlan.SpeechSynthesis, audioOutput, logger, options, resamplers, controlSignals, echoGuard);
         PlaybackInterruptionController playbackInterruption = new(audioOutput, startupGuard, playbackSessions, logger);
@@ -202,7 +193,6 @@ internal static class AssistantRuntimeCompositionFactory
             journal,
             playbackInterruption,
             turnContexts,
-            turnContexts,
             controlSignals,
             runScope,
             inputGate,
@@ -212,8 +202,8 @@ internal static class AssistantRuntimeCompositionFactory
             turnCompletion,
             logger);
 
-        NearEndPorts nearEndPorts = detector is null
-            ? NearEndPorts.Disabled()
+        NearEndDataPlane? nearEnd = detector is null
+            ? null
             : NearEndModuleFactory.Create(new NearEndModuleDependencies
             {
                 Options = bargeInOptions,
@@ -227,25 +217,16 @@ internal static class AssistantRuntimeCompositionFactory
                 RecognitionAudio = new RecognitionNearEndAudioSink(recognition),
                 SpeakerEvidence = speaker,
                 TimeProvider = timeProvider,
-            }).Ports;
-        INearEndCapturePort nearEndCapture = nearEndPorts.Capture;
-        INearEndRenderPort nearEndRender = nearEndPorts.Render;
-        INearEndEndpointPort nearEndEndpoint = nearEndPorts.Endpoint;
-        INearEndConfirmationStore nearEndConfirmations = nearEndPorts.Confirmation;
+            }).DataPlane;
         // The VAD speaker gate locates every candidate chunk on the processed source timeline. With
         // barge-in installed the near-end module's timeline is that source; a KWS-enabled
         // composition that verifies single talk without barge-in retains its own processed reservoir.
         bool singleTalkEffective = speaker is not null && speaker.Policy.Get(SpeakerVerificationPurpose.SingleTalk).Enabled;
         ProcessedSpeechTimelineLocator? standaloneSpeechTimeline = detector is null && singleTalkEffective
             ? new ProcessedSpeechTimelineLocator(
-                audioFormat.SamplesFromMillisecondsToInt32(
-                    options.Speaker.AudioRetentionMs,
-                    audioFormat.AudioSampleRate,
-                    audioFormat.AudioChannels))
+                audioFormat.SamplesFromMillisecondsToInt32(options.Speaker.AudioRetentionMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels))
             : null;
-        ISpeechTimelineLocator speechTimeline = standaloneSpeechTimeline ?? nearEndPorts.Timeline;
-        INearEndCaptureControlPort nearEndCaptureControl = nearEndPorts.CaptureControl;
-        INearEndResetPort nearEndReset = nearEndPorts.Reset;
+        ISpeechTimelineLocator? speechTimeline = (ISpeechTimelineLocator?)standaloneSpeechTimeline ?? nearEnd;
 
         BargeInRecognitionOutcomeCoordinator? recognitionOutcome = detector is null
             ? null
@@ -258,7 +239,7 @@ internal static class AssistantRuntimeCompositionFactory
             turnContexts,
             operations,
             bargeInTurns,
-            nearEndCaptureControl,
+            nearEnd,
             tasks,
             runScope,
             inputGate,
@@ -269,14 +250,7 @@ internal static class AssistantRuntimeCompositionFactory
         VadSpeakerGateHost speakerGateHost = new(ingress, operations, tasks, runScope);
         VadSpeakerGateCoordinator speakerGate = new(speaker, speakerGateHost, speechTimeline, logger);
 
-        SpeechBoundaryIngress speechIngress = new(
-            ingress,
-            projection,
-            snapshots,
-            recognition,
-            listeningOptions,
-            nearEndEndpoint,
-            speakerGate);
+        SpeechBoundaryIngress speechIngress = new(ingress, projection, snapshots, recognition, listeningOptions, nearEnd, speakerGate);
         turnWriter.AddCommittedObserver(speechIngress);
 
         SpeechBoundaryCoordinator speechBoundary = new(
@@ -293,24 +267,16 @@ internal static class AssistantRuntimeCompositionFactory
             audioFormat,
             listeningOptions,
             ingress,
-            nearEndEndpoint,
-            nearEndCaptureControl,
-            bargeInInstalled,
+            nearEnd,
             logger);
         speakerGateHost.Bind(speechBoundary);
 
-        ActiveNearEndControlHandler nearEndHandler = new(
-            ingress,
-            nearEndConfirmations,
-            bargeInTurns,
-            recognition,
-            speechBoundary,
-            benchmarkProbe);
+        ActiveNearEndControlHandler nearEndHandler = new(ingress, nearEnd, bargeInTurns, recognition, speechBoundary);
         PlaybackStartedControlHandler playbackStartedHandler = new(
             snapshots,
             bargeInDataPlane,
             turnBoundary,
-            nearEndReset,
+            nearEnd,
             startupGuard,
             bargeInOptions.PlaybackStartupGuardMs);
 
@@ -322,8 +288,7 @@ internal static class AssistantRuntimeCompositionFactory
             playbackInterruption,
             publicEventEffects,
             responses,
-            turnCompletion,
-            benchmarkProbe);
+            turnCompletion);
         turnWriter.BindEffects(effectRunner);
         turnCompletion.BindEffects(effectRunner);
 
@@ -350,7 +315,7 @@ internal static class AssistantRuntimeCompositionFactory
             turnBoundary,
             turnCompletion,
             bargeInDataPlane,
-            nearEndReset,
+            nearEnd,
             recognitionTurns,
             tasks,
             inputGate,
@@ -366,7 +331,7 @@ internal static class AssistantRuntimeCompositionFactory
             startupGuard,
             wakeupInterrupts,
             speechIngress,
-            nearEndCapture,
+            nearEnd,
             logger));
 
         RenderReferencePipeline[] renderSinks = detector is { } renderDetector
@@ -377,7 +342,7 @@ internal static class AssistantRuntimeCompositionFactory
                 bargeInOptions,
                 timeProvider,
                 bargeInTurns,
-                nearEndRender,
+                nearEnd!,
                 benchmarkProbe,
                 logger,
                 runScope,
@@ -411,8 +376,7 @@ internal static class AssistantRuntimeCompositionFactory
             lifecycleLock,
             runScope,
             moduleLifecycle,
-            loopHost,
-            availability,
+            controlLoop,
             controlSignals,
             operations,
             ingress,
@@ -422,7 +386,7 @@ internal static class AssistantRuntimeCompositionFactory
             recognitionTurns,
             speakerGate,
             bargeInDataPlane,
-            nearEndReset,
+            nearEnd,
             publications,
             turnContexts,
             resamplers,
@@ -446,7 +410,7 @@ internal static class AssistantRuntimeCompositionFactory
             logger);
 
         AssistantControlLoopRouter controlLoopRouter = new(
-            loopHost,
+            controlLoop,
             operations,
             snapshots,
             turnWriter,
@@ -457,14 +421,14 @@ internal static class AssistantRuntimeCompositionFactory
             recognitionTurns,
             bargeInTurns,
             nearEndHandler,
-            nearEndCaptureControl,
+            nearEnd,
             playbackStartedHandler,
             wakeupInterrupts,
             speakerGateHost,
             faults,
             tasks,
             runScope);
-        loopHost.Bind(controlLoopRouter);
+        controlLoop.Bind(controlLoopRouter);
 
         var services = new AssistantRuntimeCompositionServices
         {

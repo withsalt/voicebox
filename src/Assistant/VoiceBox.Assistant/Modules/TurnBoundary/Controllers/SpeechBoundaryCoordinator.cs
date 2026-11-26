@@ -29,7 +29,7 @@ namespace VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 /// three outcomes — a candidate observation, a Kernel speech transition, or a recognition
 /// hand-off — and owns none of the state those outcomes act on.
 /// </summary>
-internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
+internal sealed class SpeechBoundaryCoordinator
 {
     private readonly ITurnStateView _turnState;
     private readonly TurnStateProjection _projection;
@@ -44,10 +44,8 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
     private readonly AssistantAudioFormat _audioFormat;
     private readonly VoiceAssistantListeningOptions _listeningOptions;
     private readonly AssistantControlIngress _terminalFaults;
-    private readonly bool _bargeInInstalled;
     private readonly ILogger _logger;
-    private readonly INearEndEndpointPort _nearEndEndpoint;
-    private readonly INearEndCaptureControlPort _nearEndCapture;
+    private readonly NearEndDataPlane? _nearEnd;
     private bool _skipSingleTalkForReplayCandidate;
 
     public SpeechBoundaryCoordinator(
@@ -64,9 +62,7 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
         AssistantAudioFormat audioFormat,
         VoiceAssistantListeningOptions listeningOptions,
         AssistantControlIngress terminalFaults,
-        INearEndEndpointPort nearEndEndpoint,
-        INearEndCaptureControlPort nearEndCapture,
-        bool bargeInInstalled,
+        NearEndDataPlane? nearEnd,
         ILogger logger)
     {
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
@@ -82,13 +78,11 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
         _audioFormat = audioFormat ?? throw new ArgumentNullException(nameof(audioFormat));
         _listeningOptions = listeningOptions ?? throw new ArgumentNullException(nameof(listeningOptions));
         _terminalFaults = terminalFaults ?? throw new ArgumentNullException(nameof(terminalFaults));
-        _nearEndEndpoint = nearEndEndpoint ?? throw new ArgumentNullException(nameof(nearEndEndpoint));
-        _nearEndCapture = nearEndCapture ?? throw new ArgumentNullException(nameof(nearEndCapture));
-        _bargeInInstalled = bargeInInstalled;
+        _nearEnd = nearEnd;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
-    private ActiveNearEndProcessingState NearEndState => _nearEndEndpoint.GetProcessingState();
+    private ActiveNearEndProcessingState NearEndState => _nearEnd?.GetProcessingState() ?? default;
 
     public SpeechBoundaryObservation ProcessSpeechStarted(
         bool endpointObservationApplied,
@@ -311,7 +305,7 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
     private void ReportRecognitionQueueOverflow(long turnId)
     {
         _terminalFaults.TryTerminate(
-            new AssistantFailure(
+            new KernelFailure(
                 "VBX-CTRL-020",
                 "capacity",
                 "recognition-audio-data-plane",
@@ -376,12 +370,12 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
 
         if (NearEndState.HasActiveCapture)
         {
-            _nearEndEndpoint.ObserveEndpointSpeechEnded(captureCommittedAfterEndpoint: true);
+            _nearEnd!.ObserveEndpointSpeechEnded(captureCommittedAfterEndpoint: true);
             _speakerGate.Reset();
             return default;
         }
 
-        _nearEndEndpoint.ObserveEndpointSpeechEnded();
+        _nearEnd?.ObserveEndpointSpeechEnded();
         if (IgnoreDuringPlaybackStartupGuard("OnSpeechEnded"))
         {
             _speakerGate.Reset();
@@ -414,7 +408,7 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
     {
         SpeechEndedDecision decision = ObserveSpeechEnded(duration);
         if (decision.TurnId != 0)
-            _nearEndCapture.StopCapture(decision.TurnId, startCooldown: true);
+            _nearEnd?.StopCapture(decision.TurnId, startCooldown: true);
 
         switch (decision.Kind)
         {
@@ -475,7 +469,7 @@ internal sealed class SpeechBoundaryCoordinator : ITurnBoundaryEndpointSink
             return new SpeechStartedDecision(SpeechStartedDecisionKind.Ignored, state, state, _validation.ValidationTurnId);
         }
 
-        return _candidates.ObserveSpeechStarted(_bargeInInstalled, _turnState.NextTurnOrdinal);
+        return _candidates.ObserveSpeechStarted(_nearEnd is not null, _turnState.NextTurnOrdinal);
     }
 
     private SpeakingDecision ObserveAudio(float[] audio, BargeInSpeakerGateStatus speakerGateStatus)
