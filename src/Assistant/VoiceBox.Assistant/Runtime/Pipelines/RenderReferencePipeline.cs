@@ -12,6 +12,7 @@ using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Runtime.Contracts;
+using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Runtime.Pipelines;
@@ -27,7 +28,7 @@ internal sealed class RenderReferencePipeline
     private readonly IPlaybackStartupGuardView _playbackStartupGuard;
     private readonly VoiceAssistantBargeInOptions _bargeInOptions;
     private readonly TimeProvider _timeProvider;
-    private readonly BargeInTurnCoordinator _turns;
+    private readonly ActiveNearEndConversationView _conversation;
     private readonly NearEndDataPlane _nearEnd;
     private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
     private readonly ILogger _logger;
@@ -42,7 +43,7 @@ internal sealed class RenderReferencePipeline
         IPlaybackStartupGuardView playbackStartupGuard,
         VoiceAssistantBargeInOptions bargeInOptions,
         TimeProvider timeProvider,
-        BargeInTurnCoordinator turns,
+        ActiveNearEndConversationView conversation,
         NearEndDataPlane nearEnd,
         VoiceAssistantBenchmarkProbe? benchmarkProbe,
         ILogger logger,
@@ -55,7 +56,7 @@ internal sealed class RenderReferencePipeline
         _playbackStartupGuard = playbackStartupGuard ?? throw new ArgumentNullException(nameof(playbackStartupGuard));
         _bargeInOptions = bargeInOptions ?? throw new ArgumentNullException(nameof(bargeInOptions));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        _turns = turns ?? throw new ArgumentNullException(nameof(turns));
+        _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
         _nearEnd = nearEnd ?? throw new ArgumentNullException(nameof(nearEnd));
         _benchmarkProbe = benchmarkProbe;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -112,7 +113,7 @@ internal sealed class RenderReferencePipeline
             // to its end on the same acoustic authority.
             decisionEnabled =
                 !startupGuardActive &&
-                ((playbackTransportActive && _turns.IsSpeakingWithoutPendingCandidate) || processingState.HasActiveCapture);
+                ((playbackTransportActive && _conversation.IsSpeakingWithoutPendingCandidate) || processingState.HasActiveCapture);
             echoLearningEnabled =
                 playbackTransportActive &&
                 !processingState.HasActiveCapture &&
@@ -164,8 +165,8 @@ internal sealed class RenderReferencePipeline
             startupGuardActive,
             _playback.IsPlaybackActive,
             nearEndDiagnostic,
-            _turns.ConversationState,
-            _turns.IsSpeakingWithoutPendingCandidate);
+            _conversation.ConversationState,
+            _conversation.IsSpeakingWithoutPendingCandidate);
     }
 
     private bool IsFreshDelayHint(long hintTimestampTicks, long frameTimestampTicks)
@@ -189,7 +190,7 @@ internal sealed class RenderReferencePipeline
         ActiveNearEndDiagnosticSnapshot nearEndDiagnostic)
     {
         if (!_logger.IsEnabled(LogLevel.Debug) ||
-            (_turns.ConversationState != AssistantState.Speaking &&
+            (_conversation.ConversationState != AssistantState.Speaking &&
              decision.Action != BargeInAction.Interrupt &&
              !nearEndDiagnostic.CandidateActive &&
              nearEndDiagnostic.ActiveTurnId == 0))
@@ -223,7 +224,7 @@ internal sealed class RenderReferencePipeline
             "processing={HasActiveCapture}/{HasPendingCandidate}, " +
             "pathGuard={PathGuardActive}/{PathGuardRemainingMs:F0}ms, pathChanges={PathChangeCount}, " +
             "lastPathChange={LastPathChange}/{LastPathGuarded}/{LastPathChangeReason}.",
-            _turns.ConversationState,
+            _conversation.ConversationState,
             decisionEnabled,
             echoLearningEnabled,
             playbackTransportActive,

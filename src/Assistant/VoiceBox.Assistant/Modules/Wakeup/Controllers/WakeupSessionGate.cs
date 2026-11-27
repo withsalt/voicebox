@@ -302,7 +302,7 @@ internal sealed class WakeupSessionGate : IDisposable
             Interlocked.Increment(ref _deniedWakeups);
             SpeakerVerificationResult evidence = _authorization?.LastResult ?? default;
             _logger.LogDebug(
-                "唤醒词命中但未通过声纹门控: keyword={Keyword}, score={Score}, threshold={Threshold}, authorization={Authorization}, speakerStatus={SpeakerStatus}, speakerReason={SpeakerReason}, observed={Observed}, matched={Matched}/{Required}, invalid={Invalid}, mode={Mode}.",
+                "唤醒词命中但未通过声纹门控: keyword={Keyword}, score={Score}, threshold={Threshold}, authorization={Authorization}, speakerStatus={SpeakerStatus}, speakerReason={SpeakerReason}, observed={Observed}, matched={Matched}/{Required}, invalid={Invalid}, missing={Missing}, mode={Mode}.",
                 wakeup.Keyword,
                 wakeup.Score,
                 wakeup.Threshold,
@@ -313,6 +313,7 @@ internal sealed class WakeupSessionGate : IDisposable
                 evidence.MatchedWindows,
                 evidence.RequiredMatches,
                 evidence.InvalidWindows,
+                evidence.MissingWindows,
                 _modeState.Mode);
             return RejectPendingWakeupLocked(captureEndSample);
         }

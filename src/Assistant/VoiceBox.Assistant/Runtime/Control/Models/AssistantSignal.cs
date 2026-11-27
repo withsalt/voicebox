@@ -20,7 +20,6 @@ internal readonly record struct AssistantSignal
         long admissionEpoch = 0,
         long sourceSequence = 0,
         long sourceTimestamp = 0,
-        bool suppressKernelProjection = false,
         bool wakeupReplayAuthorized = false)
     {
         Kind = kind;
@@ -36,7 +35,6 @@ internal readonly record struct AssistantSignal
         AdmissionEpoch = admissionEpoch;
         SourceSequence = sourceSequence;
         SourceTimestamp = sourceTimestamp;
-        SuppressKernelProjection = suppressKernelProjection;
         WakeupReplayAuthorized = wakeupReplayAuthorized;
     }
 
@@ -69,14 +67,6 @@ internal readonly record struct AssistantSignal
 
     public long SourceTimestamp { get; }
 
-    /// <summary>
-    /// Marks a provider completion that is intentionally module-private because an equivalent
-    /// Kernel transition was already committed (for example an immediately accepted barge-in
-    /// that deferred recognition readiness).  The envelope still traverses the normal control
-    /// loop; only the pure projection yields no second semantic signal.
-    /// </summary>
-    public bool SuppressKernelProjection { get; }
-
     internal AssistantSignal WithIngressMetadata(long sourceSequence, long sourceTimestamp)
         => new(
             Kind,
@@ -92,26 +82,7 @@ internal readonly record struct AssistantSignal
             AdmissionEpoch,
             sourceSequence,
             sourceTimestamp,
-            SuppressKernelProjection,
             WakeupReplayAuthorized);
-
-    internal AssistantSignal WithKernelProjectionSuppressed()
-        => new(
-            Kind,
-            TurnId,
-            OperationId,
-            DurationTicks,
-            Flag,
-            State,
-            Text,
-            Reason,
-            Failure,
-            Wakeup,
-            AdmissionEpoch,
-            SourceSequence,
-            SourceTimestamp,
-            suppressKernelProjection: true,
-            wakeupReplayAuthorized: WakeupReplayAuthorized);
 
     public static AssistantSignal SpeechStarted(bool enableBargeIn)
         => new(AssistantSignalKind.SpeechStarted, 0, 0, 0, false, default, null, null, default);
@@ -249,8 +220,8 @@ internal readonly record struct AssistantSignal
                 durationMs: 0,
                 startTimeMs: 0,
                 KernelWakeupTriggerKind.None),
-            AssistantSignalKind.RecognitionStarted when !SuppressKernelProjection => TurnSignal.RecognitionSessionReady(TurnId, OperationId),
-            AssistantSignalKind.RecognitionCompleted when !SuppressKernelProjection => TurnSignal.RecognitionCompleted(
+            AssistantSignalKind.RecognitionStarted => TurnSignal.RecognitionSessionReady(TurnId, OperationId),
+            AssistantSignalKind.RecognitionCompleted => TurnSignal.RecognitionCompleted(
                 TurnId,
                 OperationId,
                 Text ?? string.Empty,

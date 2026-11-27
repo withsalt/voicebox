@@ -3,10 +3,10 @@ using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Composition.Wiring.Models;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
-using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Lifecycle.Models;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
@@ -26,7 +26,7 @@ internal sealed class AssistantRuntime : IDisposable
     private readonly ITurnStateView _turnState;
     private readonly SpeechBoundaryIngress _speechIngress;
     private readonly TurnContextStore _turnContexts;
-    private readonly RecognitionTurnCoordinator _recognition;
+    private readonly DeferredRecognitionLedger _deferredRecognition;
     private readonly IWakeupModule? _wakeup;
     private readonly PlaybackModule _speechPlayback;
 
@@ -38,7 +38,7 @@ internal sealed class AssistantRuntime : IDisposable
         _turnState = services.TurnState;
         _speechIngress = services.SpeechBoundary;
         _turnContexts = services.TurnContexts;
-        _recognition = services.Recognition;
+        _deferredRecognition = services.DeferredRecognition;
         _wakeup = services.Wakeup;
         _speechPlayback = services.SpeechPlayback;
         _lifecycle.Bind(this);
@@ -55,7 +55,7 @@ internal sealed class AssistantRuntime : IDisposable
 
     internal int ActiveTurnContextCount => _turnContexts.Count;
 
-    internal int DeferredRecognitionReadyTurnCount => _recognition.DeferredCount;
+    internal int DeferredRecognitionReadyTurnCount => _deferredRecognition.Count;
 
     public ValueTask<SpeechEnqueueResult> EnqueueSpeechAsync(
         string text,

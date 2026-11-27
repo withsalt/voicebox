@@ -1,8 +1,8 @@
 using VoiceBox.Assistant.Modules.Playback.Controllers;
-using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Runtime.TurnContext;
@@ -20,7 +20,7 @@ internal sealed class AssistantRuntimeCompositionServices
     public required ITurnStateView TurnState { get; init; }
     public required SpeechBoundaryIngress SpeechBoundary { get; init; }
     public required TurnContextStore TurnContexts { get; init; }
-    public required RecognitionTurnCoordinator Recognition { get; init; }
+    public required DeferredRecognitionLedger DeferredRecognition { get; init; }
     public IWakeupModule? Wakeup { get; init; }
     public required PlaybackModule SpeechPlayback { get; init; }
 }

@@ -129,10 +129,10 @@ internal sealed class VadSpeakerGateCoordinator
         return MapResult(result);
     }
 
-    public SpeechBoundaryObservation CompleteInput(TimeSpan duration)
+    public void CompleteInput(TimeSpan duration)
     {
         if (_speaker is null)
-            return _host.SpeechEndedWithoutSpeakerGate(duration);
+            return;
 
         ISpeakerVerificationStatePort state = _verificationState!;
         long version = state.CurrentVersion;
@@ -143,12 +143,8 @@ internal sealed class VadSpeakerGateCoordinator
         {
             _hasLastQuery = false;
             _lastQuery = default;
-            Resolve(
-                version,
-                purpose,
-                SpeakerVerificationResult.Unavailable(0, in query, SpeakerVerificationReason.CandidateRangeInvalid),
-                duration);
-            return default;
+            Resolve(version, purpose, SpeakerVerificationResult.Unavailable(0, in query, SpeakerVerificationReason.CandidateRangeInvalid), duration);
+            return;
         }
 
         _lastQuery = query;
@@ -157,11 +153,10 @@ internal sealed class VadSpeakerGateCoordinator
         if (result.IsFinal)
         {
             Resolve(version, purpose, result, duration);
-            return default;
+            return;
         }
 
         _host.Track("speaker.vad-verification", WaitForDecisionAsync(version, purpose, query, duration));
-        return default;
     }
 
     private async Task WaitForDecisionAsync(long version, SpeakerVerificationPurpose purpose, SpeakerEvidenceQuery query, TimeSpan duration)

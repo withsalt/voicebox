@@ -10,6 +10,7 @@ using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Contracts;
+using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Core.Services.AudioService.Models;
 
@@ -26,10 +27,10 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
     private readonly InputGate _gate;
     private readonly ITurnBoundarySource _turnBoundary;
     private readonly AecMetricsSampler _aecMetrics;
-    private readonly BargeInTurnCoordinator _turns;
+    private readonly ActiveNearEndConversationView _conversation;
     private readonly IRuntimeLivenessView _runtime;
     private readonly IPlaybackStartupGuardView _playbackStartupGuard;
-    private readonly WakeupInterruptOwner _wakeupDecisions;
+    private readonly WakeupObservationQueue _wakeupDecisions;
     private readonly SpeechBoundaryIngress _wakeupReplayAuthorization;
     private readonly NearEndDataPlane? _nearEnd;
     private readonly ILogger _logger;
@@ -39,10 +40,10 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         InputGate gate,
         ITurnBoundarySource turnBoundary,
         AecMetricsSampler aecMetrics,
-        BargeInTurnCoordinator turns,
+        ActiveNearEndConversationView conversation,
         IRuntimeLivenessView runtime,
         IPlaybackStartupGuardView playbackStartupGuard,
-        WakeupInterruptOwner wakeupDecisions,
+        WakeupObservationQueue wakeupDecisions,
         SpeechBoundaryIngress wakeupReplayAuthorization,
         NearEndDataPlane? nearEnd,
         ILogger logger)
@@ -51,7 +52,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
         _turnBoundary = turnBoundary ?? throw new ArgumentNullException(nameof(turnBoundary));
         _aecMetrics = aecMetrics ?? throw new ArgumentNullException(nameof(aecMetrics));
-        _turns = turns ?? throw new ArgumentNullException(nameof(turns));
+        _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _playbackStartupGuard = playbackStartupGuard ?? throw new ArgumentNullException(nameof(playbackStartupGuard));
         _wakeupDecisions = wakeupDecisions ?? throw new ArgumentNullException(nameof(wakeupDecisions));
@@ -73,7 +74,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
             {
                 // 超时只在"真正空闲" (Idle 且无语音候选) 时判定: 回合进行中或候选累积期间
                 // 切回待唤醒会把用户语音掐断在半截 (模式切换后音频只进 KWS, VAD 冻在 mid-speech)。
-                if (_turns.IsIdleWithoutCandidate)
+                if (_conversation.IsIdleWithoutCandidate)
                 {
                     WakeupTimeoutDecision timeout = _wakeup.CheckIdleTimeout();
                     if (timeout.ModeChanged)

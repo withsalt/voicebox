@@ -124,7 +124,7 @@ internal sealed class SpeakerSpeechPrefetchGate
         {
             long end = ends[i];
             var job = new SpeakerInferenceJob(epoch, end - _windows.WindowSamples, end, priority, default, IsPrefetch: true);
-            switch (_scheduler.TrySchedule(in job))
+            switch (_scheduler.TrySchedule(in job).Result)
             {
                 case SpeakerScheduleResult.Queued:
                     Interlocked.Increment(ref _scheduledCount);

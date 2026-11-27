@@ -138,9 +138,9 @@ public sealed partial class VoiceAssistantLifecycleTests
             new TurnStateProjection(),
             [new DelegateCommittedTurnObserver(projectCommittedState ?? ((_, _) => { }))],
             publicEvents,
+            executor,
             controlLoop,
             benchmarkProbe: null);
-        writer.BindEffects(executor);
         return writer;
     }
 

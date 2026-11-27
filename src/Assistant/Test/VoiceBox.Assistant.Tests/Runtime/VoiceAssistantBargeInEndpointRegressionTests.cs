@@ -340,7 +340,6 @@ public sealed partial class VoiceAssistantLifecycleTests
         public bool IsRunCancelled => false;
         public long NextOperationId() => 1;
         public void SubmitGateResolved(long id, SpeakerVerificationPurpose purpose, BargeInSpeakerGateStatus status, TimeSpan? pendingSpeechEnd) { }
-        public SpeechBoundaryObservation SpeechEndedWithoutSpeakerGate(TimeSpan duration) => default;
         public void Track(string name, Task task) { }
     }
 }

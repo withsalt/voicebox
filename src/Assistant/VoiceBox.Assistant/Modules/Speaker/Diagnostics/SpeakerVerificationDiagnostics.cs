@@ -79,13 +79,13 @@ internal sealed class SpeakerVerificationDiagnostics
             _logger.LogDebug(
                 "Speaker candidate: purpose={Purpose}, candidate={CandidateId}, owner={OwnerTurnId}, epoch={Epoch}, " +
                 "range=[{Start},{End}), status={Status}, reason={Reason}, observed={Observed}, matched={Matched}/{Required}, " +
-                "invalid={Invalid}, score={Score:F4}, elapsedMs={ElapsedMs:F1}, collectingMs={CollectingMs:F1}, " +
+                "invalid={Invalid}, missing={Missing}, score={Score:F4}, elapsedMs={ElapsedMs:F1}, collectingMs={CollectingMs:F1}, " +
                 "evidenceWaitMs={EvidenceWaitMs:F1}, inferenceWaitMs={InferenceWaitMs:F1}, " +
                 "firstInferenceReadyMs={FirstInferenceReadyMs:F1}, inferenceElapsedMs={InferenceElapsedMs:F1}, " +
                 "requiredEnd={RequiredEnd}, pendingWindow=[{PendingStart},{PendingEnd}).",
                 query.Purpose, query.CandidateId.Value, query.OwnerTurnId, query.StreamEpoch,
                 query.CandidateStartSample, query.CandidateEndSampleExclusive, result.Status, result.Reason,
-                result.ObservedWindows, result.MatchedWindows, result.RequiredMatches, result.InvalidWindows,
+                result.ObservedWindows, result.MatchedWindows, result.RequiredMatches, result.InvalidWindows, result.MissingWindows,
                 result.Score, Milliseconds(now - observation.Started), Milliseconds(observation.CollectingTicks),
                 Milliseconds(observation.EvidenceWaitTicks), Milliseconds(observation.InferenceWaitTicks),
                 observation.FirstInferenceReadyAt < 0 ? -1 : Milliseconds(observation.FirstInferenceReadyAt - observation.Started),

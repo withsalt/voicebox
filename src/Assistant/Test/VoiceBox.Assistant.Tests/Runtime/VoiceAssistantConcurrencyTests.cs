@@ -1,6 +1,14 @@
+using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Composition.Builder;
+using VoiceBox.Assistant.Diagnostics.Benchmarking;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Core.Services.LLMService.Models;
+using VoiceBox.DTD.RenderAware;
+using VoiceBox.DTD.RenderAware.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
@@ -250,6 +258,80 @@ public sealed partial class VoiceAssistantLifecycleTests
         }
     }
 
+    [Fact]
+    public async Task SynchronousIngress_BargeInEnabledCallbackMeasurementsMeetTheOnePeriodObservationBudget()
+    {
+        const int sampleRate = 16_000;
+        const int iterations = 200;
+        foreach (int callbackSamples in new[] { 160, 256, 320 })
+        {
+            var services = TestServices.Create();
+            var options = new VoiceAssistantOptions();
+            options.BargeIn.Enable = true;
+            VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
+                .UseOptions(options.CopyTo)
+                .UseAudio(services.Audio)
+                .UseVad(services.Vad)
+                .UseAsr(services.Asr)
+                .UseConversation(TestConversation.Create(services.Llm))
+                .UseTts(services.Tts)
+                .AddBargeIn(TestAcousticPathDelayEstimatorFactory.Instance);
+            using var assistant = builder.BuildForBenchmark(
+                TimeProvider.System,
+                new VoiceAssistantBenchmarkProbe(),
+                playbackBargeInDetectorFactory: new ZeroAllocRenderAwareDetectorFactory(options.BargeIn.Dtd, options.BargeIn.RenderAlignment));
+            await assistant.StartAsync();
+
+            float[] render = new float[callbackSamples];
+            float[] capture = new float[callbackSamples];
+            for (int i = 0; i < callbackSamples; i++)
+            {
+                render[i] = 0.08f * MathF.Sin(i * 0.1f);
+                capture[i] = 0.04f * MathF.Sin(i * 0.1f);
+            }
+
+            // Warm up JIT, subscriptions and detector hop buffers outside the measurement window.
+            for (int i = 0; i < 4; i++)
+                services.Audio.EmitFrame(render, capture, capture, capture);
+
+            var elapsedTicks = new long[iterations];
+            long allocationsBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int index = 0; index < iterations; index++)
+            {
+                long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                services.Audio.EmitFrame(render, capture, capture, capture);
+                elapsedTicks[index] = System.Diagnostics.Stopwatch.GetTimestamp() - started;
+            }
+            long allocationsAfter = GC.GetAllocatedBytesForCurrentThread();
+            await assistant.StopAsync();
+
+            Array.Sort(elapsedTicks);
+            double tickToMilliseconds = 1000d / System.Diagnostics.Stopwatch.Frequency;
+            double callbackPeriodMs = callbackSamples * 1000d / sampleRate;
+            int p99Index = (int)Math.Ceiling(iterations * 0.99) - 1;
+            double p99Ms = elapsedTicks[p99Index] * tickToMilliseconds;
+            double maxMs = elapsedTicks[^1] * tickToMilliseconds;
+            long allocatedBytesPerCallback = (allocationsAfter - allocationsBefore) / iterations;
+            // Includes FakeAudioDuplexService frame emission plus real RenderAwarePlaybackBargeInDetector + NearEndDataPlane.
+            long allocationCeiling = callbackSamples switch
+            {
+                160 => 6_400,
+                256 => 7_200,
+                320 => 7_800,
+                _ => throw new ArgumentOutOfRangeException(nameof(callbackSamples), callbackSamples, null),
+            };
+            Assert.True(
+                allocatedBytesPerCallback <= allocationCeiling,
+                $"Barge-in {callbackSamples}-sample callback allocated {allocatedBytesPerCallback} bytes versus the {allocationCeiling}-byte ceiling.");
+            Assert.True(
+                p99Ms <= callbackPeriodMs,
+                $"Barge-in {callbackSamples}-sample p99 {p99Ms:F3}ms exceeded its {callbackPeriodMs:F3}ms callback period.");
+            Assert.True(
+                maxMs <= callbackPeriodMs * 2,
+                $"Barge-in {callbackSamples}-sample max {maxMs:F3}ms exceeded two callback periods.");
+        }
+    }
+
     internal static async Task<IReadOnlyList<CallbackMeasurement>> CaptureCurrentCallbackMeasurementsAsync()
     {
         const int sampleRate = 16_000;
@@ -401,4 +483,42 @@ public sealed partial class VoiceAssistantLifecycleTests
         double P99Milliseconds,
         double MaxMilliseconds,
         long AllocatedBytesPerCallback);
+
+    private sealed class ZeroAllocRenderAwareDetectorFactory(
+        VoiceAssistantRenderAwareDtdOptions dtdOptions,
+        VoiceAssistantRenderAlignmentOptions alignmentOptions) : IPlaybackBargeInDetectorFactory
+    {
+        public IPlaybackBargeInDetector Create()
+            => new RenderAwarePlaybackBargeInDetector(dtdOptions, alignmentOptions, new ZeroAllocRenderAwareDtdService(), new ZeroAllocDelayEstimator());
+    }
+
+    private sealed class ZeroAllocRenderAwareDtdService : IRenderAwareDtdService
+    {
+        private long _frames;
+
+        public int HopLength => 320;
+        public int WindowLength => 640;
+        public uint SampleRate => 16000;
+        public uint ChannelCount => 1;
+
+        public RenderAwareDtdObservation? Process(ReadOnlySpan<float> microphone, ReadOnlySpan<float> render, uint channels, uint sampleRate)
+        {
+            long frame = _frames++;
+            return new RenderAwareDtdObservation(0.15f, 0.15f, false, frame, TimeSpan.FromMilliseconds(frame * 20), TimeSpan.FromMilliseconds(20));
+        }
+
+        public void Reset() => _frames = 0;
+
+        public void Dispose() { }
+    }
+
+    private sealed class ZeroAllocDelayEstimator : IRenderDelayEstimator
+    {
+        public RenderDelayEstimate Process(ReadOnlySpan<float> render, ReadOnlySpan<float> microphone)
+            => new(true, 0, 1.0, IsRefined: true);
+
+        public void Reset() { }
+
+        public void Dispose() { }
+    }
 }

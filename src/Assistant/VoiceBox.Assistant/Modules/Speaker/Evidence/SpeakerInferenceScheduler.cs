@@ -93,19 +93,20 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         }
     }
 
-    public SpeakerScheduleResult TrySchedule(in SpeakerInferenceJob job)
+    public SpeakerScheduleReceipt TrySchedule(in SpeakerInferenceJob job)
     {
+        var requestedRange = new SpeakerSampleRange(job.StartSample, job.EndSampleExclusive);
         lock (_lock)
         {
             if (!_started || _stopping)
-                return SpeakerScheduleResult.Stopped;
+                return SpeakerScheduleReceipt.Stopped;
 
             var key = (job.StreamEpoch, job.StartSample, job.EndSampleExclusive);
             if (!job.IsPrefetch && !job.CandidateId.IsNone &&
                 _candidateWindows.TryGetValue(job.CandidateId, out var current) && current != key)
             {
                 if (_cache.IsInFlight(current.Epoch, current.Start, current.End))
-                    return SpeakerScheduleResult.CandidateBusy;
+                    return SpeakerScheduleReceipt.CandidateBusy(new SpeakerSampleRange(current.Start, current.End));
                 // Store publishes the evidence before the worker retires its candidate mapping.
                 // A caller observing that completion may already need the next window.
                 _candidateWindows.Remove(job.CandidateId);
@@ -132,24 +133,27 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                         if (existing.Job.IsPrefetch) _queuedPrefetchCount--;
                         _queue.Add(existing with { Job = job });
                     }
-                    if (!job.CandidateId.IsNone && _cache.IsInFlight(key.Item1, key.Item2, key.Item3))
-                        TrackCandidateWindow(job.CandidateId, key);
                 }
-                return SpeakerScheduleResult.AlreadyKnown;
+
+                bool inFlight = _cache.IsInFlight(key.Item1, key.Item2, key.Item3);
+                if (!job.IsPrefetch && !job.CandidateId.IsNone && inFlight)
+                    TrackCandidateWindow(job.CandidateId, key);
+
+                return inFlight ? SpeakerScheduleReceipt.AlreadyInFlight(requestedRange) : SpeakerScheduleReceipt.AlreadyPublished;
             }
 
             if (job.IsPrefetch && (_queuedPrefetchCount >= _prefetchCapacity || _queue.Count >= _prefetchCapacity))
             {
                 _cache.Release(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, notify: false);
                 _diagnostics?.RecordPrefetchRejected();
-                return SpeakerScheduleResult.PrefetchRejected;
+                return SpeakerScheduleReceipt.PrefetchRejected;
             }
             if (_queue.Count >= _capacity && !TryEvictQueuedPrefetch(in job))
             {
                 _cache.Release(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, notify: false);
                 Interlocked.Increment(ref _overloadCount);
                 _diagnostics?.RecordInferenceOverload();
-                return SpeakerScheduleResult.Overloaded;
+                return SpeakerScheduleReceipt.Overloaded;
             }
 
             _queue.Add(new QueuedJob(job, ++_sequence, Stopwatch.GetTimestamp()));
@@ -160,7 +164,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         }
         // Coalesced wakeup: promotion, eviction and cancellation cannot leak semaphore permits.
         try { _available.Release(); } catch (SemaphoreFullException) { }
-        return SpeakerScheduleResult.Queued;
+        return SpeakerScheduleReceipt.Queued(requestedRange);
     }
 
     private void TrackCandidateWindow(SpeakerCandidateId candidateId, (long Epoch, long Start, long End) window)
@@ -177,19 +181,18 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
     /// Returns the candidate's actual outstanding window, including a reused prefetch. A newer
     /// requested window cannot replace this identity while the scheduler reports CandidateBusy.
     /// </summary>
-    public bool TryGetPendingWindow(SpeakerCandidateId candidateId, out long start, out long end)
+    public bool TryGetPendingWindow(SpeakerCandidateId candidateId, out SpeakerSampleRange window)
     {
         lock (_lock)
         {
-            if (_candidateWindows.TryGetValue(candidateId, out var window) && _cache.IsInFlight(window.Epoch, window.Start, window.End))
+            if (_candidateWindows.TryGetValue(candidateId, out var current) && _cache.IsInFlight(current.Epoch, current.Start, current.End))
             {
-                start = window.Start;
-                end = window.End;
+                window = new SpeakerSampleRange(current.Start, current.End);
                 return true;
             }
         }
 
-        start = end = -1;
+        window = SpeakerSampleRange.Empty;
         return false;
     }
 

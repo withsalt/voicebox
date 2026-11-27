@@ -2,19 +2,21 @@ using Microsoft.Extensions.Logging;
 using System.Runtime.ExceptionServices;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Kernel.Effects;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
-using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Response.Adapters;
 using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Realtime.Resampling;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
+using VoiceBox.Assistant.Runtime.Control.Handlers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
+using VoiceBox.Assistant.Runtime.Effects.Handlers;
 using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Assistant.Runtime.Lifecycle.Models;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
@@ -39,8 +41,8 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
     private readonly AssistantControlIngress _ingress;
     private readonly AssistantRuntimeSubscriptionOwner _subscriptions;
     private readonly AssistantTaskSupervisor _tasks;
-    private readonly TurnCompletionCoordinator _turnCompletion;
-    private readonly RecognitionTurnCoordinator _recognition;
+    private readonly AssistantRuntimePublicEventEffectHandler _publicEvents;
+    private readonly RecognitionHandler _recognition;
     private readonly VadSpeakerGateCoordinator _speakerGate;
     private readonly BargeInDataPlaneController _bargeInDataPlane;
     private readonly NearEndDataPlane? _nearEnd;
@@ -68,8 +70,8 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
         AssistantControlIngress ingress,
         AssistantRuntimeSubscriptionOwner subscriptions,
         AssistantTaskSupervisor tasks,
-        TurnCompletionCoordinator turnCompletion,
-        RecognitionTurnCoordinator recognition,
+        AssistantRuntimePublicEventEffectHandler publicEvents,
+        RecognitionHandler recognition,
         VadSpeakerGateCoordinator speakerGate,
         BargeInDataPlaneController bargeInDataPlane,
         NearEndDataPlane? nearEnd,
@@ -92,7 +94,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
         _ingress = ingress ?? throw new ArgumentNullException(nameof(ingress));
         _subscriptions = subscriptions ?? throw new ArgumentNullException(nameof(subscriptions));
         _tasks = tasks ?? throw new ArgumentNullException(nameof(tasks));
-        _turnCompletion = turnCompletion ?? throw new ArgumentNullException(nameof(turnCompletion));
+        _publicEvents = publicEvents ?? throw new ArgumentNullException(nameof(publicEvents));
         _recognition = recognition ?? throw new ArgumentNullException(nameof(recognition));
         _speakerGate = speakerGate ?? throw new ArgumentNullException(nameof(speakerGate));
         _bargeInDataPlane = bargeInDataPlane ?? throw new ArgumentNullException(nameof(bargeInDataPlane));
@@ -179,7 +181,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
             startupCompletion.TrySetResult();
 
             if (!runCts.IsCancellationRequested && stateChanged)
-                _turnCompletion.PublishStateChanged(0, oldState, AssistantState.Idle);
+                PublishLifecycleStateChanged(oldState, AssistantState.Idle);
             if (!runCts.IsCancellationRequested && _wakeupInstalled)
             {
                 long operationId = _operations.NextOperationId();
@@ -214,7 +216,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
 
             startupCompletion.TrySetResult();
             if (stateChanged)
-                _turnCompletion.PublishStateChanged(0, oldState, AssistantState.Stopped);
+                PublishLifecycleStateChanged(oldState, AssistantState.Stopped);
             await _publications.DrainAsync().ConfigureAwait(false);
             throw;
         }
@@ -265,7 +267,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
         catch { }
 
         _controlLoop.RequestStop();
-        _recognition.ClearDeferred();
+        _recognition.ResetSessionTracking();
         _controlLoop.WaitForCompletion();
         _controlLoop.Dispose();
         try { _ingress.Dispose(); } catch { }
@@ -352,7 +354,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
         _bargeInDataPlane.ResetAll();
         _nearEnd?.Reset();
         _runScope.Cancel();
-        _recognition.ClearDeferred();
+        _recognition.ResetSessionTracking();
         CancelActiveResponse();
         Exception? playbackFailure = null;
         try { await _playback.StopAsync().ConfigureAwait(false); }
@@ -382,8 +384,11 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
     private void TransitionToStopped()
     {
         if (TryTransitionPublishedState(AssistantState.Stopped, out AssistantState old))
-            _turnCompletion.PublishStateChanged(0, old, AssistantState.Stopped);
+            PublishLifecycleStateChanged(old, AssistantState.Stopped);
     }
+
+    private void PublishLifecycleStateChanged(AssistantState from, AssistantState to)
+        => _publicEvents.PublishStateChangedAsync(new PublishStateChangedEffect(0, from, to), CancellationToken.None).GetAwaiter().GetResult();
 
     private void CancelActiveResponse() => _responses.CancelActiveResponse();
 }

@@ -1,14 +1,14 @@
 ﻿using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
-using VoiceBox.Assistant.Composition.Wiring;
-using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
-using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Runtime;
+using VoiceBox.Assistant.Runtime.Control.Controllers;
+using VoiceBox.Assistant.Runtime.Control.Handlers;
+using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Effects.Execution;
 using VoiceBox.Assistant.Runtime.Effects.Handlers;
 using VoiceBox.Assistant.Runtime.TurnContext;
@@ -76,30 +76,82 @@ public sealed class ControlLoopContractTests
         }
     }
 
+    /// <summary>
+    /// G1 namespace-level commit boundary guard: capability modules, effects and lifecycle must
+    /// have zero references to <see cref="TurnCommitPort"/> or
+    /// <see cref="AssistantControlLoopTurnWriter"/>, and IL calls to
+    /// <see cref="TurnCommitPort.TryCommit"/> / <see cref="TurnCommitPort.CommitRequired"/> are
+    /// restricted exclusively to <c>Runtime.Control.Handlers.*</c> and
+    /// <see cref="AssistantControlLoopRouter"/>.
+    /// </summary>
     [Fact]
-    public void CapabilityCoordinators_ReturnSemanticPlansWithoutOwningKernelCommitCapability()
+    public void KernelCommitAuthority_IsRestrictedByNamespaceToControlHandlersAndRouter()
     {
         Assembly assembly = typeof(VoiceAssistant).Assembly;
         Assert.Null(assembly.GetType("VoiceBox.Assistant.Runtime.Control.ITurnSemanticRequestPort"));
         Assert.Null(assembly.GetType("VoiceBox.Assistant.Runtime.Control.TurnSemanticRequestPort"));
 
-        Type writer = Require(assembly, "VoiceBox.Assistant.Runtime.Control.Controllers.AssistantControlLoopTurnWriter");
-        Type router = Require(assembly, "VoiceBox.Assistant.Runtime.Control.Controllers.AssistantControlLoopRouter");
-        Type[] featureCoordinators =
-        [
-            typeof(SpeechBoundaryCoordinator),
-            typeof(BargeInTurnCoordinator),
-            typeof(RecognitionTurnCoordinator),
-            typeof(WakeupInterruptOwner),
-        ];
+        Type writer = typeof(AssistantControlLoopTurnWriter);
+        Type commitPort = typeof(TurnCommitPort);
+        Type router = typeof(AssistantControlLoopRouter);
+        const BindingFlags declared = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
 
-        foreach (Type feature in featureCoordinators)
+        var violations = new List<string>();
+        foreach (Type type in assembly.GetTypes())
         {
-            FieldInfo[] fields = feature.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-            Assert.DoesNotContain(fields, field => field.FieldType == writer);
+            if (type.GetCustomAttribute<CompilerGeneratedAttribute>() is not null)
+                continue;
+
+            string ns = type.Namespace ?? string.Empty;
+            bool isForbiddenNamespace =
+                ns.StartsWith("VoiceBox.Assistant.Modules", StringComparison.Ordinal) ||
+                ns.StartsWith("VoiceBox.Assistant.Runtime.Effects", StringComparison.Ordinal) ||
+                ns.StartsWith("VoiceBox.Assistant.Runtime.Lifecycle", StringComparison.Ordinal);
+
+            if (isForbiddenNamespace)
+            {
+                foreach (FieldInfo field in type.GetFields(declared))
+                {
+                    if (field.FieldType == writer || field.FieldType == commitPort)
+                        violations.Add($"forbidden-field:{type.FullName}.{field.Name}:{field.FieldType.Name}");
+                }
+
+                foreach (ConstructorInfo ctor in type.GetConstructors(declared))
+                {
+                    if (ctor.GetParameters().Any(p => p.ParameterType == writer || p.ParameterType == commitPort))
+                        violations.Add($"forbidden-ctor:{type.FullName}");
+                }
+            }
+
+            bool canCallTurnCommit =
+                ns.StartsWith("VoiceBox.Assistant.Runtime.Control.Handlers", StringComparison.Ordinal) ||
+                type == router;
+            bool canCallWriterCommit = type == commitPort;
+
+            foreach (MethodInfo method in type.GetMethods(declared))
+            {
+                if (method.GetMethodBody() is null)
+                    continue;
+                foreach (MethodBase callee in GetCalledMethods(method))
+                {
+                    if (!canCallTurnCommit && callee.DeclaringType == commitPort && callee.Name is nameof(TurnCommitPort.TryCommit) or nameof(TurnCommitPort.CommitRequired))
+                        violations.Add($"forbidden-commit-port-call:{type.FullName}.{method.Name}->{callee.Name}");
+
+                    if (!canCallWriterCommit && callee.DeclaringType == writer && callee.Name == nameof(AssistantControlLoopTurnWriter.Commit))
+                        violations.Add($"forbidden-writer-commit-call:{type.FullName}.{method.Name}->{callee.Name}");
+                }
+            }
         }
 
-        Assert.Contains(router.GetFields(BindingFlags.Instance | BindingFlags.NonPublic), field => field.FieldType == writer);
+        Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+
+        // Verify the narrow commit port exposes only TryCommit and CommitRequired.
+        string[] portMethods = commitPort
+            .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
+            .Select(static m => m.Name)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal([nameof(TurnCommitPort.CommitRequired), nameof(TurnCommitPort.TryCommit)], portMethods);
     }
 
     [Fact]
@@ -120,15 +172,20 @@ public sealed class ControlLoopContractTests
     }
 
     [Fact]
-    public void SupersededObservationStoreAndCoordinator_AreReplacedByTypedTurnOwners()
+    public void SupersededObservationStoreAndPlanTrampolines_AreReplacedByTypedOwnersAndHandlers()
     {
         Assembly assembly = typeof(VoiceAssistant).Assembly;
         Assert.Null(assembly.GetType("VoiceBox.Assistant.State.AssistantTurnObservationStore"));
         Assert.Null(assembly.GetType("VoiceBox.Assistant.Runtime.AssistantTurnObservationCoordinator"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Models.BargeInSemanticPlan"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.TurnBoundary.Models.SpeechBoundaryObservation"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.Recognition.Models.RecognitionSemanticPlan"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.Recognition.Models.RecognitionResetPlan"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.Wakeup.Models.WakeupSemanticPlan"));
 
-        Type candidates = Require(assembly, "VoiceBox.Assistant.Modules.BargeIn.Controllers.SpeechCandidateOwner");
-        Type validation = Require(assembly, "VoiceBox.Assistant.Modules.BargeIn.Controllers.BargeInValidationTurnOwner");
-        Type recognitionTurn = Require(assembly, "VoiceBox.Assistant.Modules.Recognition.Controllers.RecognitionTurnOwner");
+        Type candidates = typeof(SpeechCandidateOwner);
+        Type validation = typeof(BargeInValidationTurnOwner);
+        Type recognitionTurn = typeof(RecognitionTurnOwner);
 
         // The facade holds none of the three owners: it can no longer observe or mutate a turn.
         FieldInfo[] runtimeFields = typeof(AssistantRuntime).GetFields(
@@ -137,38 +194,22 @@ public sealed class ControlLoopContractTests
             runtimeFields,
             field => field.FieldType == candidates || field.FieldType == validation || field.FieldType == recognitionTurn);
 
-        // Every interruption outcome still observes before it commits, now on its owner.
-        AssertCalls(
-            typeof(ActiveNearEndControlHandler),
-            "ProcessInterruptionRequested",
-            typeof(BargeInTurnCoordinator),
-            "TryConfirmFromNearEndWindow");
-        AssertCalls(typeof(BargeInTurnCoordinator), "CommitInterruptionRequested", typeof(ConfirmedBargeInApplier), "Apply");
-        AssertCalls(typeof(WakeupInterruptOwner), "ObserveInterrupt", typeof(TurnCompletionCoordinator), "TryObserveWakeupInterrupt");
-        AssertCalls(typeof(WakeupInterruptOwner), "CommitInterrupt", typeof(TurnCompletionCoordinator), "CommitWakeupInterrupt");
-        AssertCalls(typeof(RecognitionTurnCoordinator), "ObserveResetAfterAsrStartFailure", typeof(BargeInTurnCoordinator), "TryObserveAsrStartFailure");
-        AssertCalls(typeof(RecognitionTurnCoordinator), "CommitResetAfterAsrStartFailure", typeof(BargeInTurnCoordinator), "CommitAsrStartFailure");
-        AssertDoesNotCall(typeof(RecognitionTurnCoordinator), "ObserveResetAfterAsrStartFailure", typeof(NearEndDataPlane), "StopCapture");
-        AssertCalls(typeof(RecognitionTurnCoordinator), "CommitResetAfterAsrStartFailure", typeof(NearEndDataPlane), "StopCapture");
-        AssertCalls(typeof(BargeInTurnCoordinator), "ObserveValidatedBargeIn", validation, "TryObserveValidated");
-        AssertCalls(typeof(BargeInTurnCoordinator), "CommitValidationPlan", validation, "CommitAccepted");
-        AssertCalls(typeof(BargeInTurnCoordinator), "ObserveRejectedBargeIn", validation, "TryObserveRejection");
-        AssertCalls(typeof(BargeInTurnCoordinator), "CommitValidationPlan", validation, "CommitRejected");
-        AssertDoesNotCall(
-            typeof(BargeInTurnCoordinator),
-            "ObserveConfirmedBargeIn",
-            typeof(BargeInDiagnosticsCoordinator),
-            "RecordConfirmed");
-        AssertCalls(
-            typeof(BargeInTurnCoordinator),
-            "CommitInterruptionRequested",
-            typeof(BargeInDiagnosticsCoordinator),
-            "RecordConfirmed");
-        AssertDoesNotCall(typeof(BargeInTurnCoordinator), "ObserveValidatedBargeIn", typeof(TurnContextStore), "TryCreate");
-        AssertCalls(typeof(BargeInTurnCoordinator), "CommitValidationPlan", typeof(TurnContextStore), "TryCreate");
-        AssertDoesNotCall(typeof(RecognitionTurnCoordinator), "ObserveSessionStarted", typeof(TurnContextStore), "TryAttachAsrSession");
-        AssertCalls(typeof(RecognitionTurnCoordinator), "CommitSessionStarted", typeof(TurnContextStore), "TryAttachAsrSession");
-        AssertCalls(typeof(RecognitionTurnCoordinator), "CommitSemanticPlan", typeof(RecognitionTurnOwner), "CommitEnterRecognizing");
+        // Every control-plane handler still follows the four-stage contract on typed owners.
+        AssertCalls(typeof(BargeInHandler), "TryAcquireAndCommitNearEndLease", typeof(ConfirmedBargeInApplier), "TryConfirmFromNearEndWindow");
+        AssertCalls(typeof(BargeInHandler), "HandleConfirmedBargeIn", typeof(ConfirmedBargeInApplier), "Apply");
+        AssertCalls(typeof(BargeInHandler), "HandleConfirmedBargeIn", typeof(BargeInDiagnosticsCoordinator), "RecordConfirmed");
+        AssertCalls(typeof(BargeInHandler), "CommitValidationAcceptance", validation, "TryGetValidated");
+        AssertCalls(typeof(BargeInHandler), "ApplyValidationAccepted", validation, "CommitAccepted");
+        AssertCalls(typeof(BargeInHandler), "ApplyValidationAccepted", typeof(TurnContextStore), "TryCreate");
+        AssertCalls(typeof(BargeInHandler), "CommitValidationRejection", validation, "TryGetRejection");
+        AssertCalls(typeof(BargeInHandler), "ApplyValidationRejected", validation, "CommitRejected");
+        AssertCalls(typeof(WakeupHandler), "HandleWakeupObserved", typeof(TurnCompletionCoordinator), "TryObserveWakeupInterrupt");
+        AssertCalls(typeof(WakeupHandler), "HandleWakeupObserved", typeof(TurnCompletionCoordinator), "CommitWakeupInterrupt");
+        AssertCalls(typeof(RecognitionHandler), "UnwindAsrStartFailure", typeof(BargeInHandler), "TryGetAsrStartFailure");
+        AssertCalls(typeof(RecognitionHandler), "UnwindAsrStartFailure", typeof(BargeInHandler), "CommitAsrStartFailure");
+        AssertCalls(typeof(RecognitionHandler), "UnwindAsrStartFailure", typeof(NearEndDataPlane), "StopCapture");
+        AssertCalls(typeof(RecognitionHandler), "HandleSessionStarted", typeof(TurnContextStore), "TryAttachAsrSession");
+        AssertCalls(typeof(RecognitionHandler), "BeginRecognition", typeof(RecognitionTurnOwner), "CommitEnterRecognizing");
     }
 
     [Fact]
@@ -210,8 +251,6 @@ public sealed class ControlLoopContractTests
     [Fact]
     public void KernelResponseAsyncStateMachine_DoesNotDirectlyMutateOrReadTheTurnStateMachine()
     {
-        // The response effect now lives in its own typed capability handler; it must still be
-        // unable to reach the turn observation store directly.
         MethodInfo pipeline = typeof(ResponseEffectHandler).GetMethod("RunAsync", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new Xunit.Sdk.XunitException("ResponseEffectHandler.RunAsync was not found.");
         var stateMachine = pipeline.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType
@@ -219,13 +258,7 @@ public sealed class ControlLoopContractTests
         MethodInfo moveNext = stateMachine.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new Xunit.Sdk.XunitException("ResponseEffectHandler.RunAsync state machine MoveNext was not found.");
 
-        Assembly assembly = typeof(VoiceAssistant).Assembly;
-        Type[] owners =
-        [
-            Require(assembly, "VoiceBox.Assistant.Modules.BargeIn.Controllers.SpeechCandidateOwner"),
-            Require(assembly, "VoiceBox.Assistant.Modules.BargeIn.Controllers.BargeInValidationTurnOwner"),
-            Require(assembly, "VoiceBox.Assistant.Modules.Recognition.Controllers.RecognitionTurnOwner"),
-        ];
+        Type[] owners = [typeof(SpeechCandidateOwner), typeof(BargeInValidationTurnOwner), typeof(RecognitionTurnOwner)];
         Assert.DoesNotContain(GetCalledMethods(moveNext), method => Array.Exists(owners, owner => method.DeclaringType == owner));
     }
 
@@ -244,16 +277,10 @@ public sealed class ControlLoopContractTests
     [InlineData("OnSpeechEnded")]
     public void VadCallbacks_OnlyCaptureAndEnqueueFactsWithoutDirectTurnStateMachineAccess(string callbackName)
     {
-        // The callbacks moved off the facade onto the turn-boundary ingress, and still only
-        // normalise, stamp and admit: none of them reaches a turn-observation owner.
         Assert.Null(typeof(AssistantRuntime).GetMethod(callbackName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
         AssertOwnsNoTurnObservation(typeof(SpeechBoundaryIngress), callbackName);
     }
 
-    /// <summary>
-    /// Counts every construction of a type across production sources, covering both the explicit
-    /// and the target-typed <c>new</c> form.
-    /// </summary>
     private static int CountConstructions(string typeName)
     {
         var pattern = new System.Text.RegularExpressions.Regex($@"(new\s+{typeName}\s*\()|({typeName}\s+\w+\s*=\s*new\s*\()");
@@ -282,25 +309,9 @@ public sealed class ControlLoopContractTests
         Assert.Contains(GetCalledMethods(ownerMethod), method => method.DeclaringType == calleeType && method.Name == calleeMethodName);
     }
 
-    private static void AssertDoesNotCall(Type ownerType, string ownerMethodName, Type calleeType, string calleeMethodName)
-    {
-        MethodInfo ownerMethod = ownerType.GetMethod(ownerMethodName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-            ?? throw new Xunit.Sdk.XunitException($"{ownerType.Name} method '{ownerMethodName}' was not found.");
-
-        Assert.DoesNotContain(
-            GetCalledMethods(ownerMethod),
-            method => method.DeclaringType == calleeType && method.Name == calleeMethodName);
-    }
-
     private static void AssertOwnsNoTurnObservation(Type type, string methodName)
     {
-        Assembly assembly = typeof(VoiceAssistant).Assembly;
-        Type[] owners =
-        [
-            Require(assembly, "VoiceBox.Assistant.Modules.BargeIn.Controllers.SpeechCandidateOwner"),
-            Require(assembly, "VoiceBox.Assistant.Modules.BargeIn.Controllers.BargeInValidationTurnOwner"),
-            Require(assembly, "VoiceBox.Assistant.Modules.Recognition.Controllers.RecognitionTurnOwner"),
-        ];
+        Type[] owners = [typeof(SpeechCandidateOwner), typeof(BargeInValidationTurnOwner), typeof(RecognitionTurnOwner)];
         MethodInfo method = type.GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
             ?? throw new Xunit.Sdk.XunitException($"{type.Name}.{methodName} was not found.");
 

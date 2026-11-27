@@ -1,29 +1,25 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Kernel.Effects;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
-using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
-using VoiceBox.Assistant.Runtime.Effects.Execution;
+using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Telemetry;
 
 namespace VoiceBox.Assistant.Runtime.TurnContext;
 
 /// <summary>
 /// Retires a turn once the Kernel has moved it back to Idle: it releases the per-turn observation
-/// context, applies the continuous-conversation wake policy and emits the resulting state
-/// publication. It never decides the transition itself.
+/// context and applies the continuous-conversation wake policy. It never decides transitions itself.
 /// </summary>
 internal sealed class TurnCompletionCoordinator : ICommittedTurnObserver
 {
     private readonly TurnObservationRelease _release;
     private readonly PlaybackStartupGuard _startupGuard;
-    private IAssistantEffectExecutor? _effects;
     private readonly AssistantControlSignalGateway _controlSignals;
     private readonly IWakeupModule? _wakeup;
     private readonly VoiceAssistantConversationOptions _conversationOptions;
@@ -48,16 +44,10 @@ internal sealed class TurnCompletionCoordinator : ICommittedTurnObserver
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
-    /// <summary>Composition binds the closed effect runner once its typed handlers exist.</summary>
-    public void BindEffects(IAssistantEffectExecutor effects)
-        => _effects = effects ?? throw new ArgumentNullException(nameof(effects));
-
     void ICommittedTurnObserver.OnTurnCommitted(TurnSignal signal, AssistantState state)
     {
         if (_wakeup is null || !_conversationOptions.ContinuousConversationEnabled)
-        {
             return;
-        }
 
         // 在发布 Idle 前刷新计时，避免上一轮回复刚结束就被采集线程判定超时。
         bool isInteraction = signal.Kind switch
@@ -71,17 +61,15 @@ internal sealed class TurnCompletionCoordinator : ICommittedTurnObserver
             _ => false,
         };
         if (isInteraction)
-        {
             _wakeup.MarkUserActivity();
-        }
     }
 
     public void CompleteTurn(long turnId)
-        => TryCompleteTurn(turnId, endConversationRequested: false, publishStateTransition: false);
+        => TryCompleteTurn(turnId, endConversationRequested: false);
 
-    public bool TryCompleteTurn(long turnId, bool endConversationRequested = false, bool publishStateTransition = true)
+    public bool TryCompleteTurn(long turnId, bool endConversationRequested = false)
     {
-        if (!_release.TryReleaseCompletedTurn(turnId, out AssistantState old, out bool changed, out bool completedInterruptedTurn))
+        if (!_release.TryReleaseCompletedTurn(turnId, out _, out bool changed, out bool completedInterruptedTurn))
             return false;
 
         _turnContexts.ReleaseIfNoResponseCts(turnId);
@@ -102,14 +90,10 @@ internal sealed class TurnCompletionCoordinator : ICommittedTurnObserver
             }
         }
 
-        if (changed && publishStateTransition)
-            PublishStateChanged(turnId, old, AssistantState.Idle);
         if (wakeModeDecision.ModeChanged)
             _controlSignals.SubmitWakeModeChanged(wakeModeDecision.OldMode, wakeModeDecision.NewMode);
         if (changed && _logger.IsEnabled(LogLevel.Debug))
-        {
             _logger.LogDebug(AssistantRuntimeEventIds.TurnCompleted, "Turn {TurnId} completed.", turnId);
-        }
 
         return true;
     }
@@ -120,14 +104,4 @@ internal sealed class TurnCompletionCoordinator : ICommittedTurnObserver
     /// <summary>Releases every observation context the accepted wakeup interruption abandons.</summary>
     public bool CommitWakeupInterrupt(WakeupInterruptDecision decision)
         => _release.CommitWakeupInterrupt(decision);
-
-    /// <summary>
-    /// Executes the typed StateChanged publish effect through the closed effect runner so every
-    /// stateful public event stays traceable to a Kernel effect.
-    /// </summary>
-    public void PublishStateChanged(long turnId, AssistantState from, AssistantState to)
-        => _effects!.ExecuteAsync(new PublishStateChangedEffect(turnId, from, to))
-            .GetAwaiter()
-            .GetResult();
-
 }

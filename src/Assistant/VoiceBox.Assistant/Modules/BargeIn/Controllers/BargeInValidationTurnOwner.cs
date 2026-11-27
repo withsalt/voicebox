@@ -92,12 +92,8 @@ internal sealed class BargeInValidationTurnOwner : IBargeInValidationTurnView, I
         }
     }
 
-    /// <summary>Observes a validated barge-in outcome without changing local ownership.</summary>
-    public bool TryObserveValidated(
-        long turnId,
-        out AssistantState oldState,
-        out CancellationTokenSource? responseToCancel,
-        out long interruptedTurnId)
+    /// <summary>Reads a validated barge-in context without changing local ownership.</summary>
+    public bool TryGetValidated(long turnId, out AssistantState oldState, out CancellationTokenSource? responseToCancel, out long interruptedTurnId)
     {
         lock (_lock)
         {
@@ -134,8 +130,8 @@ internal sealed class BargeInValidationTurnOwner : IBargeInValidationTurnView, I
         }
     }
 
-    /// <summary>Observes a rejected validation outcome without clearing local ownership.</summary>
-    public bool TryObserveRejection(long turnId, out AssistantState oldState, out AssistantState restoredState)
+    /// <summary>Reads a rejected validation context without clearing local ownership.</summary>
+    public bool TryGetRejection(long turnId, out AssistantState oldState, out AssistantState restoredState)
     {
         lock (_lock)
         {
@@ -186,10 +182,8 @@ internal sealed class BargeInValidationTurnOwner : IBargeInValidationTurnView, I
         }
     }
 
-    /// <summary>
-    /// Restores the previous state for an ASR-start failure on the validation turn.
-    /// </summary>
-    public bool TryObserveAsrStartFailure(long turnId, out AssistantState restoredState)
+    /// <summary>Reads the previous state to restore for an ASR-start failure on the validation turn.</summary>
+    public bool TryGetAsrStartFailure(long turnId, out AssistantState restoredState)
     {
         lock (_lock)
         {

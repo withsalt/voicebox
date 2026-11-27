@@ -1727,7 +1727,7 @@ public sealed partial class VoiceAssistantLifecycleTests
 
         // The matching SpeechAudioAvailable signal can reach the control loop after the VAD
         // endpoint. It must not replay that already-observed audio into the active data plane.
-        RuntimeGraphProbe.InvokeMethod(runtime, "ProcessSpeaking", ConstantSamples(0.12f, 320), 1L);
+        RuntimeGraphProbe.InvokeMethod(runtime, "HandleSpeaking", ConstantSamples(0.12f, 320), 1L);
 
         // The primary audio is already aligned, so VAD ends capture without another DTD frame.
         await WaitUntilAsync(() => services.Asr.FinishCount == finishCount + 1);

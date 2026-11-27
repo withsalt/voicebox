@@ -13,7 +13,7 @@ using VoiceBox.Assistant.Runtime.Control.Models;
 
 namespace VoiceBox.Assistant.Modules.Recognition.Controllers;
 
-internal sealed class RecognitionModule : IRecognitionAudioPort, IRecognitionCaptureOwner
+internal sealed class RecognitionModule : IRecognitionAudioPort, IRecognitionCaptureOwner, IRecognitionSessionControlPort
 {
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(5);
     private const int ActiveAudioCapacity = 256;

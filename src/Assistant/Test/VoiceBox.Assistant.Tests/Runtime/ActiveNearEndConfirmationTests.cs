@@ -3,10 +3,9 @@ using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime;
-using VoiceBox.Assistant.Runtime.Control.Controllers;
+using VoiceBox.Assistant.Runtime.Control.Handlers;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using Xunit;
 
@@ -120,27 +119,18 @@ public sealed partial class VoiceAssistantLifecycleTests
             await WaitUntilAsync(() => assistant.State == AssistantState.Speaking && services.Audio.AcceptedSamples > 0);
 
             AssistantRuntime runtime = GetPrivateField<AssistantRuntime>(assistant, "_runtime");
-            var turns = GetPrivateField<BargeInTurnCoordinator>(runtime, "_bargeInTurns");
+            var bargeIn = GetPrivateField<BargeInHandler>(runtime, "_bargeIn");
             var lease = CreateConfirmationLease(320) with
             {
-                OwnerTurnId = ownerMatches ? turns.CurrentTurnId : turns.CurrentTurnId + 1,
+                OwnerTurnId = ownerMatches ? bargeIn.CurrentTurnId : bargeIn.CurrentTurnId + 1,
                 InitialAudio = [new float[320]],
                 Decision = default(BargeInDecision) with { Action = BargeInAction.Interrupt },
             };
             var confirmations = new TestNearEndConfirmationStore(lease, commitSucceeds);
-            using var ingress = new AssistantControlIngress();
-            var handler = new ActiveNearEndControlHandler(
-                ingress,
-                confirmations,
-                turns,
-                new TestRecognitionAudioPort(services.Asr),
-                GetPrivateField<SpeechBoundaryCoordinator>(runtime, "_speechBoundary"));
 
-            BargeInSemanticPlan plan = handler.ProcessInterruptionRequested(lease.OperationId);
+            bool confirmed = bargeIn.TryAcquireAndCommitNearEndLease(lease.OperationId, confirmations, out _, out _);
 
-            Assert.Equal(
-                ownerMatches && commitSucceeds ? BargeInSemanticPlanKind.InterruptionRequested : BargeInSemanticPlanKind.None,
-                plan.Kind);
+            Assert.Equal(ownerMatches && commitSucceeds, confirmed);
             Assert.Equal(ownerMatches, confirmations.CommitAttempted);
             Assert.Equal(!ownerMatches || !commitSucceeds, confirmations.Aborted);
             Assert.Equal(AssistantState.Speaking, assistant.State);

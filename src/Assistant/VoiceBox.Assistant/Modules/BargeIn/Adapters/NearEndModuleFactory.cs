@@ -60,7 +60,8 @@ internal static class NearEndModuleFactory
             capture,
             journal,
             replay,
-            ducking);
+            ducking,
+            dependencies.TaskTracker);
 
         return new NearEndModule
         {

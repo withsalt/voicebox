@@ -1,53 +1,51 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Composition.Plans;
+using VoiceBox.Assistant.Composition.Wiring.Models;
+using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Diagnostics.Metrics;
+using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
-using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Assistant.Modules.BargeIn.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.Adapters;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
+using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
-using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.Response.Adapters;
+using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
+using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.TurnBoundary.Adapters;
+using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
+using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
+using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Realtime.Resampling;
 using VoiceBox.Assistant.Realtime.Routing;
-using VoiceBox.Assistant.Runtime;
-using VoiceBox.Assistant.Composition.Wiring.Models;
-using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
-using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
-using VoiceBox.Assistant.Composition.Configuration;
-using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
-using VoiceBox.Assistant.Modules.BargeIn.Controllers;
-using VoiceBox.Assistant.Modules.Playback.Controllers;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
-using VoiceBox.Assistant.Modules.Wakeup.Controllers;
-using VoiceBox.Assistant.Runtime.Publications.Dispatching;
-using VoiceBox.Assistant.Runtime.Effects.Resources;
-using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
-using VoiceBox.Assistant.Runtime.Effects.Execution;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
-using VoiceBox.Assistant.Runtime.Gates;
-using VoiceBox.Assistant.Runtime.TurnContext;
-using VoiceBox.Assistant.Runtime.Effects.Handlers;
-using VoiceBox.Assistant.Modules.TurnBoundary.Adapters;
+using VoiceBox.Assistant.Runtime.Control.Handlers;
 using VoiceBox.Assistant.Runtime.Control.State;
-using VoiceBox.Assistant.Modules.BargeIn.Adapters;
+using VoiceBox.Assistant.Runtime.Effects.Execution;
+using VoiceBox.Assistant.Runtime.Effects.Handlers;
+using VoiceBox.Assistant.Runtime.Effects.Resources;
+using VoiceBox.Assistant.Runtime.Gates;
+using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Pipelines;
+using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Runtime.TurnContext;
 
 namespace VoiceBox.Assistant.Composition.Wiring;
 
 /// <summary>
-/// Builds the Runtime Shell's collaborator graph. Every concrete instance is created here, so the
-/// shell never resolves, discovers or constructs a capability. Two-phase <c>Bind</c> calls close
-/// the few genuine cycles without turning any collaborator into a service bag.
+/// Builds the Runtime Shell's collaborator graph as an explicit acyclic DAG. Only the control
+/// loop / router pair requires a single two-phase <c>Bind</c>; all control-plane handlers,
+/// effect executors, and capability modules are wired directly by constructor injection.
 /// </summary>
 internal static class AssistantRuntimeCompositionFactory
 {
@@ -118,16 +116,11 @@ internal static class AssistantRuntimeCompositionFactory
         var conversation = new ConversationResponseAdapter(installed.Conversation, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
 
         BargeInDataPlaneController bargeInDataPlane = new(detector, journal, ingress, runScope);
-
         AssistantRuntimePublicEventEffectHandler publicEventEffects = new(publications, bargeInDataPlane, projection, journal);
 
-        // --- Turn observation owners that replace the retired observation store. ---------------
+        // --- Turn observation owners. ----------------------------------------------------------
         int minimumDurationMs = bargeInOptions.MinDurationMs;
-        BargeInDetector candidateDetector = new(
-            minimumDurationMs,
-            bargeInOptions.MinRms,
-            audioFormat.AudioSampleRate,
-            audioFormat.AudioChannels);
+        BargeInDetector candidateDetector = new(minimumDurationMs, bargeInOptions.MinRms, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
         BargeInConfirmationSettings thinkingSettings = new(minimumDurationMs, bargeInOptions.MinRms);
         BargeInConfirmationSettings speakingSettings = new(
             minimumDurationMs,
@@ -148,11 +141,10 @@ internal static class AssistantRuntimeCompositionFactory
         RecognitionTurnOwner recognitionTurn = new(recognition, snapshots, validation, validation, candidates);
         ConfirmedBargeInApplier confirmedBargeIn = new(snapshots, candidates, validation, recognitionTurn, turnContexts);
         TurnObservationRelease observationRelease = new(snapshots, recognitionTurn, validation, candidates, turnContexts);
+        ActiveNearEndConversationView conversationView = new(snapshots, candidates, validation);
+        DeferredRecognitionLedger deferredRecognition = new();
 
-        // --- The single Kernel commit port. Effects are bound once their handlers exist. -------
-        AssistantControlLoopTurnWriter turnWriter = new(snapshots, projection, [], publicEventEffects, controlLoop, benchmarkProbe);
-
-        // --- Capability modules. ----------------------------------------------------------------
+        // --- Capability modules and closed effect execution. -----------------------------------
         ActiveNearEndSignalSink nearEndSignals = new(ingress, operations);
         ResponseTurnResources responseResources = new(turnContexts, snapshots, operations, controlLoop, runScope, controlSignals);
 
@@ -181,33 +173,26 @@ internal static class AssistantRuntimeCompositionFactory
                 : null;
 
         TurnCompletionCoordinator turnCompletion = new(observationRelease, startupGuard, controlSignals, wakeup, options.Conversation, turnContexts, logger);
-        turnWriter.AddCommittedObserver(turnCompletion);
-
-        BargeInTurnCoordinator bargeInTurns = new(
-            snapshots,
-            candidates,
-            confirmedBargeIn,
-            validation,
-            recognitionTurn,
-            diagnostics,
-            journal,
-            playbackInterruption,
-            turnContexts,
-            controlSignals,
-            runScope,
+        AssistantEffectRunner effectRunner = new(
             inputGate,
-            wakeup,
-            options,
-            identityRequired,
-            turnCompletion,
-            logger);
+            new RecognitionEffectHandler(recognition, turnContexts, controlSignals, tasks, operations, runScope),
+            new ResponseEffectHandler(responses, turnContexts, responseResources, tasks, logger, options.Conversation.ContinuousConversationEnabled, wakeup),
+            playbackInterruption,
+            publicEventEffects,
+            responses,
+            turnCompletion);
 
+        // --- Single Kernel commit authority and narrow commit port (zero BindEffects). ---------
+        AssistantControlLoopTurnWriter turnWriter = new(snapshots, projection, [turnCompletion], publicEventEffects, effectRunner, controlLoop, benchmarkProbe);
+        TurnCommitPort turnCommit = new(turnWriter);
+
+        // --- Data-plane near-end & speaker-gate collaborators. ---------------------------------
         NearEndDataPlane? nearEnd = detector is null
             ? null
             : NearEndModuleFactory.Create(new NearEndModuleDependencies
             {
                 Options = bargeInOptions,
-                Conversation = bargeInTurns,
+                Conversation = conversationView,
                 Decisions = detector,
                 AudioFormat = audioFormat,
                 Logger = logger,
@@ -217,7 +202,9 @@ internal static class AssistantRuntimeCompositionFactory
                 RecognitionAudio = new RecognitionNearEndAudioSink(recognition),
                 SpeakerEvidence = speaker,
                 TimeProvider = timeProvider,
+                TaskTracker = tasks,
             }).DataPlane;
+
         // The VAD speaker gate locates every candidate chunk on the processed source timeline. With
         // barge-in installed the near-end module's timeline is that source; a KWS-enabled
         // composition that verifies single talk without barge-in retains its own processed reservoir.
@@ -228,34 +215,68 @@ internal static class AssistantRuntimeCompositionFactory
             : null;
         ISpeechTimelineLocator? speechTimeline = (ISpeechTimelineLocator?)standaloneSpeechTimeline ?? nearEnd;
 
+        VadSpeakerGateHost speakerGateHost = new(ingress, operations, tasks, runScope);
+        VadSpeakerGateCoordinator speakerGate = new(speaker, speakerGateHost, speechTimeline, logger);
+        SpeechBoundaryIngress speechIngress = new(ingress, projection, snapshots, recognition, listeningOptions, nearEnd, speakerGate);
+        turnWriter.AddCommittedObserver(speechIngress);
+
+        WakeupObservationQueue wakeupObservations = new(ingress);
         BargeInRecognitionOutcomeCoordinator? recognitionOutcome = detector is null
             ? null
             : new BargeInRecognitionOutcomeCoordinator(recognition, controlSignals, logger, echoGuard);
 
-        RecognitionTurnCoordinator recognitionTurns = new(
+        // --- Control-plane handlers (acyclic DAG, zero Bind calls). ----------------------------
+        BargeInHandler bargeInHandler = new(
+            turnCommit,
+            snapshots,
+            candidates,
+            confirmedBargeIn,
+            validation,
+            recognitionTurn,
+            diagnostics,
+            journal,
+            playbackInterruption,
+            bargeInDataPlane,
+            turnBoundary,
+            startupGuard,
+            turnContexts,
+            controlSignals,
+            deferredRecognition,
+            ingress,
+            recognition,
+            nearEnd,
+            runScope,
+            inputGate,
+            wakeup,
+            options,
+            identityRequired,
+            turnCompletion,
+            benchmarkProbe,
+            logger);
+
+        SingleTalkAuthorizationHandler singleTalkHandler = new(snapshots, turnCommit, operations, speakerGate, bargeInHandler, logger);
+
+        RecognitionHandler recognitionHandler = new(
             recognition,
             recognitionTurn,
             snapshots,
             turnContexts,
             operations,
-            bargeInTurns,
+            turnCommit,
+            deferredRecognition,
+            bargeInHandler,
+            singleTalkHandler,
             nearEnd,
             tasks,
             runScope,
             inputGate,
             logger,
             recognitionOutcome);
-        bargeInTurns.BindRecognition(recognitionTurns);
 
-        VadSpeakerGateHost speakerGateHost = new(ingress, operations, tasks, runScope);
-        VadSpeakerGateCoordinator speakerGate = new(speaker, speakerGateHost, speechTimeline, logger);
-
-        SpeechBoundaryIngress speechIngress = new(ingress, projection, snapshots, recognition, listeningOptions, nearEnd, speakerGate);
-        turnWriter.AddCommittedObserver(speechIngress);
-
-        SpeechBoundaryCoordinator speechBoundary = new(
+        TurnBoundaryHandler turnBoundaryHandler = new(
             snapshots,
             projection,
+            turnCommit,
             candidates,
             recognitionTurn,
             validation,
@@ -268,31 +289,26 @@ internal static class AssistantRuntimeCompositionFactory
             listeningOptions,
             ingress,
             nearEnd,
+            bargeInHandler,
+            recognitionHandler,
+            singleTalkHandler,
             logger);
-        speakerGateHost.Bind(speechBoundary);
 
-        ActiveNearEndControlHandler nearEndHandler = new(ingress, nearEnd, bargeInTurns, recognition, speechBoundary);
-        PlaybackStartedControlHandler playbackStartedHandler = new(
+        WakeupHandler wakeupHandler = new(
+            wakeupObservations,
             snapshots,
-            bargeInDataPlane,
+            turnCommit,
+            wakeup,
             turnBoundary,
+            turnCompletion,
+            bargeInDataPlane,
             nearEnd,
-            startupGuard,
-            bargeInOptions.PlaybackStartupGuardMs);
-
-        // --- Closed effect dispatch. -------------------------------------------------------------
-        AssistantEffectRunner effectRunner = new(
+            recognition,
+            tasks,
             inputGate,
-            new RecognitionEffectHandler(recognition, turnContexts, controlSignals, tasks, operations, runScope),
-            new ResponseEffectHandler(responses, turnContexts, responseResources, tasks, logger, options.Conversation.ContinuousConversationEnabled, wakeup),
-            playbackInterruption,
-            publicEventEffects,
-            responses,
-            turnCompletion);
-        turnWriter.BindEffects(effectRunner);
-        turnCompletion.BindEffects(effectRunner);
+            logger);
 
-        // --- Data-plane routing and lifecycle. ---------------------------------------------------
+        // --- Data-plane routing and lifecycle. -------------------------------------------------
         // The speaker module never consumes the final processed capture: identity frames are cut
         // from the duplex frame's after-processor timeline and routed before the DTD sees the frame.
         List<IProcessedCaptureFrameSink> captureSinks = new(2);
@@ -308,28 +324,15 @@ internal static class AssistantRuntimeCompositionFactory
             speakerFrames = new SpeakerCaptureFrameFactory(speaker.Descriptor);
         }
 
-        WakeupInterruptOwner wakeupInterrupts = new(
-            ingress,
-            snapshots,
-            wakeup,
-            turnBoundary,
-            turnCompletion,
-            bargeInDataPlane,
-            nearEnd,
-            recognitionTurns,
-            tasks,
-            inputGate,
-            logger);
-
         captureSinks.Add(new CaptureConversationPipeline(
             wakeup,
             inputGate,
             turnBoundary,
             aecMetrics,
-            bargeInTurns,
+            conversationView,
             runScope,
             startupGuard,
-            wakeupInterrupts,
+            wakeupObservations,
             speechIngress,
             nearEnd,
             logger));
@@ -341,7 +344,7 @@ internal static class AssistantRuntimeCompositionFactory
                 startupGuard,
                 bargeInOptions,
                 timeProvider,
-                bargeInTurns,
+                conversationView,
                 nearEnd!,
                 benchmarkProbe,
                 logger,
@@ -382,8 +385,8 @@ internal static class AssistantRuntimeCompositionFactory
             ingress,
             subscriptions,
             tasks,
-            turnCompletion,
-            recognitionTurns,
+            publicEventEffects,
+            recognitionHandler,
             speakerGate,
             bargeInDataPlane,
             nearEnd,
@@ -413,21 +416,18 @@ internal static class AssistantRuntimeCompositionFactory
             controlLoop,
             operations,
             snapshots,
-            turnWriter,
+            turnCommit,
             projection,
             turnContexts,
+            deferredRecognition,
             speechIngress,
-            speechBoundary,
-            recognitionTurns,
-            bargeInTurns,
-            nearEndHandler,
-            nearEnd,
-            playbackStartedHandler,
-            wakeupInterrupts,
+            turnBoundaryHandler,
+            recognitionHandler,
+            bargeInHandler,
+            wakeupHandler,
             speakerGateHost,
             faults,
-            tasks,
-            runScope);
+            tasks);
         controlLoop.Bind(controlLoopRouter);
 
         var services = new AssistantRuntimeCompositionServices
@@ -437,7 +437,7 @@ internal static class AssistantRuntimeCompositionFactory
             TurnState = snapshots,
             SpeechBoundary = speechIngress,
             TurnContexts = turnContexts,
-            Recognition = recognitionTurns,
+            DeferredRecognition = deferredRecognition,
             Wakeup = wakeup,
             SpeechPlayback = playbackSessions,
         };

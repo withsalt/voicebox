@@ -4,7 +4,6 @@ using VoiceBox.Assistant.Kernel;
 using VoiceBox.Assistant.Kernel.Effects;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
@@ -24,9 +23,9 @@ internal sealed class AssistantControlLoopTurnWriter
     private readonly TurnStateProjection _projection;
     private readonly List<ICommittedTurnObserver> _committedObservers;
     private readonly AssistantRuntimePublicEventEffectHandler _events;
+    private readonly IAssistantEffectExecutor _effects;
     private readonly AssistantControlLoop _controlLoop;
     private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
-    private IAssistantEffectExecutor? _effects;
     private long _lastPublicationSequence;
 
     public AssistantControlLoopTurnWriter(
@@ -34,6 +33,7 @@ internal sealed class AssistantControlLoopTurnWriter
         TurnStateProjection projection,
         IEnumerable<ICommittedTurnObserver> committedObservers,
         AssistantRuntimePublicEventEffectHandler events,
+        IAssistantEffectExecutor effects,
         AssistantControlLoop controlLoop,
         VoiceAssistantBenchmarkProbe? benchmarkProbe)
     {
@@ -41,35 +41,13 @@ internal sealed class AssistantControlLoopTurnWriter
         _projection = projection ?? throw new ArgumentNullException(nameof(projection));
         _committedObservers = [.. committedObservers ?? throw new ArgumentNullException(nameof(committedObservers))];
         _events = events ?? throw new ArgumentNullException(nameof(events));
+        _effects = effects ?? throw new ArgumentNullException(nameof(effects));
         _controlLoop = controlLoop ?? throw new ArgumentNullException(nameof(controlLoop));
         _benchmarkProbe = benchmarkProbe;
     }
 
     public TurnSnapshot Snapshot => _snapshots.Snapshot;
 
-    public bool HasObserver => _benchmarkProbe is not null;
-
-    public void ObserveNearEndConfirmationBegin(long operationId)
-        => _benchmarkProbe?.ObserveControlTrace("near-end.confirmation.reduce.begin", operationId: operationId);
-
-    public void ObserveNearEndConfirmationEnd(
-        long operationId,
-        BargeInSemanticPlan plan,
-        ActiveNearEndDiagnosticSnapshot coordinator,
-        AssistantState assistantState,
-        bool isSpeakingWithoutPendingCandidate)
-    {
-        if (_benchmarkProbe is null)
-            return;
-        if (plan.Kind != BargeInSemanticPlanKind.None)
-            _benchmarkProbe.ObserveControlTrace("near-end.confirmation.reduced", plan.Decision.TurnId, operationId);
-        _benchmarkProbe.ObserveControlPlaneProgress(coordinator, assistantState, isSpeakingWithoutPendingCandidate);
-    }
-
-    /// <summary>
-    /// Composition binds the closed effect runner once its typed handlers exist. Kept separate
-    /// from construction because those handlers need a commit port of their own.
-    /// </summary>
     /// <summary>
     /// Registers a projection that must be refreshed inside the commit. Composition adds them
     /// before the loop starts; the list is never mutated afterwards.
@@ -77,20 +55,10 @@ internal sealed class AssistantControlLoopTurnWriter
     public void AddCommittedObserver(ICommittedTurnObserver observer)
         => _committedObservers.Add(observer ?? throw new ArgumentNullException(nameof(observer)));
 
-    public void BindEffects(IAssistantEffectExecutor effects)
-    {
-        if (_effects is not null)
-            throw new InvalidOperationException("Assistant effect runner was already bound.");
-
-        _effects = effects ?? throw new ArgumentNullException(nameof(effects));
-    }
-
     public KernelCommitResult Commit(TurnSignal signal)
     {
         if (!_controlLoop.IsInMutation)
-        {
             throw new InvalidOperationException("TurnKernel decisions must be committed by AssistantControlLoop.");
-        }
 
         TurnSnapshot previous = _snapshots.Snapshot;
         TurnDecision decision = TurnKernel.Reduce(previous, signal);
@@ -116,7 +84,7 @@ internal sealed class AssistantControlLoopTurnWriter
         {
             if (_benchmarkProbe is not null)
                 ObserveEffectExecution(effect);
-            ValueTask execution = _effects!.ExecuteAsync(effect);
+            ValueTask execution = _effects.ExecuteAsync(effect);
             if (!execution.IsCompletedSuccessfully)
             {
                 throw new InvalidOperationException($"Kernel effect '{effect.Kind}' performed asynchronous work on the control loop.");
@@ -145,5 +113,4 @@ internal sealed class AssistantControlLoopTurnWriter
                 break;
         }
     }
-
 }

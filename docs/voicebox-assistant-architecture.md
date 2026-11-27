@@ -307,22 +307,22 @@ ValueTask<EffectExecutionResult> ExecuteAsync(
 | `Runtime / Shell` | `Runtime/Lifecycle/`、`Runtime/Control/`、`Runtime/Effects/`、`Runtime/TurnContext/`、`Runtime/Pipelines/`、`Runtime/Gates/` | Shell 是这些协作对象的集合，不是某一个类 |
 | `Runtime / Facade` | `Runtime/AssistantRuntime.cs` | 仅接收协作对象集合、转发事件、Start/Stop/Dispose；只实现 `IDisposable` |
 | `Runtime / LifecycleCoordinator` | `Runtime/Lifecycle/Controllers/`、`Contracts/`、`Models/` | 启停序列 + 模块拓扑 + 订阅所有者 + 故障收敛 |
-| `Runtime / AssistantControlLoop` | `Runtime/Control/Controllers/`、`Contracts/`、`Models/`、`Queues/`、`State/`、`Adapters/` | 有界 MPSC ingress + 单消费者 + typed envelope + 封闭路由 |
-| `Runtime / TurnKernel commit` | `Runtime/Control/State/TurnSnapshotStore.cs`、`Runtime/Control/State/TurnStateProjection.cs`、`Runtime/Control/Controllers/AssistantControlLoopTurnWriter.cs`、`Runtime/Control/Projections/AssistantSignalKernelProjection.cs` | 快照唯一持有者与唯一提交者 |
+| `Runtime / AssistantControlLoop` | `Runtime/Control/Controllers/`、`Handlers/`、`Contracts/`、`Models/`、`Queues/`、`State/`、`Adapters/` | 有界 MPSC ingress + 单消费者 + typed envelope + 封闭路由；`Handlers/` 托管 `TurnBoundaryHandler`、`BargeInHandler`、`RecognitionHandler`、`WakeupHandler`、`SingleTalkAuthorizationHandler`（显式无环 DAG）；`State/` 含 `TurnCommitPort`、`DeferredRecognitionLedger`、`ActiveNearEndConversationView` |
+| `Runtime / TurnKernel commit` | `Runtime/Control/State/TurnSnapshotStore.cs`、`Runtime/Control/State/TurnStateProjection.cs`、`Runtime/Control/State/TurnCommitPort.cs`、`Runtime/Control/Controllers/AssistantControlLoopTurnWriter.cs` | 快照唯一持有者与唯一提交者；`TurnCommitPort` 仅暴露 `TryCommit` / `CommitRequired`，限 `Runtime/Control/Handlers/` 与 `AssistantControlLoopRouter` 调用 |
 | `Runtime / EffectRunner` | `Runtime/Effects/Execution/`、`Handlers/`、`Contracts/`、`Resources/` | 闭合 switch + 6 个能力族 handler |
 | `Runtime / OperationCorrelationGate` | `Runtime/Gates/OperationCorrelationGate.cs`、`Runtime/Control/Queues/CorrelatedObservationQueue.cs` | |
-| `Runtime / TaskSupervisor` | `Runtime/Lifecycle/Controllers/AssistantTaskSupervisor.cs` | 同时是 `IEffectBackgroundScheduler` |
+| `Runtime / TaskSupervisor` | `Runtime/Lifecycle/Controllers/AssistantTaskSupervisor.cs`、`Runtime/Contracts/IRuntimeTaskTracker.cs` | 同时是 `IEffectBackgroundScheduler` 与 `IRuntimeTaskTracker` |
 | `Runtime / TurnContextStore` | `Runtime/TurnContext/`、`Runtime/TurnContext/Contracts/` | |
 | `Runtime / PublicEventPublisher` | `Runtime/Publications/Contracts/`、`Models/`、`Dispatching/`、`Runtime/Effects/Handlers/AssistantRuntimePublicEventEffectHandler.cs` | 统一有序发布边界 |
 | `Composition` | `Composition/Builder/`、`Configuration/`、`Graph/`、`Plans/`、`Wiring/`、`Wiring/Models/`、`Exceptions/` | 配置验证与克隆实现位于 `Configuration/`，公开 options 留在 `Api/Configuration/` |
 | `Modules / AudioFrontend` | `Modules/AudioFrontend/Adapters/`、`Contracts/`、`Models/`、`Diagnostics/Metrics/` | typed input / output / render / processed / diagnostics 端口 |
-| `Modules / TurnBoundary` | `Modules/TurnBoundary/Contracts/`、`Models/`、`Controllers/`、`Adapters/` | `ITurnBoundarySource` + VAD adapter + host seam + ingress |
-| `Modules / Recognition` | `Modules/Recognition/Controllers/`、`Contracts/`、`Models/`、`Adapters/`、`Formatting/` | session、pre-ASR 缓冲、识别工作流 |
+| `Modules / TurnBoundary` | `Modules/TurnBoundary/Contracts/`、`Models/`、`Controllers/`、`Adapters/` | `ITurnBoundarySource` + VAD adapter + `SpeechBoundaryIngress` + `SpeechCandidateOwner` |
+| `Modules / Recognition` | `Modules/Recognition/Controllers/`、`Contracts/`、`Models/`、`Adapters/`、`Formatting/` | session、pre-ASR 缓冲、识别工作流；`IRecognitionSessionControlPort` 为控制面提供窄控制端口 |
 | `Modules / Response` | `Modules/Response/`、`Runtime/Effects/Resources/ResponseTurnResources.cs` | 会话消费、思考/文字事件、TTS 播放与 response operation |
 | `Modules / Playback` | `Modules/Playback/Contracts/`、`Models/`、`Controllers/`、`Adapters/`、`Buffering/` | synthesis queue、背压、preroll、drain |
-| `Modules / Wakeup` | `Modules/Wakeup/Contracts/`、`Models/`、`Controllers/`、`Adapters/`、`Buffering/`、`Extensions/` | mode / pre-roll / authorization / service adapter + 会话内打断 |
-| `Modules / Speaker` | `Modules/Speaker/Contracts/`、`Models/`、`Controllers/`、`Enrollment/`、`Evidence/`、`Profiles/`、`Policies/`、`State/`、`Buffering/`、`Configuration/`、`Diagnostics/`、`Exceptions/`、`Extensions/` | identity tap + ring + 语音门控预取 + evidence cache + policy + 注册 |
-| `Modules / BargeIn` | `Modules/BargeIn/Contracts/`、`Models/`、`Controllers/`、`Adapters/`、`Policies/`、`State/`、`Buffering/`、`RenderAware/` | 候选所有者、验证回合所有者、打断裁决、数据面控制器；RenderAware 也按契约、模型、控制器、估计器、策略分类 |
+| `Modules / Wakeup` | `Modules/Wakeup/Contracts/`、`Models/`、`Controllers/`、`Adapters/`、`Buffering/`、`Extensions/` | mode / pre-roll / authorization / service adapter + 数据面 `WakeupObservationQueue`（控制面打断在 `Runtime/Control/Handlers/WakeupHandler`） |
+| `Modules / Speaker` | `Modules/Speaker/Contracts/`、`Models/`、`Controllers/`、`Enrollment/`、`Evidence/`、`Profiles/`、`Policies/`、`State/`、`Buffering/`、`Configuration/`、`Diagnostics/`、`Exceptions/`、`Extensions/` | identity tap + ring + 语音门控预取 + `SpeakerEvidenceReader` + 选窗策略（`WakeupSpeechWindowSelectionStrategy` / `RecentSpeechWindowSelectionStrategy`）+ 纯判定 `SpeakerDecisionPolicy` + 先验状态 `RecentOwnerMatchState` + 注册协作者 |
+| `Modules / BargeIn` | `Modules/BargeIn/Contracts/`、`Models/`、`Controllers/`、`Adapters/`、`Policies/`、`State/`、`Buffering/`、`RenderAware/` | 验证回合所有者、`NearEndDataPlane`（唯一状态所有者 + `NearEndTimelineMath` / `NearEndDiagnosticsLog`）；RenderAware 含 `RenderAwarePlaybackBargeInDetector` 及 `DspHopMath` / `AcousticPathChangeGuard` / `RenderAwareDetectorMetrics` |
 | `Realtime / AudioFrameRouter` | `Realtime/Routing/AudioFrameRouter.cs` | |
 | `Realtime / Buffers` | `Modules/BargeIn/Buffering/NearEndAudioReservoir.cs`、`Realtime/Timeline/BoundedFractionalRenderBuffer.cs`、`Runtime/Control/Queues/BoundedMpscQueue.cs` | |
 | `Realtime / Resampling` | `Realtime/Resampling/AudioResamplerPool.cs` | |
@@ -450,13 +450,31 @@ Conversation.Mcp ──▶ Abstractions + ModelContextProtocol.*      # 不引�
 
 识别模块内，`RecognitionModule._lock` 总是先于 `RecognitionSession` 锁获取。仅涉及 session 的音频 admission / drain 路径可以在不持模块锁的情况下获取 session 锁，但必须先释放再获取模块锁。Provider 调用始终在两个锁之外。
 
-`ActiveNearEndCoordinator._lock` 是近端采集的唯一数据面锁。`NearEndEndpointPolicy`、`NearEndSpeakerCandidateState`、`NearEndCaptureSession` 三个所有者类型没有私有锁；对它们的每次修改都发生在 coordinator 已持有 `_lock` 时。`NearEndCaptureSession.ReadActiveTurnIdVolatile()` 是唯一的无锁读，存在的目的仅是让双工回调在取 `_lock` 前跳过非活跃帧。给这些所有者类型添加第二把锁必须同步更新本节与 endpoint 交错契约测试。
+`NearEndDataPlane._lock` 是近端数据面的唯一**状态锁**，保护全部 7 个近端子状态机（候选、采集、端点、延迟提交、播放降音、时间线缓冲、冷却/诊断）以及 pending/timer/speakerWait 字段，各子状态机不持有私有锁。除状态锁外，近端侧存在两把无状态字段的**操作顺序门**与一把播放执行锁，须严格区分：
+
+- `NearEndDataPlane._feedGate`（操作顺序门）：仅用于串行化 ASR feed 顺序、backlog 快照+补喂、confirmation tail drain、pending capture 激活、commit 与 timer expiry；允许在门内依次获取 `NearEndDataPlane._lock` 或（释放 `_lock` 后）`RecognitionModule._lock → RecognitionSession._lock`。`_feedGate` 严禁重入，且不得持门调用 `ExecutePlayback`、`EndCapture` 或 `TryEvaluateCurrentSpeaker`。
+- `NearEndDataPlane._speakerEvaluationGate`（操作顺序门）：串行化声纹评估及前后两段 `_lock` 更新；允许门内获取 `NearEndDataPlane._lock` 与 `SpeechGatedSpeakerVerifier` 内部短锁（timeline / cache / scheduler / `RecentOwnerMatchState._lock`），严禁嵌套在 `_feedGate` 内。
+- `NearEndEffectExecutor._playbackGate` → `SpeechPlaybackCoordinator._gate`：始终在 `NearEndDataPlane._lock` 与 `_feedGate` 均已释放后获取，并由 Debug 构建中的 `Monitor.IsEntered` 断言守卫。`NearEndDataPlane` 的异步声纹等待任务（`WaitForSpeakerDecisionAsync`）通过 `IRuntimeTaskTracker` 登记到 `AssistantTaskSupervisor`，不存在未监管的后台 `Task.Run`。
 
 `WakeupSessionGate._lock` 保护 mode / timeline / authorization 状态。其 `WakeupDetectorAdapter` 拥有一个独立的 provider gate，仅用于串行化 detector 调用；它不与 gate 锁一同获取，且 detector provider 总是在所有状态锁释放之后调用。较新的 lifecycle 版本会使过期的 start / feed / restart 失效，因此 Stop / Dispose 之后不会再出现 detector Feed 或复活的 Start。同步 provider 回调可以请求嵌套转换，adapter 以可重入方式处理而不等待自己的 provider gate。
 
 Provider 调用、用户回调、logging provider、`await` 和阻塞等待在持有任何锁时都被禁止。音频回调只允许读取不可变投影并入队一个有界 typed signal；不得获取生命周期锁或控制命令锁。provider gate 不是状态锁，不得用它重新引入「锁内调用 provider」。
 
 新增嵌套锁必须先写入本节并被并发压力测试覆盖，才能进入生产使用。
+
+### 9.3 控制面四阶段提交契约
+
+控制面处理器（`Runtime/Control/Handlers/`）与 `AssistantControlLoopRouter` 通过窄端口 `TurnCommitPort`（仅暴露 `TryCommit` 与 `CommitRequired`）向唯一提交者 `AssistantControlLoopTurnWriter.Commit` 发起状态转移，必须遵守以下四阶段契约与边界：
+
+1. **Stage 1 — Observe（查询或可补偿预留）**：采集构造 `TurnSignal` 与后续应用所需的最小事实。公开 Turn 状态与公开事件绝不在 `TurnKernel.Reduce` 接受前出现；对私有状态的预留（如 `StopCapture`、候选期 `TurnContext`、ASR session 挂载、近端 `TryCommit` lease）必须可撤销或可补偿。
+2. **Stage 2 — Commit（唯一提交 + 同步 Effect 执行）**：在 `AssistantControlLoop.BeginMutation` 串行化 latch 内经 `TurnCommitPort` 调用 `AssistantControlLoopTurnWriter.Commit`。Commit 期间同步执行的 Effect（如 `CompleteTurnEffect`、`PrepareRecognitionEffect`、`StopPlaybackEffect`、`CancelResponseEffect`）合法且可能修改同一批私有 owner。
+3. **Stage 3 — Revalidate + Apply / Compensate（重校验迁移或显式补偿）**：Commit 接受后不得假定私有 owner 仍停留在 Stage 1 状态，须经 `IsCurrentTurn` / `HasValidation` / `TryGet*` 重校验后再完成剩余私有迁移；Commit 被拒绝时必须对不可逆预留执行显式补偿（如 `AbortCapture`、`CommitAsrStartFailure`、`CleanupAbandonedAsrSession`）。
+4. **Stage 4 — CompleteSignal（统一完成通知）**：由 `AssistantControlLoopRouter` 在 Handler 全部 Apply 或补偿结束后，依据 `ControlSignalOutcome` 统一调用 `CompleteSignal`，确保 producer 续体绝不观察到半应用状态。
+
+不变量补充：
+- **串行化 Latch 而非线程亲和**：`AssistantControlLoop.BeginMutation` 通过原子 latch 保证单分派串行，不施加 `CurrentManagedThreadId` 线程亲和限制；
+- **锁外提交**：Handler 严禁在持有任何 owner 锁时调用 `TurnCommitPort`，防止同步 Effect 重入死锁；
+- **命名空间级提交边界**：`Modules.*`、`Runtime.Effects.*`、`Runtime.Lifecycle.*` 零引用 `TurnCommitPort` 与 `AssistantControlLoopTurnWriter`；仅 `Runtime.Control.Handlers.*` 与 `AssistantControlLoopRouter` 的方法 IL 允许调用 `TurnCommitPort.TryCommit` / `CommitRequired`（由 `ControlLoopContractTests` 扫描锁定）。
 
 ## 10. 有序发布边界
 
@@ -530,7 +548,9 @@ stateful 事件在 commit 时取号而不是在 signal 入队时取号，因为�
 | Builder / DI | Assistant 组合根与模块配置 |
 | Ports and Adapters | Audio、Turn Boundary、ASR、Response Generation、LLM、TTS、KWS、Speaker |
 | State Machine / Reducer | Runtime lifecycle 与纯 TurnKernel 状态转移；二者分离 |
-| Strategy | wakeup、barge-in、speaker、conversation policy |
+| Control-Plane Handler + Narrow Commit Port | `Runtime/Control/Handlers/` 显式无环 DAG + `TurnCommitPort`（仅 `TryCommit` / `CommitRequired`），直接线性提交四阶段事务，不经中转 Plan DTO 往返 |
+| Functional Core / Imperative Shell + Strategy | `SpeechGatedSpeakerVerifier`（短编排壳）+ `SpeakerDecisionPolicy`（纯判定核）+ `ISpeakerWindowSelectionStrategy`（Wakeup / Recent 选窗策略）+ `RecentOwnerMatchState`（先验生命周期） |
+| Strategy | wakeup、barge-in、speaker window selection、conversation policy |
 | Pipeline / Composite | Audio Frontend 处理链和 Response -> TTS -> Playback |
 | Observer | 对外事件与诊断事件 |
 | Supervisor | 后台任务、取消、故障收敛 |

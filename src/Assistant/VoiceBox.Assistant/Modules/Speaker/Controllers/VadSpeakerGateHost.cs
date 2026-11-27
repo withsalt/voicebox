@@ -3,7 +3,6 @@ using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -28,7 +27,6 @@ internal sealed class VadSpeakerGateHost : IVadSpeakerGateHost
     private readonly AssistantTaskSupervisor _tasks;
     private readonly RuntimeRunScope _runScope;
     private readonly CorrelatedObservationQueue<VadSpeakerGateVerdict> _observations;
-    private SpeechBoundaryCoordinator? _speechEnded;
 
     public VadSpeakerGateHost(
         AssistantControlIngress ingress,
@@ -49,10 +47,6 @@ internal sealed class VadSpeakerGateHost : IVadSpeakerGateHost
             mismatchMessageKey: "speaker-gate-observation-mismatch");
     }
 
-    /// <summary>Composition binds the turn boundary that owns the no-speaker fallback path.</summary>
-    public void Bind(SpeechBoundaryCoordinator speechEnded)
-        => _speechEnded = speechEnded ?? throw new ArgumentNullException(nameof(speechEnded));
-
     public CancellationToken RunToken => _runScope.Token;
 
     public bool IsRunCancelled => _runScope.IsCancelled;
@@ -62,28 +56,12 @@ internal sealed class VadSpeakerGateHost : IVadSpeakerGateHost
     public void Track(string taskName, Task task)
         => _tasks.Track(task, taskName, ownerTurnId: null, AssistantTaskFaultPolicy.ObserveAndLog);
 
-    public SpeechBoundaryObservation SpeechEndedWithoutSpeakerGate(TimeSpan duration)
-        => _speechEnded!.HandleSpeechEnded(duration);
-
-    public void SubmitGateResolved(
-        long operationId,
-        SpeakerVerificationPurpose purpose,
-        BargeInSpeakerGateStatus status,
-        TimeSpan? pendingSpeechEnd)
+    public void SubmitGateResolved(long operationId, SpeakerVerificationPurpose purpose, BargeInSpeakerGateStatus status, TimeSpan? pendingSpeechEnd)
     {
-        if (!_observations.TryWrite(
-                operationId,
-                new VadSpeakerGateVerdict(purpose, status, pendingSpeechEnd),
-                "speaker-gate-observation-overflow"))
-        {
+        if (!_observations.TryWrite(operationId, new VadSpeakerGateVerdict(purpose, status, pendingSpeechEnd), "speaker-gate-observation-overflow"))
             return;
-        }
 
-        if (!_ingress.TryEnqueueCritical(
-                AssistantSignal.SpeakerGateResolved(operationId),
-                Stopwatch.GetTimestamp(),
-                AssistantSignalSource.Validation,
-                out _))
+        if (!_ingress.TryEnqueueCritical(AssistantSignal.SpeakerGateResolved(operationId), Stopwatch.GetTimestamp(), AssistantSignalSource.Validation, out _))
         {
             _ingress.TryTerminate(
                 new KernelFailure("VBX-CTRL-016", "capacity", "vad-speaker-data-plane", "speaker-gate-admission-failed"),
@@ -96,11 +74,7 @@ internal sealed class VadSpeakerGateHost : IVadSpeakerGateHost
     /// Takes the payload of an admitted verdict on the control consumer. A mismatch means the
     /// queue and the signal stream diverged, which is a terminal ordering fault.
     /// </summary>
-    public bool TryTakeObservation(
-        long operationId,
-        out SpeakerVerificationPurpose purpose,
-        out BargeInSpeakerGateStatus status,
-        out TimeSpan? pendingSpeechEnd)
+    public bool TryTakeObservation(long operationId, out SpeakerVerificationPurpose purpose, out BargeInSpeakerGateStatus status, out TimeSpan? pendingSpeechEnd)
     {
         purpose = default;
         status = default;
@@ -114,8 +88,5 @@ internal sealed class VadSpeakerGateHost : IVadSpeakerGateHost
         return true;
     }
 
-    private readonly record struct VadSpeakerGateVerdict(
-        SpeakerVerificationPurpose Purpose,
-        BargeInSpeakerGateStatus Status,
-        TimeSpan? PendingSpeechEnd);
+    private readonly record struct VadSpeakerGateVerdict(SpeakerVerificationPurpose Purpose, BargeInSpeakerGateStatus Status, TimeSpan? PendingSpeechEnd);
 }

@@ -243,18 +243,19 @@ public sealed partial class VoiceAssistantLifecycleTests
             .Select(static field => field.FieldType.Name)
             .ToArray();
 
-        // Identity ring, evidence cache, bounded inference scheduler, speech-gated prefetch, window
-        // geometry, quality gate and the validated policy are separate owners behind the verifier.
+        // Identity ring, evidence cache, bounded inference scheduler, speech-gated prefetch,
+        // evidence reader, pure decision policy, prior state, and validated policy are separate owners.
         Assert.Contains("SpeakerAudioTimelineBuffer", fieldTypes);
         Assert.Contains("SpeakerEvidenceCache", fieldTypes);
         Assert.Contains("SpeakerInferenceScheduler", fieldTypes);
         Assert.Contains("SpeakerSpeechPrefetchGate", fieldTypes);
-        Assert.Contains("SpeakerEvidenceWindowSelector", fieldTypes);
-        Assert.Contains("SpeakerWindowQualityEvaluator", fieldTypes);
         Assert.Contains("SpeakerVerificationPolicy", fieldTypes);
+        Assert.Contains("SpeakerEvidenceReader", fieldTypes);
+        Assert.Contains("SpeakerDecisionPolicy", fieldTypes);
+        Assert.Contains("RecentOwnerMatchState", fieldTypes);
 
         // The verifier holds owner references only: no raw evidence map, no worker task, no channel,
-        // no duplicated window geometry.
+        // no duplicated window geometry, and no inline prior-match lock/fields.
         string[] fieldNames = verifier
             .GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
             .Select(static field => field.Name)
@@ -263,8 +264,34 @@ public sealed partial class VoiceAssistantLifecycleTests
         Assert.DoesNotContain("_worker", fieldNames);
         Assert.DoesNotContain("_windowSamples", fieldNames);
         Assert.DoesNotContain("_hopSamples", fieldNames);
+        Assert.DoesNotContain("_priorLock", fieldNames);
+        Assert.DoesNotContain("_lastOwnerMatchEpoch", fieldNames);
+        Assert.DoesNotContain("_lastOwnerMatchEvidenceEnd", fieldNames);
         Assert.DoesNotContain(fieldTypes, value => value.Contains("Channel", StringComparison.Ordinal));
         Assert.DoesNotContain(fieldTypes, value => value.Contains("Dictionary", StringComparison.Ordinal) && value != "IReadOnlyDictionary`2");
+
+        // Pure decision policy holds no runtime infrastructure (logger, scheduler, speaker provider, cache, timeline, or mutable state).
+        Type decisionPolicy = assembly.GetType("VoiceBox.Assistant.Modules.Speaker.Policies.SpeakerDecisionPolicy")!;
+        Assert.Empty(decisionPolicy.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public));
+
+        // Window selection strategies are pure algorithms with no runtime infrastructure dependencies.
+        Type wakeupStrategy = assembly.GetType("VoiceBox.Assistant.Modules.Speaker.Evidence.WakeupSpeechWindowSelectionStrategy")!;
+        Type recentStrategy = assembly.GetType("VoiceBox.Assistant.Modules.Speaker.Evidence.RecentSpeechWindowSelectionStrategy")!;
+        Assert.Empty(wakeupStrategy.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public));
+        Assert.Empty(recentStrategy.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public));
+
+        // Reader owns window selection strategies and geometry, never the speaker provider.
+        Type reader = assembly.GetType("VoiceBox.Assistant.Modules.Speaker.Evidence.SpeakerEvidenceReader")!;
+        string[] readerFieldTypes = reader.GetFields(BindingFlags.Instance | BindingFlags.NonPublic).Select(static field => field.FieldType.Name).ToArray();
+        Assert.Contains("ISpeakerWindowSelectionStrategy", readerFieldTypes);
+        Assert.Contains("SpeakerEvidenceWindowSelector", readerFieldTypes);
+        Assert.DoesNotContain("ISpeakerService", readerFieldTypes);
+
+        // Prior state owns concurrency state without depending on inference or provider infrastructure.
+        Type priorState = assembly.GetType("VoiceBox.Assistant.Modules.Speaker.State.RecentOwnerMatchState")!;
+        string[] priorFieldTypes = priorState.GetFields(BindingFlags.Instance | BindingFlags.NonPublic).Select(static field => field.FieldType.Name).ToArray();
+        Assert.DoesNotContain("ISpeakerService", priorFieldTypes);
+        Assert.DoesNotContain("SpeakerInferenceScheduler", priorFieldTypes);
 
         // The scheduler is the only owner of the provider worker; the prefetch gate never calls the
         // provider itself.

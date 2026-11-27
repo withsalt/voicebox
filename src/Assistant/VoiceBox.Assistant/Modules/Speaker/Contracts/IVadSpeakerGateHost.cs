@@ -15,17 +15,7 @@ internal interface IVadSpeakerGateHost
 
     long NextOperationId();
 
-    void SubmitGateResolved(
-        long operationId,
-        SpeakerVerificationPurpose purpose,
-        BargeInSpeakerGateStatus status,
-        TimeSpan? pendingSpeechEnd);
-
-    /// <summary>
-    /// Completes the boundary directly when the composition has no speaker evidence, instead of
-    /// waiting for a verdict that will never arrive.
-    /// </summary>
-    SpeechBoundaryObservation SpeechEndedWithoutSpeakerGate(TimeSpan duration);
+    void SubmitGateResolved(long operationId, SpeakerVerificationPurpose purpose, BargeInSpeakerGateStatus status, TimeSpan? pendingSpeechEnd);
 
     void Track(string taskName, Task task);
 }

@@ -860,11 +860,11 @@ public sealed class NearEndStateOwnershipTests
     public void TailDuration_UsesSamplesPerChannelForStereo()
     {
         DuplexAudioFrame mono = Frame(startSample: 0, sampleCount: 320, streamEpoch: 1);
-        Assert.Equal(20.0, NearEndDataPlane.ComputeTailDurationMs(in mono, tailStartSample: 0), 6);
+        Assert.Equal(20.0, NearEndTimelineMath.ComputeTailDurationMs(in mono, tailStartSample: 0), 6);
 
         DuplexAudioFrame stereo = Frame(startSample: 0, sampleCount: 320, streamEpoch: 1, channels: 2);
-        Assert.Equal(20.0, NearEndDataPlane.ComputeTailDurationMs(in stereo, tailStartSample: 0), 6);
-        Assert.Equal(10.0, NearEndDataPlane.ComputeTailDurationMs(in stereo, tailStartSample: 320), 6);
+        Assert.Equal(20.0, NearEndTimelineMath.ComputeTailDurationMs(in stereo, tailStartSample: 0), 6);
+        Assert.Equal(10.0, NearEndTimelineMath.ComputeTailDurationMs(in stereo, tailStartSample: 320), 6);
     }
 
     // -----------------------------------------------------------------------------------

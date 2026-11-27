@@ -32,4 +32,6 @@ internal sealed class NearEndModuleDependencies
     public ISpeakerEvidenceProvider? SpeakerEvidence { get; init; }
 
     public TimeProvider? TimeProvider { get; init; }
+
+    public IRuntimeTaskTracker? TaskTracker { get; init; }
 }

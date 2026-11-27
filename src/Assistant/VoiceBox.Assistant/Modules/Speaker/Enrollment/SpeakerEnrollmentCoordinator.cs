@@ -4,19 +4,15 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Assistant.Modules.Speaker.Configuration;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Exceptions;
 using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.Speaker.Profiles;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AudioService;
-using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.SpeakerService;
 using VoiceBox.Core.Services.VadService;
-using VoiceBox.Core.Services.VadService.Models;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Enrollment;
 
@@ -40,14 +36,10 @@ public sealed class SpeakerEnrollmentCoordinator
     private readonly ILogger _logger;
     private readonly SpeakerCaptureDescriptor _descriptor;
     private readonly SpeakerCaptureFrameFactory _frames;
-    private readonly SpeakerEnrollmentSegmentCollector _collector = new();
     private readonly SpeakerEnrollmentQualityEvaluator _quality;
-    private readonly SpeakerProfileBuilder _builder;
-    private readonly float _threshold;
-    private volatile bool _doubleTalkActive;
-    private SpeakerEnrollmentProgressEventArgs? _activeSegment;
+    private readonly SpeakerEnrollmentProfileAssembler _assembler;
     private int _running;
-    private EnrollmentCheckpoint? _pending;
+    private SpeakerEnrollmentCheckpoint? _pending;
 
     public SpeakerEnrollmentCoordinator(
         IAudioDuplexService audio,
@@ -90,8 +82,9 @@ public sealed class SpeakerEnrollmentCoordinator
         ValidateAudioFormat();
         _frames = new SpeakerCaptureFrameFactory(_descriptor);
         _quality = new SpeakerEnrollmentQualityEvaluator(_speaker, _options);
-        _builder = new SpeakerProfileBuilder(_speaker, _options);
-        _threshold = _speakerOptions.Threshold ?? _speaker.Threshold;
+        var builder = new SpeakerProfileBuilder(_speaker, _options);
+        float threshold = _speakerOptions.Threshold ?? _speaker.Threshold;
+        _assembler = new SpeakerEnrollmentProfileAssembler(_speaker, _descriptor, _options, builder, threshold, _logger);
     }
 
     public event EventHandler<SpeakerEnrollmentProgressEventArgs>? ProgressChanged;
@@ -105,15 +98,7 @@ public sealed class SpeakerEnrollmentCoordinator
     /// Accepted segments kept after a failed <see cref="EnrollAsync()"/>; the next call continues
     /// here instead of re-recording earlier segments. Null when there is nothing to resume.
     /// </summary>
-    public SpeakerEnrollmentResumeInfo? PendingResume =>
-        _pending is null
-            ? null
-            : new SpeakerEnrollmentResumeInfo(
-                _pending.NextStage,
-                _pending.NextIndex,
-                _pending.Clean.Count,
-                _pending.DoubleTalk.Count,
-                _pending.CleanConfirmationPassed);
+    public SpeakerEnrollmentResumeInfo? PendingResume => _pending?.ToResumeInfo();
 
     /// <summary>Drops kept segments so the next <see cref="EnrollAsync()"/> starts from clean segment 1.</summary>
     public void DiscardPendingEnrollment()
@@ -125,21 +110,7 @@ public sealed class SpeakerEnrollmentCoordinator
 
     /// <summary>True when a v2 profile exists and holds a usable variant for the current front end.</summary>
     public bool HasUsableProfile(bool requireDoubleTalkBank = false)
-    {
-        try
-        {
-            OwnerSpeakerProfile profile = SpeakerProfileStore.Load(_speaker, ProfilePath);
-            var banks = new List<SpeakerPurposeBank> { SpeakerPurposeBank.CleanNearEnd };
-            if (requireDoubleTalkBank)
-                banks.Add(SpeakerPurposeBank.DoubleTalkNearEnd);
-            _ = SpeakerProfileStore.RequireVariant(profile, _descriptor, banks, ProfilePath);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
+        => _assembler.HasUsableProfile(ProfilePath, requireDoubleTalkBank);
 
     /// <summary>
     /// Records every segment back-to-back and completes the profile. A later call on the same
@@ -179,18 +150,18 @@ public sealed class SpeakerEnrollmentCoordinator
                 "Double-talk enrollment requires an ISpeakerEnrollmentStimulusPlayer; pass DoubleTalkSegmentCount = 0 to enroll the clean bank only.");
         }
 
-        DuplexAudioFrameHandler onDuplex = OnDuplexFrame;
-        EventHandler<VADEventArgs> onSpeaking = OnSpeaking;
-        _audio.OnDuplexAudioFrame += onDuplex;
-        _vad.OnSpeaking += onSpeaking;
-        _collector.Progress += OnCollectorProgress;
+        var captureSession = new SpeakerEnrollmentCaptureSession(_audio, _vad, _speaker.SampleRate, _options, _stimulus, _nearEndDetector, _frames, _quality, _logger);
+        captureSession.ProgressChanged += OnSessionProgress;
+        captureSession.AttachSubscriptions();
 
-        bool audioStarted = false;
         bool resuming = _pending is not null;
-        EnrollmentCheckpoint session = (_pending ?? new EnrollmentCheckpoint()).Clone();
+        SpeakerEnrollmentCheckpoint session = (_pending ?? new SpeakerEnrollmentCheckpoint()).Clone();
         try
         {
-            RaiseProgress(new SpeakerEnrollmentProgressEventArgs { Stage = SpeakerEnrollmentStage.PreparingFrontend });
+            RaiseProgress(new SpeakerEnrollmentProgressEventArgs
+            {
+                Stage = SpeakerEnrollmentStage.PreparingFrontend,
+            });
             if (resuming)
             {
                 _logger.LogInformation(
@@ -214,10 +185,7 @@ public sealed class SpeakerEnrollmentCoordinator
                 });
             }
 
-            _vad.Reset();
-            _nearEndDetector?.ResetStream();
-            await _audio.StartAsync(cancellationToken: ct).ConfigureAwait(false);
-            audioStarted = true;
+            await captureSession.StartAudioAsync(ct).ConfigureAwait(false);
 
             int requiredSamples = SamplesFor(_options.SegmentSpeech);
             int confirmationSamples = SamplesFor(_options.ConfirmationSpeech);
@@ -227,6 +195,7 @@ public sealed class SpeakerEnrollmentCoordinator
             if (resumeStage == SpeakerEnrollmentStage.CleanEnrollment)
             {
                 await CollectSegmentsAsync(
+                    captureSession,
                     SpeakerEnrollmentStage.CleanEnrollment,
                     SpeakerEnrollmentCondition.Clean,
                     _options.CleanSegmentCount,
@@ -245,6 +214,7 @@ public sealed class SpeakerEnrollmentCoordinator
             if (wantDoubleTalk && resumeStage == SpeakerEnrollmentStage.DoubleTalkEnrollment)
             {
                 await CollectSegmentsAsync(
+                    captureSession,
                     SpeakerEnrollmentStage.DoubleTalkEnrollment,
                     SpeakerEnrollmentCondition.DoubleTalk,
                     _options.DoubleTalkSegmentCount,
@@ -259,141 +229,31 @@ public sealed class SpeakerEnrollmentCoordinator
                 Persist(session, SpeakerEnrollmentStage.CleanConfirmation, 0);
             }
 
-            RaiseProgress(new SpeakerEnrollmentProgressEventArgs { Stage = SpeakerEnrollmentStage.BuildingProfile });
-            SpeakerBankBuildResult? cleanBank = _builder.TryBuildBank(session.Clean, _options.MinCleanSegmentsRetained);
-            if (cleanBank is null || !cleanBank.Bank.IsUsable || cleanBank.Retained.Count < _options.MinCleanSegmentsRetained)
+            RaiseProgress(new SpeakerEnrollmentProgressEventArgs
             {
-                session.Clean.Clear();
-                session.CleanConfirmationPassed = false;
-                session.CleanConfirmationScore = 0;
-                Persist(session, SpeakerEnrollmentStage.CleanEnrollment, 0);
-                throw Failure(
-                    SpeakerEnrollmentReasonCode.NotEnoughSegments,
-                    cleanBank is null
-                        ? "clean 段无法构建 bank。"
-                        : $"clean 段保留 {cleanBank.Retained.Count} 段，少于要求的 {_options.MinCleanSegmentsRetained} 段（剔除离群 {cleanBank.Discarded.Count} 段）。",
-                    SpeakerEnrollmentStage.CleanEnrollment,
-                    0);
-            }
+                Stage = SpeakerEnrollmentStage.BuildingProfile,
+            });
+            SpeakerBankBuildResult cleanBank = BuildRequiredCleanBank(session);
+            SpeakerBankBuildResult? doubleTalkBank = wantDoubleTalk ? BuildRequiredDoubleTalkBank(session) : null;
 
-            SpeakerBankBuildResult? doubleTalkBank = null;
-            if (wantDoubleTalk)
-            {
-                doubleTalkBank = _builder.TryBuildBank(session.DoubleTalk, _options.MinDoubleTalkSegmentsRetained);
-                if (doubleTalkBank is null || !doubleTalkBank.Bank.IsUsable || doubleTalkBank.Retained.Count < _options.MinDoubleTalkSegmentsRetained)
-                {
-                    session.DoubleTalk.Clear();
-                    session.CleanConfirmationPassed = false;
-                    session.CleanConfirmationScore = 0;
-                    Persist(session, SpeakerEnrollmentStage.DoubleTalkEnrollment, 0);
-                    throw Failure(
-                        SpeakerEnrollmentReasonCode.NotEnoughSegments,
-                        doubleTalkBank is null
-                            ? "double-talk 段无法构建 bank。"
-                            : $"double-talk 段保留 {doubleTalkBank.Retained.Count} 段，少于要求的 {_options.MinDoubleTalkSegmentsRetained} 段。",
-                        SpeakerEnrollmentStage.DoubleTalkEnrollment,
-                        0);
-                }
-            }
-
-            // Independent confirmation: never enters the prototypes, evaluated with the online rules.
-            double cleanConfirmation;
-            if (session.CleanConfirmationPassed)
-            {
-                cleanConfirmation = session.CleanConfirmationScore;
-            }
-            else
-            {
-                Persist(session, SpeakerEnrollmentStage.CleanConfirmation, 0);
-                try
-                {
-                    cleanConfirmation = await ConfirmAsync(
-                        SpeakerEnrollmentStage.CleanConfirmation,
-                        SpeakerEnrollmentCondition.Clean,
-                        cleanBank.Bank,
-                        _speakerOptions.Confirmation,
-                        confirmationSamples,
-                        pacer,
-                        ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is SpeakerEnrollmentException or OperationCanceledException)
-                {
-                    Persist(session, SpeakerEnrollmentStage.CleanConfirmation, 0);
-                    throw;
-                }
-
-                session.CleanConfirmationPassed = true;
-                session.CleanConfirmationScore = cleanConfirmation;
-                Persist(session, wantDoubleTalk ? SpeakerEnrollmentStage.DoubleTalkConfirmation : SpeakerEnrollmentStage.SavingProfile, 0);
-            }
-
-            double doubleTalkConfirmation = double.NaN;
-            if (doubleTalkBank is not null)
-            {
-                if (session.DoubleTalkConfirmationPassed)
-                {
-                    doubleTalkConfirmation = session.DoubleTalkConfirmationScore;
-                }
-                else
-                {
-                    Persist(session, SpeakerEnrollmentStage.DoubleTalkConfirmation, 0);
-                    try
-                    {
-                        doubleTalkConfirmation = await ConfirmAsync(
-                            SpeakerEnrollmentStage.DoubleTalkConfirmation,
-                            SpeakerEnrollmentCondition.DoubleTalk,
-                            doubleTalkBank.Bank,
-                            _speakerOptions.Confirmation,
-                            confirmationSamples,
-                            pacer,
-                            ct).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is SpeakerEnrollmentException or OperationCanceledException)
-                    {
-                        Persist(session, SpeakerEnrollmentStage.DoubleTalkConfirmation, 0);
-                        throw;
-                    }
-
-                    session.DoubleTalkConfirmationPassed = true;
-                    session.DoubleTalkConfirmationScore = doubleTalkConfirmation;
-                }
-            }
+            double cleanConfirmation = await ConfirmCleanBankAsync(captureSession, session, cleanBank.Bank, wantDoubleTalk, confirmationSamples, pacer, ct)
+                .ConfigureAwait(false);
+            double doubleTalkConfirmation = doubleTalkBank is null
+                ? double.NaN
+                : await ConfirmDoubleTalkBankAsync(captureSession, session, doubleTalkBank.Bank, confirmationSamples, pacer, ct).ConfigureAwait(false);
 
             Persist(session, SpeakerEnrollmentStage.SavingProfile, 0);
-            await _audio.StopAsync(ct).ConfigureAwait(false);
-            audioStarted = false;
+            await captureSession.StopAudioAsync(ct).ConfigureAwait(false);
 
-            RaiseProgress(new SpeakerEnrollmentProgressEventArgs { Stage = SpeakerEnrollmentStage.SavingProfile });
-            var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>
+            RaiseProgress(new SpeakerEnrollmentProgressEventArgs
             {
-                [SpeakerPurposeBank.CleanNearEnd] = cleanBank.Bank,
-            };
-            if (doubleTalkBank is not null)
-                banks[SpeakerPurposeBank.DoubleTalkNearEnd] = doubleTalkBank.Bank;
-
-            double confirmationMin = doubleTalkBank is null ? cleanConfirmation : Math.Min(cleanConfirmation, doubleTalkConfirmation);
-            var variant = new OwnerSpeakerProfileVariant(
-                Guid.NewGuid().ToString("N"),
-                _descriptor.FrontendFingerprint,
-                _descriptor.TapId,
-                DateTimeOffset.UtcNow,
-                banks,
-                new OwnerSpeakerProfileQuality(
-                    cleanBank.Retained.Count + (doubleTalkBank?.Retained.Count ?? 0),
-                    doubleTalkBank is null ? 1 : 2,
-                    cleanBank.PairwiseP10,
-                    cleanBank.PairwiseMedian,
-                    confirmationMin,
-                    Math.Max(cleanBank.WithinSpeakerSpread, doubleTalkBank?.WithinSpeakerSpread ?? 0)));
-
-            var profile = new OwnerSpeakerProfile(
-                OwnerSpeakerProfile.OwnerSpeakerId,
-                DateTimeOffset.UtcNow,
-                SpeakerProfileStore.DescribeProvider(_speaker),
-                [variant]);
+                Stage = SpeakerEnrollmentStage.SavingProfile,
+            });
+            SpeakerEnrollmentResult result;
             try
             {
-                await SpeakerProfileStore.SaveAsync(_speaker, ProfilePath, profile, ct).ConfigureAwait(false);
+                result = await _assembler.SaveProfileAsync(ProfilePath, cleanBank, doubleTalkBank, cleanConfirmation, doubleTalkConfirmation, session.RetriedSegments, ct)
+                    .ConfigureAwait(false);
             }
             catch
             {
@@ -401,33 +261,12 @@ public sealed class SpeakerEnrollmentCoordinator
                 throw;
             }
 
-            _logger.LogInformation(
-                "Owner speaker profile saved: path={Path}, fingerprint={Fingerprint}, cleanPrototypes={Clean}, doubleTalkPrototypes={DoubleTalk}, retried={Retried}, discarded={Discarded}, confirmationMin={ConfirmationMin:F4}.",
-                ProfilePath,
-                _descriptor.FrontendFingerprint,
-                cleanBank.Bank.Prototypes.Count,
-                doubleTalkBank?.Bank.Prototypes.Count ?? 0,
-                session.RetriedSegments,
-                cleanBank.Discarded.Count + (doubleTalkBank?.Discarded.Count ?? 0),
-                confirmationMin);
             _pending = null;
-            RaiseProgress(new SpeakerEnrollmentProgressEventArgs { Stage = SpeakerEnrollmentStage.Completed });
-
-            return new SpeakerEnrollmentResult(
-                ProfilePath,
-                variant.VariantId,
-                _descriptor.FrontendFingerprint,
-                cleanBank.Bank.Prototypes.Count,
-                doubleTalkBank?.Bank.Prototypes.Count ?? 0,
-                cleanBank.Retained.Count,
-                doubleTalkBank?.Retained.Count ?? 0,
-                session.RetriedSegments,
-                cleanBank.Discarded.Count + (doubleTalkBank?.Discarded.Count ?? 0),
-                cleanBank.PairwiseMedian,
-                cleanBank.PairwiseP10,
-                confirmationMin,
-                Math.Max(cleanBank.WithinSpeakerSpread, doubleTalkBank?.WithinSpeakerSpread ?? 0),
-                _threshold);
+            RaiseProgress(new SpeakerEnrollmentProgressEventArgs
+            {
+                Stage = SpeakerEnrollmentStage.Completed,
+            });
+            return result;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -440,29 +279,135 @@ public sealed class SpeakerEnrollmentCoordinator
         }
         finally
         {
-            _collector.End();
-            _collector.Progress -= OnCollectorProgress;
-            await StopStimulusAsync().ConfigureAwait(false);
-            if (audioStarted || _audio.IsRecording || _audio.IsPlaying)
+            try
             {
-                try { await _audio.StopAsync().ConfigureAwait(false); }
-                catch (Exception ex) { _logger.LogWarning(ex, "Stop duplex audio after speaker enrollment failed."); }
+                await captureSession.DisposeAsync().ConfigureAwait(false);
+                captureSession.ProgressChanged -= OnSessionProgress;
             }
-            _audio.OnDuplexAudioFrame -= onDuplex;
-            _vad.OnSpeaking -= onSpeaking;
-            try { _vad.Reset(); } catch { }
-            Interlocked.Exchange(ref _running, 0);
+            finally
+            {
+                Interlocked.Exchange(ref _running, 0);
+            }
         }
     }
 
+    private SpeakerBankBuildResult BuildRequiredCleanBank(SpeakerEnrollmentCheckpoint session)
+    {
+        SpeakerBankBuildResult? cleanBank = _assembler.TryBuildBank(session.Clean, _options.MinCleanSegmentsRetained);
+        if (cleanBank is not null && cleanBank.Bank.IsUsable && cleanBank.Retained.Count >= _options.MinCleanSegmentsRetained)
+            return cleanBank;
+
+        session.ResetCleanForRebuild();
+        Persist(session, SpeakerEnrollmentStage.CleanEnrollment, 0);
+        throw Failure(
+            SpeakerEnrollmentReasonCode.NotEnoughSegments,
+            cleanBank is null
+                ? "clean 段无法构建 bank。"
+                : $"clean 段保留 {cleanBank.Retained.Count} 段，少于要求的 {_options.MinCleanSegmentsRetained} 段（剔除离群 {cleanBank.Discarded.Count} 段）。",
+            SpeakerEnrollmentStage.CleanEnrollment,
+            0);
+    }
+
+    private SpeakerBankBuildResult BuildRequiredDoubleTalkBank(SpeakerEnrollmentCheckpoint session)
+    {
+        SpeakerBankBuildResult? doubleTalkBank = _assembler.TryBuildBank(session.DoubleTalk, _options.MinDoubleTalkSegmentsRetained);
+        if (doubleTalkBank is not null && doubleTalkBank.Bank.IsUsable && doubleTalkBank.Retained.Count >= _options.MinDoubleTalkSegmentsRetained)
+            return doubleTalkBank;
+
+        session.ResetDoubleTalkForRebuild();
+        Persist(session, SpeakerEnrollmentStage.DoubleTalkEnrollment, 0);
+        throw Failure(
+            SpeakerEnrollmentReasonCode.NotEnoughSegments,
+            doubleTalkBank is null
+                ? "double-talk 段无法构建 bank。"
+                : $"double-talk 段保留 {doubleTalkBank.Retained.Count} 段，少于要求的 {_options.MinDoubleTalkSegmentsRetained} 段。",
+            SpeakerEnrollmentStage.DoubleTalkEnrollment,
+            0);
+    }
+
+    private async Task<double> ConfirmCleanBankAsync(
+        SpeakerEnrollmentCaptureSession captureSession,
+        SpeakerEnrollmentCheckpoint session,
+        SpeakerPrototypeBank bank,
+        bool wantDoubleTalk,
+        int confirmationSamples,
+        ISpeakerEnrollmentPacer? pacer,
+        CancellationToken ct)
+    {
+        if (session.CleanConfirmationPassed)
+            return session.CleanConfirmationScore;
+
+        Persist(session, SpeakerEnrollmentStage.CleanConfirmation, 0);
+        double score;
+        try
+        {
+            score = await _assembler.ConfirmBankAsync(
+                captureSession,
+                SpeakerEnrollmentStage.CleanConfirmation,
+                SpeakerEnrollmentCondition.Clean,
+                bank,
+                _speakerOptions.Confirmation,
+                confirmationSamples,
+                pacer,
+                ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is SpeakerEnrollmentException or OperationCanceledException)
+        {
+            Persist(session, SpeakerEnrollmentStage.CleanConfirmation, 0);
+            throw;
+        }
+
+        session.CleanConfirmationPassed = true;
+        session.CleanConfirmationScore = score;
+        Persist(session, wantDoubleTalk ? SpeakerEnrollmentStage.DoubleTalkConfirmation : SpeakerEnrollmentStage.SavingProfile, 0);
+        return score;
+    }
+
+    private async Task<double> ConfirmDoubleTalkBankAsync(
+        SpeakerEnrollmentCaptureSession captureSession,
+        SpeakerEnrollmentCheckpoint session,
+        SpeakerPrototypeBank bank,
+        int confirmationSamples,
+        ISpeakerEnrollmentPacer? pacer,
+        CancellationToken ct)
+    {
+        if (session.DoubleTalkConfirmationPassed)
+            return session.DoubleTalkConfirmationScore;
+
+        Persist(session, SpeakerEnrollmentStage.DoubleTalkConfirmation, 0);
+        double score;
+        try
+        {
+            score = await _assembler.ConfirmBankAsync(
+                captureSession,
+                SpeakerEnrollmentStage.DoubleTalkConfirmation,
+                SpeakerEnrollmentCondition.DoubleTalk,
+                bank,
+                _speakerOptions.Confirmation,
+                confirmationSamples,
+                pacer,
+                ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is SpeakerEnrollmentException or OperationCanceledException)
+        {
+            Persist(session, SpeakerEnrollmentStage.DoubleTalkConfirmation, 0);
+            throw;
+        }
+
+        session.DoubleTalkConfirmationPassed = true;
+        session.DoubleTalkConfirmationScore = score;
+        return score;
+    }
+
     private async Task CollectSegmentsAsync(
+        SpeakerEnrollmentCaptureSession captureSession,
         SpeakerEnrollmentStage stage,
         SpeakerEnrollmentCondition condition,
         int count,
         int requiredSamples,
         List<SpeakerEnrollmentSegmentEmbedding> segments,
         int startIndex,
-        EnrollmentCheckpoint session,
+        SpeakerEnrollmentCheckpoint session,
         ISpeakerEnrollmentPacer? pacer,
         CancellationToken ct)
     {
@@ -472,15 +417,7 @@ public sealed class SpeakerEnrollmentCoordinator
             SpeakerEnrollmentSegmentEvaluation evaluation = default;
             for (int attempt = 1; attempt <= _options.MaxAttemptsPerSegment; attempt++)
             {
-                evaluation = await RecordSegmentAsync(
-                    stage,
-                    condition,
-                    index,
-                    count,
-                    attempt,
-                    requiredSamples,
-                    pacer,
-                    ct).ConfigureAwait(false);
+                evaluation = await captureSession.RecordSegmentAsync(stage, condition, index, count, attempt, requiredSamples, pacer, ct).ConfigureAwait(false);
                 if (evaluation.Accepted)
                     break;
                 session.RetriedSegments++;
@@ -507,239 +444,8 @@ public sealed class SpeakerEnrollmentCoordinator
         }
     }
 
-    private async Task<SpeakerEnrollmentSegmentEvaluation> RecordSegmentAsync(
-        SpeakerEnrollmentStage stage,
-        SpeakerEnrollmentCondition condition,
-        int index,
-        int count,
-        int attempt,
-        int requiredSamples,
-        ISpeakerEnrollmentPacer? pacer,
-        CancellationToken ct)
-    {
-        var announce = new SpeakerEnrollmentProgressEventArgs
-        {
-            Kind = SpeakerEnrollmentProgressKind.SegmentStarted,
-            Stage = stage,
-            Condition = condition,
-            SegmentIndex = index,
-            SegmentCount = count,
-            Attempt = attempt,
-            Collected = TimeSpan.Zero,
-            Required = TimeSpan.FromSeconds(requiredSamples / (double)_speaker.SampleRate),
-        };
-        if (pacer is not null)
-            await pacer.WaitForSegmentStartAsync(announce, ct).ConfigureAwait(false);
-        Volatile.Write(ref _activeSegment, announce);
-        RaiseProgress(announce);
-
-        SpeakerEnrollmentSegmentCapture capture;
-        try
-        {
-            capture = await CaptureAsync(condition, requiredSamples, ct).ConfigureAwait(false);
-        }
-        catch (SpeakerEnrollmentSegmentException ex)
-        {
-            RaiseSegmentOutcome(stage, condition, index, count, attempt, null, ex.Reason);
-            return new SpeakerEnrollmentSegmentEvaluation(ex.Reason, SpeakerEnrollmentSegmentQuality.Empty, null);
-        }
-        catch (TimeoutException)
-        {
-            RaiseSegmentOutcome(stage, condition, index, count, attempt, null, SpeakerEnrollmentReasonCode.SegmentTimeout);
-            return new SpeakerEnrollmentSegmentEvaluation(SpeakerEnrollmentReasonCode.SegmentTimeout, SpeakerEnrollmentSegmentQuality.Empty, null);
-        }
-
-        SpeakerEnrollmentSegmentEvaluation evaluation = _quality.Evaluate(
-            capture,
-            condition,
-            index,
-            requiredSamples,
-            nearEndGateAvailable: _nearEndDetector is not null);
-        RaiseSegmentOutcome(stage, condition, index, count, attempt, evaluation.Quality, evaluation.Reason);
-        return evaluation;
-    }
-
-    private async Task<SpeakerEnrollmentSegmentCapture> CaptureAsync(
-        SpeakerEnrollmentCondition condition,
-        int requiredSamples,
-        CancellationToken ct)
-    {
-        _vad.Reset();
-        bool doubleTalk = condition == SpeakerEnrollmentCondition.DoubleTalk;
-        if (doubleTalk)
-        {
-            _nearEndDetector?.ResetDecisionState();
-            await _stimulus!.StartAsync(ct).ConfigureAwait(false);
-        }
-        _doubleTalkActive = doubleTalk;
-        try
-        {
-            Task<SpeakerEnrollmentSegmentCapture> segment = _collector.Begin(requiredSamples);
-            return await segment.WaitAsync(_options.SegmentTimeout, ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            _doubleTalkActive = false;
-            _collector.End();
-            if (doubleTalk)
-                await StopStimulusAsync().ConfigureAwait(false);
-        }
-    }
-
-    private async Task<double> ConfirmAsync(
-        SpeakerEnrollmentStage stage,
-        SpeakerEnrollmentCondition condition,
-        SpeakerPrototypeBank bank,
-        SpeakerConfirmationOptions purpose,
-        int requiredSamples,
-        ISpeakerEnrollmentPacer? pacer,
-        CancellationToken ct)
-    {
-        float threshold = purpose.Threshold ?? _threshold;
-        SpeakerEnrollmentSegmentEvaluation evaluation = default;
-        for (int attempt = 1; attempt <= _options.MaxAttemptsPerSegment; attempt++)
-        {
-            evaluation = await RecordSegmentAsync(stage, condition, 0, 1, attempt, requiredSamples, pacer, ct).ConfigureAwait(false);
-            if (evaluation.Accepted)
-                break;
-        }
-        if (!evaluation.Accepted)
-        {
-            throw Failure(SpeakerEnrollmentReasonCode.TooManyRetries, $"{condition} 确认段未通过质量门（{evaluation.Reason}）。", stage, 0);
-        }
-
-        // Same window rule as online verification: every accepted window is scored against the bank;
-        // the confirmation passes only when enough windows match by the purpose's normal rule.
-        float[][] windows = evaluation.Embedding!.WindowEmbeddings;
-        int matched = 0;
-        float minScore = float.PositiveInfinity;
-        foreach (float[] window in windows)
-        {
-            SpeakerWindowScore score = SpeakerProfileMatcher.Score(_speaker, bank, window);
-            minScore = Math.Min(minScore, score.Reported);
-            if (SpeakerProfileMatcher.IsMatch(in score, threshold))
-                matched++;
-        }
-
-        int requiredMatches = Math.Max(1, (int)Math.Ceiling(windows.Length * purpose.RequiredMatches / (double)Math.Max(1, purpose.WindowCount)));
-        bool passed = windows.Length > 0 && matched >= Math.Min(windows.Length, requiredMatches);
-        _logger.LogInformation(
-            "Enrollment confirmation: condition={Condition}, windows={Windows}, matched={Matched}, required={Required}, minScore={MinScore:F4}, threshold={Threshold:F4}, passed={Passed}.",
-            condition,
-            windows.Length,
-            matched,
-            requiredMatches,
-            minScore,
-            threshold,
-            passed);
-        if (!passed)
-        {
-            throw Failure(
-                SpeakerEnrollmentReasonCode.ConfirmationFailed,
-                $"{condition} 独立确认未通过：matched={matched}/{windows.Length}, minScore={minScore:F4}, threshold={threshold:F4}。将重试该确认段。",
-                stage,
-                0);
-        }
-
-        return float.IsFinite(minScore) ? minScore : 0;
-    }
-
-    private void OnDuplexFrame(in DuplexAudioFrame frame)
-    {
-        if (!_collector.IsActive)
-            return;
-        if (!_frames.TryCreate(in frame, out SpeakerCaptureFrame identity))
-            return;
-
-        bool renderActive = IsRenderActive(frame.RenderReference.Span);
-        bool? nearEnd = null;
-        if (_doubleTalkActive && _nearEndDetector is not null)
-        {
-            try
-            {
-                DtdProcessBatch batch = _nearEndDetector.Push(in frame, null, decisionEnabled: true, echoLearningEnabled: false);
-                if (batch.HasObservation)
-                    nearEnd = batch.IsNearEndSpeech;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Enrollment near-end detector push failed; near-end gate skipped for this frame.");
-            }
-        }
-
-        try
-        {
-            _collector.OnIdentityFrame(in identity, renderActive, nearEnd);
-            _vad.Predict(identity.Audio.Span);
-        }
-        catch (Exception ex)
-        {
-            _collector.Fail(ex);
-        }
-    }
-
-    private void OnSpeaking(object? sender, VADEventArgs e)
-    {
-        if (e.Data.Length == 0)
-            return;
-        _collector.OnSpeech(e.Data);
-    }
-
-    private void OnCollectorProgress(int collected, int required)
-    {
-        SpeakerEnrollmentProgressEventArgs? segment = Volatile.Read(ref _activeSegment);
-        RaiseProgress(new SpeakerEnrollmentProgressEventArgs
-        {
-            Kind = SpeakerEnrollmentProgressKind.Collecting,
-            Stage = segment?.Stage ?? (_doubleTalkActive ? SpeakerEnrollmentStage.DoubleTalkEnrollment : SpeakerEnrollmentStage.CleanEnrollment),
-            Condition = segment?.Condition ?? (_doubleTalkActive ? SpeakerEnrollmentCondition.DoubleTalk : SpeakerEnrollmentCondition.Clean),
-            SegmentIndex = segment?.SegmentIndex ?? 0,
-            SegmentCount = segment?.SegmentCount ?? 0,
-            Attempt = segment?.Attempt ?? 0,
-            Collected = TimeSpan.FromSeconds(collected / (double)_speaker.SampleRate),
-            Required = TimeSpan.FromSeconds(required / (double)_speaker.SampleRate),
-        });
-    }
-
-    private void RaiseSegmentOutcome(
-        SpeakerEnrollmentStage stage,
-        SpeakerEnrollmentCondition condition,
-        int index,
-        int count,
-        int attempt,
-        SpeakerEnrollmentSegmentQuality? quality,
-        SpeakerEnrollmentReasonCode reason)
-        => RaiseProgress(new SpeakerEnrollmentProgressEventArgs
-        {
-            Kind = SpeakerEnrollmentProgressKind.SegmentOutcome,
-            Stage = stage,
-            Condition = condition,
-            SegmentIndex = index,
-            SegmentCount = count,
-            Attempt = attempt,
-            Collected = quality?.Duration ?? TimeSpan.Zero,
-            Required = _options.SegmentSpeech,
-            QualitySnapshot = quality,
-            ReasonCode = reason,
-        });
-
-    private bool IsRenderActive(ReadOnlySpan<float> render)
-    {
-        if (render.IsEmpty)
-            return false;
-        double energy = 0;
-        for (int i = 0; i < render.Length; i++)
-            energy += (double)render[i] * render[i];
-        return Math.Sqrt(energy / render.Length) >= _options.RenderActiveRms;
-    }
-
-    private async Task StopStimulusAsync()
-    {
-        if (_stimulus is null)
-            return;
-        try { await _stimulus.StopAsync(CancellationToken.None).ConfigureAwait(false); }
-        catch (Exception ex) { _logger.LogDebug(ex, "Stopping the enrollment stimulus failed."); }
-    }
+    private void OnSessionProgress(object? sender, SpeakerEnrollmentProgressEventArgs args)
+        => RaiseProgress(args);
 
     private void RaiseProgress(SpeakerEnrollmentProgressEventArgs args)
     {
@@ -777,32 +483,29 @@ public sealed class SpeakerEnrollmentCoordinator
             throw new ArgumentException("ConfirmationSpeech must be > 0.", nameof(options));
         if (options.MaxAttemptsPerSegment < 1)
             throw new ArgumentException("MaxAttemptsPerSegment must be >= 1.", nameof(options));
-        if (options.MinCleanSegmentsRetained < SpeakerPrototypeBank.MinPrototypes ||
-            options.MinCleanSegmentsRetained > options.CleanSegmentCount)
+        if (options.MinCleanSegmentsRetained < SpeakerPrototypeBank.MinPrototypes || options.MinCleanSegmentsRetained > options.CleanSegmentCount)
         {
-            throw new ArgumentException(
-                $"MinCleanSegmentsRetained must be within [{SpeakerPrototypeBank.MinPrototypes}, CleanSegmentCount].",
-                nameof(options));
+            throw new ArgumentException($"MinCleanSegmentsRetained must be within [{SpeakerPrototypeBank.MinPrototypes}, CleanSegmentCount].", nameof(options));
         }
+
         if (options.DoubleTalkSegmentCount > 0 &&
-            (options.MinDoubleTalkSegmentsRetained < SpeakerPrototypeBank.MinPrototypes ||
-             options.MinDoubleTalkSegmentsRetained > options.DoubleTalkSegmentCount))
+            (options.MinDoubleTalkSegmentsRetained < SpeakerPrototypeBank.MinPrototypes || options.MinDoubleTalkSegmentsRetained > options.DoubleTalkSegmentCount))
         {
-            throw new ArgumentException(
-                $"MinDoubleTalkSegmentsRetained must be within [{SpeakerPrototypeBank.MinPrototypes}, DoubleTalkSegmentCount].",
-                nameof(options));
+            throw new ArgumentException($"MinDoubleTalkSegmentsRetained must be within [{SpeakerPrototypeBank.MinPrototypes}, DoubleTalkSegmentCount].", nameof(options));
         }
+
         if (options.MaxPrototypesPerBank < options.MinPrototypesPerBank ||
             options.MinPrototypesPerBank < SpeakerPrototypeBank.MinPrototypes ||
             options.MaxPrototypesPerBank > SpeakerPrototypeBank.MaxPrototypes)
         {
             throw new ArgumentException("Prototype counts must satisfy 2 <= Min <= Max <= 8.", nameof(options));
         }
+
         if (!float.IsFinite(options.MinimumRms) || options.MinimumRms < 0f)
             throw new ArgumentException("MinimumRms must be finite and >= 0.", nameof(options));
     }
 
-    private void Persist(EnrollmentCheckpoint session, SpeakerEnrollmentStage stage, int index)
+    private void Persist(SpeakerEnrollmentCheckpoint session, SpeakerEnrollmentStage stage, int index)
     {
         session.NextStage = stage;
         session.NextIndex = index;
@@ -815,34 +518,4 @@ public sealed class SpeakerEnrollmentCoordinator
         SpeakerEnrollmentStage stage = SpeakerEnrollmentStage.Failed,
         int segmentIndex = 0)
         => new(reason, message, stage, segmentIndex);
-
-    private sealed class EnrollmentCheckpoint
-    {
-        public List<SpeakerEnrollmentSegmentEmbedding> Clean { get; } = [];
-        public List<SpeakerEnrollmentSegmentEmbedding> DoubleTalk { get; } = [];
-        public SpeakerEnrollmentStage NextStage { get; set; } = SpeakerEnrollmentStage.CleanEnrollment;
-        public int NextIndex { get; set; }
-        public int RetriedSegments { get; set; }
-        public bool CleanConfirmationPassed { get; set; }
-        public double CleanConfirmationScore { get; set; }
-        public bool DoubleTalkConfirmationPassed { get; set; }
-        public double DoubleTalkConfirmationScore { get; set; }
-
-        public EnrollmentCheckpoint Clone()
-        {
-            var copy = new EnrollmentCheckpoint
-            {
-                NextStage = NextStage,
-                NextIndex = NextIndex,
-                RetriedSegments = RetriedSegments,
-                CleanConfirmationPassed = CleanConfirmationPassed,
-                CleanConfirmationScore = CleanConfirmationScore,
-                DoubleTalkConfirmationPassed = DoubleTalkConfirmationPassed,
-                DoubleTalkConfirmationScore = DoubleTalkConfirmationScore,
-            };
-            copy.Clean.AddRange(Clean);
-            copy.DoubleTalk.AddRange(DoubleTalk);
-            return copy;
-        }
-    }
 }

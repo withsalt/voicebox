@@ -23,7 +23,8 @@ internal readonly record struct SpeakerVerificationResult(
     float Top2MeanScore = 0,
     SpeakerCandidateId CandidateId = default,
     long PendingWindowStartSample = -1,
-    long PendingWindowEndSampleExclusive = -1)
+    long PendingWindowEndSampleExclusive = -1,
+    int MissingWindows = 0)
 {
     public bool IsFinal => Status != SpeakerVerificationStatus.Pending;
 
@@ -45,7 +46,8 @@ internal readonly record struct SpeakerVerificationResult(
         int ambiguousWindows = 0,
         int rejectedWindows = 0,
         int invalidWindows = 0,
-        long requiredEvidenceEndSampleExclusive = 0)
+        long requiredEvidenceEndSampleExclusive = 0,
+        int missingWindows = 0)
         => new(
             SpeakerVerificationStatus.Pending,
             0,
@@ -61,13 +63,17 @@ internal readonly record struct SpeakerVerificationResult(
             RejectedWindows: rejectedWindows,
             InvalidWindows: invalidWindows,
             RequiredEvidenceEndSampleExclusive: requiredEvidenceEndSampleExclusive,
-            CandidateId: query.CandidateId);
+            CandidateId: query.CandidateId,
+            MissingWindows: missingWindows);
 
     public static SpeakerVerificationResult Unavailable(
         float threshold,
         in SpeakerEvidenceQuery query,
         SpeakerVerificationReason reason,
-        int requiredMatches = 0)
+        int requiredMatches = 0,
+        int invalidWindows = 0,
+        int missingWindows = 0,
+        long requiredEvidenceEndSampleExclusive = 0)
         => new(
             SpeakerVerificationStatus.Unavailable,
             0,
@@ -77,7 +83,10 @@ internal readonly record struct SpeakerVerificationResult(
             query.CandidateEndSampleExclusive,
             reason,
             RequiredMatches: requiredMatches,
-            CandidateId: query.CandidateId);
+            InvalidWindows: invalidWindows,
+            RequiredEvidenceEndSampleExclusive: requiredEvidenceEndSampleExclusive,
+            CandidateId: query.CandidateId,
+            MissingWindows: missingWindows);
 
     public static SpeakerVerificationResult InsufficientEvidence(
         float threshold,
@@ -88,7 +97,9 @@ internal readonly record struct SpeakerVerificationResult(
         int requiredMatches = 0,
         int ambiguousWindows = 0,
         int rejectedWindows = 0,
-        int invalidWindows = 0)
+        int invalidWindows = 0,
+        long requiredEvidenceEndSampleExclusive = 0,
+        int missingWindows = 0)
         => new(
             SpeakerVerificationStatus.InsufficientEvidence,
             0,
@@ -103,5 +114,7 @@ internal readonly record struct SpeakerVerificationResult(
             AmbiguousWindows: ambiguousWindows,
             RejectedWindows: rejectedWindows,
             InvalidWindows: invalidWindows,
-            CandidateId: query.CandidateId);
+            RequiredEvidenceEndSampleExclusive: requiredEvidenceEndSampleExclusive,
+            CandidateId: query.CandidateId,
+            MissingWindows: missingWindows);
 }

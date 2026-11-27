@@ -289,7 +289,7 @@ internal sealed class AssistantTurnObservationStoreHarness
         bool accepted;
         if (isValidationTurn)
         {
-            accepted = _validation.TryObserveAsrStartFailure(turnId, out restoredState) && _validation.CommitAsrStartFailure(turnId);
+            accepted = _validation.TryGetAsrStartFailure(turnId, out restoredState) && _validation.CommitAsrStartFailure(turnId);
             if (accepted)
                 _candidates.Clear();
         }
@@ -416,7 +416,7 @@ internal sealed class AssistantTurnObservationStoreHarness
         out AssistantState oldState,
         out CancellationTokenSource? responseToCancel,
         out long interruptedTurnId)
-        => _validation.TryObserveValidated(turnId, out oldState, out responseToCancel, out interruptedTurnId);
+        => _validation.TryGetValidated(turnId, out oldState, out responseToCancel, out interruptedTurnId);
 
     public bool TryAcceptValidatedBargeIn(
         long turnId,
@@ -439,7 +439,7 @@ internal sealed class AssistantTurnObservationStoreHarness
     }
 
     public bool TryObserveValidatedBargeInRejection(long turnId, out AssistantState oldState, out AssistantState restoredState)
-        => _validation.TryObserveRejection(turnId, out oldState, out restoredState);
+        => _validation.TryGetRejection(turnId, out oldState, out restoredState);
 
     public bool CommitValidatedBargeInRejected(long turnId)
     {
