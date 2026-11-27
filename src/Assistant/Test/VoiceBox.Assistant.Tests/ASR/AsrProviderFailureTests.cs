@@ -164,6 +164,7 @@ public sealed class AsrProviderFailureTests
             await session.ReleaseTask.WaitAsync(Timeout);
 
             var error = Assert.IsType<ObjectDisposedException>(session.FailureException);
+            Assert.Same(error, await Assert.ThrowsAsync<ObjectDisposedException>(() => session.ResultReader.Completion));
             Assert.Same(error, await Assert.ThrowsAsync<ObjectDisposedException>(() => session.FinishAsync(default)));
             Assert.Equal(FireRedSessionState.Finished, session.State);
             Assert.False(session.TryReadAudio(out _));

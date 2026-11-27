@@ -11,11 +11,13 @@ using VoiceBox.Core.Services.ASRService.Models;
 namespace VoiceBox.ASR.FireRedASR2
 {
     /// <summary>
-    /// Offline FireRed ASR service. Owns the loaded recognizer (a single ONNX model shared
-    /// across sessions), while the base service manages session lifetimes. Per-session work
-    /// happens on the pump and a final synchronous inference pass at <see cref="FinishSessionAsync"/>.
+    /// FireRed ASR service implementing <see cref="IStreamASRService"/> in final-only mode.
+    /// Owns the loaded recognizer (a single ONNX model shared across sessions), while the base
+    /// service manages session lifetimes. Audio features are extracted incrementally on the pump,
+    /// and a single full-utterance inference pass at <see cref="BaseASRService.FinishSessionAsync"/>
+    /// publishes the final <see cref="AsrResult"/> to <see cref="GetStreamResultAsync"/>.
     /// </summary>
-    public sealed class FireRed2ASRService : BaseASRService
+    public sealed class FireRed2ASRService : BaseASRService, IStreamASRService
     {
         private readonly FireRed2ASROptions _options;
         private readonly ILogger<FireRed2ASRService> _logger;
@@ -45,13 +47,23 @@ namespace VoiceBox.ASR.FireRedASR2
             _recognitionGate = new SemaphoreSlim(_options.MaxConcurrentRecognitions, _options.MaxConcurrentRecognitions);
         }
 
+        public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+            EnsureServiceActive();
+
+            if (!TryGetSession<FireRedSession>(sessionId, out var session))
+                throw new InvalidOperationException($"Session not found: {sessionId}");
+
+            return session.ReadResults(ct);
+        }
+
         protected override AsrSession CreateSession(string sessionId)
         {
             OfflineStream stream = _recognizer.CreateOfflineStream();
             try
             {
-                return new FireRedSession(sessionId, stream, _options.MaxBufferChunks,
-                    _recognizer, _recognitionGate, _options.FinishDrainTimeoutSec, _logger);
+                return new FireRedSession(sessionId, stream, _options.MaxBufferChunks, _recognizer, _recognitionGate, _options.FinishDrainTimeoutSec, _logger);
             }
             catch
             {

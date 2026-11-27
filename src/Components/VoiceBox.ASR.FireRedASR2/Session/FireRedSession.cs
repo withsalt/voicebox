@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -13,6 +14,8 @@ namespace VoiceBox.ASR.FireRedASR2.Session;
 internal sealed class FireRedSession : AsrSession
 {
     private readonly Channel<PooledAudio> _audioChannel;
+    private readonly Channel<AsrResult> _resultChannel;
+    private readonly object _resultSync = new();
     private readonly CancellationTokenSource _workStop = new();
     private readonly ILogger _logger;
     private readonly OfflineStream _stream;
@@ -22,8 +25,11 @@ internal sealed class FireRedSession : AsrSession
     private readonly double _finishDrainTimeoutSec;
     private long _droppedFrames;
     private long _lastDropLogTicks;
+    private int _resultReaderClaimed;
+    private int _resultEnumeratorClaimed;
     private int _state = (int)FireRedSessionState.Active;
 
+    public ChannelReader<AsrResult> ResultReader => _resultChannel.Reader;
     public FireRedSessionState State => (FireRedSessionState)Volatile.Read(ref _state);
     public long DroppedFrameCount => Volatile.Read(ref _droppedFrames);
     internal OfflineStream Stream => _stream;
@@ -56,6 +62,14 @@ internal sealed class FireRedSession : AsrSession
                 SingleWriter = false,
             },
             itemDropped: OnAudioChunkDropped);
+        _resultChannel = Channel.CreateBounded<AsrResult>(
+            new BoundedChannelOptions(1)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = false,
+                AllowSynchronousContinuations = false,
+            });
         _pump = new FireRedFeaturePump(this, _logger);
     }
 
@@ -76,6 +90,21 @@ internal sealed class FireRedSession : AsrSession
         pooled.Dispose();
     }
 
+    public IAsyncEnumerable<AsrResult> ReadResults(CancellationToken ct)
+    {
+        if (Interlocked.Exchange(ref _resultReaderClaimed, 1) != 0)
+            throw new InvalidOperationException("Each session supports one result consumer.");
+        return ReadResultsCore(ct);
+    }
+
+    private async IAsyncEnumerable<AsrResult> ReadResultsCore([EnumeratorCancellation] CancellationToken ct)
+    {
+        if (Interlocked.Exchange(ref _resultEnumeratorClaimed, 1) != 0)
+            throw new InvalidOperationException("Each session supports one result consumer.");
+        await foreach (AsrResult item in _resultChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            yield return item;
+    }
+
     protected override async Task<AsrResult?> FinishSessionAsync()
     {
         using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
@@ -89,7 +118,9 @@ internal sealed class FireRedSession : AsrSession
         {
             OfflineRecognizerResultEntity result = _recognizer.GetResult(_stream, CancellationToken);
             CancellationToken.ThrowIfCancellationRequested();
-            return new AsrResult { Text = result.Text ?? string.Empty };
+            string text = result.Text ?? string.Empty;
+            PublishFinalResult(text);
+            return CreateFinalResult(text);
         }
         finally
         {
@@ -100,6 +131,7 @@ internal sealed class FireRedSession : AsrSession
     protected override Task CancelSessionAsync()
     {
         AbortWork();
+        CompleteResultChannel();
         return Task.CompletedTask;
     }
 
@@ -111,6 +143,7 @@ internal sealed class FireRedSession : AsrSession
         try { DrainAndDispose(); }
         finally
         {
+            CompleteResultChannel();
             try { _stream.Dispose(); }
             finally
             {
@@ -120,7 +153,35 @@ internal sealed class FireRedSession : AsrSession
         }
     }
 
-    protected override void OnSessionFaulted(Exception error) => CompleteWriter();
+    protected override void OnSessionFaulted(Exception error)
+    {
+        CompleteWriter();
+        CompleteResultChannel(error);
+    }
+
+    private void PublishFinalResult(string text)
+    {
+        lock (_resultSync)
+        {
+            CancellationToken.ThrowIfCancellationRequested();
+            if (FailureException is not null) return;
+            _resultChannel.Writer.TryWrite(CreateFinalResult(text));
+            _resultChannel.Writer.TryComplete();
+        }
+    }
+
+    private void CompleteResultChannel(Exception? error = null)
+    {
+        lock (_resultSync)
+            _resultChannel.Writer.TryComplete(error);
+    }
+
+    private static AsrResult CreateFinalResult(string text) => new()
+    {
+        Text = text,
+        CommittedText = text,
+        UncommittedText = string.Empty,
+    };
 
     internal bool TryReadAudio(out PooledAudio audio) => _audioChannel.Reader.TryRead(out audio);
 
