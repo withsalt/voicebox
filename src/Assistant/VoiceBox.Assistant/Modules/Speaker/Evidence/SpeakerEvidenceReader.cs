@@ -100,7 +100,14 @@ internal sealed class SpeakerEvidenceReader
             retainedEnd,
             strategy.UsesFocusForRequiredEvidenceEnd);
         Span<SpeakerSampleRange> selectedWindows = stackalloc SpeakerSampleRange[Math.Max(1, purposePolicy.WindowCount)];
-        int selectedCount = SelectWindows(in query, purposePolicy, strategy, in geometry, selectedWindows);
+        int selectedCount = SelectWindows(
+            in query,
+            purposePolicy,
+            strategy,
+            in geometry,
+            selectedWindows,
+            out int skippedIneligible,
+            out long latestEvaluatedWindowStart);
 
         SpeakerPurposeBank bankKind = query.Purpose.Bank();
         SpeakerEvidenceSummary summary = SummarizeEvidence(
@@ -109,6 +116,8 @@ internal sealed class SpeakerEvidenceReader
             bankKind,
             completionMode,
             selectedWindows.Slice(0, selectedCount),
+            skippedIneligible,
+            latestEvaluatedWindowStart,
             recordCacheDiagnostics);
         _scheduler.TryGetPendingWindow(query.CandidateId, out SpeakerSampleRange activeCandidateJob);
 
@@ -132,8 +141,12 @@ internal sealed class SpeakerEvidenceReader
         SpeakerPurposePolicy purposePolicy,
         ISpeakerWindowSelectionStrategy strategy,
         in SpeakerWindowGeometry geometry,
-        Span<SpeakerSampleRange> destination)
+        Span<SpeakerSampleRange> destination,
+        out int skippedIneligible,
+        out long latestEvaluatedWindowStart)
     {
+        skippedIneligible = 0;
+        latestEvaluatedWindowStart = -1;
         int totalComplete = geometry.RetainedCandidateWindowCount;
         if (totalComplete <= 0)
             return 0;
@@ -144,7 +157,7 @@ internal sealed class SpeakerEvidenceReader
             : (rented = ArrayPool<SpeakerWindowDescriptor>.Shared.Rent(totalComplete)).AsSpan(0, totalComplete);
         try
         {
-            PopulateDescriptors(in query, in geometry, strategy.RequiresSpeechCoverage, descriptors);
+            PopulateDescriptors(in query, in geometry, strategy.RequiresSpeechCoverage, descriptors, out latestEvaluatedWindowStart);
             var request = new SpeakerWindowSelectionRequest(
                 query.CandidateStartSample,
                 query.CandidateEndSampleExclusive,
@@ -152,7 +165,10 @@ internal sealed class SpeakerEvidenceReader
                 query.FocusStartSample,
                 query.FocusEndSampleExclusive,
                 purposePolicy.WindowCount);
-            return strategy.SelectWindows(in request, descriptors, destination);
+            int selectedCount = strategy.SelectWindows(in request, descriptors, destination);
+            if (!strategy.RequiresSpeechCoverage)
+                skippedIneligible = CountSkippedRecentIneligible(descriptors, destination.Slice(0, selectedCount), purposePolicy.WindowCount);
+            return selectedCount;
         }
         finally
         {
@@ -161,12 +177,34 @@ internal sealed class SpeakerEvidenceReader
         }
     }
 
+    private static int CountSkippedRecentIneligible(
+        ReadOnlySpan<SpeakerWindowDescriptor> descriptors,
+        ReadOnlySpan<SpeakerSampleRange> selected,
+        int targetWindowCount)
+    {
+        bool scannedAll = selected.Length < targetWindowCount || selected.IsEmpty;
+        long oldestSelectedStart = scannedAll ? long.MinValue : selected[0].StartSample;
+        int skipped = 0;
+        for (int i = descriptors.Length - 1; i >= 0; i--)
+        {
+            ref readonly SpeakerWindowDescriptor descriptor = ref descriptors[i];
+            if (!scannedAll && descriptor.StartSample <= oldestSelectedStart)
+                break;
+            if (descriptor.IsKnownIneligible)
+                skipped++;
+        }
+
+        return skipped;
+    }
+
     private void PopulateDescriptors(
         in SpeakerEvidenceQuery query,
         in SpeakerWindowGeometry geometry,
         bool computeSpeechCoverage,
-        Span<SpeakerWindowDescriptor> descriptors)
+        Span<SpeakerWindowDescriptor> descriptors,
+        out long latestEvaluatedWindowStart)
     {
+        latestEvaluatedWindowStart = -1;
         int windowSamples = _policy.WindowSamples;
         int hopSamples = _policy.HopSamples;
         for (int i = 0; i < descriptors.Length; i++)
@@ -174,6 +212,8 @@ internal sealed class SpeakerEvidenceReader
             long start = checked(geometry.EarliestWindowStart + (long)i * hopSamples);
             long end = checked(start + windowSamples);
             bool cachedHit = _cache.TryGet(query.StreamEpoch, start, end, out SpeakerWindowEvidence cached);
+            if (cachedHit)
+                latestEvaluatedWindowStart = start;
             bool knownIneligible = cachedHit && cached.Kind == SpeakerWindowEvidenceKind.Ineligible;
             if (!computeSpeechCoverage)
             {
@@ -204,9 +244,11 @@ internal sealed class SpeakerEvidenceReader
         SpeakerPurposeBank bankKind,
         SpeakerPurposeCompletionMode completionMode,
         ReadOnlySpan<SpeakerSampleRange> selectedWindows,
+        int skippedIneligible,
+        long latestEvaluatedWindowStart,
         bool recordCacheDiagnostics)
     {
-        int matched = 0, rejected = 0, ambiguous = 0, missing = 0, ineligible = 0, failed = 0;
+        int matched = 0, rejected = 0, ambiguous = 0, missing = 0, ineligible = skippedIneligible, failed = 0;
         bool hasBestScore = false;
         SpeakerWindowScore bestWindowScore = default;
         bool hasLatestScored = false;
@@ -309,7 +351,8 @@ internal sealed class SpeakerEvidenceReader
             latestRejectedRange,
             nextMissingWindow,
             latestFailure,
-            prefix);
+            prefix,
+            latestEvaluatedWindowStart);
     }
 
     private SpeakerPrefixObservation ReadPrefixObservation(

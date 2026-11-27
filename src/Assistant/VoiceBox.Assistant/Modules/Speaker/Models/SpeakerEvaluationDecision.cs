@@ -102,7 +102,11 @@ internal readonly record struct SpeakerEvaluationDecision
             isExistingCandidateJob: false,
             isPrefixJob: false);
 
-    public static SpeakerEvaluationDecision InsufficientEvidence(SpeakerVerificationReason reason, int requiredMatches)
+    public static SpeakerEvaluationDecision InsufficientEvidence(
+        SpeakerVerificationReason reason,
+        int requiredMatches,
+        bool hasReportedScore = false,
+        SpeakerWindowScore score = default)
         => new(
             SpeakerEvaluationDecisionKind.Final,
             SpeakerVerificationStatus.InsufficientEvidence,
@@ -113,8 +117,8 @@ internal readonly record struct SpeakerEvaluationDecision
             usedRecentOwnerPrior: false,
             SpeakerSampleRange.Empty,
             priorEvidenceEnd: 0,
-            default,
-            hasReportedScore: false,
+            score,
+            hasReportedScore: hasReportedScore,
             SpeakerSampleRange.Empty,
             isExistingCandidateJob: false,
             isPrefixJob: false);

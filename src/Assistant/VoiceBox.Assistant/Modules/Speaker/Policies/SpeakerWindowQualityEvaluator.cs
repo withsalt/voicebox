@@ -94,14 +94,24 @@ internal sealed class SpeakerWindowQualityEvaluator
         return speech;
     }
 
+    /// <summary>Returns the first quality-gate failure reason, or <see cref="SpeakerVerificationReason.None"/> when eligible.</summary>
+    public SpeakerVerificationReason ClassifyIneligibility(in SpeakerWindowQuality quality)
+    {
+        if (!quality.AllFinite || quality.SampleCount <= 0)
+            return SpeakerVerificationReason.InvalidEmbedding;
+        if (quality.ClippingRatio > _maxClippingRatio)
+            return SpeakerVerificationReason.Clipping;
+        if (quality.DcOffset > _maxDcOffset)
+            return SpeakerVerificationReason.DcOffset;
+        if (quality.Rms < _minFrameRms)
+            return SpeakerVerificationReason.LowEnergy;
+        if (quality.SpeechRatio < _minSpeechRatio)
+            return SpeakerVerificationReason.InsufficientSpeech;
+        return SpeakerVerificationReason.None;
+    }
+
     /// <summary>Whether the window may be handed to the embedding model at all.</summary>
-    public bool IsEligible(in SpeakerWindowQuality quality)
-        => quality.AllFinite &&
-           quality.SampleCount > 0 &&
-           quality.Rms >= _minFrameRms &&
-           quality.SpeechRatio >= _minSpeechRatio &&
-           quality.ClippingRatio <= _maxClippingRatio &&
-           quality.DcOffset <= _maxDcOffset;
+    public bool IsEligible(in SpeakerWindowQuality quality) => ClassifyIneligibility(in quality) == SpeakerVerificationReason.None;
 
     /// <summary>Whether a single frame is loud enough to open or extend the speech gate.</summary>
     public bool IsSpeechFrame(ReadOnlySpan<float> audio)

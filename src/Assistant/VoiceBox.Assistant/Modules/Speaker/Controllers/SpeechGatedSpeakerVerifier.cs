@@ -250,7 +250,8 @@ internal sealed class SpeechGatedSpeakerVerifier : ISpeakerEvidenceProvider, IDi
                 summary.RejectedWindows,
                 summary.InvalidWindows,
                 progress.RequiredEvidenceEnd,
-                summary.MissingWindows) with
+                summary.MissingWindows,
+                summary.LatestEvaluatedWindowStartSample) with
             {
                 Score = summary.BestScore,
                 CentroidScore = summary.BestWindowScore.CentroidScore,
@@ -292,7 +293,8 @@ internal sealed class SpeechGatedSpeakerVerifier : ISpeakerEvidenceProvider, IDi
                         decision.ReportedScore.BestPrototypeScore,
                         decision.ReportedScore.Top2MeanScore,
                         query.CandidateId,
-                        MissingWindows: summary.MissingWindows);
+                        MissingWindows: summary.MissingWindows,
+                        LatestEvaluatedWindowStartSample: summary.LatestEvaluatedWindowStartSample);
                 }
 
             case SpeakerVerificationStatus.InsufficientEvidence:
@@ -307,7 +309,12 @@ internal sealed class SpeechGatedSpeakerVerifier : ISpeakerEvidenceProvider, IDi
                     summary.RejectedWindows,
                     summary.InvalidWindows,
                     progress.RequiredEvidenceEnd,
-                    summary.MissingWindows);
+                    summary.MissingWindows,
+                    decision.Score,
+                    decision.ReportedScore.CentroidScore,
+                    decision.ReportedScore.BestPrototypeScore,
+                    decision.ReportedScore.Top2MeanScore,
+                    summary.LatestEvaluatedWindowStartSample);
 
             default:
                 return SpeakerVerificationResult.Unavailable(
@@ -317,7 +324,8 @@ internal sealed class SpeechGatedSpeakerVerifier : ISpeakerEvidenceProvider, IDi
                     decision.RequiredMatches,
                     summary.InvalidWindows,
                     summary.MissingWindows,
-                    progress.RequiredEvidenceEnd);
+                    progress.RequiredEvidenceEnd,
+                    summary.LatestEvaluatedWindowStartSample);
         }
     }
 
@@ -374,7 +382,8 @@ internal sealed class SpeechGatedSpeakerVerifier : ISpeakerEvidenceProvider, IDi
             decision.ReportedScore.BestPrototypeScore,
             decision.ReportedScore.Top2MeanScore,
             query.CandidateId,
-            MissingWindows: summary.MissingWindows);
+            MissingWindows: summary.MissingWindows,
+            LatestEvaluatedWindowStartSample: summary.LatestEvaluatedWindowStartSample);
     }
 
     private SpeakerVerificationResult ObserveInferenceTimeout(in SpeakerEvidenceQuery query, in SpeakerVerificationResult pending)

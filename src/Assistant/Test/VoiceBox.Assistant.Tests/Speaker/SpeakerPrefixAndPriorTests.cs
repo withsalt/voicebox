@@ -1,4 +1,6 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using System.Collections.Concurrent;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
@@ -446,6 +448,74 @@ public sealed class SpeakerPrefixAndPriorTests : IDisposable
             CandidateId: new SpeakerCandidateId(705)));
         Assert.Equal(SpeakerVerificationStatus.Unavailable, stopped.Status);
         Assert.Equal(SpeakerVerificationReason.NotReady, stopped.Reason);
+    }
+
+    [Fact]
+    public async Task QualityIneligibility_DistinguishesClippingDcOffsetLowEnergyAndInsufficientSpeech_AndLogsPrefetchClipping()
+    {
+        var quality = new SpeakerWindowQualityEvaluator(minFrameRms: 0.005f, sampleRate: 16000);
+
+        Assert.Equal(SpeakerVerificationReason.Clipping, quality.ClassifyIneligibility(new SpeakerWindowQuality(true, 0.2, 1.0, 0.01, 0.0, 1.0, 8000, 8000)));
+        Assert.Equal(SpeakerVerificationReason.DcOffset, quality.ClassifyIneligibility(new SpeakerWindowQuality(true, 0.1, 0.2, 0.0, 0.05, 1.0, 8000, 8000)));
+        Assert.Equal(SpeakerVerificationReason.LowEnergy, quality.ClassifyIneligibility(new SpeakerWindowQuality(true, 0.001, 0.002, 0.0, 0.0, 0.0, 0, 8000)));
+        Assert.Equal(SpeakerVerificationReason.InsufficientSpeech, quality.ClassifyIneligibility(new SpeakerWindowQuality(true, 0.02, 0.1, 0.0, 0.0, 0.2, 1600, 8000)));
+        Assert.Equal(SpeakerVerificationReason.InvalidEmbedding, quality.ClassifyIneligibility(SpeakerWindowQuality.Invalid));
+
+        var logs = new ConcurrentQueue<string>();
+        var logger = new CaptureLogger(logs);
+        VoiceAssistantSpeakerOptions options = SpeakerTestProfiles.Options("unused");
+        SpeakerVerificationPolicy policy = SpeakerTestProfiles.Policy(_speaker, options);
+        var verifier = new SpeechGatedSpeakerVerifier(_speaker, policy, SpeakerTestProfiles.Variant(SpeakerTestProfiles.Descriptor()), logger);
+        verifier.Start();
+        _verifiers.Add(verifier);
+
+        // Feed clipped audio (>= 0.995f) so prefetch rejects the window with Clipping and emits a debug log.
+        FeedFrames(verifier, count: 5, ownerScore: 0.999f);
+        await WaitUntilAsync(() => verifier.Cache.Count >= 1);
+
+        Assert.True(verifier.Cache.TryGet(1, 0, Window, out SpeakerWindowEvidence cached));
+        Assert.Equal(SpeakerWindowEvidenceKind.Ineligible, cached.Kind);
+        Assert.Equal(SpeakerVerificationReason.Clipping, cached.Reason);
+        Assert.Contains(logs, message => message.Contains("Speaker prefetch window rejected", StringComparison.Ordinal) && message.Contains("Clipping", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RecentStrategy_CountsSkippedIneligibleWindowsInInvalidWindows_AndInsufficientEvidencePreservesBestScore()
+    {
+        SpeechGatedSpeakerVerifier verifier = Create();
+        verifier.Prefetch.SetEnabled(false);
+
+        // Window 0 [0, 8000) scores 0.47f (Ambiguous); trailing windows [1600, 9600) and [3200, 11200) are cached Ineligible.
+        FeedFrames(verifier, count: 7, ownerScore: 0.47f);
+        SpeakerVerificationResult afterW0 = await verifier.WaitForDecisionAsync(
+            new SpeakerEvidenceQuery(SpeakerVerificationPurpose.BargeInCommand, 1, 0, Window, InputComplete: true, CandidateId: new SpeakerCandidateId(801)),
+            TimeSpan.FromSeconds(2));
+        Assert.Equal(SpeakerVerificationStatus.InsufficientEvidence, afterW0.Status);
+        Assert.Equal(SpeakerVerificationReason.AmbiguousEvidence, afterW0.Reason);
+        Assert.Equal(0.47f, afterW0.Score, 3);
+        Assert.Equal(0, afterW0.LatestEvaluatedWindowStartSample);
+
+        verifier.Cache.Store(new SpeakerWindowEvidence(1, Hop, Window + Hop, SpeakerWindowEvidenceKind.Ineligible, SpeakerVerificationReason.LowEnergy, default));
+        verifier.Cache.Store(new SpeakerWindowEvidence(1, 2 * Hop, Window + 2 * Hop, SpeakerWindowEvidenceKind.Ineligible, SpeakerVerificationReason.Clipping, default));
+
+        SpeakerVerificationResult withSkipped = verifier.Evaluate(
+            new SpeakerEvidenceQuery(SpeakerVerificationPurpose.BargeInCommand, 1, 0, Window + 2 * Hop, InputComplete: true, CandidateId: new SpeakerCandidateId(802)));
+        Assert.Equal(SpeakerVerificationStatus.InsufficientEvidence, withSkipped.Status);
+        Assert.Equal(SpeakerVerificationReason.AmbiguousEvidence, withSkipped.Reason);
+        Assert.Equal(1, withSkipped.ObservedWindows);
+        Assert.Equal(2, withSkipped.InvalidWindows);
+        Assert.Equal(0, withSkipped.MissingWindows);
+        Assert.Equal(0.47f, withSkipped.Score, 3);
+        Assert.Equal(2 * Hop, withSkipped.LatestEvaluatedWindowStartSample);
+    }
+
+    private sealed class CaptureLogger(ConcurrentQueue<string> messages) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Debug;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => messages.Enqueue(formatter(state, exception));
     }
 
     private SpeechGatedSpeakerVerifier Create(VoiceAssistantSpeakerOptions? options = null, bool singleTalk = false)

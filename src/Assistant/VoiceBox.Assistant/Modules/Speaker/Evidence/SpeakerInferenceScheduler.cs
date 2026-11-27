@@ -343,22 +343,66 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                 _cache.Pulse();
             }
 
-            if (!queued.Job.IsPrefetch && _logger.IsEnabled(LogLevel.Debug))
+            if (_logger.IsEnabled(LogLevel.Debug))
             {
-                _logger.LogDebug(
-                    "Speaker inference completed: candidate={CandidateId}, epoch={Epoch}, range=[{Start},{End}), kind={Kind}, " +
-                    "queueDepth={QueueDepth}, queueWaitMs={QueueWaitMs:F1}, embeddingMs={EmbeddingMs:F1}, " +
-                    "jobMs={JobMs:F1}, totalMs={TotalMs:F1}.",
-                    queued.Job.CandidateId.Value,
-                    queued.Job.StreamEpoch,
-                    queued.Job.StartSample,
-                    queued.Job.EndSampleExclusive,
-                    evidence.Kind,
-                    queueDepth,
-                    queueWaitMs,
-                    embeddingTicks * 1000d / Stopwatch.Frequency,
-                    Stopwatch.GetElapsedTime(started, completedAt).TotalMilliseconds,
-                    Stopwatch.GetElapsedTime(queued.EnqueuedAt, completedAt).TotalMilliseconds);
+                if (!queued.Job.IsPrefetch)
+                {
+                    if (evidence.Kind == SpeakerWindowEvidenceKind.Ineligible)
+                    {
+                        _logger.LogDebug(
+                            "Speaker inference completed: candidate={CandidateId}, epoch={Epoch}, range=[{Start},{End}), kind={Kind}, " +
+                            "reason={Reason}, rms={Rms:F4}, speechRatio={SpeechRatio:F2}, clip={ClippingRatio:F4}, dc={DcOffset:F4}, " +
+                            "queueDepth={QueueDepth}, queueWaitMs={QueueWaitMs:F1}, embeddingMs={EmbeddingMs:F1}, " +
+                            "jobMs={JobMs:F1}, totalMs={TotalMs:F1}.",
+                            queued.Job.CandidateId.Value,
+                            queued.Job.StreamEpoch,
+                            queued.Job.StartSample,
+                            queued.Job.EndSampleExclusive,
+                            evidence.Kind,
+                            evidence.Reason,
+                            evidence.Quality.Rms,
+                            evidence.Quality.SpeechRatio,
+                            evidence.Quality.ClippingRatio,
+                            evidence.Quality.DcOffset,
+                            queueDepth,
+                            queueWaitMs,
+                            embeddingTicks * 1000d / Stopwatch.Frequency,
+                            Stopwatch.GetElapsedTime(started, completedAt).TotalMilliseconds,
+                            Stopwatch.GetElapsedTime(queued.EnqueuedAt, completedAt).TotalMilliseconds);
+                    }
+                    else
+                    {
+                        _logger.LogDebug(
+                            "Speaker inference completed: candidate={CandidateId}, epoch={Epoch}, range=[{Start},{End}), kind={Kind}, " +
+                            "queueDepth={QueueDepth}, queueWaitMs={QueueWaitMs:F1}, embeddingMs={EmbeddingMs:F1}, " +
+                            "jobMs={JobMs:F1}, totalMs={TotalMs:F1}.",
+                            queued.Job.CandidateId.Value,
+                            queued.Job.StreamEpoch,
+                            queued.Job.StartSample,
+                            queued.Job.EndSampleExclusive,
+                            evidence.Kind,
+                            queueDepth,
+                            queueWaitMs,
+                            embeddingTicks * 1000d / Stopwatch.Frequency,
+                            Stopwatch.GetElapsedTime(started, completedAt).TotalMilliseconds,
+                            Stopwatch.GetElapsedTime(queued.EnqueuedAt, completedAt).TotalMilliseconds);
+                    }
+                }
+                else if (evidence.Kind == SpeakerWindowEvidenceKind.Ineligible &&
+                    evidence.Reason is SpeakerVerificationReason.Clipping or SpeakerVerificationReason.DcOffset or SpeakerVerificationReason.InvalidEmbedding)
+                {
+                    _logger.LogDebug(
+                        "Speaker prefetch window rejected: epoch={Epoch}, range=[{Start},{End}), reason={Reason}, " +
+                        "rms={Rms:F4}, speechRatio={SpeechRatio:F2}, clip={ClippingRatio:F4}, dc={DcOffset:F4}.",
+                        queued.Job.StreamEpoch,
+                        queued.Job.StartSample,
+                        queued.Job.EndSampleExclusive,
+                        evidence.Reason,
+                        evidence.Quality.Rms,
+                        evidence.Quality.SpeechRatio,
+                        evidence.Quality.ClippingRatio,
+                        evidence.Quality.DcOffset);
+                }
             }
         }
     }
@@ -380,7 +424,8 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         }
 
         SpeakerWindowQuality quality = _quality.Evaluate(audio);
-        if (!_quality.IsEligible(in quality))
+        SpeakerVerificationReason ineligibilityReason = _quality.ClassifyIneligibility(in quality);
+        if (ineligibilityReason != SpeakerVerificationReason.None)
         {
             _diagnostics?.RecordQualityRejected();
             return new SpeakerWindowEvidence(
@@ -388,7 +433,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                 job.StartSample,
                 job.EndSampleExclusive,
                 SpeakerWindowEvidenceKind.Ineligible,
-                quality.AllFinite ? SpeakerVerificationReason.InsufficientSpeech : SpeakerVerificationReason.InvalidEmbedding,
+                ineligibilityReason,
                 quality);
         }
 

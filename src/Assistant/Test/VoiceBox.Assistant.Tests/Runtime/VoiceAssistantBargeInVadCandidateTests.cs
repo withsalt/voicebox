@@ -7,6 +7,7 @@ using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Adapters;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
+using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Core.Services.AudioService.Models;
 using Xunit;
@@ -229,6 +230,130 @@ public sealed partial class VoiceAssistantLifecycleTests
 
         Assert.Equal(1600, Assert.Single(speaker.Queries).CandidateStartSample);
         Assert.Equal(0, fixture.Confirmations);
+    }
+
+    [Fact]
+    public async Task ActiveNearEndVadCandidate_DenialAdvancesSpeakerAnchorPastRejectedWindowsWhilePreservingAsrOnset()
+    {
+        var provider = new ScriptedSpeakerService(windowSamples: 8000, hopSamples: 3200);
+        VoiceAssistantSpeakerOptions speakerOptions = SpeakerTestProfiles.Options("unused");
+        speakerOptions.Confirmation.MinimumSpeechMs = 300;
+        speakerOptions.Confirmation.InferenceTimeoutMs = 2000;
+        speakerOptions.Confirmation.RequiredMatches = 2;
+        speakerOptions.Confirmation.RecentOwnerPriorMs = 0;
+        using var verifier = new SpeechGatedSpeakerVerifier(
+            provider,
+            SpeakerTestProfiles.Policy(provider, speakerOptions),
+            SpeakerTestProfiles.Variant(SpeakerTestProfiles.Descriptor()),
+            NullLogger.Instance);
+        verifier.Start();
+        verifier.Prefetch.SetEnabled(false);
+
+        var recorder = new RecordingSpeakerEvidence(verifier);
+        var services = TestServices.Create();
+        long currentEnd = 0;
+        NearEndTestHarness harness = CreateNearEndTestHarness(
+            new VoiceAssistantBargeInOptions
+            {
+                Enable = true,
+                ActiveNearEndPreRollMs = 0,
+                ActiveNearEndCooldownMs = 0,
+                PlaybackMaxCandidateMs = 2000,
+            },
+            new TestRecognitionAudioPort(services.Asr),
+            () => true,
+            (_, _, _) => new BargeInDecision(
+                BargeInAction.Continue,
+                18,
+                0,
+                18,
+                0,
+                360,
+                0,
+                180,
+                0,
+                0,
+                0.05,
+                0,
+                0,
+                0,
+                "insufficient-nearend-duration",
+                StreamEpoch: 1,
+                StartSample: Math.Max(0, currentEnd - 5760),
+                EndSampleExclusive: currentEnd),
+            new AssistantAudioFormat(new DuplexAssistantAudioFrontend(services.Audio).Input, new SpeechSynthesisStreamAdapter(services.Tts, null, null)),
+            NullLogger.Instance,
+            () => false,
+            () => true,
+            _ => true,
+            (_, _) => { },
+            recorder);
+
+        long sequence = 0;
+        void FeedAudio(float ownerScore, int samples, bool startVad = false)
+        {
+            float[] audio = ScriptedSpeakerService.OwnerScoreAudio(ownerScore, samples);
+            long start = currentEnd;
+            currentEnd += samples;
+            sequence++;
+            verifier.OnSpeakerCapture(SpeakerTestProfiles.Frame(1, start, audio, sequence));
+            ObserveRecognitionAudio(harness, start, audio, streamEpoch: 1);
+            if (startVad)
+                harness.ObserveEndpointSpeechStarted();
+            harness.ObserveEndpointSpeechAudio(audio);
+            harness.ObserveDuplexAudio(CreateDuplexFrame(sequence, start, samples), playbackStartupGuardActive: false);
+        }
+
+        // First two windows [0, 8000) and [3200, 11200) score 0.1f -> Candidate 1 rejected with MajorityMismatch.
+        FeedAudio(ownerScore: 0.1f, samples: 8000, startVad: true);
+        await WaitUntilAsync(() => verifier.Cache.Count >= 1);
+        FeedAudio(ownerScore: 0.1f, samples: 3200);
+        await WaitUntilAsync(() => harness.CommandDeniedCount == 1);
+
+        Assert.Equal(1, harness.CommandDeniedCount);
+        Assert.Equal(0, harness.CommandAuthorizedCount);
+
+        // Next chunk arrives during the same VAD utterance (no SpeechEnded): retry must advance
+        // speakerAnchor past 3200 instead of instantly rejecting again in 0ms on [0, 8000) + [3200, 11200).
+        FeedAudio(ownerScore: 0.9f, samples: 3200); // End = 14400 -> W3 = [6400, 14400), only 1 window.
+        await WaitUntilAsync(() => verifier.Cache.Count >= 3);
+        harness.ObserveDuplexAudio(CreateDuplexFrame(sequence, currentEnd - 3200, 3200), playbackStartupGuardActive: false);
+        Assert.Equal(1, harness.CommandDeniedCount);
+        Assert.True(recorder.Queries.Last().CandidateStartSample > 3200);
+
+        // Next chunk completes W4 = [9600, 17600) (Match, 0.74f) and W5 = [12800, 20800) (Match, 0.9f)
+        // for MajorityMatch (W3 was 0.42f Rejected so one-vote HighConfidence is blocked until W5).
+        FeedAudio(ownerScore: 0.9f, samples: 3200); // End = 17600
+        await WaitUntilAsync(() => verifier.Cache.Count >= 4);
+        FeedAudio(ownerScore: 0.9f, samples: 3200); // End = 20800
+        await WaitUntilAsync(() => harness.CommandAuthorizedCount == 1);
+
+        Assert.Equal(1, harness.CommandDeniedCount);
+        Assert.Equal(1, harness.CommandAuthorizedCount);
+        // ASR capture pre-roll still preserves the original VAD onset at sample 0.
+        Assert.True(harness.TryAcquire(1, out NearEndConfirmationLease lease));
+        Assert.Equal(0, lease.Selection.SelectedStartSample);
+        Assert.Equal(20800, lease.Selection.SelectedEndSample);
+    }
+
+    private sealed class RecordingSpeakerEvidence(SpeechGatedSpeakerVerifier verifier) : ISpeakerEvidenceProvider
+    {
+        public List<SpeakerEvidenceQuery> Queries { get; } = [];
+        public Task EvidenceChanged => verifier.EvidenceChanged;
+        public SpeakerCandidateId NewCandidateId() => verifier.NewCandidateId();
+
+        public SpeakerVerificationResult Evaluate(in SpeakerEvidenceQuery query)
+        {
+            lock (Queries)
+                Queries.Add(query);
+            return verifier.Evaluate(in query);
+        }
+
+        public Task<SpeakerVerificationResult> WaitForDecisionAsync(SpeakerEvidenceQuery query, TimeSpan timeout, CancellationToken cancellationToken = default)
+            => verifier.WaitForDecisionAsync(query, timeout, cancellationToken);
+
+        public void Cancel(SpeakerCandidateId candidateId) => verifier.Cancel(candidateId);
+        public TimeSpan GetInferenceTimeout(SpeakerVerificationPurpose purpose) => verifier.GetInferenceTimeout(purpose);
     }
 
     private sealed class VadBargeInFixture

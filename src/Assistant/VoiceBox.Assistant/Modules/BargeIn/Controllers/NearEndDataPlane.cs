@@ -59,6 +59,8 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
     private long _earliestEndpointSample;
     private CancellationTokenSource? _speakerWaitCancellation;
     private long _speakerWaitGeneration;
+    private long _deniedSpeakerAnchorEpoch;
+    private long _deniedSpeakerAnchorFloor;
 
     private sealed record PendingCapture(long TurnId, NearEndCapturePlan Plan, NearEndConfirmationLease Lease);
 
@@ -144,6 +146,7 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
             // A fresh VAD onset definitively separates this utterance from any endpoint that was
             // retained while the prior DTD candidate was still forming.
             _endpoint.ClearUnowned();
+            ClearDeniedSpeakerAnchorLocked();
             if (_capture.DirectFeed)
             {
                 _endpoint.MarkCaptureSpeechActive();
@@ -339,6 +342,7 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
                 _captureSpeechEpoch = 0;
                 _candidate.Clear();
                 CancelSpeakerWaitLocked();
+                ClearDeniedSpeakerAnchorLocked();
                 _endpoint.ClearCandidate();
                 _capture.ForceEndDrain("capture-discontinuity");
                 if (_capture.ActiveTurnId == 0)
@@ -885,6 +889,7 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
             cancelled = _candidate.CandidateId;
             _candidate.Clear();
             CancelSpeakerWaitLocked();
+            ClearDeniedSpeakerAnchorLocked();
             if (startCooldown && _options.ActiveNearEndCooldownMs > 0)
             {
                 Volatile.Write(ref _cooldownUntilTicks, Environment.TickCount64 + _options.ActiveNearEndCooldownMs);
@@ -916,6 +921,7 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
             cancelled = _candidate.CandidateId;
             _candidate.Clear();
             CancelSpeakerWaitLocked();
+            ClearDeniedSpeakerAnchorLocked();
         }
 
         ExecuteCancelCandidate(cancelled);
@@ -946,6 +952,7 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
             cancelled = _candidate.CandidateId;
             _candidate.Clear();
             CancelSpeakerWaitLocked();
+            ClearDeniedSpeakerAnchorLocked();
             restore = _ducking.Restore();
             _timelineBuffer.Clear();
             _capture.ResetFeedWatermark();
@@ -1173,6 +1180,21 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
             ownerTurnId = _candidate.OwnerTurnId;
             candidateId = _candidate.CandidateId.Value;
             decision = _candidate.Decision;
+            long deniedEpoch = _candidate.StreamEpoch;
+            long deniedFloor = ComputeDeniedSpeakerAnchorFloor(in decision, in verdict, _candidate.MainStartSample, _candidate.EndSample);
+            if (deniedEpoch > 0 && deniedFloor > 0)
+            {
+                if (_deniedSpeakerAnchorEpoch != deniedEpoch)
+                {
+                    _deniedSpeakerAnchorEpoch = deniedEpoch;
+                    _deniedSpeakerAnchorFloor = deniedFloor;
+                }
+                else
+                {
+                    _deniedSpeakerAnchorFloor = Math.Max(_deniedSpeakerAnchorFloor, deniedFloor);
+                }
+            }
+
             _candidate.Clear();
             CancelSpeakerWaitLocked();
         }
@@ -1419,7 +1441,7 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
         // outside it. Recheck below because the capture callback can retire VAD state meanwhile.
         lock (_lock)
         {
-            if (!TryGetSpeakerCandidateAnchorLocked(in decision, out _, out _))
+            if (!TryGetSpeakerCandidateAnchorLocked(in decision, frame.EndSampleExclusive, out _, out _))
                 return false;
         }
 
@@ -1436,7 +1458,7 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
                 return true;
             }
 
-            if (!TryGetSpeakerCandidateAnchorLocked(in decision, out long anchorSample, out trigger))
+            if (!TryGetSpeakerCandidateAnchorLocked(in decision, frame.EndSampleExclusive, out long anchorSample, out trigger))
                 return false;
             _candidate.BeginSpeaker(
                 in decision,
@@ -1456,23 +1478,54 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
         return true;
     }
 
-    private bool TryGetSpeakerCandidateAnchorLocked(in BargeInDecision decision, out long anchorSample, out string trigger)
+    private bool TryGetSpeakerCandidateAnchorLocked(in BargeInDecision decision, long frameEndSampleExclusive, out long anchorSample, out string trigger)
     {
+        bool hasDeniedFloor = _deniedSpeakerAnchorEpoch == decision.StreamEpoch && _deniedSpeakerAnchorFloor > 0;
         bool dtdEvidence = _authorization.ShouldOpenCandidate(in decision);
         bool vadEvidence = !_endpoint.UnownedObserved &&
             TryGetEndpointVadCandidateStartLocked(in decision, out _, out _, out _) &&
             _endpoint.CandidateEndSample > decision.StartSample &&
-            _endpoint.CandidateStartSample < decision.EndSampleExclusive;
+            _endpoint.CandidateStartSample < decision.EndSampleExclusive &&
+            (!hasDeniedFloor || _endpoint.CandidateEndSample > _deniedSpeakerAnchorFloor);
         trigger = dtdEvidence ? "dtd" : "endpoint-vad";
+        if (!dtdEvidence && !vadEvidence)
+        {
+            anchorSample = 0;
+            return false;
+        }
 
         // The already-located utterance start can precede the DTD window. Keep it for speaker
         // windows too, so the 500ms evidence budget does not restart at a late DTD onset.
+        // After a denial on this utterance, advance the speaker anchor past the denied windows
+        // while leaving _endpoint.CandidateStartSample intact for ASR pre-roll if a later window matches.
         anchorSample = vadEvidence
             ? _endpoint.CandidateStartSample
             : decision.FirstAcceptedStartSample >= decision.StartSample && decision.FirstAcceptedStartSample < decision.EndSampleExclusive
                 ? decision.FirstAcceptedStartSample
                 : decision.StartSample;
-        return dtdEvidence || vadEvidence;
+        if (hasDeniedFloor && anchorSample < _deniedSpeakerAnchorFloor)
+            anchorSample = _deniedSpeakerAnchorFloor;
+
+        return anchorSample < frameEndSampleExclusive;
+    }
+
+    private void ClearDeniedSpeakerAnchorLocked()
+    {
+        _deniedSpeakerAnchorEpoch = 0;
+        _deniedSpeakerAnchorFloor = 0;
+    }
+
+    private static long ComputeDeniedSpeakerAnchorFloor(in BargeInDecision decision, in SpeakerVerificationResult verdict, long deniedAnchor, long deniedEnd)
+    {
+        long floor = deniedAnchor >= 0 ? checked(deniedAnchor + 1) : 0;
+        if (verdict.LatestEvaluatedWindowStartSample >= 0)
+            floor = Math.Max(floor, checked(verdict.LatestEvaluatedWindowStartSample + 1));
+        else if (decision.StartSample > 0)
+            floor = Math.Max(floor, decision.StartSample);
+
+        if (deniedEnd > 0 && floor > deniedEnd)
+            floor = deniedEnd;
+        return floor;
     }
 
     private void BeginTimelineCandidate(in BargeInDecision decision)
@@ -1611,6 +1664,7 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
                 return;
             _candidate.Clear();
             CancelSpeakerWaitLocked();
+            ClearDeniedSpeakerAnchorLocked();
         }
     }
 

@@ -24,7 +24,8 @@ internal readonly record struct SpeakerEvidenceSummary(
     SpeakerSampleRange LatestRejectedRange,
     SpeakerSampleRange NextMissingWindow,
     SpeakerVerificationReason LatestFailureReason,
-    SpeakerPrefixObservation Prefix)
+    SpeakerPrefixObservation Prefix,
+    long LatestEvaluatedWindowStartSample = -1)
 {
     public int ObservedWindows => MatchedWindows + RejectedWindows + AmbiguousWindows;
 

@@ -151,7 +151,9 @@ internal sealed class SpeakerDecisionPolicy
 
         return SpeakerEvaluationDecision.InsufficientEvidence(
             progress.SpeechSufficient ? SpeakerVerificationReason.AmbiguousEvidence : SpeakerVerificationReason.InsufficientSpeech,
-            policy.RequiredMatches);
+            policy.RequiredMatches,
+            summary.HasBestScore,
+            summary.BestWindowScore);
     }
 
     /// <summary>Pure mapping of a scheduler receipt after requesting a new inference job.</summary>
