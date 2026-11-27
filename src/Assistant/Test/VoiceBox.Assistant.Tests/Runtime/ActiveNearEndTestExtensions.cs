@@ -5,7 +5,7 @@ namespace VoiceBox.Assistant.Tests;
 
 /// <summary>
 /// Test-only driver for recognition-port helpers that are not part of the production
-/// <see cref="IRecognitionAudioPort"/> surface. ASR pump and session lifecycle stay owned by
+/// <see cref="IRecognitionAudioFeeder"/> surface. ASR pump and session lifecycle stay owned by
 /// RecognitionModule; these helpers keep data-plane tests from putting those methods on the
 /// near-end module.
 /// </summary>

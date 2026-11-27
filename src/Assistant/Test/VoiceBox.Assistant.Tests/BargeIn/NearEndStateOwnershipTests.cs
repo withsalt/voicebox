@@ -942,7 +942,7 @@ public sealed class NearEndStateOwnershipTests
             PlaybackGain: playbackGain);
     }
 
-    private sealed class RecordingPlaybackPort : IActiveNearEndPlaybackPort
+    private sealed class RecordingPlaybackPort : IPlaybackDuckingControl
     {
         public List<(long OwnerTurnId, string Action)> Calls { get; } = [];
 

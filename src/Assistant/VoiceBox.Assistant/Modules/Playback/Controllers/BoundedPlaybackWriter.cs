@@ -9,13 +9,13 @@ internal sealed class BoundedPlaybackWriter
     private static readonly TimeSpan EnqueueStallTimeout = TimeSpan.FromSeconds(30);
     private const int EnqueueRetryDelayMs = 20;
 
-    private readonly IBoundedPlaybackPort _playback;
+    private readonly IBoundedPlaybackQueue _playback;
     private readonly ILogger _logger;
     private readonly long? _ownerTurnId;
     private readonly IPlaybackStartedSink _playbackStarted;
     private int _playbackStartedNotified;
 
-    public BoundedPlaybackWriter(IBoundedPlaybackPort playback, ILogger logger, long? ownerTurnId, IPlaybackStartedSink playbackStarted)
+    public BoundedPlaybackWriter(IBoundedPlaybackQueue playback, ILogger logger, long? ownerTurnId, IPlaybackStartedSink playbackStarted)
     {
         _playback = playback ?? throw new ArgumentNullException(nameof(playback));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));

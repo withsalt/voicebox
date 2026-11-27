@@ -18,16 +18,16 @@ namespace VoiceBox.Assistant.Runtime.Control.Handlers;
 /// <summary>
 /// Control-plane handler for recognition session startup, recognizing transition, completion
 /// gating, and ASR start-failure unwind. Reaches the recognition capability module strictly
-/// through <see cref="IRecognitionSessionControlPort"/>.
+/// through <see cref="IRecognitionSessionControl"/>.
 /// </summary>
 internal sealed class RecognitionHandler
 {
-    private readonly IRecognitionSessionControlPort _recognition;
+    private readonly IRecognitionSessionControl _recognition;
     private readonly RecognitionTurnOwner _recognitionTurn;
     private readonly ITurnStateView _turnState;
     private readonly TurnContextStore _turnContexts;
     private readonly ControlOperationRegistry _operations;
-    private readonly TurnCommitPort _commit;
+    private readonly TurnCommitter _commit;
     private readonly DeferredRecognitionLedger _deferred;
     private readonly BargeInHandler _bargeIn;
     private readonly SingleTalkAuthorizationHandler _singleTalk;
@@ -40,12 +40,12 @@ internal sealed class RecognitionHandler
     private readonly BargeInRecognitionOutcomeCoordinator? _recognitionOutcome;
 
     public RecognitionHandler(
-        IRecognitionSessionControlPort recognition,
+        IRecognitionSessionControl recognition,
         RecognitionTurnOwner recognitionTurn,
         ITurnStateView turnState,
         TurnContextStore turnContexts,
         ControlOperationRegistry operations,
-        TurnCommitPort commit,
+        TurnCommitter commit,
         DeferredRecognitionLedger deferred,
         BargeInHandler bargeIn,
         SingleTalkAuthorizationHandler singleTalk,

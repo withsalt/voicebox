@@ -23,7 +23,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
     private readonly AssistantControlLoop _controlLoop;
     private readonly ControlOperationRegistry _operations;
     private readonly ITurnStateView _turnState;
-    private readonly TurnCommitPort _commit;
+    private readonly TurnCommitter _commit;
     private readonly TurnStateProjection _projection;
     private readonly TurnContextStore _turnContexts;
     private readonly DeferredRecognitionLedger _deferredRecognition;
@@ -40,7 +40,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
         AssistantControlLoop controlLoop,
         ControlOperationRegistry operations,
         ITurnStateView turnState,
-        TurnCommitPort commit,
+        TurnCommitter commit,
         TurnStateProjection projection,
         TurnContextStore turnContexts,
         DeferredRecognitionLedger deferredRecognition,

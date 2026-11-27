@@ -4,7 +4,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Contracts;
 /// Playback facts and owner-scoped temporary gain controls. Only candidates with identity
 /// confirmation disabled may lower gain; speaker candidates leave playback untouched.
 /// </summary>
-internal interface IActiveNearEndPlaybackPort
+internal interface IPlaybackDuckingControl
 {
     bool IsPlaybackActive { get; }
 

@@ -9,9 +9,9 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Adapters;
 /// </summary>
 internal sealed class RecognitionNearEndAudioSink : INearEndRecognitionAudioSink
 {
-    private readonly IRecognitionAudioPort _recognitionAudio;
+    private readonly IRecognitionAudioFeeder _recognitionAudio;
 
-    public RecognitionNearEndAudioSink(IRecognitionAudioPort recognitionAudio)
+    public RecognitionNearEndAudioSink(IRecognitionAudioFeeder recognitionAudio)
         => _recognitionAudio = recognitionAudio ?? throw new ArgumentNullException(nameof(recognitionAudio));
 
     public bool TryFeed(long turnId, ReadOnlySpan<float> audio)

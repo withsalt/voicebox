@@ -184,7 +184,7 @@ internal static class AssistantRuntimeCompositionFactory
 
         // --- Single Kernel commit authority and narrow commit port (zero BindEffects). ---------
         AssistantControlLoopTurnWriter turnWriter = new(snapshots, projection, [turnCompletion], publicEventEffects, effectRunner, controlLoop, benchmarkProbe);
-        TurnCommitPort turnCommit = new(turnWriter);
+        TurnCommitter turnCommit = new(turnWriter);
 
         // --- Data-plane near-end & speaker-gate collaborators. ---------------------------------
         NearEndDataPlane? nearEnd = detector is null

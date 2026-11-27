@@ -18,7 +18,7 @@ namespace VoiceBox.Assistant.Runtime.Control.Controllers;
 /// to the control loop. It owns no Turn state and takes no decision: it stamps identity, applies
 /// the correlation gate, admits to the bounded ingress and awaits the consumer's verdict.
 /// </summary>
-internal sealed class AssistantControlSignalGateway : IRecognitionControlSignalPort, IPlaybackStartedSink
+internal sealed class AssistantControlSignalGateway : IRecognitionSignalPublisher, IPlaybackStartedSink
 {
     private readonly AssistantControlIngress _ingress;
     private readonly ControlOperationRegistry _operations;

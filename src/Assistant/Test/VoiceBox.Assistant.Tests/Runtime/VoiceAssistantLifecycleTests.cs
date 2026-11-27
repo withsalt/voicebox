@@ -3778,7 +3778,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         FieldInfo[] dataPlaneFields = typeof(NearEndDataPlane).GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.DoesNotContain(dataPlaneFields, field => field.Name.StartsWith("_asrFeed", StringComparison.Ordinal));
         Assert.DoesNotContain(dataPlaneFields, field => field.FieldType == typeof(SemaphoreSlim));
-        Assert.DoesNotContain(dataPlaneFields, field => field.FieldType == typeof(IRecognitionAudioPort));
+        Assert.DoesNotContain(dataPlaneFields, field => field.FieldType == typeof(IRecognitionAudioFeeder));
 
         // The narrow recognition sink lives in the effect executor, the single external exit.
         FieldInfo[] executorFields = typeof(NearEndEffectExecutor).GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
@@ -3892,7 +3892,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         FieldInfo[] dataPlaneFields = typeof(NearEndDataPlane).GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.DoesNotContain(dataPlaneFields, field => field.Name.Contains("AsrSession", StringComparison.Ordinal));
         Assert.DoesNotContain(dataPlaneFields, field => field.Name.Contains("SessionAttached", StringComparison.Ordinal));
-        Assert.DoesNotContain(dataPlaneFields, field => field.FieldType == typeof(IRecognitionAudioPort));
+        Assert.DoesNotContain(dataPlaneFields, field => field.FieldType == typeof(IRecognitionAudioFeeder));
 
         FieldInfo[] executorFields = typeof(NearEndEffectExecutor).GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.Contains(executorFields, field => field.FieldType == typeof(INearEndRecognitionAudioSink));
@@ -5143,7 +5143,7 @@ public sealed partial class VoiceAssistantLifecycleTests
 
     private static NearEndTestHarness CreateNearEndTestHarness(
         VoiceAssistantBargeInOptions options,
-        IRecognitionAudioPort recognitionAudio,
+        IRecognitionAudioFeeder recognitionAudio,
         Func<bool> isSpeakingWithoutPendingCandidate,
         Func<TimeSpan, int, float, BargeInDecision> getRecentDecision,
         AssistantAudioFormat audioFormat,
@@ -5241,7 +5241,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         IActiveNearEndConversationView,
         IActiveNearEndDecisionSource,
         IRuntimeLivenessView,
-        IActiveNearEndPlaybackPort,
+        IPlaybackDuckingControl,
         IActiveNearEndSignalSink
     {
         public bool IsSpeakingWithoutPendingCandidate => isSpeakingWithoutPendingCandidate();
@@ -5271,7 +5271,7 @@ public sealed partial class VoiceAssistantLifecycleTests
 
         private sealed class TestRecognitionAudioPort(
         FakeAsrService asr,
-        bool directFeedAttached = true) : IRecognitionAudioPort, IRecognitionAudioTestDriver
+        bool directFeedAttached = true) : IRecognitionAudioFeeder, IRecognitionAudioTestDriver
     {
         private readonly object _lock = new();
         private readonly Dictionary<long, Queue<float[]>> _pending = [];

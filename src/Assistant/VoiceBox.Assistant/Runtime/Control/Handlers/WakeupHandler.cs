@@ -20,19 +20,19 @@ namespace VoiceBox.Assistant.Runtime.Control.Handlers;
 /// <summary>
 /// Control-plane handler for admitted wakeup observations and in-session wake-word interruptions.
 /// Drains <see cref="WakeupObservationQueue"/> on the single control consumer and commits wakeup
-/// observation and interruption signals linearly via <see cref="TurnCommitPort"/>.
+/// observation and interruption signals linearly via <see cref="TurnCommitter"/>.
 /// </summary>
 internal sealed class WakeupHandler
 {
     private readonly WakeupObservationQueue _observations;
     private readonly ITurnStateView _turnState;
-    private readonly TurnCommitPort _commit;
+    private readonly TurnCommitter _commit;
     private readonly IWakeupModule? _wakeup;
     private readonly ITurnBoundarySource _turnBoundary;
     private readonly TurnCompletionCoordinator _turns;
     private readonly BargeInDataPlaneController _bargeInDataPlane;
     private readonly NearEndDataPlane? _nearEnd;
-    private readonly IRecognitionSessionControlPort _recognition;
+    private readonly IRecognitionSessionControl _recognition;
     private readonly AssistantTaskSupervisor _tasks;
     private readonly InputGate _gate;
     private readonly ILogger _logger;
@@ -40,13 +40,13 @@ internal sealed class WakeupHandler
     public WakeupHandler(
         WakeupObservationQueue observations,
         ITurnStateView turnState,
-        TurnCommitPort commit,
+        TurnCommitter commit,
         IWakeupModule? wakeup,
         ITurnBoundarySource turnBoundary,
         TurnCompletionCoordinator turns,
         BargeInDataPlaneController bargeInDataPlane,
         NearEndDataPlane? nearEnd,
-        IRecognitionSessionControlPort recognition,
+        IRecognitionSessionControl recognition,
         AssistantTaskSupervisor tasks,
         InputGate gate,
         ILogger logger)

@@ -92,13 +92,13 @@ public sealed class RenderAwareDataPlaneContractTests
         Assert.All(requiredCollaborators, port => Assert.Contains(fields, field => field.FieldType == port));
 
         // Playback, control ingress and recognition are reachable only through the executor.
-        Assert.DoesNotContain(fields, field => field.FieldType == typeof(IActiveNearEndPlaybackPort));
+        Assert.DoesNotContain(fields, field => field.FieldType == typeof(IPlaybackDuckingControl));
         Assert.DoesNotContain(fields, field => field.FieldType == typeof(IActiveNearEndSignalSink));
         Assert.DoesNotContain(fields, field => field.FieldType == typeof(INearEndRecognitionAudioSink));
 
         FieldInfo[] executorFields = typeof(NearEndEffectExecutor).GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.DoesNotContain(executorFields, field => typeof(Delegate).IsAssignableFrom(field.FieldType));
-        Assert.Contains(executorFields, field => field.FieldType == typeof(IActiveNearEndPlaybackPort));
+        Assert.Contains(executorFields, field => field.FieldType == typeof(IPlaybackDuckingControl));
         Assert.Contains(executorFields, field => field.FieldType == typeof(IActiveNearEndSignalSink));
         Assert.Contains(executorFields, field => field.FieldType == typeof(INearEndRecognitionAudioSink));
     }

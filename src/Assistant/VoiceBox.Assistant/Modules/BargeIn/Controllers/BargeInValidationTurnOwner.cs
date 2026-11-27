@@ -10,7 +10,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 /// interrupt, and the state to restore if validation is rejected. The Kernel owns the public state
 /// transition; this owner only keeps the module-private ownership context around it.
 /// </summary>
-internal sealed class BargeInValidationTurnOwner : IBargeInValidationTurnView, IValidationCapturePreRollPort
+internal sealed class BargeInValidationTurnOwner : IBargeInValidationTurnView, IValidationPreRollSource
 {
     private readonly object _lock = new();
     private readonly ITurnStateView _turnState;

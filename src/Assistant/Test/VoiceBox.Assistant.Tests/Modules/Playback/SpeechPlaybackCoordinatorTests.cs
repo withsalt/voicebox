@@ -17,7 +17,7 @@ public sealed class SpeechPlaybackCoordinatorTests
             => execute(request, cancellationToken);
     }
 
-    private sealed class CountingDeviceQueue : IPlaybackDeviceQueuePort
+    private sealed class CountingDeviceQueue : IPlaybackDeviceControl
     {
         private int _clearCount;
 
@@ -36,7 +36,7 @@ public sealed class SpeechPlaybackCoordinatorTests
         }
     }
 
-    private sealed class BlockingDeviceQueue : IPlaybackDeviceQueuePort
+    private sealed class BlockingDeviceQueue : IPlaybackDeviceControl
     {
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -53,7 +53,7 @@ public sealed class SpeechPlaybackCoordinatorTests
         public void SetGain(float gain) => Gain = gain;
     }
 
-    private sealed class FailingDeviceQueue(Exception failure) : IPlaybackDeviceQueuePort
+    private sealed class FailingDeviceQueue(Exception failure) : IPlaybackDeviceControl
     {
         public void ClearQueue() => throw failure;
 
@@ -605,7 +605,7 @@ public sealed class SpeechPlaybackCoordinatorTests
         }
     }
 
-    private sealed class DelegateDeviceQueue(Action clear) : IPlaybackDeviceQueuePort
+    private sealed class DelegateDeviceQueue(Action clear) : IPlaybackDeviceControl
     {
         public void ClearQueue() => clear();
 

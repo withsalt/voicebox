@@ -4,7 +4,7 @@ using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Modules.Playback.Adapters;
 
-internal sealed class BoundedPlaybackPortAdapter(IAssistantAudioOutput playback) : IBoundedPlaybackPort, IPlaybackDeviceQueuePort
+internal sealed class BoundedPlaybackQueueAdapter(IAssistantAudioOutput playback) : IBoundedPlaybackQueue, IPlaybackDeviceControl
 {
     private readonly IAssistantAudioOutput _playback = playback ?? throw new ArgumentNullException(nameof(playback));
 

@@ -112,21 +112,21 @@ internal sealed class AlwaysOwnerSpeakerModule : ISpeakerModule
     public TimeSpan GetInferenceTimeout(SpeakerVerificationPurpose purpose) => TimeSpan.FromMilliseconds(200);
 
     // The VAD-gate session port: the gate answers Match before it ever needs to locate audio.
-    bool ISpeakerVerificationStatePort.IsCandidateActive => false;
-    long ISpeakerVerificationStatePort.CurrentVersion => _state.CurrentVersion;
-    void ISpeakerVerificationStatePort.BeginCandidate(SpeakerVerificationPurpose purpose) => _state.BeginCandidate(purpose);
-    void ISpeakerVerificationStatePort.Reset() => _state.Reset();
-    bool ISpeakerVerificationStatePort.TryBuildQuery(
+    bool ISpeakerVerificationState.IsCandidateActive => false;
+    long ISpeakerVerificationState.CurrentVersion => _state.CurrentVersion;
+    void ISpeakerVerificationState.BeginCandidate(SpeakerVerificationPurpose purpose) => _state.BeginCandidate(purpose);
+    void ISpeakerVerificationState.Reset() => _state.Reset();
+    bool ISpeakerVerificationState.TryBuildQuery(
         long version,
         long streamEpoch,
         long startSample,
         long endSample,
         out SpeakerEvidenceQuery query)
         => _state.TryBuildQuery(version, streamEpoch, startSample, endSample, out query);
-    bool ISpeakerVerificationStatePort.TryCompleteQuery(long version, out SpeakerEvidenceQuery query)
+    bool ISpeakerVerificationState.TryCompleteQuery(long version, out SpeakerEvidenceQuery query)
         => _state.TryCompleteQuery(version, out query);
-    bool ISpeakerVerificationStatePort.IsCurrent(long version) => _state.IsCurrent(version);
-    bool ISpeakerVerificationStatePort.TryResolve(long version) => _state.TryResolve(version);
+    bool ISpeakerVerificationState.IsCurrent(long version) => _state.IsCurrent(version);
+    bool ISpeakerVerificationState.TryResolve(long version) => _state.TryResolve(version);
 
     public void Dispose() { }
 }

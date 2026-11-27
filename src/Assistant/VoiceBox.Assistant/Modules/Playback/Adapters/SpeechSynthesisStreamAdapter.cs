@@ -5,7 +5,7 @@ using VoiceBox.Core.Services.TTSService.Models;
 
 namespace VoiceBox.Assistant.Modules.Playback.Adapters;
 
-internal sealed class SpeechSynthesisStreamAdapter : ISpeechSynthesisStreamPort
+internal sealed class SpeechSynthesisStreamAdapter : ISpeechSynthesizer
 {
     private readonly IStreamTTSService _service;
     private readonly TtsSynthesisOptions? _options;

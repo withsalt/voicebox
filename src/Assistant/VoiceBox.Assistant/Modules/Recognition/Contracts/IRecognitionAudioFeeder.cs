@@ -1,7 +1,7 @@
 namespace VoiceBox.Assistant.Modules.Recognition.Contracts;
 
 /// <summary>Admits and drains turn audio using session state owned by the recognition module.</summary>
-internal interface IRecognitionAudioPort
+internal interface IRecognitionAudioFeeder
 {
     bool TryFeedAudio(long turnId, ReadOnlySpan<float> audio);
 

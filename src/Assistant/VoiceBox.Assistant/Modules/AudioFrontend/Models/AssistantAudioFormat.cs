@@ -9,9 +9,9 @@ namespace VoiceBox.Assistant.Modules.AudioFrontend.Models
     internal sealed class AssistantAudioFormat
     {
         private readonly IAssistantAudioInput _input;
-        private readonly ISpeechSynthesisStreamPort _speechSynthesis;
+        private readonly ISpeechSynthesizer _speechSynthesis;
 
-        public AssistantAudioFormat(IAssistantAudioInput input, ISpeechSynthesisStreamPort speechSynthesis)
+        public AssistantAudioFormat(IAssistantAudioInput input, ISpeechSynthesizer speechSynthesis)
         {
             _input = input ?? throw new ArgumentNullException(nameof(input));
             _speechSynthesis = speechSynthesis ?? throw new ArgumentNullException(nameof(speechSynthesis));

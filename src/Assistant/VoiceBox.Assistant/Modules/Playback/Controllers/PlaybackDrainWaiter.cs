@@ -5,11 +5,11 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers;
 
 internal sealed class PlaybackDrainWaiter
 {
-    private readonly IBoundedPlaybackPort _playback;
+    private readonly IBoundedPlaybackQueue _playback;
     private readonly ILogger _logger;
     private readonly int _tailBufferMs;
 
-    public PlaybackDrainWaiter(IBoundedPlaybackPort playback, ILogger logger, int tailBufferMs)
+    public PlaybackDrainWaiter(IBoundedPlaybackQueue playback, ILogger logger, int tailBufferMs)
     {
         _playback = playback ?? throw new ArgumentNullException(nameof(playback));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));

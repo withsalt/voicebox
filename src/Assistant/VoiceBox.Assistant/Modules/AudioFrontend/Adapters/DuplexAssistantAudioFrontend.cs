@@ -10,15 +10,15 @@ namespace VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 internal sealed class DuplexAssistantAudioFrontend : IAssistantAudioFrontend, IRenderReferenceSource, IProcessedCaptureSource
 {
     private readonly IAudioDuplexService _audio;
-    private readonly DuplexInputPort _input;
-    private readonly DuplexOutputPort _output;
+    private readonly DuplexAudioInput _input;
+    private readonly DuplexAudioOutput _output;
     private readonly SpeakerCaptureDescriptor _speakerCapture;
 
     public DuplexAssistantAudioFrontend(IAudioDuplexService audio, IAcousticProcessingMetricsSource? acousticDiagnostics = null)
     {
         _audio = audio ?? throw new ArgumentNullException(nameof(audio));
-        _input = new DuplexInputPort(_audio);
-        _output = new DuplexOutputPort(_audio);
+        _input = new DuplexAudioInput(_audio);
+        _output = new DuplexAudioOutput(_audio);
         _speakerCapture = SpeakerCaptureDescriptor.FromDuplexService(_audio, acousticDiagnostics);
     }
 
@@ -42,7 +42,7 @@ internal sealed class DuplexAssistantAudioFrontend : IAssistantAudioFrontend, IR
 
     public bool SupportsSpeakerCaptureTimeline => true;
 
-    private sealed class DuplexInputPort(IAudioDuplexService audio) : IAssistantAudioInput
+    private sealed class DuplexAudioInput(IAudioDuplexService audio) : IAssistantAudioInput
     {
         public uint SampleRate => audio.Options.SampleRate;
 
@@ -53,7 +53,7 @@ internal sealed class DuplexAssistantAudioFrontend : IAssistantAudioFrontend, IR
         public bool IsCapturing => audio.IsRecording;
     }
 
-    private sealed class DuplexOutputPort(IAudioDuplexService audio) : IAssistantAudioOutput
+    private sealed class DuplexAudioOutput(IAudioDuplexService audio) : IAssistantAudioOutput
     {
         public uint SampleRate => audio.Options.SampleRate;
 

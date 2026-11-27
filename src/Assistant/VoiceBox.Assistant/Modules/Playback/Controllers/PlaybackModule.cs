@@ -18,19 +18,19 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers;
 /// </summary>
 internal sealed class PlaybackModule : ISpeechPlaybackRequestExecutor, IDisposable
 {
-    private readonly ISpeechSynthesisStreamPort _speechSynthesis;
+    private readonly ISpeechSynthesizer _speechSynthesis;
     private readonly IAssistantAudioOutput _playback;
     private readonly ILogger _logger;
     private readonly VoiceAssistantOptions _options;
     private readonly AudioResamplerPool _resamplers;
     private readonly IPlaybackStartedSink _playbackStarted;
     private readonly IScheduledSpeechSink _scheduledSpeech;
-    private readonly BoundedPlaybackPortAdapter _devicePlayback;
+    private readonly BoundedPlaybackQueueAdapter _devicePlayback;
     private readonly SpeechPlaybackCoordinator _coordinator;
     private int _disposed;
 
     public PlaybackModule(
-        ISpeechSynthesisStreamPort speechSynthesis,
+        ISpeechSynthesizer speechSynthesis,
         IAssistantAudioOutput playback,
         ILogger logger,
         VoiceAssistantOptions options,
@@ -45,7 +45,7 @@ internal sealed class PlaybackModule : ISpeechPlaybackRequestExecutor, IDisposab
         _resamplers = resamplers ?? throw new ArgumentNullException(nameof(resamplers));
         _playbackStarted = playbackStarted ?? throw new ArgumentNullException(nameof(playbackStarted));
         _scheduledSpeech = scheduledSpeech ?? throw new ArgumentNullException(nameof(scheduledSpeech));
-        _devicePlayback = new BoundedPlaybackPortAdapter(_playback);
+        _devicePlayback = new BoundedPlaybackQueueAdapter(_playback);
         _coordinator = new SpeechPlaybackCoordinator(this, _devicePlayback);
     }
 

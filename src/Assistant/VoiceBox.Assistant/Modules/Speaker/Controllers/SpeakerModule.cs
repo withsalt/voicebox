@@ -98,16 +98,16 @@ internal sealed class SpeakerModule : ISpeakerModule
 
     public TimeSpan GetInferenceTimeout(SpeakerVerificationPurpose purpose) => _verifier.GetInferenceTimeout(purpose);
 
-    bool ISpeakerVerificationStatePort.IsCandidateActive => _verificationState.IsCandidateActive;
+    bool ISpeakerVerificationState.IsCandidateActive => _verificationState.IsCandidateActive;
 
-    long ISpeakerVerificationStatePort.CurrentVersion => _verificationState.CurrentVersion;
+    long ISpeakerVerificationState.CurrentVersion => _verificationState.CurrentVersion;
 
-    void ISpeakerVerificationStatePort.BeginCandidate(SpeakerVerificationPurpose purpose)
+    void ISpeakerVerificationState.BeginCandidate(SpeakerVerificationPurpose purpose)
         => _verificationState.BeginCandidate(purpose);
 
-    void ISpeakerVerificationStatePort.Reset() => _verificationState.Reset();
+    void ISpeakerVerificationState.Reset() => _verificationState.Reset();
 
-    bool ISpeakerVerificationStatePort.TryBuildQuery(
+    bool ISpeakerVerificationState.TryBuildQuery(
         long version,
         long streamEpoch,
         long startSample,
@@ -115,12 +115,12 @@ internal sealed class SpeakerModule : ISpeakerModule
         out SpeakerEvidenceQuery query)
         => _verificationState.TryBuildQuery(version, streamEpoch, startSample, endSample, out query);
 
-    bool ISpeakerVerificationStatePort.TryCompleteQuery(long version, out SpeakerEvidenceQuery query)
+    bool ISpeakerVerificationState.TryCompleteQuery(long version, out SpeakerEvidenceQuery query)
         => _verificationState.TryCompleteQuery(version, out query);
 
-    bool ISpeakerVerificationStatePort.IsCurrent(long version) => _verificationState.IsCurrent(version);
+    bool ISpeakerVerificationState.IsCurrent(long version) => _verificationState.IsCurrent(version);
 
-    bool ISpeakerVerificationStatePort.TryResolve(long version) => _verificationState.TryResolve(version);
+    bool ISpeakerVerificationState.TryResolve(long version) => _verificationState.TryResolve(version);
 
     public void Dispose()
     {

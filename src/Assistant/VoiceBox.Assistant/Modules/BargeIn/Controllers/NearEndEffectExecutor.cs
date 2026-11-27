@@ -16,7 +16,7 @@ internal sealed class NearEndEffectExecutor
 {
     private const int MaxTrackedPlaybackOwners = 16;
 
-    private readonly IActiveNearEndPlaybackPort _playback;
+    private readonly IPlaybackDuckingControl _playback;
     private readonly IActiveNearEndSignalSink _control;
     private readonly INearEndRecognitionAudioSink _recognitionAudio;
     private readonly ISpeakerEvidenceProvider? _speakerEvidence;
@@ -27,7 +27,7 @@ internal sealed class NearEndEffectExecutor
     private readonly record struct PlaybackOwnerSequence(long OwnerTurnId, long Sequence);
 
     public NearEndEffectExecutor(
-        IActiveNearEndPlaybackPort playback,
+        IPlaybackDuckingControl playback,
         IActiveNearEndSignalSink control,
         INearEndRecognitionAudioSink recognitionAudio,
         ISpeakerEvidenceProvider? speakerEvidence)

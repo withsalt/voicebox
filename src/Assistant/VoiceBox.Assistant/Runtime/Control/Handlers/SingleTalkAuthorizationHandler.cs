@@ -21,7 +21,7 @@ namespace VoiceBox.Assistant.Runtime.Control.Handlers;
 internal sealed class SingleTalkAuthorizationHandler
 {
     private readonly ITurnStateView _turnState;
-    private readonly TurnCommitPort _commit;
+    private readonly TurnCommitter _commit;
     private readonly ControlOperationRegistry _operations;
     private readonly VadSpeakerGateCoordinator _speakerGate;
     private readonly BargeInHandler _bargeIn;
@@ -31,7 +31,7 @@ internal sealed class SingleTalkAuthorizationHandler
 
     public SingleTalkAuthorizationHandler(
         ITurnStateView turnState,
-        TurnCommitPort commit,
+        TurnCommitter commit,
         ControlOperationRegistry operations,
         VadSpeakerGateCoordinator speakerGate,
         BargeInHandler bargeIn,

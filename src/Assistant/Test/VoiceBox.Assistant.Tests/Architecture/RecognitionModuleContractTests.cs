@@ -31,7 +31,7 @@ public sealed class RecognitionModuleContractTests
         Type session = Require(assembly, "VoiceBox.Assistant.Modules.Recognition.Controllers.RecognitionSession");
         Type outcome = Require(assembly, "VoiceBox.Assistant.Modules.Recognition.Models.RecognitionOutcome");
         Type provider = Require(assembly, "VoiceBox.Assistant.Modules.Recognition.Contracts.IRecognitionProviderAdapter");
-        Type audioPort = Require(assembly, "VoiceBox.Assistant.Modules.Recognition.Contracts.IRecognitionAudioPort");
+        Type audioPort = Require(assembly, "VoiceBox.Assistant.Modules.Recognition.Contracts.IRecognitionAudioFeeder");
 
         Assert.True(module.IsSealed);
         Assert.True(session.IsSealed);
@@ -67,11 +67,11 @@ public sealed class RecognitionModuleContractTests
             field => field.FieldType == typeof(INearEndRecognitionAudioSink));
         Assert.DoesNotContain(
             typeof(NearEndDataPlane).GetFields(BindingFlags.Instance | BindingFlags.NonPublic),
-            field => field.FieldType == typeof(IRecognitionAudioPort));
+            field => field.FieldType == typeof(IRecognitionAudioFeeder));
         Assert.Contains(
             typeof(BargeInRecognitionOutcomeCoordinator).GetFields(BindingFlags.Instance | BindingFlags.NonPublic),
             field => field.FieldType == typeof(RecognitionModule));
-        Assert.Contains(ShellSurface.Fields, field => field.FieldType == typeof(IRecognitionAudioPort));
+        Assert.Contains(ShellSurface.Fields, field => field.FieldType == typeof(IRecognitionAudioFeeder));
 
         foreach (Type consumer in new[]
         {
@@ -229,7 +229,7 @@ public sealed class RecognitionModuleContractTests
                 [0.3f],
                 default(BargeInValidationCaptureSnapshot));
             Assert.Equal(SpeakingDecisionKind.FeedAsr, live.Kind);
-            Assert.True(((IRecognitionAudioPort)module).TryFeedAudio(turnId, [0.3f]));
+            Assert.True(((IRecognitionAudioFeeder)module).TryFeedAudio(turnId, [0.3f]));
             return ValueTask.FromResult(true);
         };
         module = new RecognitionModule(provider, control, NullLogger.Instance, snapshots);
@@ -256,7 +256,7 @@ public sealed class RecognitionModuleContractTests
         long nextOperationId = 0;
         var module = new RecognitionModule(provider, control, NullLogger.Instance);
 
-        var activeAudio = (IRecognitionAudioPort)module;
+        var activeAudio = (IRecognitionAudioFeeder)module;
         Assert.False(activeAudio.TryGetProviderSession(7, out _, out _));
 
         provider.CompleteStart("session-7");
@@ -464,7 +464,7 @@ public sealed class RecognitionModuleContractTests
 
         // A callback that already captured the old turn may arrive after the terminal claim. It is
         // consumed as stale (not misclassified as capacity overflow) and never reaches the provider.
-        Assert.True(((IRecognitionAudioPort)module).TryFeedAudio(13, [0.7f]));
+        Assert.True(((IRecognitionAudioFeeder)module).TryFeedAudio(13, [0.7f]));
         Assert.Equal(["start"], provider.Trace);
 
         finishRelease.Set();
@@ -944,7 +944,7 @@ public sealed class RecognitionModuleContractTests
         public void FailStart(Exception exception) => _start.TrySetException(exception);
     }
 
-    private sealed class RecordingRecognitionControlPort : IRecognitionControlSignalPort
+    private sealed class RecordingRecognitionControlPort : IRecognitionSignalPublisher
     {
         public List<(long TurnId, long OperationId, string SessionId)> Ready { get; } = [];
 
@@ -996,7 +996,7 @@ public sealed class RecognitionModuleContractTests
         public bool IsValidating(long candidateTurnId) => candidateTurnId == turnId;
     }
 
-    private sealed class EmptyValidationPreRoll : IValidationCapturePreRollPort
+    private sealed class EmptyValidationPreRoll : IValidationPreRollSource
     {
         public bool TryTakePendingAudio(out List<float[]> audio)
         {

@@ -14,7 +14,7 @@ namespace VoiceBox.Assistant.Modules.Speaker.Controllers;
 internal sealed class VadSpeakerGateCoordinator
 {
     private readonly ISpeakerModule? _speaker;
-    private readonly ISpeakerVerificationStatePort? _verificationState;
+    private readonly ISpeakerVerificationState? _verificationState;
     private readonly ISpeechTimelineLocator? _timeline;
     private readonly IVadSpeakerGateHost _host;
     private readonly ILogger _logger;
@@ -134,7 +134,7 @@ internal sealed class VadSpeakerGateCoordinator
         if (_speaker is null)
             return;
 
-        ISpeakerVerificationStatePort state = _verificationState!;
+        ISpeakerVerificationState state = _verificationState!;
         long version = state.CurrentVersion;
         SpeakerVerificationPurpose purpose = ActivePurpose ?? SpeakerVerificationPurpose.BargeInCommand;
         bool hasAlignedQuery = state.TryCompleteQuery(version, out SpeakerEvidenceQuery query);

@@ -58,7 +58,7 @@ public sealed class TtsPlaybackPumpTests
         }
     }
 
-    private static TtsPlaybackPump CreatePump(ISpeechSynthesisStreamPort tts, IAudioResampleService resampler)
+    private static TtsPlaybackPump CreatePump(ISpeechSynthesizer tts, IAudioResampleService resampler)
         => new(tts, new AcceptingPlaybackPort(), NullLogger.Instance,
             minSentenceChars: 1, tailBufferMs: 0, prerollMs: 0, resampler,
             ownerTurnId: null, new NullPlaybackStartedSink(), new NullScheduledSpeechSink());
@@ -159,7 +159,7 @@ public sealed class TtsPlaybackPumpTests
         await Task.CompletedTask;
     }
 
-    private sealed class RecordingSynthesisPort : ISpeechSynthesisStreamPort
+    private sealed class RecordingSynthesisPort : ISpeechSynthesizer
     {
         public Exception? Failure { get; set; }
 
@@ -198,7 +198,7 @@ public sealed class TtsPlaybackPumpTests
         }
     }
 
-    private sealed class EmptySynthesisPort : ISpeechSynthesisStreamPort
+    private sealed class EmptySynthesisPort : ISpeechSynthesizer
     {
         public int OutputSampleRate => 16000;
 
@@ -213,7 +213,7 @@ public sealed class TtsPlaybackPumpTests
         }
     }
 
-    private sealed class AcceptingPlaybackPort : IBoundedPlaybackPort
+    private sealed class AcceptingPlaybackPort : IBoundedPlaybackQueue
     {
         public TaskCompletionSource FirstEnqueue { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

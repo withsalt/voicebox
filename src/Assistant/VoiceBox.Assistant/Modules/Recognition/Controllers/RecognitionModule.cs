@@ -13,21 +13,21 @@ using VoiceBox.Assistant.Runtime.Control.Models;
 
 namespace VoiceBox.Assistant.Modules.Recognition.Controllers;
 
-internal sealed class RecognitionModule : IRecognitionAudioPort, IRecognitionCaptureOwner, IRecognitionSessionControlPort
+internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionCaptureOwner, IRecognitionSessionControl
 {
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(5);
     private const int ActiveAudioCapacity = 256;
     private const int TerminalOperationRetentionCapacity = 256;
 
     private readonly IRecognitionProviderAdapter _provider;
-    private readonly IRecognitionControlSignalPort _control;
+    private readonly IRecognitionSignalPublisher _control;
     private readonly ILogger _logger;
     private readonly IRecognitionAudioSnapshot? _audioSnapshots;
     private readonly object _lock = new();
     private readonly Dictionary<long, RecognitionSession> _sessionsByTurn = [];
     private readonly Dictionary<long, Queue<float[]>> _pendingAudioByTurn = [];
     // Capture ownership for the production turn boundary. _pendingAudioByTurn is the
-    // low-level IRecognitionAudioPort admission buffer before a session exists; this ledger
+    // low-level IRecognitionAudioFeeder admission buffer before a session exists; this ledger
     // owns session identity and endpoint-before-ready state used by the capture router.
     private readonly Dictionary<long, CaptureTurnState> _captureByTurn = [];
     private readonly Dictionary<string, RecognitionSession> _sessionsByProviderId = new(StringComparer.Ordinal);
@@ -39,7 +39,7 @@ internal sealed class RecognitionModule : IRecognitionAudioPort, IRecognitionCap
 
     public RecognitionModule(
         IRecognitionProviderAdapter provider,
-        IRecognitionControlSignalPort control,
+        IRecognitionSignalPublisher control,
         ILogger logger,
         IRecognitionAudioSnapshot? audioSnapshots = null)
     {
@@ -198,7 +198,7 @@ internal sealed class RecognitionModule : IRecognitionAudioPort, IRecognitionCap
         return true;
     }
 
-    bool IRecognitionAudioPort.HasAttachedSession(long turnId)
+    bool IRecognitionAudioFeeder.HasAttachedSession(long turnId)
     {
         lock (_lock)
         {

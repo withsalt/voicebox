@@ -139,7 +139,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         Assert.DoesNotContain("VoiceBox.Core.Services", plan, StringComparison.Ordinal);
         Assert.Contains("IRecognitionProviderAdapter", plan, StringComparison.Ordinal);
         Assert.Contains("IConversationSession", plan, StringComparison.Ordinal);
-        Assert.Contains("ISpeechSynthesisStreamPort", plan, StringComparison.Ordinal);
+        Assert.Contains("ISpeechSynthesizer", plan, StringComparison.Ordinal);
     }
 
     [Fact]

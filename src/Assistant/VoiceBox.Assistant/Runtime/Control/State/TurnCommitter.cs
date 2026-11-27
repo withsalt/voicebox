@@ -5,15 +5,15 @@ using VoiceBox.Assistant.Runtime.Control.Models;
 namespace VoiceBox.Assistant.Runtime.Control.State;
 
 /// <summary>
-/// Narrow semantic commit port granted exclusively to <c>Runtime.Control.Handlers</c> and
+/// Narrow semantic committer granted exclusively to <c>Runtime.Control.Handlers</c> and
 /// <see cref="AssistantControlLoopRouter"/>. Wraps the single
 /// <see cref="AssistantControlLoopTurnWriter"/> without adding a second ID allocator or commit path.
 /// </summary>
-internal sealed class TurnCommitPort
+internal sealed class TurnCommitter
 {
     private readonly AssistantControlLoopTurnWriter _writer;
 
-    public TurnCommitPort(AssistantControlLoopTurnWriter writer)
+    public TurnCommitter(AssistantControlLoopTurnWriter writer)
     {
         _writer = writer ?? throw new ArgumentNullException(nameof(writer));
     }

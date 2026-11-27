@@ -16,8 +16,8 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IPr
 {
     private readonly IAudioRecordService _record;
     private readonly IAudioPlayService _play;
-    private readonly CaptureInputPort _input;
-    private readonly PlaybackOutputPort _output;
+    private readonly RecordAudioInput _input;
+    private readonly PlayAudioOutput _output;
     private long _captureSequence;
     private long _captureSample;
     private int _disposed;
@@ -26,8 +26,8 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IPr
     {
         _record = record ?? throw new ArgumentNullException(nameof(record));
         _play = play ?? throw new ArgumentNullException(nameof(play));
-        _input = new CaptureInputPort(_record);
-        _output = new PlaybackOutputPort(_play);
+        _input = new RecordAudioInput(_record);
+        _output = new PlayAudioOutput(_play);
         _record.OnDataAvailable += OnRecordDataAvailable;
     }
 
@@ -58,7 +58,7 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IPr
 
     public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
 
-    private sealed class CaptureInputPort(IAudioRecordService record) : IAssistantAudioInput
+    private sealed class RecordAudioInput(IAudioRecordService record) : IAssistantAudioInput
     {
         public uint SampleRate => record.Options.SampleRate;
 
@@ -69,7 +69,7 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IPr
         public bool IsCapturing => record.IsRecording;
     }
 
-    private sealed class PlaybackOutputPort(IAudioPlayService play) : IAssistantAudioOutput
+    private sealed class PlayAudioOutput(IAudioPlayService play) : IAssistantAudioOutput
     {
         public uint SampleRate => play.Options.SampleRate;
 

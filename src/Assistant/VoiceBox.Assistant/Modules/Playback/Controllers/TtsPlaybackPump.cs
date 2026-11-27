@@ -15,7 +15,7 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers
     /// </summary>
     internal sealed class TtsPlaybackPump
     {
-        private readonly ISpeechSynthesisStreamPort _tts;
+        private readonly ISpeechSynthesizer _tts;
         private readonly BoundedPlaybackWriter _playbackWriter;
         private readonly PlaybackDrainWaiter _drainWaiter;
         private readonly int _minSentenceChars;
@@ -26,8 +26,8 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers
         private float[] _scratch = new float[4096];           // 转换输出复用缓冲，跨句/块复用以避免逐块分配
 
         public TtsPlaybackPump(
-            ISpeechSynthesisStreamPort tts,
-            IBoundedPlaybackPort playback,
+            ISpeechSynthesizer tts,
+            IBoundedPlaybackQueue playback,
             ILogger logger,
             int minSentenceChars,
             int tailBufferMs,

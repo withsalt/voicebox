@@ -30,14 +30,14 @@ namespace VoiceBox.Assistant.Runtime.Control.Handlers;
 /// Control-plane handler for confirmed interruptions, active near-end confirmation admission,
 /// playback-transport start resets, and validation turn resolution/completion. Follows the
 /// four-stage commit contract (Observe -> Commit -> Revalidate+Apply/Compensate -> CompleteSignal)
-/// via <see cref="TurnCommitPort"/>.
+/// via <see cref="TurnCommitter"/>.
 /// </summary>
 internal sealed class BargeInHandler : IActiveNearEndConversationView
 {
     public const string SpeakerMatchReason = "speaker-match";
     public const string AudioConfirmedReason = "audio-confirmed";
 
-    private readonly TurnCommitPort _commit;
+    private readonly TurnCommitter _commit;
     private readonly ITurnStateView _turnState;
     private readonly SpeechCandidateOwner _candidates;
     private readonly ConfirmedBargeInApplier _applier;
@@ -53,7 +53,7 @@ internal sealed class BargeInHandler : IActiveNearEndConversationView
     private readonly AssistantControlSignalGateway _controlSignals;
     private readonly DeferredRecognitionLedger _deferredRecognition;
     private readonly AssistantControlIngress _ingress;
-    private readonly IRecognitionAudioPort _recognitionAudio;
+    private readonly IRecognitionAudioFeeder _recognitionAudio;
     private readonly NearEndDataPlane? _nearEnd;
     private readonly RuntimeRunScope _runScope;
     private readonly InputGate _gate;
@@ -67,7 +67,7 @@ internal sealed class BargeInHandler : IActiveNearEndConversationView
     private readonly ILogger _logger;
 
     public BargeInHandler(
-        TurnCommitPort commit,
+        TurnCommitter commit,
         ITurnStateView turnState,
         SpeechCandidateOwner candidates,
         ConfirmedBargeInApplier applier,
@@ -83,7 +83,7 @@ internal sealed class BargeInHandler : IActiveNearEndConversationView
         AssistantControlSignalGateway controlSignals,
         DeferredRecognitionLedger deferredRecognition,
         AssistantControlIngress ingress,
-        IRecognitionAudioPort recognitionAudio,
+        IRecognitionAudioFeeder recognitionAudio,
         NearEndDataPlane? nearEnd,
         RuntimeRunScope runScope,
         InputGate gate,

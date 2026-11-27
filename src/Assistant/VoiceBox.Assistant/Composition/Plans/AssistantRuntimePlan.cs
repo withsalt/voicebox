@@ -17,7 +17,7 @@ internal sealed class AssistantRuntimePlan
         ITurnBoundarySource turnBoundary,
         IRecognitionProviderAdapter recognition,
         IConversationSession responseGeneration,
-        ISpeechSynthesisStreamPort speechSynthesis,
+        ISpeechSynthesizer speechSynthesis,
         WakeupModuleFactory? wakeup,
         ISpeakerModuleFactory? speaker,
         AcousticProcessingDiagnosticsAdapter? acousticDiagnostics,
@@ -42,7 +42,7 @@ internal sealed class AssistantRuntimePlan
 
     public IConversationSession ResponseGeneration { get; }
 
-    public ISpeechSynthesisStreamPort SpeechSynthesis { get; }
+    public ISpeechSynthesizer SpeechSynthesis { get; }
 
     public WakeupModuleFactory? Wakeup { get; }
 

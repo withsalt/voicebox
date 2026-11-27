@@ -1,6 +1,6 @@
 namespace VoiceBox.Assistant.Modules.Playback.Contracts;
 
-internal interface IBoundedPlaybackPort
+internal interface IBoundedPlaybackQueue
 {
     bool TryEnqueue(ReadOnlySpan<float> samples, out int droppedSamples);
 

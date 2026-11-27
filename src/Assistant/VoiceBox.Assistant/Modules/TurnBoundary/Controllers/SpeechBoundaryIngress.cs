@@ -27,7 +27,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
     private readonly AssistantControlIngress _controlIngress;
     private readonly TurnStateProjection _projection;
     private readonly ITurnStateView _turnState;
-    private readonly IRecognitionAudioPort _recognitionAudio;
+    private readonly IRecognitionAudioFeeder _recognitionAudio;
     private readonly NearEndDataPlane? _nearEnd;
     private readonly VadSpeakerGateCoordinator _speakerGate;
     private readonly VoiceAssistantListeningOptions _listeningOptions;
@@ -42,7 +42,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
         AssistantControlIngress controlIngress,
         TurnStateProjection projection,
         ITurnStateView turnState,
-        IRecognitionAudioPort recognitionAudio,
+        IRecognitionAudioFeeder recognitionAudio,
         VoiceAssistantListeningOptions listeningOptions,
         NearEndDataPlane? nearEnd,
         VadSpeakerGateCoordinator speakerGate)

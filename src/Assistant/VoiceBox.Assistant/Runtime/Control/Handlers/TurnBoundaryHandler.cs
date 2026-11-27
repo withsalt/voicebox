@@ -25,18 +25,18 @@ namespace VoiceBox.Assistant.Runtime.Control.Handlers;
 /// <summary>
 /// Control-plane handler for speech boundary facts (SpeechStarted, Speaking audio, SpeechEnded,
 /// SpeakerGateResolved, and active near-end drain completion). Commits listening transitions
-/// linearly via <see cref="TurnCommitPort"/> and delegates confirmed barge-in, recognition start
+/// linearly via <see cref="TurnCommitter"/> and delegates confirmed barge-in, recognition start
 /// and single-talk authorization directly along the acyclic control-plane DAG.
 /// </summary>
 internal sealed class TurnBoundaryHandler
 {
     private readonly ITurnStateView _turnState;
     private readonly TurnStateProjection _projection;
-    private readonly TurnCommitPort _commit;
+    private readonly TurnCommitter _commit;
     private readonly SpeechCandidateOwner _candidates;
     private readonly RecognitionTurnOwner _recognitionTurn;
     private readonly BargeInValidationTurnOwner _validation;
-    private readonly IRecognitionAudioPort _recognitionAudio;
+    private readonly IRecognitionAudioFeeder _recognitionAudio;
     private readonly VadSpeakerGateCoordinator _speakerGate;
     private readonly BargeInDiagnosticsCoordinator _diagnostics;
     private readonly IPlaybackStartupGuardView _startupGuard;
@@ -53,11 +53,11 @@ internal sealed class TurnBoundaryHandler
     public TurnBoundaryHandler(
         ITurnStateView turnState,
         TurnStateProjection projection,
-        TurnCommitPort commit,
+        TurnCommitter commit,
         SpeechCandidateOwner candidates,
         RecognitionTurnOwner recognitionTurn,
         BargeInValidationTurnOwner validation,
-        IRecognitionAudioPort recognitionAudio,
+        IRecognitionAudioFeeder recognitionAudio,
         VadSpeakerGateCoordinator speakerGate,
         BargeInDiagnosticsCoordinator diagnostics,
         IPlaybackStartupGuardView startupGuard,

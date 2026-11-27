@@ -20,7 +20,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
     private readonly SemaphoreSlim _availableItems = new(0);
     private readonly SemaphoreSlim _availableSlots = new(QueueCapacity, QueueCapacity);
     private readonly ISpeechPlaybackRequestExecutor _executor;
-    private readonly IPlaybackDeviceQueuePort _deviceQueue;
+    private readonly IPlaybackDeviceControl _deviceQueue;
     private readonly HashSet<long> _admittedTurnIds = [];
     private long _nextRequestId;
     private CancellationTokenSource? _runCancellation;
@@ -32,7 +32,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
     private bool _stopping;
     private bool _disposed;
 
-    public SpeechPlaybackCoordinator(ISpeechPlaybackRequestExecutor executor, IPlaybackDeviceQueuePort deviceQueue)
+    public SpeechPlaybackCoordinator(ISpeechPlaybackRequestExecutor executor, IPlaybackDeviceControl deviceQueue)
     {
         _executor = executor ?? throw new ArgumentNullException(nameof(executor));
         _deviceQueue = deviceQueue ?? throw new ArgumentNullException(nameof(deviceQueue));

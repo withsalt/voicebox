@@ -3,10 +3,10 @@ using VoiceBox.Assistant.Modules.Speaker.Models;
 namespace VoiceBox.Assistant.Modules.Speaker.Contracts;
 
 /// <summary>
-/// Narrow owner port for the mutable VAD-gate verification-candidate session. The gate policy may
-/// ask for a query or resolve a version, but it does not retain candidate state itself.
+/// Mutable VAD-gate verification-candidate session state. The gate policy may ask for a query or
+/// resolve a version, while candidate state remains encapsulated inside the speaker module.
 /// </summary>
-internal interface ISpeakerVerificationStatePort
+internal interface ISpeakerVerificationState
 {
     bool IsCandidateActive { get; }
 

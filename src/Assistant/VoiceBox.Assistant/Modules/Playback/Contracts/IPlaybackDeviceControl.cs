@@ -1,7 +1,7 @@
 namespace VoiceBox.Assistant.Modules.Playback.Contracts;
 
 /// <summary>Device controls required by the logical playback owner during interruption.</summary>
-internal interface IPlaybackDeviceQueuePort
+internal interface IPlaybackDeviceControl
 {
     void ClearQueue();
 

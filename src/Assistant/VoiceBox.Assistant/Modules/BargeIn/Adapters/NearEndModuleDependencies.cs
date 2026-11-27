@@ -22,7 +22,7 @@ internal sealed class NearEndModuleDependencies
 
     public required IRuntimeLivenessView Runtime { get; init; }
 
-    public required IActiveNearEndPlaybackPort Playback { get; init; }
+    public required IPlaybackDuckingControl Playback { get; init; }
 
     public required IActiveNearEndSignalSink Control { get; init; }
 

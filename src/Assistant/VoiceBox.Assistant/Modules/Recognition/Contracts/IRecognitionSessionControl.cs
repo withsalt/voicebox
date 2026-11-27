@@ -1,11 +1,11 @@
 namespace VoiceBox.Assistant.Modules.Recognition.Contracts;
 
 /// <summary>
-/// Narrow control-plane port to the recognition session manager. Isolates
+/// Narrow control-plane interface to the recognition session manager. Isolates
 /// <c>RecognitionHandler</c> and <c>WakeupHandler</c> from internal ASR provider and capture-ledger
 /// changes during streaming ASR convergence.
 /// </summary>
-internal interface IRecognitionSessionControlPort
+internal interface IRecognitionSessionControl
 {
     Task PrepareAsync(long turnId, long operationId, CancellationToken cancellationToken);
 

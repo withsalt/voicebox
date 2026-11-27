@@ -8,7 +8,7 @@ namespace VoiceBox.Assistant.Modules.Speaker.State;
 /// result harmless after a candidate reset or a new capture timeline; each session carries its own
 /// candidate id so late inference jobs can be cancelled precisely.
 /// </summary>
-internal sealed class SpeakerVerificationState : ISpeakerVerificationStatePort
+internal sealed class SpeakerVerificationState : ISpeakerVerificationState
 {
     private readonly ISpeakerEvidenceProvider _evidence;
     private readonly object _lock = new();

@@ -17,14 +17,14 @@ internal sealed class RecognitionTurnOwner
     private readonly IRecognitionCaptureOwner _capture;
     private readonly ITurnStateView _turnState;
     private readonly IBargeInValidationTurnView _validation;
-    private readonly IValidationCapturePreRollPort _validationPreRoll;
+    private readonly IValidationPreRollSource _validationPreRoll;
     private readonly ICandidatePreRollSource _candidatePreRoll;
 
     public RecognitionTurnOwner(
         IRecognitionCaptureOwner capture,
         ITurnStateView turnState,
         IBargeInValidationTurnView validation,
-        IValidationCapturePreRollPort validationPreRoll,
+        IValidationPreRollSource validationPreRoll,
         ICandidatePreRollSource candidatePreRoll)
     {
         _capture = capture ?? throw new ArgumentNullException(nameof(capture));

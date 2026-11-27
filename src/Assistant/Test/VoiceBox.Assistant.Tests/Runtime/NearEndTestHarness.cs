@@ -16,7 +16,7 @@ internal sealed class NearEndTestHarness
 {
     private readonly NearEndModule _module;
 
-    public NearEndTestHarness(NearEndModule module, IRecognitionAudioPort recognitionAudio)
+    public NearEndTestHarness(NearEndModule module, IRecognitionAudioFeeder recognitionAudio)
     {
         _module = module ?? throw new ArgumentNullException(nameof(module));
         RecognitionAudio = recognitionAudio ?? throw new ArgumentNullException(nameof(recognitionAudio));
@@ -26,7 +26,7 @@ internal sealed class NearEndTestHarness
 
     public NearEndDataPlane DataPlane => _module.DataPlane;
 
-    public IRecognitionAudioPort RecognitionAudio { get; }
+    public IRecognitionAudioFeeder RecognitionAudio { get; }
 
     public INearEndConfirmationStore Confirmations => DataPlane;
 

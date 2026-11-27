@@ -2,7 +2,7 @@ using VoiceBox.Assistant.Modules.Playback.Models;
 
 namespace VoiceBox.Assistant.Modules.Playback.Contracts;
 
-internal interface ISpeechSynthesisStreamPort
+internal interface ISpeechSynthesizer
 {
     int OutputSampleRate { get; }
 

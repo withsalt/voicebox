@@ -78,9 +78,9 @@ public sealed class ControlLoopContractTests
 
     /// <summary>
     /// G1 namespace-level commit boundary guard: capability modules, effects and lifecycle must
-    /// have zero references to <see cref="TurnCommitPort"/> or
+    /// have zero references to <see cref="TurnCommitter"/> or
     /// <see cref="AssistantControlLoopTurnWriter"/>, and IL calls to
-    /// <see cref="TurnCommitPort.TryCommit"/> / <see cref="TurnCommitPort.CommitRequired"/> are
+    /// <see cref="TurnCommitter.TryCommit"/> / <see cref="TurnCommitter.CommitRequired"/> are
     /// restricted exclusively to <c>Runtime.Control.Handlers.*</c> and
     /// <see cref="AssistantControlLoopRouter"/>.
     /// </summary>
@@ -92,7 +92,7 @@ public sealed class ControlLoopContractTests
         Assert.Null(assembly.GetType("VoiceBox.Assistant.Runtime.Control.TurnSemanticRequestPort"));
 
         Type writer = typeof(AssistantControlLoopTurnWriter);
-        Type commitPort = typeof(TurnCommitPort);
+        Type commitPort = typeof(TurnCommitter);
         Type router = typeof(AssistantControlLoopRouter);
         const BindingFlags declared = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
 
@@ -134,7 +134,7 @@ public sealed class ControlLoopContractTests
                     continue;
                 foreach (MethodBase callee in GetCalledMethods(method))
                 {
-                    if (!canCallTurnCommit && callee.DeclaringType == commitPort && callee.Name is nameof(TurnCommitPort.TryCommit) or nameof(TurnCommitPort.CommitRequired))
+                    if (!canCallTurnCommit && callee.DeclaringType == commitPort && callee.Name is nameof(TurnCommitter.TryCommit) or nameof(TurnCommitter.CommitRequired))
                         violations.Add($"forbidden-commit-port-call:{type.FullName}.{method.Name}->{callee.Name}");
 
                     if (!canCallWriterCommit && callee.DeclaringType == writer && callee.Name == nameof(AssistantControlLoopTurnWriter.Commit))
@@ -151,7 +151,7 @@ public sealed class ControlLoopContractTests
             .Select(static m => m.Name)
             .Order(StringComparer.Ordinal)
             .ToArray();
-        Assert.Equal([nameof(TurnCommitPort.CommitRequired), nameof(TurnCommitPort.TryCommit)], portMethods);
+        Assert.Equal([nameof(TurnCommitter.CommitRequired), nameof(TurnCommitter.TryCommit)], portMethods);
     }
 
     [Fact]
@@ -230,7 +230,7 @@ public sealed class ControlLoopContractTests
         FieldInfo[] fields = typeof(RecognitionModule).GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         string[] fieldTypes = fields.Select(static field => field.FieldType.FullName ?? field.FieldType.Name).ToArray();
 
-        Assert.Contains("VoiceBox.Assistant.Runtime.Control.Contracts.IRecognitionControlSignalPort", fieldTypes);
+        Assert.Contains("VoiceBox.Assistant.Runtime.Control.Contracts.IRecognitionSignalPublisher", fieldTypes);
         Assert.DoesNotContain("VoiceBox.Assistant.State.IRecognitionTurnControlPort", fieldTypes);
         Assert.DoesNotContain("VoiceBox.Assistant.Runtime.Publications.IAssistantPublicEventSink", fieldTypes);
     }
