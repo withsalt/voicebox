@@ -114,7 +114,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         AssertBuilderMethod(builder, "UseAudio", typeof(IAudioDuplexService));
         AssertBuilderMethod(builder, "UseAudio", typeof(IAudioRecordService), typeof(IAudioPlayService));
         AssertBuilderMethod(builder, "UseVad", typeof(IVoiceActivityDetectService));
-        AssertBuilderMethod(builder, "UseAsr", typeof(IASRService));
+        AssertBuilderMethod(builder, "UseAsr", typeof(IStreamASRService));
         AssertBuilderMethod(builder, "UseConversation", typeof(IConversationSession));
         AssertBuilderMethod(builder, "UseTts", typeof(IStreamTTSService));
 

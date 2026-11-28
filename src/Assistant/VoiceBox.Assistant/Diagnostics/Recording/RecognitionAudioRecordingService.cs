@@ -12,9 +12,9 @@ namespace VoiceBox.Assistant.Diagnostics.Recording;
 /// recognition errors can be reproduced without a microphone. This decorator does not own the
 /// provider. File I/O and signal statistics run at the endpoint, never on the capture callback.
 /// </summary>
-public sealed class RecognitionAudioRecordingService : IASRService
+public sealed class RecognitionAudioRecordingService : IStreamASRService
 {
-    private readonly IASRService _provider;
+    private readonly IStreamASRService _provider;
     private readonly string _directory;
     private readonly int _sampleRate;
     private readonly int _channels;
@@ -23,7 +23,7 @@ public sealed class RecognitionAudioRecordingService : IASRService
     private readonly ConcurrentDictionary<string, Recording> _recordings = new(StringComparer.Ordinal);
 
     public RecognitionAudioRecordingService(
-        IASRService provider,
+        IStreamASRService provider,
         string directory,
         int sampleRate,
         int channels,
@@ -76,6 +76,9 @@ public sealed class RecognitionAudioRecordingService : IASRService
             }
         }
     }
+
+    public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default)
+        => _provider.GetStreamResultAsync(sessionId, ct);
 
     public async Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
     {

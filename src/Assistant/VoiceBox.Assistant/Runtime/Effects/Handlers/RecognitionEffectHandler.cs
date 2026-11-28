@@ -67,6 +67,8 @@ internal sealed class RecognitionEffectHandler
                     ? speechDuration
                     : TimeSpan.Zero,
                 cancellationToken).ConfigureAwait(false);
+            if (outcome.AlreadyPublished)
+                return;
 
             switch (outcome.Kind)
             {

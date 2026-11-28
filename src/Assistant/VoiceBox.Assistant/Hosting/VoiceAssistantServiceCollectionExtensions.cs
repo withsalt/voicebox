@@ -70,7 +70,7 @@ public static class VoiceAssistantServiceCollectionExtensions
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
             .UseOptions(options.CopyTo)
             .UseVad(provider.GetRequiredService<IVoiceActivityDetectService>())
-            .UseAsr(provider.GetRequiredService<IASRService>())
+            .UseAsr(provider.GetRequiredService<IStreamASRService>())
             .UseConversation(provider.GetRequiredService<IConversationSession>())
             .UseTts(provider.GetRequiredService<IStreamTTSService>());
 

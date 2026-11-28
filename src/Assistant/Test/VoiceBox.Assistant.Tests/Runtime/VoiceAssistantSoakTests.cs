@@ -3,6 +3,7 @@ using System.Reflection;
 using VoiceBox.Assistant.Composition.Exceptions;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
+using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Runtime;
 using VoiceBox.Core.Services.AudioService.Models;
 using Xunit;
@@ -137,8 +138,9 @@ public sealed partial class VoiceAssistantLifecycleTests
         }
 
         await assistant.StopAsync();
-        var capture = (IDictionary)RuntimeGraphProbe.RequireField(assistant, "_captureByTurn");
-        Assert.Empty(capture);
+        var recognition = RuntimeGraphProbe.RequireField<RecognitionModule>(assistant, "_recognition");
+        var turns = (IDictionary)RuntimeGraphProbe.RequireField(recognition, "_turns");
+        Assert.Empty(turns);
         Assert.Equal(30, services.Asr.FinishCount);
         Assert.Equal(30, services.Llm.Prompts.Count);
     }

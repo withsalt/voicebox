@@ -388,6 +388,7 @@ public sealed partial class VoiceAssistantLifecycleTests
                 .Select(static field => field.FieldType.FullName ?? field.FieldType.Name),
             value => value is
                 "VoiceBox.Core.Services.ASRService.IASRService" or
+                "VoiceBox.Core.Services.ASRService.IStreamASRService" or
                 "VoiceBox.Core.Services.LLMService.IStreamLLMService" or
                 "VoiceBox.Core.Services.WakeupService.IWakeupService" or
                 "VoiceBox.Core.Services.SpeakerService.ISpeakerService");
@@ -432,8 +433,8 @@ public sealed partial class VoiceAssistantLifecycleTests
         Assert.Contains(routerFields, field => field.FieldType.Name == "IRecognitionCaptureOwner");
 
         FieldInfo[] recognitionFields = recognitionOwner.GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.Contains(recognitionFields, field => field.Name == "_captureByTurn");
-        Assert.Contains(recognitionFields, field => field.Name == "_sessionsByTurn");
+        Assert.Contains(recognitionFields, field => field.Name == "_turns");
+        Assert.DoesNotContain(recognitionFields, field => field.Name is "_captureByTurn" or "_sessionsByTurn" or "_pendingAudioByTurn");
 
         Type capturePort = assembly.GetType("VoiceBox.Assistant.Modules.Recognition.Contracts.IRecognitionCaptureOwner")!;
         Assert.DoesNotContain(

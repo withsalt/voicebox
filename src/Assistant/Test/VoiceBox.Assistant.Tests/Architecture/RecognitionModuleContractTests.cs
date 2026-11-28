@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
@@ -38,6 +39,9 @@ public sealed class RecognitionModuleContractTests
         Assert.True(outcome.IsValueType);
         Assert.True(provider.IsInterface);
         Assert.True(audioPort.IsInterface);
+        Assert.NotNull(assembly.GetType("VoiceBox.Assistant.Modules.Recognition.Adapters.StreamRecognitionProviderAdapter"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.Recognition.Adapters.OfflineRecognitionProviderAdapter"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.Recognition.Models.RecognitionSessionStartResult"));
     }
 
     [Fact]
@@ -83,7 +87,7 @@ public sealed class RecognitionModuleContractTests
         {
             Assert.DoesNotContain(
                 consumer.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public),
-                field => typeof(IASRService).IsAssignableFrom(field.FieldType));
+                field => typeof(IASRService).IsAssignableFrom(field.FieldType) || typeof(IStreamASRService).IsAssignableFrom(field.FieldType));
         }
     }
 
@@ -103,7 +107,7 @@ public sealed class RecognitionModuleContractTests
 
         RecognitionOutcome first = await module.FinishAsync(7, "session-7", TimeSpan.FromMilliseconds(90), CancellationToken.None);
         RecognitionOutcome duplicate = await module.FinishAsync(7, "session-7", TimeSpan.FromMilliseconds(90), CancellationToken.None);
-        await module.CleanupAsync(7, "session-7");
+        await module.CancelSessionAsync("session-7");
 
         Assert.Equal(RecognitionOutcomeKind.Completed, first.Kind);
         Assert.Equal(first, duplicate);
@@ -338,8 +342,9 @@ public sealed class RecognitionModuleContractTests
         Assert.Null(module.GetCaptureSessionId(9, 9));
 
         Assert.Equal("validation-session", module.TakeAbandonedCaptureSession(9, 9));
-        await module.CleanupAbandonedAsrSessionAsync("validation-session");
-        Assert.Equal(1, provider.FinishCount);
+        await module.CancelSessionAsync("validation-session");
+        Assert.Equal(1, provider.CancelCount);
+        Assert.Equal(0, provider.FinishCount);
     }
 
     [Fact]
@@ -378,7 +383,7 @@ public sealed class RecognitionModuleContractTests
         await prepare.WaitAsync(TimeSpan.FromSeconds(1));
 
         Assert.Equal(["start"], provider.Trace);
-        Assert.Equal(0, PrivateCollectionCount(module, "_sessionsByTurn"));
+        Assert.Equal(0, PrivateCollectionCount(module, "_turns"));
         Assert.Equal(0, PrivateCollectionCount(module, "_sessionsByProviderId"));
         Assert.Empty(control.Ready);
     }
@@ -604,7 +609,7 @@ public sealed class RecognitionModuleContractTests
         float[][] oversized = Enumerable.Range(0, 257).Select(static _ => new[] { 0.1f }).ToArray();
         Assert.False(module.TryAttachCaptureSession(15, "session-oversized-bootstrap", isValidationTurn: false, oversized, out _, out _));
         Assert.Equal(["start"], provider.Trace);
-        await module.CleanupAsync(15, "session-oversized-bootstrap");
+        await module.CancelSessionAsync("session-oversized-bootstrap");
     }
 
     [Fact]
@@ -660,9 +665,8 @@ public sealed class RecognitionModuleContractTests
             Assert.Equal(RecognitionOutcomeKind.Completed, outcome.Kind);
         }
 
-        Assert.Equal(0, PrivateCollectionCount(module, "_sessionsByTurn"));
+        Assert.Equal(0, PrivateCollectionCount(module, "_turns"));
         Assert.Equal(0, PrivateCollectionCount(module, "_sessionsByProviderId"));
-        Assert.Equal(0, PrivateCollectionCount(module, "_pendingAudioByTurn"));
         Assert.InRange(PrivateCollectionCount(module, "_terminalOperations"), 1, 256);
         Assert.Equal(256, PrivateCollectionCount(module, "_completedTerminalOperations"));
     }
@@ -695,8 +699,9 @@ public sealed class RecognitionModuleContractTests
             Assert.Equal(1, failure.TurnId);
             Assert.Equal("audio-feed-failed", failure.Failure.MessageKey);
             Assert.False(pump.IsCompleted);
-            Assert.Equal(0, PrivateCollectionCount(module, "_sessionsByTurn"));
-            Assert.Equal(1, provider.FinishCount);
+            Assert.Equal(0, PrivateCollectionCount(module, "_turns"));
+            Assert.Equal(1, provider.CancelCount);
+            Assert.Equal(0, provider.FinishCount);
 
             provider.ImmediateSessionId = "healthy-session";
             await module.PrepareAsync(2, 2, CancellationToken.None);
@@ -742,11 +747,13 @@ public sealed class RecognitionModuleContractTests
         RecognitionOutcome outcome = await module.FinishAsync(1, "feed-failure", TimeSpan.Zero, CancellationToken.None);
         Assert.Equal(RecognitionOutcomeKind.Failed, outcome.Kind);
         Assert.Null(outcome.RawText);
-        Assert.Equal(1, provider.FinishCount);
-        Assert.Equal(0, PrivateCollectionCount(module, "_sessionsByTurn"));
+        Assert.Equal(1, provider.CancelCount);
+        Assert.Equal(0, provider.FinishCount);
+        Assert.Equal(0, PrivateCollectionCount(module, "_turns"));
         Assert.Equal(0, PrivateCollectionCount(module, "_sessionsByProviderId"));
         Assert.Equal(outcome, await module.FinishAsync(1, "feed-failure", TimeSpan.Zero, CancellationToken.None));
-        Assert.Equal(1, provider.FinishCount);
+        Assert.Equal(1, provider.CancelCount);
+        Assert.Equal(0, provider.FinishCount);
     }
 
     [Theory]
@@ -775,6 +782,7 @@ public sealed class RecognitionModuleContractTests
             Task<RecognitionOutcome> finish = module.FinishAsync(1, "cancelled-session", TimeSpan.Zero, cancellation.Token);
             if (feedInFlight)
             {
+                Assert.Equal(0, provider.CancelCount);
                 Assert.Equal(0, provider.FinishCount);
                 feedRelease.Set();
                 await feed!;
@@ -783,11 +791,13 @@ public sealed class RecognitionModuleContractTests
             Assert.Equal(RecognitionOutcomeKind.Cancelled, outcome.Kind);
             Assert.Null(outcome.RawText);
             Assert.Empty(snapshots.Items);
-            Assert.Equal(1, provider.FinishCount);
+            Assert.Equal(1, provider.CancelCount);
+            Assert.Equal(0, provider.FinishCount);
             Assert.Equal(0, PrivateCollectionCount(module, "_sessionsByProviderId"));
             Assert.Equal(outcome, await module.FinishAsync(1, "cancelled-session", TimeSpan.Zero, CancellationToken.None));
-            await module.CleanupAsync(1, "cancelled-session");
-            Assert.Equal(1, provider.FinishCount);
+            await module.CancelSessionAsync("cancelled-session");
+            Assert.Equal(1, provider.CancelCount);
+            Assert.Equal(0, provider.FinishCount);
         }
         finally
         {
@@ -806,8 +816,9 @@ public sealed class RecognitionModuleContractTests
         string directory = Path.Combine(Path.GetTempPath(), "voicebox-cancelled-asr-" + Guid.NewGuid().ToString("N"));
         using var recorder = recordAudio ? new RecognitionAudioRecordingService(provider, directory, 16000, 1, NullLogger.Instance) : null;
         var module = new RecognitionModule(
-            new OfflineRecognitionProviderAdapter(recorder is null ? provider : recorder),
-            new RecordingRecognitionControlPort(), NullLogger.Instance);
+            new StreamRecognitionProviderAdapter(recorder is null ? provider : recorder),
+            new RecordingRecognitionControlPort(),
+            NullLogger.Instance);
         try
         {
             for (int turn = 1; turn <= 3; turn++)
@@ -826,7 +837,7 @@ public sealed class RecognitionModuleContractTests
                 Assert.Equal(turn, provider.FinishCount);
                 Assert.Equal(turn, provider.CancelCount);
                 Assert.Equal(outcome, await module.FinishAsync(turn, sessionId, TimeSpan.Zero, CancellationToken.None));
-                await module.CleanupAsync(turn, sessionId);
+                await module.CancelSessionAsync(sessionId);
                 Assert.Equal(turn, provider.CancelCount);
             }
             if (recordAudio)
@@ -844,7 +855,7 @@ public sealed class RecognitionModuleContractTests
 
     // Confucius4 retains a cancelled Finish waiter for retry and limits active sessions.
     // The fake exercises that documented contract without loading an ONNX model.
-    private sealed class RetainingCancellationAsrService : IASRService
+    private sealed class RetainingCancellationAsrService : IStreamASRService
     {
         public int ActiveSessions { get; private set; }
         public int FinishCount { get; private set; }
@@ -864,6 +875,12 @@ public sealed class RecognitionModuleContractTests
         }
 
         public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData) { }
+
+        public async IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
 
         public async Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
         {
@@ -904,6 +921,8 @@ public sealed class RecognitionModuleContractTests
 
         public int FinishCount { get; private set; }
 
+        public int CancelCount { get; private set; }
+
         public List<string> Trace { get; } = [];
 
         public TaskCompletionSource? FeedEntered { get; set; }
@@ -912,7 +931,11 @@ public sealed class RecognitionModuleContractTests
 
         public Action? OnFinish { get; set; }
 
+        public Action? OnCancel { get; set; }
+
         public Action<float[]>? OnFeed { get; set; }
+
+        public Func<string, CancellationToken, IAsyncEnumerable<RecognitionTranscriptSnapshot>>? OnReadStreamResults { get; set; }
 
         public async Task<string> StartSessionAsync(CancellationToken cancellationToken)
         {
@@ -931,17 +954,34 @@ public sealed class RecognitionModuleContractTests
             OnFeed?.Invoke(audio.ToArray());
         }
 
-        public Task<string?> FinishSessionAsync(string sessionId, CancellationToken cancellationToken)
+        public IAsyncEnumerable<RecognitionTranscriptSnapshot> ReadStreamResultsAsync(string sessionId, CancellationToken cancellationToken)
+            => OnReadStreamResults?.Invoke(sessionId, cancellationToken) ?? EmptyStreamAsync();
+
+        public Task<RecognitionTranscriptSnapshot?> FinishSessionAsync(string sessionId, CancellationToken cancellationToken)
         {
             FinishCount++;
             OnFinish?.Invoke();
             Trace.Add("finish");
-            return Task.FromResult<string?>(" raw text ");
+            return Task.FromResult<RecognitionTranscriptSnapshot?>(new RecognitionTranscriptSnapshot(" raw text ", null, null, string.Empty));
+        }
+
+        public Task CancelSessionAsync(string sessionId, CancellationToken cancellationToken)
+        {
+            CancelCount++;
+            OnCancel?.Invoke();
+            Trace.Add("cancel");
+            return Task.CompletedTask;
         }
 
         public void CompleteStart(string sessionId) => _start.TrySetResult(sessionId);
 
         public void FailStart(Exception exception) => _start.TrySetException(exception);
+
+        private static async IAsyncEnumerable<RecognitionTranscriptSnapshot> EmptyStreamAsync()
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
     }
 
     private sealed class RecordingRecognitionControlPort : IRecognitionSignalPublisher

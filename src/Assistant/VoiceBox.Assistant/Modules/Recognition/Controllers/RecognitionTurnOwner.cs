@@ -104,7 +104,7 @@ internal sealed class RecognitionTurnOwner
         => _capture.CommitEnterCaptureRecognizing(turnId, asrSessionId, isValidationTurn);
 
     public bool CanObserveActiveAsrStartFailure(long turnId)
-        => _turnState.IsCurrentTurn(turnId) && _capture.CanObserveCaptureStartFailure(turnId, _turnState.ConversationState);
+        => turnId > 0 && _turnState.IsCurrentTurn(turnId) && _turnState.ConversationState is AssistantState.Listening or AssistantState.Idle;
 
     public bool CommitAsrStartFailure(long turnId)
         => _turnState.IsCurrentTurn(turnId) && _capture.CommitCaptureStartFailure(turnId);

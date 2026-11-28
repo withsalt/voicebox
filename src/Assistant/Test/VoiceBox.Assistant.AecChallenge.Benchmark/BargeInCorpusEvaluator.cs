@@ -66,7 +66,7 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
                 services.AddSingleton<IAudioPlayService>(_audio);
                 services.AddSingleton<IAcousticEchoCancellationService>(_clockedMainAec);
                 services.AddSingleton<IVoiceActivityDetectService>(_vad);
-                services.AddSingleton<IASRService>(_asr);
+                services.AddSingleton<IStreamASRService>(_asr);
                 services.AddSingleton<IStreamLLMService>(_llm);
                 services.AddSingleton<IStreamTTSService>(_tts);
             })

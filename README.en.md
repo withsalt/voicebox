@@ -122,7 +122,7 @@ using VoiceBox.Core.Services.VadService;
 static async Task RunAssistantAsync(
     IAudioDuplexService audio,
     IVoiceActivityDetectService vad,
-    IASRService asr,
+    IStreamASRService asr,
     IStreamLLMService llm,
     IStreamTTSService tts)
 {

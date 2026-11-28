@@ -436,7 +436,8 @@ public sealed partial class VoiceAssistantLifecycleTests
 
         await assistant.StopAsync();
 
-        Assert.Equal(1, services.Asr.FinishCount);
+        Assert.Equal(1, services.Asr.CancelCount);
+        Assert.Equal(0, services.Asr.FinishCount);
         Assert.Equal(AssistantState.Stopped, assistant.State);
     }
 
@@ -922,7 +923,9 @@ public sealed partial class VoiceAssistantLifecycleTests
         services.Vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(120));
 
         await WaitUntilAsync(() => assistant.State == AssistantState.Idle);
-        await WaitUntilAsync(() => services.Asr.FinishCount >= 3);
+        await WaitUntilAsync(() => services.Asr.FinishCount >= 2 && services.Asr.CancelCount >= 1);
+        Assert.Equal(2, services.Asr.FinishCount);
+        Assert.Equal(1, services.Asr.CancelCount);
         await WaitUntilAsync(() => services.Asr.FedAudio.ContainsKey("session-3"));
         Assert.True(services.Asr.FedAudio.ContainsKey("session-3"));
         Assert.Contains(services.Asr.FedAudio["session-3"], chunk => chunk.SequenceEqual([0.7f, 0.8f]));
@@ -6478,22 +6481,28 @@ public sealed partial class VoiceAssistantLifecycleTests
         public void Dispose() { }
     }
 
-    private sealed class FakeAsrService : IASRService
+    private sealed class FakeAsrService : IStreamASRService
     {
         private readonly object _lock = new();
         private readonly Queue<TaskCompletionSource<SessionInfo>> _pendingStarts = new();
         private readonly Queue<string> _readyStarts = new();
         private readonly Queue<Exception> _readyStartFailures = new();
         private readonly Dictionary<string, string> _results = new();
+        private readonly Dictionary<string, Exception> _finishFailures = new();
         private readonly Dictionary<string, TaskCompletionSource> _finishBlocks = new();
+        private readonly Dictionary<string, TaskCompletionSource> _cancelBlocks = new();
+        private readonly Dictionary<string, Func<CancellationToken, IAsyncEnumerable<AsrResult>>> _streamHandlers = new();
 
         public Dictionary<string, List<float[]>> FedAudio { get; } = new();
         public List<int> FeedThreadIds { get; } = [];
         public List<bool> FeedContexts { get; } = [];
         public int FinishCount { get; private set; }
+        public int CancelCount { get; private set; }
         public TaskCompletionSource<string>? FinishEntered { get; set; }
+        public TaskCompletionSource<string>? CancelEntered { get; set; }
         public TaskCompletionSource? FeedObserved { get; set; }
         public Func<bool>? FeedContext { get; set; }
+        public Func<string, CancellationToken, IAsyncEnumerable<AsrResult>>? DefaultStreamHandler { get; set; }
 
         public Task<SessionInfo> StartSessionAsync(CancellationToken ct = default)
         {
@@ -6558,6 +6567,24 @@ public sealed partial class VoiceAssistantLifecycleTests
                 _results[sessionId] = text;
         }
 
+        public void SetStreamHandler(string sessionId, Func<CancellationToken, IAsyncEnumerable<AsrResult>> handler)
+        {
+            lock (_lock)
+                _streamHandlers[sessionId] = handler;
+        }
+
+        public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default)
+        {
+            Func<CancellationToken, IAsyncEnumerable<AsrResult>>? handler;
+            lock (_lock)
+                _streamHandlers.TryGetValue(sessionId, out handler);
+            if (handler is not null)
+                return handler(ct);
+            if (DefaultStreamHandler is not null)
+                return DefaultStreamHandler(sessionId, ct);
+            return EmptyStreamAsync();
+        }
+
         public TaskCompletionSource BlockFinish(string sessionId)
         {
             var block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -6566,31 +6593,62 @@ public sealed partial class VoiceAssistantLifecycleTests
             return block;
         }
 
+        public void SetFinishException(string sessionId, Exception exception)
+        {
+            lock (_lock)
+                _finishFailures[sessionId] = exception;
+        }
+
+        public TaskCompletionSource BlockCancel(string sessionId)
+        {
+            var block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_lock)
+                _cancelBlocks[sessionId] = block;
+            return block;
+        }
+
         public async Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
         {
             FinishCount++;
             FinishEntered?.TrySetResult(sessionId);
             TaskCompletionSource? block = null;
+            Exception? failure = null;
             string text;
             lock (_lock)
             {
                 _finishBlocks.TryGetValue(sessionId, out block);
+                _finishFailures.TryGetValue(sessionId, out failure);
                 text = _results.TryGetValue(sessionId, out string? configured) ? configured : "你好";
             }
 
             if (block is not null)
                 await block.Task.WaitAsync(ct);
 
+            if (failure is not null)
+                throw failure;
+
             return new AsrResult { Text = text };
         }
 
-        public Task CancelSessionAsync(string sessionId, CancellationToken ct = default)
+        public async Task CancelSessionAsync(string sessionId, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
-            return Task.CompletedTask;
+            CancelCount++;
+            CancelEntered?.TrySetResult(sessionId);
+            TaskCompletionSource? block;
+            lock (_lock)
+                _cancelBlocks.TryGetValue(sessionId, out block);
+            if (block is not null)
+                await block.Task.WaitAsync(ct);
         }
 
         public void Dispose() { }
+
+        private static async IAsyncEnumerable<AsrResult> EmptyStreamAsync()
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
     }
 
     private sealed class FakeLlmService : IStreamLLMService

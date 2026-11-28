@@ -32,7 +32,7 @@ namespace VoiceBox.Assistant.Runtime.Control.Handlers;
 /// four-stage commit contract (Observe -> Commit -> Revalidate+Apply/Compensate -> CompleteSignal)
 /// via <see cref="TurnCommitter"/>.
 /// </summary>
-internal sealed class BargeInHandler : IActiveNearEndConversationView
+internal sealed class BargeInHandler
 {
     public const string SpeakerMatchReason = "speaker-match";
     public const string AudioConfirmedReason = "audio-confirmed";
@@ -53,7 +53,7 @@ internal sealed class BargeInHandler : IActiveNearEndConversationView
     private readonly AssistantControlSignalGateway _controlSignals;
     private readonly DeferredRecognitionLedger _deferredRecognition;
     private readonly AssistantControlIngress _ingress;
-    private readonly IRecognitionAudioFeeder _recognitionAudio;
+    private readonly IRecognitionSessionControl _recognition;
     private readonly NearEndDataPlane? _nearEnd;
     private readonly RuntimeRunScope _runScope;
     private readonly InputGate _gate;
@@ -83,7 +83,7 @@ internal sealed class BargeInHandler : IActiveNearEndConversationView
         AssistantControlSignalGateway controlSignals,
         DeferredRecognitionLedger deferredRecognition,
         AssistantControlIngress ingress,
-        IRecognitionAudioFeeder recognitionAudio,
+        IRecognitionSessionControl recognition,
         NearEndDataPlane? nearEnd,
         RuntimeRunScope runScope,
         InputGate gate,
@@ -110,7 +110,7 @@ internal sealed class BargeInHandler : IActiveNearEndConversationView
         _controlSignals = controlSignals ?? throw new ArgumentNullException(nameof(controlSignals));
         _deferredRecognition = deferredRecognition ?? throw new ArgumentNullException(nameof(deferredRecognition));
         _ingress = ingress ?? throw new ArgumentNullException(nameof(ingress));
-        _recognitionAudio = recognitionAudio ?? throw new ArgumentNullException(nameof(recognitionAudio));
+        _recognition = recognition ?? throw new ArgumentNullException(nameof(recognition));
         _nearEnd = nearEnd;
         _runScope = runScope ?? throw new ArgumentNullException(nameof(runScope));
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
@@ -230,7 +230,7 @@ internal sealed class BargeInHandler : IActiveNearEndConversationView
     {
         try
         {
-            await _recognitionAudio.DrainAudioAsync();
+            await _recognition.DrainAudioAsync();
             cancellationToken.ThrowIfCancellationRequested();
             if (!_ingress.TryEnqueueCritical(
                     AssistantSignal.ActiveNearEndSpeechDrainCompleted(turnId, duration),
@@ -498,6 +498,9 @@ internal sealed class BargeInHandler : IActiveNearEndConversationView
         // opened for the candidate keeps collecting until the endpoint, then the whole-utterance
         // outcome decides whether a response follows.
         _deferredRecognition.MarkDeferred(turnId);
+        // Open streaming preview only after InterruptionResolved(Accepted) and its
+        // PublishBargeInValidationEffect(Accepted) have been enqueued (EO-21).
+        _recognition.OpenPreview(turnId);
         CompleteDecisionContext(turnId);
     }
 

@@ -1,3 +1,5 @@
+using VoiceBox.Assistant.Modules.Recognition.Models;
+
 namespace VoiceBox.Assistant.Modules.Recognition.Contracts;
 
 internal interface IRecognitionProviderAdapter
@@ -6,9 +8,13 @@ internal interface IRecognitionProviderAdapter
 
     void FeedAudio(string sessionId, ReadOnlySpan<float> audio);
 
-    Task<string?> FinishSessionAsync(string sessionId, CancellationToken cancellationToken);
+    IAsyncEnumerable<RecognitionTranscriptSnapshot> ReadStreamResultsAsync(string sessionId, CancellationToken cancellationToken);
 
-    /// <summary>Releases an abandoned session when the provider supports explicit cancellation.</summary>
-    Task<bool> TryCancelSessionAsync(string sessionId, CancellationToken cancellationToken)
-        => Task.FromResult(false);
+    Task<RecognitionTranscriptSnapshot?> FinishSessionAsync(string sessionId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Cancels an active or abandoned provider session without running final utterance decoding.
+    /// The cancellation token bounds the caller's wait while provider teardown continues cleanly.
+    /// </summary>
+    Task CancelSessionAsync(string sessionId, CancellationToken cancellationToken);
 }

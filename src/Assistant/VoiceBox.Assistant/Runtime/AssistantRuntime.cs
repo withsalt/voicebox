@@ -83,6 +83,12 @@ internal sealed class AssistantRuntime : IDisposable
         remove => _events.WakeupDetected -= value;
     }
 
+    public event EventHandler<UserSpeakingEventArgs>? UserSpeaking
+    {
+        add => _events.UserSpeaking += value;
+        remove => _events.UserSpeaking -= value;
+    }
+
     public event EventHandler<UserSpokeEventArgs>? UserSpoke
     {
         add => _events.UserSpoke += value;

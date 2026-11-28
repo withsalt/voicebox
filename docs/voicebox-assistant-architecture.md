@@ -52,7 +52,7 @@ flowchart TB
     Host["Console / Desktop / Worker Host"]
     Composition["Typed Builder / DI Composition Root"]
     Graph["Immutable Capability Graph + Validation"]
-    Plan["AssistantRuntimePlan<br/>ModuleWiring + LifecyclePlan"]
+    Plan["AssistantRuntimePlan<br/>CompositionServices + LifecyclePlan"]
     Facade["VoiceAssistant Facade"]
 
     subgraph Shell["AssistantRuntime Shell：可变运行时与副作用"]
@@ -133,7 +133,7 @@ flowchart TB
 
 「Shell」指上表第二行的协作对象集合，不是 `AssistantRuntime` 类本身。`VoiceAssistant` 只是 Facade。
 
-`AssistantCapabilityGraph` 是构建期模型。验证完成后，它生成强类型不可变的 `AssistantRuntimePlan`、`ModuleWiring` 和 `ModuleLifecyclePlan`；Runtime 只消费这些计划，不持有或查询 Graph。Plans 是构造期数据，不作为万能参数对象传给 Module 或在业务方法间层层传递；Runtime 拆出自己实际需要的 typed components。为诊断保留的 graph snapshot 是只读 DTO，不具备服务定位能力。
+`AssistantCapabilityGraph` 是构建期模型。验证完成后，它生成强类型不可变的 `AssistantRuntimePlan` 与 `ModuleLifecyclePlan`，并由 `AssistantRuntimeCompositionFactory` 一次性构造强类型协作者集合 `AssistantRuntimeCompositionServices`；Runtime 只消费这些计划与协作者，不持有或查询 Graph。Plans 是构造期数据，不作为万能参数对象传给 Module 或在业务方法间层层传递；Runtime 拆出自己实际需要的 typed components。为诊断保留的 graph snapshot 是只读 DTO，不具备服务定位能力。
 
 `AssistantRuntime` 门面允许实现的接口仅限 `IDisposable`。它不得实现任何模块控制、信号发布、资源或调度接口（例如 `IRecognitionSignalPublisher`、`IVadSpeakerGateHost`、`IAssistantControlLoopHandler`、`IPlaybackStartedSink`、`IRecognitionAudioFeeder`、`IRecognitionSessionControl` 等）。
 
@@ -252,7 +252,7 @@ Module observation/result
 1. 每个模块唯一拥有自己的 session、worker、queue、buffer、算法状态和模块级 timeout；这些状态不进入 `TurnSnapshot`。
 2. 输入型模块把实现细节归一化为稳定 Signal；Effect 型模块只执行分配给自己的 typed Effect，并返回带 `TurnId` / operation identity 的完成或失败 Signal。
 3. `AssistantControlLoop` 是 TurnSnapshot 的唯一提交者。模块不得直接调用 Reducer、修改 snapshot、推进其他模块状态或调用用户事件订阅者。非状态型流式公开增量只交给 Runtime 的专用 typed stream-event sink。
-4. EffectRunner 使用构建期生成的强类型 wiring：`sealed record` Effect 层次 + 手写闭合 pattern-matching `switch`，显式调用 `ModuleWiring` 上按能力族暴露的 typed handler。禁止反射分派、`Dictionary<Type, object>`、字符串事件名，或模块自行注册任意状态转换。
+4. EffectRunner 使用构建期生成的强类型装配：`sealed record` Effect 层次 + 手写闭合 pattern-matching `switch`，显式调用构造期注入的 6 个能力族 typed handler。禁止反射分派、`Dictionary<Type, object>`、字符串事件名，或模块自行注册任意状态转换。
 5. Runtime `OperationCorrelationGate` 在进入 ControlLoop 前收敛 unknown / duplicate / late operation completion；通过 gate 的 Signal 仍携带 TurnId，TurnKernel 再按当前 snapshot 确定性拒绝 wrong-turn / out-of-state 语义。两层都不得让旧 operation 回写新 Turn。
 6. 替换同一能力的 provider / adapter 只需满足相同 module contract，不修改 Kernel。
 7. 新能力引入新的全局状态或不变量时，必须显式扩展 `TurnSignal` / `AssistantEffect` / Reducer，并补齐状态模型与 Golden Trace；不能用通用 payload 绕过 Kernel 审查。
@@ -276,7 +276,7 @@ ValueTask<EffectExecutionResult> ExecuteAsync(
     };
 ```
 
-`ModuleWiring` 由明确字段和构造参数组成，不退化为通用 handler bag。架构测试维护 concrete Effect catalog，验证每个 Effect 恰好有一个静态分支、每个分支指向声明的能力族、缺失 handler 在 Build 阶段失败，且没有静默 default / no-op。
+`AssistantEffectRunner` 与 `AssistantRuntimeCompositionServices` 由明确字段和构造参数组成，不退化为通用 handler bag。架构测试维护 concrete Effect catalog，验证每个 Effect 恰好有一个静态分支、每个分支指向声明的能力族、缺失 handler 在 Build 阶段失败，且没有静默 default / no-op。
 
 ## 6. 控制面与数据面路由
 
@@ -300,10 +300,10 @@ ValueTask<EffectExecutionResult> ExecuteAsync(
 | 逻辑边界 | 实际目录 / 文件 | 说明 |
 |---|---|---|
 | `Abstractions / Public API` | `VoiceAssistant.cs`、`Composition/Builder/VoiceAssistantBuilder.cs` | Typed Builder composition root 与 facade |
-| `Abstractions / Events` | `Api/Events/` | 9 个公开事件的 EventArgs 与 enum |
-| `Abstractions / Status and failures` | `Api/State/AssistantState.cs`、`Runtime/Control/Models/AssistantFailure.cs` | |
+| `Abstractions / Events` | `Api/Events/` | 10 个公开事件的 EventArgs 与 enum（含 `UserSpeakingEventArgs`） |
+| `Abstractions / Status and failures` | `Api/State/AssistantState.cs`、`Kernel/Signals/KernelFailure.cs` | 公开对话状态与协议无关的不可变故障模型 |
 | `Abstractions / Public options` | `Api/Configuration/` | |
-| `Kernel` | `Kernel/TurnKernel.cs`、`Kernel/Models/`、`Kernel/Signals/`、`Kernel/Effects/`、`Kernel/Extensions/` | `TurnSnapshot` / `TurnSignal` / `AssistantEffect` / `KernelFailure` / 纯 Reduce |
+| `Kernel` | `Kernel/TurnKernel.cs`、`Kernel/Models/`、`Kernel/Signals/`、`Kernel/Effects/`、`Kernel/Extensions/` | `TurnSnapshot` / `TurnSignal` / `AssistantEffect` / `KernelFailure` / 纯 Reduce 与纯策略（含 `TurnPreviewPolicy`） |
 | `Runtime / Shell` | `Runtime/Lifecycle/`、`Runtime/Control/`、`Runtime/Effects/`、`Runtime/TurnContext/`、`Runtime/Pipelines/`、`Runtime/Gates/` | Shell 是这些协作对象的集合，不是某一个类 |
 | `Runtime / Facade` | `Runtime/AssistantRuntime.cs` | 仅接收协作对象集合、转发事件、Start/Stop/Dispose；只实现 `IDisposable` |
 | `Runtime / LifecycleCoordinator` | `Runtime/Lifecycle/Controllers/`、`Contracts/`、`Models/` | 启停序列 + 模块拓扑 + 订阅所有者 + 故障收敛 |
@@ -313,11 +313,11 @@ ValueTask<EffectExecutionResult> ExecuteAsync(
 | `Runtime / OperationCorrelationGate` | `Runtime/Gates/OperationCorrelationGate.cs`、`Runtime/Control/Queues/CorrelatedObservationQueue.cs` | |
 | `Runtime / TaskSupervisor` | `Runtime/Lifecycle/Controllers/AssistantTaskSupervisor.cs`、`Runtime/Contracts/IRuntimeTaskTracker.cs` | 同时是 `IEffectBackgroundScheduler` 与 `IRuntimeTaskTracker` |
 | `Runtime / TurnContextStore` | `Runtime/TurnContext/`、`Runtime/TurnContext/Contracts/` | |
-| `Runtime / PublicEventPublisher` | `Runtime/Publications/Contracts/`、`Models/`、`Dispatching/`、`Runtime/Effects/Handlers/AssistantRuntimePublicEventEffectHandler.cs` | 统一有序发布边界 |
+| `Runtime / PublicEventPublisher` | `Runtime/Publications/Contracts/`、`Models/`、`Dispatching/`、`Runtime/Effects/Handlers/AssistantRuntimePublicEventEffectHandler.cs` | 统一有序发布边界（含 `OrderedPublicationBoundary`、`AssistantEventDispatcher`、`RecognitionPreviewSink`） |
 | `Composition` | `Composition/Builder/`、`Configuration/`、`Graph/`、`Plans/`、`Wiring/`、`Wiring/Models/`、`Exceptions/` | 配置验证与克隆实现位于 `Configuration/`，公开 options 留在 `Api/Configuration/` |
 | `Modules / AudioFrontend` | `Modules/AudioFrontend/Adapters/`、`Contracts/`、`Models/`、`Diagnostics/Metrics/` | typed input / output / render / processed / diagnostics 契约 |
 | `Modules / TurnBoundary` | `Modules/TurnBoundary/Contracts/`、`Models/`、`Controllers/`、`Adapters/` | `ITurnBoundarySource` + VAD adapter + `SpeechBoundaryIngress` + `SpeechCandidateOwner` |
-| `Modules / Recognition` | `Modules/Recognition/Controllers/`、`Contracts/`、`Models/`、`Adapters/`、`Formatting/` | session、pre-ASR 缓冲、识别工作流；`IRecognitionAudioFeeder` 与 `IRecognitionSessionControl` 分别隔离数据面喂数与控制面会话控制 |
+| `Modules / Recognition` | `Modules/Recognition/Controllers/`、`State/`、`Contracts/`、`Models/`、`Adapters/`、`Formatting/` | `RecognitionModule` 单锁管理 `_turns`（`RecognitionTurn` 聚合 `FeederPending` + 无自锁 `RecognitionCaptureState` + `RecognitionSession`）、受监管流式结果阅读器、Cancel 一等语义与 `AlreadyPublished` 单一上报源；`StreamRecognitionProviderAdapter` 为模块内唯一 `IStreamASRService` 防腐蚀适配器；`IRecognitionAudioFeeder` / `IRecognitionCaptureOwner` / `IRecognitionSessionControl` / `IRecognitionPreviewSink` 隔离数据面喂数、捕获路由、控制面会话与预览发布 |
 | `Modules / Response` | `Modules/Response/`、`Runtime/Effects/Resources/ResponseTurnResources.cs` | 会话消费、思考/文字事件、TTS 播放与 response operation |
 | `Modules / Playback` | `Modules/Playback/Contracts/`、`Models/`、`Controllers/`、`Adapters/`、`Buffering/` | `ISpeechSynthesizer`、`IBoundedPlaybackQueue`、`IPlaybackDeviceControl`、背压、preroll、drain |
 | `Modules / Wakeup` | `Modules/Wakeup/Contracts/`、`Models/`、`Controllers/`、`Adapters/`、`Buffering/`、`Extensions/` | mode / pre-roll / authorization / service adapter + 数据面 `WakeupObservationQueue`（控制面打断在 `Runtime/Control/Handlers/WakeupHandler`） |
@@ -448,7 +448,7 @@ Conversation.Mcp ──▶ Abstractions + ModelContextProtocol.*      # 不引�
 4. 模块局部锁（barge-in journal / coordinator、recognition owner）
 5. 发布边界的 admission / progress 锁
 
-识别模块内，`RecognitionModule._lock` 总是先于 `RecognitionSession` 锁获取。仅涉及 session 的音频 admission / drain 路径可以在不持模块锁的情况下获取 session 锁，但必须先释放再获取模块锁。Provider 调用始终在两个锁之外。
+识别模块内不新增锁层级：`RecognitionModule._lock`（Level 4a，唯一保护 `_turns` 中的 `RecognitionTurn`/`RecognitionCaptureState`、`_sessionsByProviderId` 与 `_terminalOperations`）总是先于 `RecognitionSession._lock`（Level 4b）获取。仅涉及 session 的音频 admission / drain / 预览发布路径可以在不持模块锁的情况下获取 `RecognitionSession._lock`，但必须先释放再获取模块锁。流式预览 `TryPublishPreview` 在持有 `RecognitionSession._lock` 时读取无锁 `TurnSnapshotStore.Snapshot`（`Volatile.Read` + `TurnPreviewPolicy`）并经 `IRecognitionPreviewSink` 非阻塞入队 `OrderedPublicationBoundary._queueLock`（Level 4b → Level 5，零用户回调、无反向锁），以此与 `BeginTerminalDrain()` 严格互斥并无条件保障 EO-20。Provider 调用、Control 信号发布、快照存储与日志始终在全部锁之外（Debug 构建通过 `Monitor.IsEntered` 断言守卫）。每会话流式结果阅读任务（`recognition.stream-reader`）经 `IRuntimeTaskTracker` 登记到 `AssistantTaskSupervisor`，其取消源链接 `runToken`，保证停机先退出阅读器再执行 `CancelSessionAsync`；阅读器流故障采用独立 claim 入口且抢占失败时绝不 `await` 终结任务，并由 `AsyncLocal` Debug 断言防自等死锁。
 
 `NearEndDataPlane._lock` 是近端数据面的唯一**状态锁**，保护全部 7 个近端子状态机（候选、采集、端点、延迟提交、播放降音、时间线缓冲、冷却/诊断）以及 pending/timer/speakerWait 字段，各子状态机不持有私有锁。除状态锁外，近端侧存在两把无状态字段的**操作顺序门**与一把播放执行锁，须严格区分：
 
@@ -468,7 +468,7 @@ Provider 调用、用户回调、logging provider、`await` 和阻塞等待在�
 
 1. **Stage 1 — Observe（查询或可补偿预留）**：采集构造 `TurnSignal` 与后续应用所需的最小事实。公开 Turn 状态与公开事件绝不在 `TurnKernel.Reduce` 接受前出现；对私有状态的预留（如 `StopCapture`、候选期 `TurnContext`、ASR session 挂载、近端 `TryCommit` lease）必须可撤销或可补偿。
 2. **Stage 2 — Commit（唯一提交 + 同步 Effect 执行）**：在 `AssistantControlLoop.BeginMutation` 串行化 latch 内经 `TurnCommitter` 调用 `AssistantControlLoopTurnWriter.Commit`。Commit 期间同步执行的 Effect（如 `CompleteTurnEffect`、`PrepareRecognitionEffect`、`StopPlaybackEffect`、`CancelResponseEffect`）合法且可能修改同一批私有 owner。
-3. **Stage 3 — Revalidate + Apply / Compensate（重校验迁移或显式补偿）**：Commit 接受后不得假定私有 owner 仍停留在 Stage 1 状态，须经 `IsCurrentTurn` / `HasValidation` / `TryGet*` 重校验后再完成剩余私有迁移；Commit 被拒绝时必须对不可逆预留执行显式补偿（如 `AbortCapture`、`CommitAsrStartFailure`、`CleanupAbandonedAsrSession`）。
+3. **Stage 3 — Revalidate + Apply / Compensate（重校验迁移或显式补偿）**：Commit 接受后不得假定私有 owner 仍停留在 Stage 1 状态，须经 `IsCurrentTurn` / `HasValidation` / `TryGet*` 重校验后再完成剩余私有迁移；Commit 被拒绝时必须对不可逆预留执行显式补偿（如 `AbortCapture`、`CommitAsrStartFailure`、`CancelSessionAsync`）。
 4. **Stage 4 — CompleteSignal（统一完成通知）**：由 `AssistantControlLoopRouter` 在 Handler 全部 Apply 或补偿结束后，依据 `ControlSignalOutcome` 统一调用 `CompleteSignal`，确保 producer 续体绝不观察到半应用状态。
 
 不变量补充：
@@ -488,7 +488,7 @@ Provider 调用、用户回调、logging provider、`await` 和阻塞等待在�
 |---|---|---|
 | `AssistantControlLoop`（stateful publish effect） | commit 一个 decision 时，按 `effectIndex` 顺序为其每个 publish effect 取号 | ControlLoop 是 TurnSnapshot 唯一提交者，decision 顺序即因果顺序 |
 | `LifecycleCoordinator`（启动 / 停止等 lifecycle 发布） | 处理 RuntimeCommand 产生发布时取号 | 单控制循环内的命令顺序 |
-| 模块 typed stream endpoint（如 `AssistantText` 增量） | 交付事件给边界的当下取号；处于栅栏中的事件在栅栏解除后交付时才取号 | 每模块单 producer 单 endpoint，天然 FIFO |
+| 模块 typed stream endpoint（`AssistantText` 增量、`UserSpeaking` 累计快照） | 交付事件给边界的当下取号；处于栅栏中的事件在栅栏解除后交付时才取号 | 每模块单 producer 单 endpoint，天然 FIFO |
 
 设计不变量是**取号即承诺**：取号与交付必须在同一个无 `await` 的同步片段内完成，任何已取号的事件必然随后到达边界；fault 路径上 ControlLoop 停止取号，并向边界推送终止水印。因此边界只会短暂等待「已在途中」的序号，不会等待一个永远不会被取的号。
 
@@ -503,7 +503,7 @@ stateful 事件在 commit 时取号而不是在 signal 入队时取号，因为�
 - **R5 取消语义**：turn 取消或 fault 时，模块尚未交付的 stream event 直接丢弃（已发布的不回收、未发布的不补发）；已交付边界的事件照常释放。
 - **R6 执行上下文**：边界在自身单一上下文上同步调用用户委托。订阅者阻塞只延迟后续发布，不阻塞音频线程或响应任务线程；订阅者异常逐订阅者隔离并记录。
 - **R7 首可见增量栅栏**：`StateChanged(→Speaking)` 是全部公开事件中唯一由流内容触发的状态转移。Response 模块的 stream endpoint 在提交 `response.speakable-started` 语义 Signal 后，对本 turn 首个 visible delta 的**公开事件与 TTS feed** 同时施加栅栏；边界在释放对应的 `StateChanged(→Speaking)` 时开栅。栅栏同时闸住 TTS feed 是为了保持「状态事件先于首次合成入队」的顺序。栅栏等待上界为 9.1 的 ingress 延迟预算，且只作用于非实时模块线程；播放 preroll 窗口远大于控制循环一次空转，首音延迟无可测影响。每个 turn 最多栅栏一次；其后的 delta 零附加延迟。turn 取消、故障或未发生转移时栅栏按 R5 abandon。
-- **R8 栅栏唯一性**：`AssistantText` 是唯一高频流式事件，EO-08 是唯一由流内容驱动的状态转移（其余转移均由 speech boundary、识别/播放完成、唤醒/barge-in 判定、fault 等低频语义触发）。未来任何「由流事件触发状态转移」的新需求都必须新增显式栅栏声明，不得隐式绕过本章。
+- **R8 栅栏唯一性**：`AssistantText` 与 `UserSpeaking` 是仅有的两类高频非状态型流式事件，其中 EO-08（`AssistantText`）是唯一由流内容驱动的状态转移（`UserSpeaking` 不触发任何状态转移，也不引入额外状态栅栏；其余转移均由 speech boundary、识别/播放完成、唤醒/barge-in 判定、fault 等低频语义触发）。未来任何「由流事件触发状态转移」的新需求都必须新增显式栅栏声明，不得隐式绕过本章。
 
 ### 10.3 事件顺序约束
 
@@ -530,6 +530,8 @@ stateful 事件在 commit 时取号而不是在 signal 入队时取号，因为�
 | EO-17 | 启动 `StateChanged(→Idle)` ≺ 任何 turn 事件；停止时 `StateChanged(→Stopped)` 是最后一个业务事件 | Start / Stop barrier 语义 + R4 |
 | EO-18 | 每 turn exactly-once：`UserSpoke` / `AssistantResponseGenerated` / `AssistantReplied` ≤1；`Heard` / `Resolved` ≤1；`StateChanged` 无 `From==To` 或重复转移 | Kernel 不变量 + 取号唯一 + R2 |
 | EO-19 | 全部事件 `sender` 为同一 `VoiceAssistant` 实例 | R1 |
+| EO-20 | 同一回合内所有 `UserSpeaking` 严格先于 `UserSpoke`（`UserSpeaking ≺ UserSpoke`），流内 FIFO；`FireRed2ASRService` final-only 模式说话期间 0 次 `UserSpeaking`、句末不重复发射 | `RecognitionSession._lock` 内严格版预览入队与 `BeginTerminalDrain()` 互斥（Level 4b → Level 5） |
+| EO-21 | 已接受打断回合的首条 `UserSpeaking` 严格晚于 `BargeInValidation(Accepted)`（`BargeInValidation(Accepted) ≺ UserSpeaking`） | 接受闩锁 `_previewOpen` 在验证回合推迟至 `BargeInHandler.ApplyValidationAccepted` Stage 3 打开 |
 
 ### 10.4 显式无序对
 
@@ -549,14 +551,14 @@ stateful 事件在 commit 时取号而不是在 signal 入队时取号，因为�
 | Ports and Adapters | Audio、Turn Boundary、ASR、Response Generation、LLM、TTS、KWS、Speaker |
 | State Machine / Reducer | Runtime lifecycle 与纯 TurnKernel 状态转移；二者分离 |
 | Control-Plane Handler + Narrow Committer | `Runtime/Control/Handlers/` 显式无环 DAG + `TurnCommitter`（仅 `TryCommit` / `CommitRequired`），直接线性提交四阶段事务，不经中转 Plan DTO 往返 |
-| Functional Core / Imperative Shell + Strategy | `SpeechGatedSpeakerVerifier`（短编排壳）+ `SpeakerDecisionPolicy`（纯判定核）+ `ISpeakerWindowSelectionStrategy`（Wakeup / Recent 选窗策略）+ `RecentOwnerMatchState`（先验生命周期） |
+| Functional Core / Imperative Shell + Strategy | `SpeechGatedSpeakerVerifier`（短编排壳）+ `SpeakerDecisionPolicy`（纯判定核）+ `ISpeakerWindowSelectionStrategy`（Wakeup / Recent 选窗策略）+ `RecentOwnerMatchState`（先验生命周期）；`TurnPreviewPolicy`（Kernel 纯预览门控策略） |
 | Strategy | wakeup、barge-in、speaker window selection、conversation policy |
 | Pipeline / Composite | Audio Frontend 处理链和 Response -> TTS -> Playback |
 | Observer | 对外事件与诊断事件 |
 | Supervisor | 后台任务、取消、故障收敛 |
 | Factory / Pool | session、detector、resampler、buffer lease |
-| Decorator | telemetry |
-| Anti-Corruption Layer | LLM provider / MCP SDK DTO 与 Conversation 内部模型的映射；Assistant 只消费 `ConversationEvent` |
+| Decorator | telemetry、`RecognitionAudioRecordingService`（透明装饰 `IStreamASRService`） |
+| Anti-Corruption Layer | `StreamRecognitionProviderAdapter`（唯一接触 `IStreamASRService` / `AsrResult` 并复制为不可变 `RecognitionTranscriptSnapshot`）；LLM provider / MCP SDK DTO 与 Conversation 内部模型的映射；Assistant 只消费 `ConversationEvent` |
 
 不为模式而模式化：不允许每类一个接口、万能 `AssistantContext`、泛型 Repository、深层继承体系、高频帧消息总线或通用 `VoiceAssistantKernel`。Kernel 扩展使用组合与显式协议演进，不使用继承。编码时权衡功能大小和设计成本，避免过度设计和无意义抽象。
 
@@ -575,7 +577,7 @@ stateful 事件在 commit 时取号而不是在 signal 入队时取号，因为�
 | `AudioCapture` | 是 | `IAudioDuplexService` 或 `IAudioRecordService` | 提供有序采集帧及明确音频格式 |
 | `AudioPlayback` | 是 | `IAudioDuplexService` 或 `IAudioPlayService` | 承接 TTS 音频、drain、clear 和播放状态 |
 | `TurnBoundary` | 是 | `IVoiceActivityDetectService` | 决定何时开始 / 结束识别；也可由按键或宿主 endpoint 提供 |
-| `SpeechRecognition` | 是 | `IASRService` | 将一个完整语音 Turn 转为文本 |
+| `SpeechRecognition` | 是 | `IStreamASRService` | 独占消费 `GetStreamResultAsync` 实时产出 `UserSpeaking` 累计快照，并在端点经 `FinishSessionAsync` 产出最终整句、经 `CancelSessionAsync` 取消弃用会话（离线模型以 final-only 模式接入） |
 | `Conversation` | 是 | `IConversationSession` | 生成回答并管理自己的对话状态；可由默认 LLM 会话、业务系统 adapter 或其他实现提供 |
 | `SpeechSynthesis` | 是 | `IStreamTTSService` | 将可播报文本转换为播放音频 |
 
@@ -716,7 +718,7 @@ internal interface IAcousticProcessingDiagnostics { /* immutable snapshots */ }
 - `StopAsync` 收敛 Assistant 启动的工作，但不 Dispose 借用 provider；`Dispose` 只释放 Assistant 持有的对象；
 - 任一模块启动失败时，按逆序清理已启动模块，并保持既有异常类型、事件和最终状态语义；
 - 未装配模块的语义是「完全不存在」：无订阅、无 task/CTS、无 provider lookup、无 health check、无 telemetry 标签冒充启用；
-- 模块之间不靠测试 `null` 决定业务分支。组合根只把已安装模块的 typed signal source / effect handler 固化到 `ModuleWiring`；Runtime 不提供任意 handler 注册 API；
+- 模块之间不靠测试 `null` 决定业务分支。组合根只把已安装模块的 typed signal source / effect handler 固化到 `AssistantRuntimeCompositionServices` 与 `AssistantEffectRunner`；Runtime 不提供任意 handler 注册 API；
 - Capability Graph 与 module list 在实例生命周期内不可变，不支持热插拔。
 
 ## 13. 会话契约、完成语义与后台输出

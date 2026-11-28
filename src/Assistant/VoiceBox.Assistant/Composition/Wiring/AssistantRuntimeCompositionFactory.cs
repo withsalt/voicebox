@@ -137,7 +137,8 @@ internal static class AssistantRuntimeCompositionFactory
 
         SpeechCandidateOwner candidates = new(candidateDetector, candidatePolicy, listeningGate, snapshots, turnContexts);
         BargeInValidationTurnOwner validation = new(snapshots);
-        RecognitionModule recognition = new(installed.Recognition, controlSignals, logger, turnContexts);
+        RecognitionPreviewSink previewSink = new(snapshots, publications);
+        RecognitionModule recognition = new(installed.Recognition, controlSignals, logger, turnContexts, tasks, previewSink);
         RecognitionTurnOwner recognitionTurn = new(recognition, snapshots, validation, validation, candidates);
         ConfirmedBargeInApplier confirmedBargeIn = new(snapshots, candidates, validation, recognitionTurn, turnContexts);
         TurnObservationRelease observationRelease = new(snapshots, recognitionTurn, validation, candidates, turnContexts);

@@ -124,7 +124,7 @@ internal sealed class WakeupHandler
         if (interrupt.AsrSessionIdToCleanup is not null)
         {
             _tasks.Track(
-                _recognition.CleanupAbandonedAsrSessionAsync(interrupt.AsrSessionIdToCleanup),
+                _recognition.CancelSessionAsync(interrupt.AsrSessionIdToCleanup),
                 "recognition.cleanup-abandoned-session",
                 interrupt.TurnId,
                 AssistantTaskFaultPolicy.ObserveAndLog);

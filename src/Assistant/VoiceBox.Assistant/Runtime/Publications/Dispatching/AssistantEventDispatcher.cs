@@ -29,6 +29,7 @@ namespace VoiceBox.Assistant.Runtime.Publications.Dispatching
         public event EventHandler<AssistantStateChangedEventArgs>? StateChanged;
         public event EventHandler<AssistantWakeModeChangedEventArgs>? WakeModeChanged;
         public event EventHandler<AssistantWakeupDetectedEventArgs>? WakeupDetected;
+        public event EventHandler<UserSpeakingEventArgs>? UserSpeaking;
         public event EventHandler<UserSpokeEventArgs>? UserSpoke;
         public event EventHandler<BargeInValidationEventArgs>? BargeInValidation;
         public event EventHandler<AssistantFaultedEventArgs>? Faulted;
@@ -88,6 +89,23 @@ namespace VoiceBox.Assistant.Runtime.Publications.Dispatching
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "WakeupDetected 事件处理器抛出异常。");
+                }
+            }
+        }
+
+        public void RaiseUserSpeaking(UserSpeakingEventArgs args)
+        {
+            var handler = UserSpeaking;
+            if (handler is null) return;
+            foreach (var subscriber in Delegate.EnumerateInvocationList(handler))
+            {
+                try
+                {
+                    ((EventHandler<UserSpeakingEventArgs>)subscriber).Invoke(_sender, args);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "UserSpeaking 事件处理器抛出异常。");
                 }
             }
         }

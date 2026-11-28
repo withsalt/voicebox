@@ -70,6 +70,16 @@ namespace VoiceBox.Assistant
             remove => _runtime.WakeupDetected -= value;
         }
 
+        /// <summary>
+        /// Emits cumulative, revisable streaming recognition snapshots while the user is speaking.
+        /// Never triggers state transitions; the final confirmed utterance is delivered by <see cref="UserSpoke"/>.
+        /// </summary>
+        public event EventHandler<UserSpeakingEventArgs>? UserSpeaking
+        {
+            add => _runtime.UserSpeaking += value;
+            remove => _runtime.UserSpeaking -= value;
+        }
+
         public event EventHandler<UserSpokeEventArgs>? UserSpoke
         {
             add => _runtime.UserSpoke += value;

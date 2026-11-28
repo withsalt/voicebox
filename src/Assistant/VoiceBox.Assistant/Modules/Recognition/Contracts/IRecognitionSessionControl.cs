@@ -17,5 +17,7 @@ internal interface IRecognitionSessionControl
 
     void ReleaseCaptureTurn(long turnId);
 
-    Task CleanupAbandonedAsrSessionAsync(string sessionId);
+    void OpenPreview(long turnId, string? sessionId = null);
+
+    Task CancelSessionAsync(string sessionId);
 }

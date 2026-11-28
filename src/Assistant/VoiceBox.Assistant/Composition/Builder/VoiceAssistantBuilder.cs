@@ -30,7 +30,7 @@ public sealed class VoiceAssistantBuilder
     private IAudioDuplexService? _duplexAudio;
     private SplitAudioRegistration? _splitAudio;
     private IVoiceActivityDetectService? _turnBoundary;
-    private IASRService? _recognition;
+    private IStreamASRService? _recognition;
     private IConversationSession? _conversation;
     private IStreamTTSService? _speechSynthesis;
     private IWakeupService? _wakeup;
@@ -89,7 +89,12 @@ public sealed class VoiceAssistantBuilder
         return this;
     }
 
-    public VoiceAssistantBuilder UseAsr(IASRService recognition)
+    /// <summary>
+    /// Registers the streaming ASR provider. Once attached, <see cref="VoiceAssistant"/> claims
+    /// exclusive single-consumer ownership of <see cref="IStreamASRService.GetStreamResultAsync"/>
+    /// for every session it opens.
+    /// </summary>
+    public VoiceAssistantBuilder UseAsr(IStreamASRService recognition)
     {
         _recognition = SetOnce(_recognition, recognition, "SpeechRecognition");
         return this;
@@ -243,7 +248,7 @@ public sealed class VoiceAssistantBuilder
     private AssistantComposition BuildComposition(IAssistantAudioFrontend audio, out VoiceAssistantOptions options)
     {
         IVoiceActivityDetectService turnBoundary = Require(_turnBoundary, "VBX-COMP-001", "TurnBoundary");
-        IASRService recognition = Require(_recognition, "VBX-COMP-001", "SpeechRecognition");
+        IStreamASRService recognition = Require(_recognition, "VBX-COMP-001", "SpeechRecognition");
         IConversationSession conversation = Require(_conversation, "VBX-COMP-001", "Conversation");
         IStreamTTSService synthesis = Require(_speechSynthesis, "VBX-COMP-001", "SpeechSynthesis");
 

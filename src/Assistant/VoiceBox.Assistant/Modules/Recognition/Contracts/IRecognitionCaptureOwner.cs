@@ -20,11 +20,7 @@ internal interface IRecognitionCaptureOwner
         ReadOnlySpan<float> audio,
         BargeInValidationCaptureSnapshot validation);
 
-    SpeechEndedDecision ObserveCaptureSpeechEnded(
-        long activeTurnId,
-        long validationTurnId,
-        AssistantState conversationState,
-        TimeSpan duration);
+    SpeechEndedDecision ObserveCaptureSpeechEnded(long activeTurnId, long validationTurnId, AssistantState conversationState, TimeSpan duration);
 
     bool TryAttachCaptureSession(
         long turnId,
@@ -37,8 +33,6 @@ internal interface IRecognitionCaptureOwner
     bool CanEnterCaptureRecognizing(long turnId, string asrSessionId, AssistantState conversationState, out bool isValidationTurn);
 
     bool CommitEnterCaptureRecognizing(long turnId, string asrSessionId, bool isValidationTurn);
-
-    bool CanObserveCaptureStartFailure(long turnId, AssistantState conversationState);
 
     bool CommitCaptureStartFailure(long turnId);
 

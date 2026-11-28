@@ -694,9 +694,6 @@ internal sealed class AssistantTurnObservationStoreHarness
             return true;
         }
 
-        public bool CanObserveCaptureStartFailure(long turnId, AssistantState conversationState)
-            => turnId > 0 && conversationState is AssistantState.Listening or AssistantState.Idle;
-
         public bool CommitCaptureStartFailure(long turnId)
         {
             CaptureState? state = GetOrNull(turnId);

@@ -42,7 +42,7 @@ internal sealed class AssistantCapabilityGraph
     private readonly AssistantCompositionProfile _profile;
     private readonly IAssistantAudioFrontend _audio;
     private readonly IVoiceActivityDetectService _turnBoundary;
-    private readonly IASRService _recognition;
+    private readonly IStreamASRService _recognition;
     private readonly IConversationSession _responseGeneration;
     private readonly IStreamTTSService _speechSynthesis;
     private readonly IWakeupService? _wakeup;
@@ -57,7 +57,7 @@ internal sealed class AssistantCapabilityGraph
         AssistantCompositionProfile profile,
         IAssistantAudioFrontend audio,
         IVoiceActivityDetectService turnBoundary,
-        IASRService recognition,
+        IStreamASRService recognition,
         IConversationSession responseGeneration,
         IStreamTTSService speechSynthesis,
         IWakeupService? wakeup,
@@ -110,7 +110,7 @@ internal sealed class AssistantCapabilityGraph
         var runtime = new AssistantRuntimePlan(
             _audio,
             new VadTurnBoundaryAdapter(_turnBoundary),
-            new OfflineRecognitionProviderAdapter(_recognition),
+            new StreamRecognitionProviderAdapter(_recognition),
             _responseGeneration,
             speechSynthesis,
             _wakeup is null

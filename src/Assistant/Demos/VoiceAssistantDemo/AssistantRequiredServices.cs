@@ -22,7 +22,7 @@ internal sealed class AssistantRequiredServices : IDisposable
         IDisposable lifetime,
         IAudioDuplexService audio,
         IVoiceActivityDetectService vad,
-        IASRService asr,
+        IStreamASRService asr,
         IStreamLLMService llm,
         IStreamTTSService tts,
         IWakeupService wakeup,
@@ -44,7 +44,7 @@ internal sealed class AssistantRequiredServices : IDisposable
 
     public IVoiceActivityDetectService Vad { get; }
 
-    public IASRService Asr { get; }
+    public IStreamASRService Asr { get; }
 
     public IStreamLLMService Llm { get; }
 
@@ -66,7 +66,7 @@ internal sealed class AssistantRequiredServices : IDisposable
             manager,
             manager.GetAudioDuplexInstance(),
             manager.GetVoiceActivityDetectInstance(),
-            manager.GetOfflineASRServiceInstance(),
+            manager.GetStreamASRServiceInstance(),
             manager.GetStreamLLMServiceInstance(),
             manager.GetStreamTTSServiceInstance(),
             manager.GetWakeupServiceInstance(),

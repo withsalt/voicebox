@@ -241,7 +241,7 @@ internal sealed class BenchmarkVadService : IVoiceActivityDetectService
     }
 }
 
-internal sealed class BenchmarkAsrService : IASRService
+internal sealed class BenchmarkAsrService : IStreamASRService
 {
     private long _session;
 
@@ -255,6 +255,9 @@ internal sealed class BenchmarkAsrService : IASRService
     public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
     {
     }
+
+    public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default)
+        => AsyncEnumerable.Empty<AsrResult>();
 
     public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
     {

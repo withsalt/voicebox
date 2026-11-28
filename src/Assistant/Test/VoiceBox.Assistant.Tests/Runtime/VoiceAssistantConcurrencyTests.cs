@@ -19,7 +19,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ScheduleCr004_StaleAsrStartAfterWakeupInterrupt_CleansOnlyTheOldSession()
     {
         var services = TestServices.Create();
-        services.Asr.FinishEntered = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        services.Asr.CancelEntered = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var assistant = services.CreateAssistant(enableWakeWord: true);
         var replied = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         assistant.AssistantReplied += (_, value) => replied.TrySetResult(value.Text);
@@ -46,9 +46,11 @@ public sealed partial class VoiceAssistantLifecycleTests
         await secondListening;
         services.Vad.EmitSpeaking([0.2f, 0.3f]);
 
-        // The first queued completion arrives after the new turn exists and must be cleaned up.
+        // The first queued completion arrives after the new turn exists and must be cancelled.
         services.Asr.CompleteStart("stale-session-1");
-        Assert.Equal("stale-session-1", await services.Asr.FinishEntered.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal("stale-session-1", await services.Asr.CancelEntered.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(1, services.Asr.CancelCount);
+        Assert.Equal(0, services.Asr.FinishCount);
 
         services.Asr.CompleteStart("session-2");
         services.Vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(120));

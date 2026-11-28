@@ -120,7 +120,7 @@ public sealed class RecognitionAudioRecordingServiceTests : IDisposable
         var failure = new InvalidOperationException("cancel failed");
         var provider = new CancellableProvider { CancellationFailure = failCancellation ? failure : null };
         using var recorder = Create(provider);
-        IASRService port = recorder;
+        IStreamASRService port = recorder;
         string session = (await recorder.StartSessionAsync()).SessionId;
         recorder.FeedAudio(session, [0.1f, 0.2f]);
 
@@ -132,6 +132,30 @@ public sealed class RecognitionAudioRecordingServiceTests : IDisposable
         Assert.Equal([0.1f, 0.2f], ReadWave(Assert.Single(Directory.GetFiles(_directory, "*.wav"))));
         using JsonDocument metadata = ReadMetadata();
         Assert.Equal("cancelled", metadata.RootElement.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task StreamResults_AreForwardedWithoutDisposingProvider()
+    {
+        var provider = new Provider
+        {
+            StreamResults =
+            [
+                new AsrResult { Text = "你好", CommittedText = "你", UncommittedText = "好", Language = "zh" },
+                new AsrResult { Text = "你好世界", CommittedText = "你好", UncommittedText = "世界", Language = "zh" },
+            ],
+        };
+        using var recorder = Create(provider);
+        string session = (await recorder.StartSessionAsync()).SessionId;
+        var items = new List<AsrResult>();
+
+        await foreach (AsrResult item in recorder.GetStreamResultAsync(session))
+            items.Add(item);
+
+        Assert.Equal(2, items.Count);
+        Assert.Equal("你好", items[0].Text);
+        Assert.Equal("你好世界", items[1].Text);
+        Assert.False(provider.Disposed);
     }
 
     private sealed class CancellableProvider : Provider
@@ -189,11 +213,12 @@ public sealed class RecognitionAudioRecordingServiceTests : IDisposable
         if (File.Exists(_directory)) File.Delete(_directory);
     }
 
-    private class Provider : IASRService
+    private class Provider : IStreamASRService
     {
         private int _nextId;
         public Dictionary<string, List<float>> Audio { get; } = [];
         public Exception? Failure { get; init; }
+        public IReadOnlyList<AsrResult> StreamResults { get; init; } = [];
         public bool Disposed { get; private set; }
         public Task<SessionInfo> StartSessionAsync(CancellationToken ct = default)
         {
@@ -204,10 +229,17 @@ public sealed class RecognitionAudioRecordingServiceTests : IDisposable
         }
         public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
             => Audio[sessionId].AddRange(audioData.ToArray());
+        public async IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+        {
+            foreach (AsrResult item in StreamResults)
+            {
+                ct.ThrowIfCancellationRequested();
+                await Task.Yield();
+                yield return item;
+            }
+        }
         public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
-            => Failure is { } failure
-                ? Task.FromException<AsrResult?>(failure)
-                : Task.FromResult<AsrResult?>(new AsrResult { Text = "换一个" });
+            => Failure is { } failure ? Task.FromException<AsrResult?>(failure) : Task.FromResult<AsrResult?>(new AsrResult { Text = "换一个" });
         public virtual Task CancelSessionAsync(string sessionId, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();

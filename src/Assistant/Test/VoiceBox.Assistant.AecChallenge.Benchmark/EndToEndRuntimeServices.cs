@@ -46,14 +46,14 @@ internal sealed class BootstrapThenRealVadService : IVoiceActivityDetectService
     public void Dispose() => _inner.Dispose();
 }
 
-internal sealed class BootstrapThenRealAsrService : IASRService
+internal sealed class BootstrapThenRealAsrService : IStreamASRService
 {
-    private readonly IASRService _inner;
+    private readonly IStreamASRService _inner;
     private readonly ConcurrentDictionary<string, byte> _bootstrapSessions = new(StringComparer.Ordinal);
     private int _nextSessionIsBootstrap;
     private long _bootstrapSession;
 
-    public BootstrapThenRealAsrService(IASRService inner)
+    public BootstrapThenRealAsrService(IStreamASRService inner)
         => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
 
     public void BeginCase()
@@ -76,6 +76,9 @@ internal sealed class BootstrapThenRealAsrService : IASRService
         if (!_bootstrapSessions.ContainsKey(sessionId))
             _inner.FeedAudio(sessionId, audioData);
     }
+
+    public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default)
+        => _bootstrapSessions.ContainsKey(sessionId) ? AsyncEnumerable.Empty<AsrResult>() : _inner.GetStreamResultAsync(sessionId, ct);
 
     public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
     {

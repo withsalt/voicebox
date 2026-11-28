@@ -88,6 +88,9 @@ internal sealed class OrderedPublicationBoundary : IAsyncDisposable
     public long RaiseWakeupDetected(AssistantWakeupDetectedEventArgs args)
         => Enqueue(PublicationEventKind.WakeupDetected, args ?? throw new ArgumentNullException(nameof(args)));
 
+    public long RaiseUserSpeaking(UserSpeakingEventArgs args)
+        => Enqueue(PublicationEventKind.UserSpeaking, args ?? throw new ArgumentNullException(nameof(args)));
+
     public long RaiseUserSpoke(UserSpokeEventArgs args)
         => Enqueue(PublicationEventKind.UserSpoke, args ?? throw new ArgumentNullException(nameof(args)));
 
@@ -285,6 +288,9 @@ internal sealed class OrderedPublicationBoundary : IAsyncDisposable
                 break;
             case PublicationEventKind.WakeupDetected:
                 _publisher.RaiseWakeupDetected((AssistantWakeupDetectedEventArgs)item.Payload!);
+                break;
+            case PublicationEventKind.UserSpeaking:
+                _publisher.RaiseUserSpeaking((UserSpeakingEventArgs)item.Payload!);
                 break;
             case PublicationEventKind.UserSpoke:
                 _publisher.RaiseUserSpoke((UserSpokeEventArgs)item.Payload!);

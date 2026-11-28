@@ -78,7 +78,7 @@ internal sealed class RecognitionHandler
 
     public ValueTask DrainAudioAsync() => _recognition.DrainAudioAsync();
 
-    public Task CleanupAbandonedSessionAsync(string sessionId) => _recognition.CleanupAbandonedAsrSessionAsync(sessionId);
+    public Task CleanupAbandonedSessionAsync(string sessionId) => _recognition.CancelSessionAsync(sessionId);
 
     public string? TakeAbandonedSession() => _recognitionTurn.TakeActiveSessionAndClearPending();
 
@@ -106,7 +106,7 @@ internal sealed class RecognitionHandler
             _recognition.ReleaseCaptureTurn(signal.TurnId);
             if (!string.IsNullOrWhiteSpace(sessionId))
             {
-                Track(_recognition.CleanupAbandonedAsrSessionAsync(sessionId), "recognition.cleanup-unattached-session", signal.TurnId);
+                Track(_recognition.CancelSessionAsync(sessionId), "recognition.cleanup-unattached-session", signal.TurnId);
             }
 
             return ControlSignalOutcome.Rejected;
@@ -134,11 +134,16 @@ internal sealed class RecognitionHandler
         if (!_turnContexts.TryAttachAsrSession(signal.TurnId, signal.OperationId, sessionId))
         {
             _recognition.ReleaseCaptureTurn(signal.TurnId);
-            Track(_recognition.CleanupAbandonedAsrSessionAsync(sessionId), "recognition.cleanup-untracked-session", signal.TurnId);
+            Track(_recognition.CancelSessionAsync(sessionId), "recognition.cleanup-untracked-session", signal.TurnId);
             return new ControlSignalOutcome(sessionAccepted, false, kernel.PublicationSequence);
         }
 
         _logger.LogDebug("ASR 会话已启动: {SessionId}", sessionId);
+        // Open streaming preview strictly in Stage 3 Apply after Kernel acceptance and TurnContext
+        // attachment. Validation turns defer opening until ApplyValidationAccepted (EO-21) unless
+        // validation was already accepted before ASR startup completed.
+        if (!isValidationTurn || _turnState.IsCurrentTurn(signal.TurnId))
+            _recognition.OpenPreview(signal.TurnId, sessionId);
         if (speechAlreadyEnded)
             BeginRecognition(signal.TurnId, sessionId, speechDuration);
 
@@ -187,7 +192,7 @@ internal sealed class RecognitionHandler
             _bargeIn.ForgetDecisionContext(turnId);
             if ((_turnState.IsCurrentTurn(turnId) || _bargeIn.IsValidating(turnId)) && _runScope.CanOpenInput)
                 _gate.Open();
-            Track(_recognition.CleanupAbandonedAsrSessionAsync(asrSessionId), "recognition.cleanup-abandoned-session", turnId);
+            Track(_recognition.CancelSessionAsync(asrSessionId), "recognition.cleanup-abandoned-session", turnId);
             return;
         }
 
@@ -238,7 +243,7 @@ internal sealed class RecognitionHandler
             !StringComparer.Ordinal.Equals(attachedSessionId, asrSessionId))
         {
             _bargeIn.ForgetDecisionContext(turnId);
-            Track(_recognition.CleanupAbandonedAsrSessionAsync(asrSessionId), "recognition.cleanup-abandoned-session", turnId);
+            Track(_recognition.CancelSessionAsync(asrSessionId), "recognition.cleanup-abandoned-session", turnId);
             return;
         }
 
@@ -320,7 +325,7 @@ internal sealed class RecognitionHandler
     private void ReleaseAbandonedRecognition(long turnId, string asrSessionId)
     {
         _recognition.ReleaseCaptureTurn(turnId);
-        Track(_recognition.CleanupAbandonedAsrSessionAsync(asrSessionId), "recognition.cleanup-abandoned-session", turnId);
+        Track(_recognition.CancelSessionAsync(asrSessionId), "recognition.cleanup-abandoned-session", turnId);
         _bargeIn.ForgetDecisionContext(turnId);
     }
 

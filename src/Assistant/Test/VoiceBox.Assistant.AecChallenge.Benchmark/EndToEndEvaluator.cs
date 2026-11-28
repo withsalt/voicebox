@@ -119,7 +119,7 @@ internal sealed class EndToEndEvaluator : IDisposable
             vadOptions.CMVNPath = Path.Combine(options.VadModelDirectory, "cmvn.ark");
         }
         _vad = new BootstrapThenRealVadService(new FireRedVoiceActivityDetectService(Options.Create(vadOptions)));
-        IASRService realAsr = new Qwen3ASRService(
+        IStreamASRService realAsr = new Qwen3ASRService(
             Options.Create(new Qwen3ASROptions
             {
                 ModelPath = options.AsrModelPath,
@@ -139,7 +139,7 @@ internal sealed class EndToEndEvaluator : IDisposable
                 services.AddSingleton<IAudioPlayService>(_audio);
                 services.AddSingleton<IAcousticEchoCancellationService>(_clockedMainAec);
                 services.AddSingleton<IVoiceActivityDetectService>(_vad);
-                services.AddSingleton<IASRService>(_asr);
+                services.AddSingleton<IStreamASRService>(_asr);
                 services.AddSingleton<IStreamLLMService>(_llm);
                 services.AddSingleton<IStreamTTSService>(_tts);
             });

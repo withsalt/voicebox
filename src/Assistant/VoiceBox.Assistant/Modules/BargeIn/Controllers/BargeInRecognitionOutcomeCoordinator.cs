@@ -37,11 +37,9 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers
 
             try
             {
-                RecognitionOutcome outcome = await _recognition.FinishAsync(
-                    turnId,
-                    asrSessionId,
-                    speechDuration,
-                    runToken).ConfigureAwait(false);
+                RecognitionOutcome outcome = await _recognition.FinishAsync(turnId, asrSessionId, speechDuration, runToken).ConfigureAwait(false);
+                if (outcome.AlreadyPublished)
+                    return;
                 ThrowIfRecognitionFailed(outcome, runToken);
                 string userText = outcome.Text;
                 bool meaningful = AsrTextNormalizer.IsMeaningfulPlaybackBargeInText(userText);

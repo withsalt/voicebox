@@ -183,7 +183,7 @@ public sealed class FireRedStreamAsrServiceTests
         Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddFireRed2ASRService(null!));
     }
 
-    private static TestFixture CreateService(long[] decodedTokens, Exception? encoderError = null)
+    internal static TestFixture CreateService(long[] decodedTokens, Exception? encoderError = null)
     {
         string cmvnPath = Path.GetTempFileName();
         string cmvn =
@@ -198,7 +198,7 @@ public sealed class FireRedStreamAsrServiceTests
         return new TestFixture(service, cmvnPath);
     }
 
-    private sealed class TestFixture(FireRed2ASRService service, string cmvnPath) : IDisposable
+    internal sealed class TestFixture(FireRed2ASRService service, string cmvnPath) : IDisposable
     {
         public FireRed2ASRService Service { get; } = service;
 

@@ -206,7 +206,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         registrations.AddLogging();
         registrations.AddSingleton<IAudioDuplexService>(services.Audio);
         registrations.AddSingleton<IVoiceActivityDetectService>(services.Vad);
-        registrations.AddSingleton<IASRService>(services.Asr);
+        registrations.AddSingleton<IStreamASRService>(services.Asr);
         registrations.AddSingleton<IConversationSession>(TestConversation.Create(services.Llm));
         registrations.AddVoiceBoxAssistant();
         using ServiceProvider provider = registrations.BuildServiceProvider();
@@ -228,7 +228,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         registrations.AddSingleton<IAudioRecordService>(record);
         registrations.AddSingleton<IAudioPlayService>(playback);
         registrations.AddSingleton<IVoiceActivityDetectService>(services.Vad);
-        registrations.AddSingleton<IASRService>(services.Asr);
+        registrations.AddSingleton<IStreamASRService>(services.Asr);
         registrations.AddSingleton<IConversationSession>(TestConversation.Create(services.Llm));
         registrations.AddSingleton<IStreamTTSService>(services.Tts);
         registrations.AddVoiceBoxAssistant();
@@ -427,7 +427,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         registrations.AddSingleton<IAudioRecordService>(services.Audio);
         registrations.AddSingleton<IAudioPlayService>(services.Audio);
         registrations.AddSingleton<IVoiceActivityDetectService>(services.Vad);
-        registrations.AddSingleton<IASRService>(services.Asr);
+        registrations.AddSingleton<IStreamASRService>(services.Asr);
         registrations.AddSingleton<IConversationSession>(TestConversation.Create(services.Llm));
         registrations.AddSingleton<IStreamTTSService>(services.Tts);
         if (wakeupRegistered)

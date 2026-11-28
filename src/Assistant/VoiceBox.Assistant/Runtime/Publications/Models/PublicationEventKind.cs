@@ -5,6 +5,7 @@ internal enum PublicationEventKind
     StateChanged,
     WakeModeChanged,
     WakeupDetected,
+    UserSpeaking,
     UserSpoke,
     BargeInValidation,
     Faulted,
