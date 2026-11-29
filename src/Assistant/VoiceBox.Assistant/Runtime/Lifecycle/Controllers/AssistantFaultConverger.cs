@@ -49,7 +49,7 @@ internal sealed class AssistantFaultConverger
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
-    public void Converge(KernelFailure failure)
+    public void Converge(AssistantFailure failure)
     {
         lock (_lifecycleLock)
             _lifecycle.MarkFaulted();

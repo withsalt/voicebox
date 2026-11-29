@@ -71,6 +71,6 @@ internal sealed class BargeInDataPlaneController
         if (Interlocked.CompareExchange(ref _fatalFault, exception, null) is not null)
             return;
 
-        _ingress.TryTerminate(new KernelFailure("VBX-CTRL-006", "runtime", "render-aware-dtd", "playback-detector-fault"), Stopwatch.GetTimestamp(), out _);
+        _ingress.TryTerminate(new AssistantFailure("VBX-CTRL-006", "runtime", "render-aware-dtd", "playback-detector-fault"), Stopwatch.GetTimestamp(), out _);
     }
 }

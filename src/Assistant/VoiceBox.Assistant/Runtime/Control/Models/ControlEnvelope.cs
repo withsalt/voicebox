@@ -10,7 +10,7 @@ internal readonly record struct ControlEnvelope
         ControlEnvelopeKind kind,
         RuntimeCommand command,
         AssistantSignal signal,
-        KernelFailure failure)
+        AssistantFailure failure)
     {
         IngressSequence = ingressSequence;
         SourceTimestamp = sourceTimestamp;
@@ -33,7 +33,7 @@ internal readonly record struct ControlEnvelope
 
     public AssistantSignal Signal { get; }
 
-    public KernelFailure Failure { get; }
+    public AssistantFailure Failure { get; }
 
     public static ControlEnvelope FromCommand(
         long ingressSequence,
@@ -56,7 +56,7 @@ internal readonly record struct ControlEnvelope
             signal.WithIngressMetadata(ingressSequence, sourceTimestamp),
             default);
 
-    public static ControlEnvelope FromTerminalFault(long ingressSequence, long sourceTimestamp, KernelFailure failure)
+    public static ControlEnvelope FromTerminalFault(long ingressSequence, long sourceTimestamp, AssistantFailure failure)
         => new(
             ingressSequence,
             sourceTimestamp,

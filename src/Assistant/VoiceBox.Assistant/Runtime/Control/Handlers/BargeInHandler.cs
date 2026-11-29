@@ -240,7 +240,7 @@ internal sealed class BargeInHandler
                 !_ingress.HasTerminalFault)
             {
                 _ingress.TryTerminate(
-                    new KernelFailure("VBX-CTRL-018", "capacity", "active-near-end-data-plane", "speech-drain-completion-admission-failed"),
+                    new AssistantFailure("VBX-CTRL-018", "capacity", "active-near-end-data-plane", "speech-drain-completion-admission-failed"),
                     Stopwatch.GetTimestamp(),
                     out _);
             }

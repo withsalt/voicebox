@@ -57,9 +57,9 @@ internal sealed class ActiveNearEndSignalSink : IActiveNearEndSignalSink
         Terminate("VBX-CTRL-013", "speech-ended-admission-failed");
     }
 
-    public void ReportDataPlaneFault(KernelFailure failure)
+    public void ReportDataPlaneFault(AssistantFailure failure)
         => _ingress.TryTerminate(failure, Stopwatch.GetTimestamp(), out _);
 
     private void Terminate(string code, string messageKey)
-        => _ingress.TryTerminate(new KernelFailure(code, "capacity", "active-near-end-data-plane", messageKey), Stopwatch.GetTimestamp(), out _);
+        => _ingress.TryTerminate(new AssistantFailure(code, "capacity", "active-near-end-data-plane", messageKey), Stopwatch.GetTimestamp(), out _);
 }

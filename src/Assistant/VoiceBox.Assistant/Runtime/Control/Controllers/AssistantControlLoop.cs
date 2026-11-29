@@ -220,7 +220,11 @@ internal sealed class AssistantControlLoop : IDisposable
 
     private void HandleGapFault(TimeSpan elapsed, CancellationToken cancellationToken)
     {
-        var failure = new KernelFailure("VBX-CTRL-005", "ordering", "AssistantControlLoop", $"ingress-sequence-gap:{_nextExpected}:elapsed-ticks={elapsed.Ticks}");
+        var failure = new AssistantFailure(
+            "VBX-CTRL-005",
+            "ordering",
+            "AssistantControlLoop",
+            $"ingress-sequence-gap:{_nextExpected}:elapsed-ticks={elapsed.Ticks}");
         // A watchdog fault occurs outside the normal envelope stream. Latch the production
         // ingress before notifying the handler so concurrent producers immediately observe a
         // terminal control plane and cannot enqueue work after the loop has stopped. Test readers
@@ -263,7 +267,7 @@ internal sealed class AssistantControlLoop : IDisposable
         }
         catch (Exception exception)
         {
-            var failure = new KernelFailure("VBX-CTRL-010", "handler", "AssistantControlLoop", exception.GetType().Name);
+            var failure = new AssistantFailure("VBX-CTRL-010", "handler", "AssistantControlLoop", exception.GetType().Name);
             ControlEnvelope fault = ControlEnvelope.FromTerminalFault(envelope.IngressSequence, _timeProvider.GetTimestamp(), failure);
             Complete(_handler!.HandleTerminalFaultAsync(failure, fault, cancellationToken));
             return false;

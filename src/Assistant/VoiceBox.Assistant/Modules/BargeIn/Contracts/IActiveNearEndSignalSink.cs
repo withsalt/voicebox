@@ -15,5 +15,5 @@ internal interface IActiveNearEndSignalSink
 
     void EnqueueSpeechEnded(long turnId, TimeSpan duration);
 
-    void ReportDataPlaneFault(KernelFailure failure);
+    void ReportDataPlaneFault(AssistantFailure failure);
 }

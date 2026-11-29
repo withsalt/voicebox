@@ -220,7 +220,7 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
         }
     }
 
-    public ValueTask HandleTerminalFaultAsync(KernelFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
+    public ValueTask HandleTerminalFaultAsync(AssistantFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         _controlLoop.BeginMutation("terminal fault work");

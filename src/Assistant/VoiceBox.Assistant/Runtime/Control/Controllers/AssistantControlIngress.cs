@@ -39,7 +39,7 @@ internal sealed class AssistantControlIngress : IAssistantControlIngressReader, 
 
     public bool HasTerminalFault => Volatile.Read(ref _hasTerminalFault) != 0;
 
-    public bool TryTerminate(KernelFailure failure, long sourceTimestamp, out long ingressSequence)
+    public bool TryTerminate(AssistantFailure failure, long sourceTimestamp, out long ingressSequence)
     {
         ingressSequence = 0;
         if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _hasTerminalFault) != 0)
@@ -64,7 +64,7 @@ internal sealed class AssistantControlIngress : IAssistantControlIngressReader, 
             RecordTerminalFault(
                 NextSequence(),
                 sourceTimestamp,
-                new KernelFailure("VBX-CTRL-002", "ordering", source.ToString(), "non-monotonic-source-timestamp"));
+                new AssistantFailure("VBX-CTRL-002", "ordering", source.ToString(), "non-monotonic-source-timestamp"));
             return false;
         }
 
@@ -85,7 +85,7 @@ internal sealed class AssistantControlIngress : IAssistantControlIngressReader, 
                 RecordTerminalFault(
                     sequence,
                     sourceTimestamp,
-                    new KernelFailure("VBX-CTRL-001", "capacity", "AssistantControlIngress", "post-barrier-abandon-overflow"));
+                    new AssistantFailure("VBX-CTRL-001", "capacity", "AssistantControlIngress", "post-barrier-abandon-overflow"));
             }
             ingressSequence = sequence;
             return false;
@@ -94,7 +94,10 @@ internal sealed class AssistantControlIngress : IAssistantControlIngressReader, 
         ControlEnvelope envelope = ControlEnvelope.FromSignal(sequence, sourceTimestamp, source, signal);
         if (!_critical.TryWrite(envelope))
         {
-            RecordTerminalFault(sequence, sourceTimestamp, new KernelFailure("VBX-CTRL-001", "capacity", "AssistantControlIngress", "critical-lane-overflow"));
+            RecordTerminalFault(
+                sequence,
+                sourceTimestamp,
+                new AssistantFailure("VBX-CTRL-001", "capacity", "AssistantControlIngress", "critical-lane-overflow"));
             return false;
         }
 
@@ -128,7 +131,7 @@ internal sealed class AssistantControlIngress : IAssistantControlIngressReader, 
                 RecordTerminalFault(
                     sequence,
                     sourceTimestamp,
-                    new KernelFailure("VBX-CTRL-003", "lifecycle", "AssistantControlIngress", "lifecycle-admission-failed"));
+                    new AssistantFailure("VBX-CTRL-003", "lifecycle", "AssistantControlIngress", "lifecycle-admission-failed"));
             }
             throw;
         }
@@ -164,7 +167,7 @@ internal sealed class AssistantControlIngress : IAssistantControlIngressReader, 
                 RecordTerminalFault(
                     sequence,
                     sourceTimestamp,
-                    new KernelFailure("VBX-CTRL-004", "completion", source.ToString(), "completion-admission-failed"));
+                    new AssistantFailure("VBX-CTRL-004", "completion", source.ToString(), "completion-admission-failed"));
             }
             throw;
         }
@@ -265,14 +268,14 @@ internal sealed class AssistantControlIngress : IAssistantControlIngressReader, 
         if (TryAcceptSourceTimestamp(source, timestamp))
             return;
 
-        RecordTerminalFault(NextSequence(), timestamp, new KernelFailure("VBX-CTRL-002", "ordering", source.ToString(), "non-monotonic-source-timestamp"));
+        RecordTerminalFault(NextSequence(), timestamp, new AssistantFailure("VBX-CTRL-002", "ordering", source.ToString(), "non-monotonic-source-timestamp"));
         throw new InvalidOperationException($"Assistant control source timestamp decreased for '{source}'.");
     }
 
     private void ConsumeAvailabilitySignal()
         => _available.Wait(0);
 
-    private bool RecordTerminalFault(long sequence, long timestamp, KernelFailure failure)
+    private bool RecordTerminalFault(long sequence, long timestamp, AssistantFailure failure)
     {
         if (Interlocked.CompareExchange(ref _hasTerminalFault, 1, 0) != 0)
             return false;

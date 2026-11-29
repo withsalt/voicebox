@@ -971,7 +971,7 @@ public sealed class NearEndStateOwnershipTests
         {
         }
 
-        public void ReportDataPlaneFault(KernelFailure failure)
+        public void ReportDataPlaneFault(AssistantFailure failure)
         {
         }
     }

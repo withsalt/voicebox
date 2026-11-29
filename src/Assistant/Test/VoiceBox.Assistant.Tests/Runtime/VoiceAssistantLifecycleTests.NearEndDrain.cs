@@ -96,7 +96,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndCapture_EndpointResumptionCannotReopenDiscontinuousDrain(long epoch)
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         int speechEnded = 0;
         var coordinator = CreateDataPlaneCoordinator(services, faults, (_, _) => speechEnded++);
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
@@ -118,7 +118,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_ConfirmationDoesNotSkipAudioObservedDuringCatchUpFeed()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
         ObserveRecognitionAudio(coordinator, 4, [5f, 6f, 7f, 8f]);
@@ -156,7 +156,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_EndpointResumptionKeepsDelayedPcmPastOldDrainTarget(bool speechStarted, int firstResumedSamples)
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         int speechEnded = 0;
         var coordinator = CreateDataPlaneCoordinator(services, faults, (_, _) => speechEnded++);
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
@@ -199,7 +199,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_ReplayResumptionIsAppliedBeforeItsPcmReachesOldTarget()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         int speechEnded = 0;
         var coordinator = CreateDataPlaneCoordinator(services, faults, (_, _) => speechEnded++);
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);

@@ -424,7 +424,7 @@ internal sealed class TurnBoundaryHandler
     private void ReportRecognitionQueueOverflow(long turnId)
     {
         _terminalFaults.TryTerminate(
-            new KernelFailure(
+            new AssistantFailure(
                 "VBX-CTRL-020",
                 "capacity",
                 "recognition-audio-data-plane",

@@ -191,7 +191,7 @@ internal sealed class AssistantControlSignalGateway : IRecognitionSignalPublishe
                 AssistantSignalKind.ResponseFailed,
                 turnId,
                 operationId,
-                new KernelFailure("VBX-RESP-001", "response", "ResponseModule", failure ?? "response-failed"));
+                new AssistantFailure("VBX-RESP-001", "response", "ResponseModule", failure ?? "response-failed"));
         await EnqueueAsync(signal, AssistantSignalSource.Response, cancellationToken).ConfigureAwait(false);
     }
 
@@ -271,7 +271,7 @@ internal sealed class AssistantControlSignalGateway : IRecognitionSignalPublishe
             !_ingress.HasTerminalFault)
         {
             _ingress.TryTerminate(
-                new KernelFailure("VBX-CTRL-019", "capacity", "wakeup-control-plane", "wake-mode-admission-failed"),
+                new AssistantFailure("VBX-CTRL-019", "capacity", "wakeup-control-plane", "wake-mode-admission-failed"),
                 Stopwatch.GetTimestamp(),
                 out _);
         }
@@ -287,7 +287,7 @@ internal sealed class AssistantControlSignalGateway : IRecognitionSignalPublishe
         if (!_ingress.HasTerminalFault)
         {
             _ingress.TryTerminate(
-                new KernelFailure("VBX-CTRL-021", "capacity", "playback-data-plane", "playback-start-admission-failed"),
+                new AssistantFailure("VBX-CTRL-021", "capacity", "playback-data-plane", "playback-start-admission-failed"),
                 Stopwatch.GetTimestamp(),
                 out _);
         }

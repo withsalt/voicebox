@@ -118,7 +118,7 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
                 await TeardownProviderSessionAsync(session, providerSessionId).ConfigureAwait(false);
 
             _logger.LogError(ex, "启动 ASR 会话失败。");
-            var failure = new KernelFailure("VBX-CTRL-011", "operation", "recognition", "session-start-failed");
+            var failure = new AssistantFailure("VBX-CTRL-011", "operation", "recognition", "session-start-failed");
             session.MarkTerminal();
             Debug.Assert(!Monitor.IsEntered(_lock));
             await _control.PublishRecognitionFailedAsync(
@@ -535,7 +535,7 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
         RecognitionSession session,
         string sessionId,
         RecognitionOutcomeKind outcomeKind,
-        KernelFailure failure,
+        AssistantFailure failure,
         bool alreadyPublished)
     {
         var operationKey = new TerminalOperationKey(session.TurnId, sessionId);
@@ -633,7 +633,7 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
         TerminalOperationKey operationKey,
         string sessionId,
         RecognitionOutcomeKind outcomeKind,
-        KernelFailure failure,
+        AssistantFailure failure,
         bool alreadyPublished,
         bool calledFromStreamReader)
     {
@@ -768,7 +768,7 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
         }
 
         _logger.LogError(exception, "ASR stream failed: turnId={TurnId}, sessionId={SessionId}.", session.TurnId, sessionId);
-        var failure = new KernelFailure("VBX-CTRL-013", "operation", "recognition", "stream-failed");
+        var failure = new AssistantFailure("VBX-CTRL-013", "operation", "recognition", "stream-failed");
         RecognitionOutcome outcome = await CompleteCancelOperationAsync(
             owner!,
             session,
@@ -850,7 +850,7 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
                     null,
                     string.Empty,
                     speechDuration,
-                    new KernelFailure("VBX-CTRL-013", "operation", "recognition", "audio-feed-failed"));
+                    new AssistantFailure("VBX-CTRL-013", "operation", "recognition", "audio-feed-failed"));
             }
 
             if (session.StreamFailure is { } streamFailure)
@@ -866,7 +866,7 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
                     null,
                     string.Empty,
                     speechDuration,
-                    new KernelFailure("VBX-CTRL-013", "operation", "recognition", "stream-failed"));
+                    new AssistantFailure("VBX-CTRL-013", "operation", "recognition", "stream-failed"));
             }
 
             Debug.Assert(!Monitor.IsEntered(_lock));
@@ -905,7 +905,7 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
                 null,
                 string.Empty,
                 speechDuration,
-                new KernelFailure("VBX-CTRL-012", "cancellation", "recognition", "session-cancelled"));
+                new AssistantFailure("VBX-CTRL-012", "cancellation", "recognition", "session-cancelled"));
         }
         catch (Exception ex)
         {
@@ -918,7 +918,7 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
                 null,
                 string.Empty,
                 speechDuration,
-                new KernelFailure("VBX-CTRL-013", "operation", "recognition", "session-failed"));
+                new AssistantFailure("VBX-CTRL-013", "operation", "recognition", "session-failed"));
         }
         finally
         {
@@ -930,7 +930,7 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
         RecognitionSession session,
         string sessionId,
         RecognitionOutcomeKind outcomeKind,
-        KernelFailure failure,
+        AssistantFailure failure,
         bool alreadyPublished,
         bool calledFromStreamReader)
     {
@@ -969,7 +969,7 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
     {
         try
         {
-            var failure = new KernelFailure("VBX-CTRL-012", "cancellation", "recognition", "session-cancelled");
+            var failure = new AssistantFailure("VBX-CTRL-012", "cancellation", "recognition", "session-cancelled");
             Task<RecognitionOutcome> terminal = GetOrStartCancelOperation(session, sessionId, RecognitionOutcomeKind.Cancelled, failure, alreadyPublished: true);
             await terminal.ConfigureAwait(false);
         }
@@ -1126,7 +1126,7 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
                         if (session.ProviderSessionId is { } sessionId &&
                             TryClaimTerminalOperation(session, sessionId, out TerminalOperationKey operationKey, out TaskCompletionSource<RecognitionOutcome>? owner))
                         {
-                            var failure = new KernelFailure("VBX-CTRL-013", "operation", "recognition", "audio-feed-failed");
+                            var failure = new AssistantFailure("VBX-CTRL-013", "operation", "recognition", "audio-feed-failed");
                             RecognitionOutcome outcome = await CompleteCancelOperationAsync(
                                 owner!,
                                 session,

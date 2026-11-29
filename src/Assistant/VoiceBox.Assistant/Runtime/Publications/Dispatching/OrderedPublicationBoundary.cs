@@ -336,7 +336,7 @@ internal sealed class OrderedPublicationBoundary : IAsyncDisposable
             Exception = exception,
         });
         _faults.TryTerminate(
-            new KernelFailure(
+            new AssistantFailure(
                 "VBX-CTRL-021",
                 "runtime",
                 "OrderedPublicationBoundary",

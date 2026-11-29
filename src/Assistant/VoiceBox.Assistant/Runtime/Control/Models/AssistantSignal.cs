@@ -15,7 +15,7 @@ internal readonly record struct AssistantSignal
         AssistantState state,
         string? text,
         string? reason,
-        KernelFailure failure,
+        AssistantFailure failure,
         AssistantWakeupObservation wakeup = default,
         long admissionEpoch = 0,
         long sourceSequence = 0,
@@ -54,7 +54,7 @@ internal readonly record struct AssistantSignal
 
     public string? Reason { get; }
 
-    public KernelFailure Failure { get; }
+    public AssistantFailure Failure { get; }
 
     public AssistantWakeupObservation Wakeup { get; }
 
@@ -192,7 +192,7 @@ internal readonly record struct AssistantSignal
     public static AssistantSignal ValidationCancelled(long turnId, long operationId)
         => new(AssistantSignalKind.ValidationCancelled, turnId, operationId, 0, false, default, null, null, default);
 
-    public static AssistantSignal OperationFailed(AssistantSignalKind kind, long turnId, long operationId, KernelFailure failure)
+    public static AssistantSignal OperationFailed(AssistantSignalKind kind, long turnId, long operationId, AssistantFailure failure)
     {
         if (kind is not (AssistantSignalKind.RecognitionFailed or
             AssistantSignalKind.ResponseFailed or

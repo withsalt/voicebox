@@ -2890,7 +2890,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         }
 
         public ValueTask HandleTerminalFaultAsync(
-            KernelFailure failure,
+            AssistantFailure failure,
             ControlEnvelope envelope,
             CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
@@ -2911,7 +2911,7 @@ public sealed partial class VoiceAssistantLifecycleTests
             ActiveNearEndEndSilenceMs = 1,
             ActiveNearEndAudioDrainTimeoutMs = 100,
         };
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateNearEndTestHarness(
             options,
             new TestRecognitionAudioPort(services.Asr, directFeedAttached: false),
@@ -2986,7 +2986,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         for (int index = 0; index < 258; index++)
             FeedRecognitionAudio(coordinator, index, [(float)index]);
 
-        KernelFailure failure = Assert.Single(faults);
+        AssistantFailure failure = Assert.Single(faults);
         Assert.Equal("VBX-CTRL-018", failure.Code);
         Assert.Equal("asr-feed-queue-overflow", failure.MessageKey);
 
@@ -3015,14 +3015,14 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndCapture_PendingAsrQueueOverflowReportsOneTerminalFault()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
 
         for (int index = 0; index < 258; index++)
             FeedRecognitionAudio(coordinator, index, [(float)index]);
 
-        KernelFailure failure = Assert.Single(faults);
+        AssistantFailure failure = Assert.Single(faults);
         Assert.Equal("VBX-CTRL-018", failure.Code);
         Assert.Equal("asr-pending-queue-overflow", failure.MessageKey);
         Assert.Empty(services.Asr.FedAudio);
@@ -3279,7 +3279,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_ProcessedFrameAfterConfirmationRequestIsFedFromReservoir()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(selectedEndSample: 4));
 
@@ -3298,7 +3298,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_PendingConfirmationReplaysMatchingTailOnce()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         var request = CreateConfirmationLease(selectedEndSample: 2);
         coordinator.SeedPendingConfirmation(request);
@@ -3318,7 +3318,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_FirstTailReplaysFromConfirmationBoundary()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(selectedEndSample: 2));
 
@@ -3340,7 +3340,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndCapture_QueuedConfirmationDoesNotApplyEarlierVadEndpoint()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         int speechEnded = 0;
         var coordinator = CreateDataPlaneCoordinator(services, faults, publishSpeechEnded: (_, _) => speechEnded++);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(0));
@@ -3361,7 +3361,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_EndpointProcessedBeforeConfirmationDrainsKnownTail()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         int speechEnded = 0;
         var coordinator = CreateDataPlaneCoordinator(services, faults, publishSpeechEnded: (_, _) => speechEnded++);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(0));
@@ -3390,7 +3390,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_EndpointBeforeConfirmationWithNoTailFinalizesImmediately()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         int speechEnded = 0;
         var coordinator = CreateDataPlaneCoordinator(services, faults, publishSpeechEnded: (_, _) => speechEnded++);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
@@ -3415,7 +3415,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_PendingEndpointDoesNotFinalizeSubsequentCapture()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         int speechEnded = 0;
         var coordinator = CreateDataPlaneCoordinator(services, faults, publishSpeechEnded: (_, _) => speechEnded++);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
@@ -3441,7 +3441,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_EndpointBeforeConfirmationBoundaryDoesNotFinalize()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         int speechEnded = 0;
         var coordinator = CreateDataPlaneCoordinator(services, faults, publishSpeechEnded: (_, _) => speechEnded++);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(selectedEndSample: 4));
@@ -3468,7 +3468,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_TakenConfirmationReplaysExactTailAndDuration()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f, 5f]);
@@ -3493,7 +3493,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_TailWaitsForRecognitionTimelineThenDrainsOnce()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f]);
@@ -3523,7 +3523,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndCapture_ConfirmationTailRejectsEitherTimelineIdentityMismatch(bool generationMismatch)
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
@@ -3538,7 +3538,7 @@ public sealed partial class VoiceAssistantLifecycleTests
 
         coordinator.ApplyConfirmedCapture(taken, CreateConfirmedDecision());
 
-        KernelFailure failure = Assert.Single(faults);
+        AssistantFailure failure = Assert.Single(faults);
         Assert.Equal("confirmation-tail-timeline-mismatch", failure.MessageKey);
         Assert.True(coordinator.Module.Replay.HasFrames);
     }
@@ -3549,7 +3549,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_DiscontinuityRetiresConfirmationTailWithoutFault(bool explicitDiscontinuity)
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         await coordinator.AttachAsrSessionAsync(1, "validation-discontinuity-tail");
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
@@ -3592,7 +3592,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndCapture_ConfirmationTailWaitsForAnActiveCapture()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
@@ -3614,7 +3614,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task NearEndDataPlane_ProcessedCaptureAndDuplexConcurrency_Converges()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         const int iterations = 4_000;
 
@@ -3644,7 +3644,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task NearEndDataPlane_ResetConcurrentWithFeed_DoesNotResurrectOldTurn()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults, directFeedAttached: false);
         coordinator.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
 
@@ -3672,7 +3672,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void NearEndDataPlane_SteadyDuplexCallbackDoesNotAllocate()
     {
         var services = TestServices.Create();
-        var coordinator = CreateDataPlaneCoordinator(services, new List<KernelFailure>());
+        var coordinator = CreateDataPlaneCoordinator(services, new List<AssistantFailure>());
         DuplexAudioFrame frame = CreateDuplexFrame(sequence: 1, startSample: 0, sampleCount: 320);
 
         for (int index = 0; index < 100; index++)
@@ -3692,7 +3692,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndCapture_ZeroLengthConfirmationTailIsNotQueued()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(4));
         ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
@@ -3712,7 +3712,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     {
         var services = TestServices.Create();
         NearEndTestHarness? coordinator = null;
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
         await coordinator.AttachAsrSessionAsync(1, "validation-pump");
@@ -3735,7 +3735,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_RoutesPcmThroughRecognitionOwnerBeforeAndAfterAttachment()
     {
         var attachedServices = TestServices.Create();
-        var attachedFaults = new List<KernelFailure>();
+        var attachedFaults = new List<AssistantFailure>();
         var attached = CreateDataPlaneCoordinator(attachedServices, attachedFaults);
         attached.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
         await attached.AttachAsrSessionAsync(1, "attached-session");
@@ -3746,7 +3746,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         Assert.Empty(attachedFaults);
 
         var pendingServices = TestServices.Create();
-        var pendingFaults = new List<KernelFailure>();
+        var pendingFaults = new List<AssistantFailure>();
         var pending = CreateDataPlaneCoordinator(pendingServices, pendingFaults);
         pending.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
         FeedRecognitionAudio(pending, 0, [2f]);
@@ -3762,7 +3762,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_AttachedFeedCapacityBreachIsClassifiedByRecognitionOwner()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
         await coordinator.AttachAsrSessionAsync(1, "capacity-session");
@@ -3771,7 +3771,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         audioPort.RejectNextFeed = true;
         FeedRecognitionAudio(coordinator, 0, [2f]);
 
-        KernelFailure fault = Assert.Single(faults);
+        AssistantFailure fault = Assert.Single(faults);
         Assert.Equal("asr-feed-queue-overflow", fault.MessageKey);
     }
 
@@ -3792,7 +3792,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_AttachedPcmDoesNotRequireANearEndPumpSignal()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
         await coordinator.AttachAsrSessionAsync(1, "validation-explicit-pump");
@@ -3811,7 +3811,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_DelegatesDrainAndRetainsSingleTerminalFault()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
         await coordinator.AttachAsrSessionAsync(1, "validation-drain-one");
@@ -3823,7 +3823,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         // The bounded replay queue is overflowed through the public duplex path: the first
         // overflow reports one terminal data-plane fault, later overflows are absorbed.
         var faultServices = TestServices.Create();
-        var faultFaults = new List<KernelFailure>();
+        var faultFaults = new List<AssistantFailure>();
         var faulted = CreateDataPlaneCoordinator(faultServices, faultFaults);
         faulted.SeedPendingConfirmation(CreateConfirmationLease(0));
         for (int index = 0; index < 258; index++)
@@ -3833,7 +3833,7 @@ public sealed partial class VoiceAssistantLifecycleTests
                 playbackStartupGuardActive: false);
         }
 
-        KernelFailure fault = Assert.Single(faultFaults);
+        AssistantFailure fault = Assert.Single(faultFaults);
         Assert.Equal("confirmation-tail-overflow", fault.MessageKey);
     }
 
@@ -3841,7 +3841,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_ResetAndNextCaptureRejectQueuedPriorEpochAudio()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults, directFeedAttached: false);
         coordinator.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
         await coordinator.AttachAsrSessionAsync(1, "old-session");
@@ -3861,7 +3861,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_ResetClearsPendingPreAttachAudio()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
         FeedRecognitionAudio(coordinator, 0, [1f, 2f]);
@@ -3905,7 +3905,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndCapture_ConfirmationCleanupMatchesOnlyTheTakenOperation()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         INearEndConfirmationStore confirmations = coordinator.Confirmations;
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(0));
@@ -4087,7 +4087,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_CommitRebasesAfterStreamEpochChange()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(selectedEndSample: 4));
         Assert.True(coordinator.TryAcquire(1, out NearEndConfirmationLease taken));
@@ -4110,7 +4110,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_CreditsDirectFeedSamplesForDiagnostics()
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         coordinator.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
         await coordinator.AttachAsrSessionAsync(1, "validation-feed-stats");
@@ -5157,7 +5157,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         Action<long, TimeSpan> publishSpeechEnded,
         ISpeakerEvidenceProvider? speakerEvidence = null,
         TimeProvider? timeProvider = null,
-        Action<KernelFailure>? reportDataPlaneFault = null,
+        Action<AssistantFailure>? reportDataPlaneFault = null,
         Func<long>? currentTurnId = null)
     {
         var ports = new TestActiveNearEndPorts(
@@ -5188,7 +5188,7 @@ public sealed partial class VoiceAssistantLifecycleTests
 
     private static NearEndTestHarness CreateDataPlaneCoordinator(
         TestServices services,
-        List<KernelFailure> faults,
+        List<AssistantFailure> faults,
         Action<long, TimeSpan>? publishSpeechEnded = null,
         bool directFeedAttached = true)
         => CreateNearEndTestHarness(
@@ -5239,7 +5239,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         Func<bool> isPlaybackActive,
         Func<long, bool> requestConfirmation,
         Action<long, TimeSpan> publishSpeechEnded,
-        Action<KernelFailure> reportDataPlaneFault,
+        Action<AssistantFailure> reportDataPlaneFault,
         Func<long> currentTurnId) :
         IActiveNearEndConversationView,
         IActiveNearEndDecisionSource,
@@ -5269,7 +5269,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         public void EnqueueSpeechEnded(long turnId, TimeSpan duration)
             => publishSpeechEnded(turnId, duration);
 
-        public void ReportDataPlaneFault(KernelFailure failure) => reportDataPlaneFault(failure);
+        public void ReportDataPlaneFault(AssistantFailure failure) => reportDataPlaneFault(failure);
     }
 
         private sealed class TestRecognitionAudioPort(

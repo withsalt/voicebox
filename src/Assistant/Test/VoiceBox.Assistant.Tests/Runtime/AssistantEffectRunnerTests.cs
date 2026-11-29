@@ -106,7 +106,7 @@ public sealed partial class VoiceAssistantLifecycleTests
         await runner.ExecuteAsync(new PublishAssistantRepliedEffect(1, "assistant", TimeSpan.Zero));
         await runner.ExecuteAsync(new PublishBargeInValidationEffect(1, BargeInValidationKind.Heard, null, null));
         await runner.ExecuteAsync(new PublishWakeModeChangedEffect(1, AssistantWakeMode.Disabled, AssistantWakeMode.WaitingForWakeWord));
-        await runner.ExecuteAsync(new PublishFaultedEffect(1, new KernelFailure("code", "category", "component", "message")));
+        await runner.ExecuteAsync(new PublishFaultedEffect(1, new AssistantFailure("code", "category", "component", "message")));
 
         await Assert.ThrowsAsync<ArgumentNullException>(() => runner.ExecuteAsync(null!).AsTask());
     }

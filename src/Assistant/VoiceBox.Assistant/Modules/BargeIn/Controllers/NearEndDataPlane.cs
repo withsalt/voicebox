@@ -2108,7 +2108,7 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
         if (Interlocked.Exchange(ref _dataPlaneFaultReported, 1) != 0)
             return;
 
-        _effects.Execute(new NearEndEffect.ReportDataPlaneFault(new KernelFailure("VBX-CTRL-018", "capacity", "active-near-end-data-plane", detail)));
+        _effects.Execute(new NearEndEffect.ReportDataPlaneFault(new AssistantFailure("VBX-CTRL-018", "capacity", "active-near-end-data-plane", detail)));
     }
 
     private BargeInDecision GetRecentDecision()

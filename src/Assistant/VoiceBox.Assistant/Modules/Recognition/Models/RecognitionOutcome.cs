@@ -10,5 +10,5 @@ internal readonly record struct RecognitionOutcome(
     string? RawText,
     string Text,
     TimeSpan SpeechDuration,
-    KernelFailure Failure,
+    AssistantFailure Failure,
     bool AlreadyPublished = false);

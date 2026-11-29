@@ -169,7 +169,7 @@ Kernel 产生的 Effect 只描述意图：begin/finish recognition、generate/ca
 
 以下内容永远不得成为 Kernel Signal / Effect payload：逐帧 PCM、`ReadOnlyMemory<float>` 的借用引用、逐 token LLM delta、TTS 音频块、每 hop DTD 特征、speaker embedding、MCP wire DTO、logger 或 exception stack。它们通过专用数据端口留在 Runtime / Module 边界；只有规范化完成、失败或业务判定进入 Kernel。
 
-失败进入 Kernel 时使用 owned、immutable、协议无关的 `KernelFailure`（稳定 code / category / component / message key），不携带原始 Exception、stack、provider response 或敏感文本；Runtime 保留原异常用于日志和诊断。
+失败进入 Kernel 时使用 owned、immutable、协议无关的 `AssistantFailure`（稳定 code / category / component / message key），不携带原始 Exception、stack、provider response 或敏感文本；Runtime 保留原异常用于日志和诊断。
 
 Runtime lifecycle command 与 Turn signal 必须区分。Start / Stop / Dispose 由同一个串行控制循环排序，但交给 Runtime lifecycle state machine 处理，不伪装成 TurnKernel 状态转移。
 
@@ -186,13 +186,13 @@ Signal 至少携带 `type`、`sourceSequence`、`sourceTick`；涉及回合或�
 | `turn.authorization.resolved.v1` | `AuthorizationResolved` | speaker / wakeup gate 得到 Match / Reject / Timeout 等协议无关结果 |
 | `turn.recognition.session-ready.v1` | `RecognitionSessionReady` | 异步 ASR session prepare 完成并带 operation correlation |
 | `turn.recognition.completed.v1` | `RecognitionCompleted` | ASR 得到规范化 final text 或 empty outcome |
-| `turn.recognition.failed.v1` | `RecognitionFailed` | ASR prepare / finish 失败或取消，携带 `KernelFailure` |
+| `turn.recognition.failed.v1` | `RecognitionFailed` | ASR prepare / finish 失败或取消，携带 `AssistantFailure` |
 | `turn.interruption.requested.v1` | `InterruptionRequested` | wake / barge-in 建立或关联当前候选；KWS 开启时须由同窗 Speaker Match 授权停播，关闭时 DTD Interrupt 可直接停播 |
 | `turn.interruption.resolved.v1` | `InterruptionResolved` | Accepted / Rejected / Timeout，携带原请求 correlation |
 | `turn.response.generated.v1` | `ResponseGenerated` | 可见回复生成完成；逐 delta 不进入 Kernel |
 | `turn.playback.started.v1` | `PlaybackStarted` | 第一段实际播放开始的低频边界 |
 | `turn.playback.completed.v1` | `PlaybackCompleted` | 播放 drain / tail 完成并带 operation correlation |
-| `turn.operation.failed.v1` | `OperationFailed` | Response / Playback 等模块终止失败，携带 component + `KernelFailure` |
+| `turn.operation.failed.v1` | `OperationFailed` | Response / Playback 等模块终止失败，携带 component + `AssistantFailure` |
 | `turn.cancel.requested.v1` | `TurnCancellationRequested` | 当前 Turn 的显式取消语义；Runtime Stop 不是该 Signal |
 | `turn.runtime-fault.observed.v1` | `RuntimeFaultObserved` | Runtime fatal fault 被规范化投影到当前 Turn |
 
@@ -301,9 +301,9 @@ ValueTask<EffectExecutionResult> ExecuteAsync(
 |---|---|---|
 | `Abstractions / Public API` | `VoiceAssistant.cs`、`Composition/Builder/VoiceAssistantBuilder.cs` | Typed Builder composition root 与 facade |
 | `Abstractions / Events` | `Api/Events/` | 10 个公开事件的 EventArgs 与 enum（含 `UserSpeakingEventArgs`） |
-| `Abstractions / Status and failures` | `Api/State/AssistantState.cs`、`Kernel/Signals/KernelFailure.cs` | 公开对话状态与协议无关的不可变故障模型 |
+| `Abstractions / Status and failures` | `Api/State/AssistantState.cs`、`Kernel/Signals/AssistantFailure.cs` | 公开对话状态与协议无关的不可变故障模型 |
 | `Abstractions / Public options` | `Api/Configuration/` | |
-| `Kernel` | `Kernel/TurnKernel.cs`、`Kernel/Models/`、`Kernel/Signals/`、`Kernel/Effects/`、`Kernel/Extensions/` | `TurnSnapshot` / `TurnSignal` / `AssistantEffect` / `KernelFailure` / 纯 Reduce 与纯策略（含 `TurnPreviewPolicy`） |
+| `Kernel` | `Kernel/TurnKernel.cs`、`Kernel/Models/`、`Kernel/Signals/`、`Kernel/Effects/`、`Kernel/Extensions/` | `TurnSnapshot` / `TurnSignal` / `AssistantEffect` / `AssistantFailure` / 纯 Reduce 与纯策略（含 `TurnPreviewPolicy`） |
 | `Runtime / Shell` | `Runtime/Lifecycle/`、`Runtime/Control/`、`Runtime/Effects/`、`Runtime/TurnContext/`、`Runtime/Pipelines/`、`Runtime/Gates/` | Shell 是这些协作对象的集合，不是某一个类 |
 | `Runtime / Facade` | `Runtime/AssistantRuntime.cs` | 仅接收协作对象集合、转发事件、Start/Stop/Dispose；只实现 `IDisposable` |
 | `Runtime / LifecycleCoordinator` | `Runtime/Lifecycle/Controllers/`、`Contracts/`、`Models/` | 启停序列 + 模块拓扑 + 订阅所有者 + 故障收敛 |

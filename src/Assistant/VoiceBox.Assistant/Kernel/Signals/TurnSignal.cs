@@ -16,7 +16,7 @@ internal readonly record struct TurnSignal
         long durationTicks,
         string? text,
         string? reason,
-        KernelFailure failure,
+        AssistantFailure failure,
         KernelWakeupObservation wakeup = default,
         AssistantState? restoreState = null,
         bool hasBargeInContext = false,
@@ -53,7 +53,7 @@ internal readonly record struct TurnSignal
     public long DurationTicks { get; }
     public string? Text { get; }
     public string? Reason { get; }
-    public KernelFailure Failure { get; }
+    public AssistantFailure Failure { get; }
     public KernelWakeupObservation Wakeup { get; }
     public AssistantState? RestoreState { get; }
     public bool HasBargeInContext { get; }
@@ -205,7 +205,7 @@ internal readonly record struct TurnSignal
     public static TurnSignal RecognitionCompleted(long turnId, long operationId, string text, TimeSpan speechDuration = default)
         => new(TurnSignalKind.RecognitionCompleted, 0, 0, turnId, operationId, false, speechDuration.Ticks, text, null, default);
 
-    public static TurnSignal RecognitionFailed(long turnId, long operationId, KernelFailure failure)
+    public static TurnSignal RecognitionFailed(long turnId, long operationId, AssistantFailure failure)
         => new(TurnSignalKind.RecognitionFailed, 0, 0, turnId, operationId, false, 0, null, null, failure);
 
     /// <summary>
@@ -279,13 +279,13 @@ internal readonly record struct TurnSignal
     public static TurnSignal OperationFailed(
         long turnId,
         long operationId,
-        KernelFailure failure,
+        AssistantFailure failure,
         TurnSignalKind failedKind = TurnSignalKind.OperationFailed)
         => new(failedKind, 0, 0, turnId, operationId, false, 0, null, null, failure);
 
     public static TurnSignal CancelRequested(long turnId, long operationId, string? reason = null)
         => new(TurnSignalKind.CancelRequested, 0, 0, turnId, operationId, false, 0, null, reason, default);
 
-    public static TurnSignal RuntimeFaultObserved(KernelFailure failure)
+    public static TurnSignal RuntimeFaultObserved(AssistantFailure failure)
         => new(TurnSignalKind.RuntimeFaultObserved, 0, 0, 0, 0, false, 0, null, null, failure);
 }

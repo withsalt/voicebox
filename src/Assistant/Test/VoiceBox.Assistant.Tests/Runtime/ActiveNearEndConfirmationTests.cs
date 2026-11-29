@@ -19,7 +19,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public async Task ActiveNearEndCapture_RebasedConfirmationDoesNotInheritVadSpeech(long selectedEndSample)
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var endedTurns = new List<long>();
         var coordinator = CreateDataPlaneCoordinator(services, faults, (turnId, _) => endedTurns.Add(turnId));
         ObserveRecognitionAudio(coordinator, 0, new float[selectedEndSample]);
@@ -52,7 +52,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndConfirmation_PlaybackBoundaryInvalidatesPendingAndAcquiredLeases(bool acquired)
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         ObserveRecognitionAudio(coordinator, 0, new float[320]);
         coordinator.SeedPendingConfirmation(CreateConfirmationLease(320));
@@ -86,7 +86,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     public void ActiveNearEndConfirmation_CannotInterruptADifferentOwner(long leaseOwner, long interruptedOwner)
     {
         var services = TestServices.Create();
-        var faults = new List<KernelFailure>();
+        var faults = new List<AssistantFailure>();
         var coordinator = CreateDataPlaneCoordinator(services, faults);
         ObserveRecognitionAudio(coordinator, 0, new float[320]);
         var lease = CreateConfirmationLease(320) with { OwnerTurnId = leaseOwner };

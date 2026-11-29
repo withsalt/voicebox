@@ -114,7 +114,7 @@ public sealed class AssistantControlPlaneTests
         var disposed = new AssistantControlIngress();
         disposed.Dispose();
         disposed.Dispose();
-        Assert.False(disposed.TryTerminate(new KernelFailure("VBX-CTRL-TEST", "lifecycle", "test", "disposed"), 1, out _));
+        Assert.False(disposed.TryTerminate(new AssistantFailure("VBX-CTRL-TEST", "lifecycle", "test", "disposed"), 1, out _));
         Assert.False(disposed.TryEnqueueCritical(
             AssistantSignal.SpeechStarted(enableBargeIn: false),
             1,
@@ -122,8 +122,8 @@ public sealed class AssistantControlPlaneTests
             out _));
 
         using var terminal = new AssistantControlIngress();
-        Assert.True(terminal.TryTerminate(new KernelFailure("VBX-CTRL-TEST", "fault", "test", "terminal"), 1, out _));
-        Assert.False(terminal.TryTerminate(new KernelFailure("VBX-CTRL-TEST", "fault", "test", "duplicate"), 2, out _));
+        Assert.True(terminal.TryTerminate(new AssistantFailure("VBX-CTRL-TEST", "fault", "test", "terminal"), 1, out _));
+        Assert.False(terminal.TryTerminate(new AssistantFailure("VBX-CTRL-TEST", "fault", "test", "duplicate"), 2, out _));
         Assert.False(terminal.TryEnqueueCritical(
             AssistantSignal.SpeechEnded(1, TimeSpan.Zero),
             2,
@@ -138,7 +138,7 @@ public sealed class AssistantControlPlaneTests
             AssistantSignalKind.SpeechStarted,
             1,
             1,
-            new KernelFailure("VBX-CTRL-TEST", "operation", "test", "invalid-kind")));
+            new AssistantFailure("VBX-CTRL-TEST", "operation", "test", "invalid-kind")));
     }
 
     [Fact]
@@ -158,7 +158,7 @@ public sealed class AssistantControlPlaneTests
         Assert.Equal(default, signal.State);
         Assert.Equal("recognized", signal.Text);
         Assert.Null(signal.Reason);
-        Assert.Equal(default(KernelFailure), signal.Failure);
+        Assert.Equal(default(AssistantFailure), signal.Failure);
     }
 
     [Fact]
@@ -178,7 +178,7 @@ public sealed class AssistantControlPlaneTests
                 kind,
                 turnId: 1,
                 operationId: 2,
-                new KernelFailure("VBX-CTRL-TEST", "operation", "test", "failure"));
+                new AssistantFailure("VBX-CTRL-TEST", "operation", "test", "failure"));
             Assert.Equal(kind, signal.Kind);
         }
     }
@@ -221,7 +221,7 @@ public sealed class AssistantControlPlaneTests
         var loop = new AssistantControlLoop(ingress, handler);
 
         long stopSequence = await ingress.EnqueueAsync(new RuntimeCommand(RuntimeCommandKind.Stop, 1), 1);
-        Assert.True(ingress.TryTerminate(new KernelFailure("VBX-CTRL-TEST", "fault", "test", "fatal-plus-stop"), 2, out long faultSequence));
+        Assert.True(ingress.TryTerminate(new AssistantFailure("VBX-CTRL-TEST", "fault", "test", "fatal-plus-stop"), 2, out long faultSequence));
 
         await loop.Start(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(1));
 
@@ -515,7 +515,7 @@ public sealed class AssistantControlPlaneTests
         await loop.Start(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(1));
 
         Assert.Empty(handler.Sequences);
-        KernelFailure fault = Assert.Single(handler.Faults);
+        AssistantFailure fault = Assert.Single(handler.Faults);
         Assert.Equal("VBX-CTRL-005", fault.Code);
     }
 
@@ -616,7 +616,7 @@ public sealed class AssistantControlPlaneTests
         }
 
         public ConcurrentQueue<long> Sequences { get; } = new();
-        public ConcurrentQueue<KernelFailure> Faults { get; } = new();
+        public ConcurrentQueue<AssistantFailure> Faults { get; } = new();
         public Task ExpectedHandled => _handled.Task;
 
         public ValueTask HandleRuntimeCommandAsync(RuntimeCommand command, ControlEnvelope envelope, CancellationToken cancellationToken)
@@ -631,7 +631,7 @@ public sealed class AssistantControlPlaneTests
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask HandleTerminalFaultAsync(KernelFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
+        public ValueTask HandleTerminalFaultAsync(AssistantFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
         {
             Faults.Enqueue(failure);
             if (Sequences.Count + Faults.Count >= _expectedHandled)
@@ -667,7 +667,7 @@ public sealed class AssistantControlPlaneTests
         public ValueTask HandleAssistantSignalAsync(AssistantSignal signal, ControlEnvelope envelope, CancellationToken cancellationToken)
             => Record(envelope.IngressSequence);
 
-        public ValueTask HandleTerminalFaultAsync(KernelFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
+        public ValueTask HandleTerminalFaultAsync(AssistantFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
             => Record(envelope.IngressSequence);
 
         public ValueTask HandleAbandonedAfterBarrierAsync(ControlEnvelope envelope, CancellationToken cancellationToken)
@@ -704,7 +704,7 @@ public sealed class AssistantControlPlaneTests
         public ValueTask HandleAssistantSignalAsync(AssistantSignal signal, ControlEnvelope envelope, CancellationToken cancellationToken)
             => Record(envelope.IngressSequence);
 
-        public ValueTask HandleTerminalFaultAsync(KernelFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
+        public ValueTask HandleTerminalFaultAsync(AssistantFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
             => Record(envelope.IngressSequence);
 
         public ValueTask HandleAbandonedAfterBarrierAsync(ControlEnvelope envelope, CancellationToken cancellationToken)
@@ -809,7 +809,7 @@ public sealed class AssistantControlPlaneTests
             _cancellation = cancellation;
         }
 
-        public ConcurrentQueue<KernelFailure> Faults { get; } = new();
+        public ConcurrentQueue<AssistantFailure> Faults { get; } = new();
 
         public ValueTask HandleRuntimeCommandAsync(RuntimeCommand command, ControlEnvelope envelope, CancellationToken cancellationToken)
             => ValueTask.CompletedTask;
@@ -825,7 +825,7 @@ public sealed class AssistantControlPlaneTests
             throw new InvalidOperationException("handler-test-fault");
         }
 
-        public ValueTask HandleTerminalFaultAsync(KernelFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
+        public ValueTask HandleTerminalFaultAsync(AssistantFailure failure, ControlEnvelope envelope, CancellationToken cancellationToken)
         {
             Faults.Enqueue(failure);
             return ValueTask.CompletedTask;

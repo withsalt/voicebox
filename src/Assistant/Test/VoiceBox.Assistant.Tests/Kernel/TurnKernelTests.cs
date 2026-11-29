@@ -791,7 +791,7 @@ public sealed class TurnKernelTests
         Assert.Equal(TurnAuthorizationStatus.NotRequired, interrupted.Next.Authorization);
     }
 
-    private static KernelFailure Failure()
+    private static AssistantFailure Failure()
         => new("VBX-TEST", "test", "kernel", "failure");
 
     private static void AssertRejected(TurnSnapshot current, TurnSignal signal)

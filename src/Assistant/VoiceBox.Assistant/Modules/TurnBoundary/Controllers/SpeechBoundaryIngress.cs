@@ -142,7 +142,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
         if (!_deferredSpeakingAudio.TryWrite(new DeferredSpeakingAudio(admissionEpoch, e.Audio)))
         {
             _controlIngress.TryTerminate(
-                new KernelFailure("VBX-CTRL-007", "capacity", "speech-audio-data-plane", "deferred-speaking-overflow"),
+                new AssistantFailure("VBX-CTRL-007", "capacity", "speech-audio-data-plane", "deferred-speaking-overflow"),
                 Stopwatch.GetTimestamp(),
                 out _);
         }
@@ -216,7 +216,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
 
         Volatile.Write(ref _speechAudioDrainScheduled, 0);
         _controlIngress.TryTerminate(
-            new KernelFailure("VBX-CTRL-014", "capacity", "speech-audio-data-plane", "audio-availability-admission-failed"),
+            new AssistantFailure("VBX-CTRL-014", "capacity", "speech-audio-data-plane", "audio-availability-admission-failed"),
             Stopwatch.GetTimestamp(),
             out _);
     }
