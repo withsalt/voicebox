@@ -3,9 +3,9 @@ using VoiceBox.Assistant.Modules.Speaker.Models;
 namespace VoiceBox.Assistant.Modules.Speaker.Evidence;
 
 /// <summary>
-/// Embedding/score cache keyed by <c>(streamEpoch, windowStart, windowEnd)</c>. Embeddings are
-/// extracted once per window; per-bank scores are cheap comparisons stored beside them. Entries
-/// expire with the identity ring; a discontinuity never clears audio that arrived after the gap.
+/// Embedding/score cache keyed by <c>(streamEpoch, start, end, mode)</c>. Embeddings are extracted
+/// once per key; per-bank calibrated scores and normalized embeddings are stored beside them so
+/// live competitor re-scoring and embedding fusion never re-run the model.
 /// </summary>
 internal sealed class SpeakerEvidenceCache
 {
@@ -14,24 +14,24 @@ internal sealed class SpeakerEvidenceCache
     private readonly HashSet<WindowKey> _inFlight = new();
     private TaskCompletionSource<bool>? _updateSignal;
 
-    public bool TryGet(long streamEpoch, long start, long end, out SpeakerWindowEvidence evidence)
+    public bool TryGet(long streamEpoch, long start, long end, out SpeakerWindowEvidence evidence, SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
     {
         lock (_lock)
-            return _entries.TryGetValue(new WindowKey(streamEpoch, start, end), out evidence!);
+            return _entries.TryGetValue(new WindowKey(streamEpoch, start, end, mode), out evidence!);
     }
 
-    public bool IsInFlight(long streamEpoch, long start, long end)
+    public bool IsInFlight(long streamEpoch, long start, long end, SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
     {
         lock (_lock)
-            return _inFlight.Contains(new WindowKey(streamEpoch, start, end));
+            return _inFlight.Contains(new WindowKey(streamEpoch, start, end, mode));
     }
 
-    /// <summary>Reserves a window for inference. False when it is cached or already in flight.</summary>
-    public bool TryReserve(long streamEpoch, long start, long end)
+    /// <summary>Reserves a window or compacted segment for inference. False when cached or already in flight.</summary>
+    public bool TryReserve(long streamEpoch, long start, long end, SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
     {
         lock (_lock)
         {
-            var key = new WindowKey(streamEpoch, start, end);
+            var key = new WindowKey(streamEpoch, start, end, mode);
             if (_entries.ContainsKey(key) || _inFlight.Contains(key))
                 return false;
             _inFlight.Add(key);
@@ -39,12 +39,13 @@ internal sealed class SpeakerEvidenceCache
         }
     }
 
-    public void Release(long streamEpoch, long start, long end, bool notify = true)
+    public void Release(long streamEpoch, long start, long end, bool notify = true, SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
     {
         lock (_lock)
         {
-            _inFlight.Remove(new WindowKey(streamEpoch, start, end));
-            if (notify) PulseLocked();
+            _inFlight.Remove(new WindowKey(streamEpoch, start, end, mode));
+            if (notify)
+                PulseLocked();
         }
     }
 
@@ -53,14 +54,14 @@ internal sealed class SpeakerEvidenceCache
         ArgumentNullException.ThrowIfNull(evidence);
         lock (_lock)
         {
-            var key = new WindowKey(evidence.StreamEpoch, evidence.StartSample, evidence.EndSampleExclusive);
+            var key = new WindowKey(evidence.StreamEpoch, evidence.StartSample, evidence.EndSampleExclusive, evidence.Mode);
             _entries[key] = evidence;
             _inFlight.Remove(key);
             PulseLocked();
         }
     }
 
-    /// <summary>Drops windows no longer covered by the ring or belonging to another stream.</summary>
+    /// <summary>Drops entries no longer covered by the ring or belonging to another stream.</summary>
     public void Trim(long streamEpoch, long retainedStart)
     {
         lock (_lock)
@@ -101,8 +102,6 @@ internal sealed class SpeakerEvidenceCache
         get { lock (_lock) return (_updateSignal ??= NewSignal()).Task; }
     }
 
-    // Allocate a completion source only when a consumer actually waits; silence must not allocate
-    // a new task every 10ms simply to notify a nonexistent waiter.
     public void NotifyAudioAvailable() => Pulse();
 
     public void Pulse()
@@ -118,8 +117,7 @@ internal sealed class SpeakerEvidenceCache
         previous?.TrySetResult(true);
     }
 
-    private static TaskCompletionSource<bool> NewSignal()
-        => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private static TaskCompletionSource<bool> NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private readonly record struct WindowKey(long StreamEpoch, long Start, long End);
+    private readonly record struct WindowKey(long StreamEpoch, long Start, long End, SpeakerInferenceMode Mode);
 }

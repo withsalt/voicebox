@@ -31,4 +31,7 @@ internal enum SpeakerVerificationReason
     PrefixHighConfidenceMatch,
     MajorityMatch,
     MajorityMismatch,
+    CompactedUtteranceMatch,
+    AggregatedMatch,
+    EchoDominatedMismatch,
 }

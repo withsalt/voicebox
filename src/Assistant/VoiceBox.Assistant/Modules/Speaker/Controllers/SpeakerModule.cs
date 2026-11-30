@@ -58,8 +58,10 @@ internal sealed class SpeakerModule : ISpeakerModule
         string profilePath = options.ResolveProfilePath();
         OwnerSpeakerProfile profile = SpeakerProfileStore.Load(speaker, profilePath);
         OwnerSpeakerProfileVariant variant = SpeakerProfileStore.RequireVariant(profile, descriptor, policy.RequiredBanks, profilePath);
+        string? cohortPath = options.Scoring?.ResolveCohortPath();
+        SpeakerCohort? cohort = cohortPath is not null ? SpeakerCohortStore.Load(speaker, cohortPath, policy.Scoring.CohortTopK) : null;
 
-        _verifier = new SpeechGatedSpeakerVerifier(speaker, policy, variant, logger);
+        _verifier = new SpeechGatedSpeakerVerifier(speaker, policy, variant, logger, cohort);
         _verificationState = new SpeakerVerificationState(_verifier);
     }
 
@@ -72,6 +74,8 @@ internal sealed class SpeakerModule : ISpeakerModule
     public SpeakerVerificationPolicy Policy => _verifier.Policy;
 
     public void SetPlaybackActive(bool active) => _verifier.SetPlaybackActive(active);
+
+    public void ObserveNearEndQuality(in SpeakerNearEndFrameQuality quality) => _verifier.ObserveNearEndQuality(in quality);
 
     public void Start()
     {

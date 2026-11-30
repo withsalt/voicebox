@@ -309,6 +309,27 @@ public sealed class VoiceAssistantOptionsValidatorTests
             "options");
     }
 
+    [Fact]
+    public void Validate_RejectsInvalidSpeakerScoringOptions()
+    {
+        AssertInvalid(s => s.MaxEvaluationWindowMs = 200);
+        AssertInvalid(s => s.MinCompactedSpeechMs = 50);
+        AssertInvalid(s => s.CohortTopK = 0);
+        AssertInvalid(s => s.AsNormScale = 0f);
+        AssertInvalid(s => s.AsNormMaxAdjustment = 0.8f);
+        AssertInvalid(s => s.TtsOrthogonalFloor = 0.05f);
+        AssertInvalid(s => s.MaxCompetitorPrototypes = 64);
+        AssertInvalid(s => s.NearEndMaskMinProbability = 1.2f);
+        AssertInvalid(s => s.QmfDurationFloor = 0f);
+
+        static void AssertInvalid(Action<SpeakerScoringOptions> mutate)
+        {
+            var options = new VoiceAssistantOptions();
+            mutate(options.Speaker.Scoring);
+            Assert.Throws<ArgumentException>(() => VoiceAssistantOptionsValidator.Validate(options, "options"));
+        }
+    }
+
     private sealed class GeometrySpeakerService(int window, int hop) : ISpeakerService
     {
         public int EmbeddingSize => 4;

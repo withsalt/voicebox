@@ -4,8 +4,8 @@ namespace VoiceBox.Assistant.Modules.AudioFrontend.Models;
 
 /// <summary>
 /// One identity-tap frame: capture audio after the capture processor / AEC / APM stage and before
-/// any independent DNR. <see cref="Audio"/> is borrowed from the duplex callback and is only valid
-/// while the synchronous router dispatch runs; the speaker timeline copies it immediately.
+/// any independent DNR, paired with optional borrowed playback render reference metadata. Both
+/// spans are valid only while the synchronous router dispatch runs.
 /// </summary>
 internal readonly record struct SpeakerCaptureFrame(
     CaptureRange SourceRange,
@@ -13,7 +13,9 @@ internal readonly record struct SpeakerCaptureFrame(
     uint Channels,
     ReadOnlyMemory<float> Audio,
     bool HasDiscontinuity,
-    string FrontendFingerprint)
+    string FrontendFingerprint,
+    ReadOnlyMemory<float> RenderAudio = default,
+    float RenderRms = 0f)
 {
     public bool IsValid => SourceRange.IsValid && !Audio.IsEmpty && SourceRange.Length == Audio.Length;
 }

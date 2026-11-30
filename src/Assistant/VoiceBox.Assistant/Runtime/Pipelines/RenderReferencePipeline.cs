@@ -11,6 +11,8 @@ using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
+using VoiceBox.Assistant.Modules.Speaker.Contracts;
+using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -35,6 +37,7 @@ internal sealed class RenderReferencePipeline
     private readonly IRuntimeLivenessView _runtime;
     private readonly PlaybackInterruptionController _playback;
     private readonly BargeInDataPlaneController _faults;
+    private readonly ISpeakerModule? _speaker;
     private long _lastNearEndDiagnosticTicks;
 
     public RenderReferencePipeline(
@@ -49,7 +52,8 @@ internal sealed class RenderReferencePipeline
         ILogger logger,
         IRuntimeLivenessView runtime,
         PlaybackInterruptionController playback,
-        BargeInDataPlaneController faults)
+        BargeInDataPlaneController faults,
+        ISpeakerModule? speaker = null)
     {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _aecMetrics = aecMetrics ?? throw new ArgumentNullException(nameof(aecMetrics));
@@ -63,6 +67,7 @@ internal sealed class RenderReferencePipeline
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _playback = playback ?? throw new ArgumentNullException(nameof(playback));
         _faults = faults ?? throw new ArgumentNullException(nameof(faults));
+        _speaker = speaker;
     }
 
     public void OnRenderReference(in DuplexAudioFrame frame)
@@ -120,6 +125,18 @@ internal sealed class RenderReferencePipeline
                 !processingState.HasPendingCandidate;
             batch = _detector.Push(in frame, delayHint, decisionEnabled, echoLearningEnabled);
             snapshot = _detector.GetSnapshot();
+            if (_speaker is not null && batch.HasObservation && snapshot.HasObservation && snapshot.LastEndSampleExclusive > snapshot.LastStartSample)
+            {
+                float postAecCorr = double.IsFinite(snapshot.LastPostAecRenderCorrelation) ? (float)snapshot.LastPostAecRenderCorrelation : float.NaN;
+                _speaker.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(
+                    snapshot.StreamEpoch,
+                    snapshot.LastStartSample,
+                    snapshot.LastEndSampleExclusive,
+                    snapshot.LatestProbability,
+                    snapshot.LatestNearEndSpeech,
+                    snapshot.LastObservationEchoLike,
+                    postAecCorr));
+            }
             decision = _detector.GetRecentDecision(
                 TimeSpan.FromMilliseconds(_bargeInOptions.ActiveNearEndWindowMs),
                 _bargeInOptions.MinDurationMs,

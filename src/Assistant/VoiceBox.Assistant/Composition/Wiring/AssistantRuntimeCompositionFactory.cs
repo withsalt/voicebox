@@ -351,7 +351,8 @@ internal static class AssistantRuntimeCompositionFactory
                 logger,
                 runScope,
                 playbackInterruption,
-                bargeInDataPlane)]
+                bargeInDataPlane,
+                speaker)]
             : [];
         AudioFrameRouter router = new(captureSinks, renderSinks, speakerSinks, speakerFrames);
 

@@ -95,4 +95,32 @@ public sealed class SpeakerVerificationPolicyTests
         Assert.Equal(4800, policy.PrefixHighConfidenceSamples);
         Assert.True(policy.PrefixHighConfidenceEnabled);
     }
+
+    [Fact]
+    public void Create_ValidatesScoringOptionsBounds()
+    {
+        var speaker = new ScriptedSpeakerService();
+        var purposes = new SpeakerPurposeSet(true, true, false);
+
+        VoiceAssistantSpeakerOptions valid = SpeakerTestProfiles.Options("unused");
+        SpeakerVerificationPolicy ok = SpeakerVerificationPolicy.Create(speaker, valid, 16000, 1, purposes);
+        Assert.Equal(32000, ok.Scoring.MaxEvaluationWindowSamples);
+        Assert.Equal(3200, ok.Scoring.MinCompactedSpeechSamples);
+
+        AssertInvalidScoring(o => o.MaxEvaluationWindowMs = 400);
+        AssertInvalidScoring(o => o.MinCompactedSpeechMs = 50);
+        AssertInvalidScoring(o => o.NearEndMaskMinProbability = 1.1f);
+        AssertInvalidScoring(o => o.MaxCompetitorPrototypes = 100);
+        AssertInvalidScoring(o => o.TtsOrthogonalFloor = 0.05f);
+        AssertInvalidScoring(o => o.CohortTopK = 0);
+        AssertInvalidScoring(o => o.AsNormMaxAdjustment = 0.9f);
+        AssertInvalidScoring(o => o.QmfDurationFloor = 1.5f);
+
+        void AssertInvalidScoring(Action<SpeakerScoringOptions> mutate)
+        {
+            VoiceAssistantSpeakerOptions options = SpeakerTestProfiles.Options("unused");
+            mutate(options.Scoring);
+            Assert.Throws<InvalidOperationException>(() => SpeakerVerificationPolicy.Create(speaker, options, 16000, 1, purposes));
+        }
+    }
 }

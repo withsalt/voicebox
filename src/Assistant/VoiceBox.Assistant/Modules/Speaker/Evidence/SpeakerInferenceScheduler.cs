@@ -2,18 +2,18 @@ using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using VoiceBox.Assistant.Modules.Speaker.Buffering;
 using VoiceBox.Assistant.Modules.Speaker.Diagnostics;
+using VoiceBox.Assistant.Modules.Speaker.Enrollment;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
+using VoiceBox.Assistant.Modules.Speaker.State;
 using VoiceBox.Core.Services.SpeakerService;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Evidence;
 
 /// <summary>
-/// Single provider worker fed by a bounded priority queue. Windows are deduplicated through the
-/// evidence cache, prefetch jobs are rejected when the queue is full, and a formal candidate may
-/// evict a queued lower-priority prefetch job. A provider exception marks only the failing window.
-/// Stop drains the queue and joins the worker exactly once; the provider is never called while any
-/// lock is held.
+/// Single provider worker fed by a bounded priority queue. Supports raw hop windows, speech/near-end
+/// compacted growing segments, and lowest-priority background TTS competitor learning from pure
+/// render audio. Formal candidates always preempt prefetch and competitor jobs.
 /// </summary>
 internal sealed class SpeakerInferenceScheduler : IDisposable
 {
@@ -21,6 +21,10 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
     private readonly SpeakerAudioTimelineBuffer _timeline;
     private readonly SpeakerEvidenceCache _cache;
     private readonly SpeakerWindowQualityEvaluator _quality;
+    private readonly SpeakerVerificationPolicy _policy;
+    private readonly SpeakerCompetitorBank _competitors;
+    private readonly SpeakerCohort? _cohort;
+    private readonly IReadOnlyDictionary<SpeakerPurposeBank, SpeakerBankCohortStats> _bankCohortStats;
     private readonly ILogger _logger;
     private readonly int _capacity;
     private readonly object _lock = new();
@@ -34,9 +38,10 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
     private bool _started;
     private bool _stopping;
     private long _overloadCount;
-    private readonly Dictionary<SpeakerCandidateId, (long Epoch, long Start, long End)> _candidateWindows = [];
+    private readonly Dictionary<SpeakerCandidateId, (long Epoch, long Start, long End, SpeakerInferenceMode Mode)> _candidateWindows = [];
     private readonly int _prefetchCapacity;
     private int _queuedPrefetchCount;
+    private bool _competitorQueued;
 
     public SpeakerInferenceScheduler(
         ISpeakerService speaker,
@@ -44,6 +49,10 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         SpeakerEvidenceCache cache,
         SpeakerWindowQualityEvaluator quality,
         IReadOnlyDictionary<SpeakerPurposeBank, SpeakerPrototypeBank> banks,
+        SpeakerVerificationPolicy policy,
+        SpeakerCompetitorBank competitors,
+        SpeakerCohort? cohort,
+        IReadOnlyDictionary<SpeakerPurposeBank, SpeakerBankCohortStats> bankCohortStats,
         int capacity,
         ILogger logger,
         SpeakerVerificationDiagnostics? diagnostics = null)
@@ -53,6 +62,10 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         _cache = cache ?? throw new ArgumentNullException(nameof(cache));
         _quality = quality ?? throw new ArgumentNullException(nameof(quality));
         _banks = banks ?? throw new ArgumentNullException(nameof(banks));
+        _policy = policy ?? throw new ArgumentNullException(nameof(policy));
+        _competitors = competitors ?? throw new ArgumentNullException(nameof(competitors));
+        _cohort = cohort;
+        _bankCohortStats = bankCohortStats ?? throw new ArgumentNullException(nameof(bankCohortStats));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _diagnostics = diagnostics;
         if (capacity <= 0)
@@ -83,6 +96,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             _stopping = false;
             _candidateWindows.Clear();
             _queuedPrefetchCount = 0;
+            _competitorQueued = false;
             _stopSource = new CancellationTokenSource();
             CancellationToken token = _stopSource.Token;
             _worker = Task.Factory.StartNew(
@@ -93,6 +107,38 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         }
     }
 
+    /// <summary>Schedules a lowest-priority background job to extract a pure TTS competitor prototype.</summary>
+    public bool TryScheduleCompetitor(long streamEpoch, float[] renderAudio)
+    {
+        if (renderAudio is null || renderAudio.Length == 0)
+            return false;
+
+        lock (_lock)
+        {
+            if (!_started || _stopping || _competitorQueued)
+                return false;
+            if (_queuedPrefetchCount >= _prefetchCapacity || _queue.Count >= _prefetchCapacity)
+                return false;
+
+            var job = new SpeakerInferenceJob(
+                streamEpoch,
+                StartSample: 0,
+                EndSampleExclusive: renderAudio.Length,
+                SpeakerInferencePriority.CompetitorLearning,
+                default,
+                IsPrefetch: true,
+                Mode: SpeakerInferenceMode.CompetitorRender,
+                ExternalAudio: renderAudio);
+            _queue.Add(new QueuedJob(job, ++_sequence, Stopwatch.GetTimestamp()));
+            _queuedPrefetchCount++;
+            _competitorQueued = true;
+            _diagnostics?.ObserveQueueDepth(_queue.Count);
+        }
+
+        try { _available.Release(); } catch (SemaphoreFullException) { }
+        return true;
+    }
+
     public SpeakerScheduleReceipt TrySchedule(in SpeakerInferenceJob job)
     {
         var requestedRange = new SpeakerSampleRange(job.StartSample, job.EndSampleExclusive);
@@ -101,27 +147,22 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             if (!_started || _stopping)
                 return SpeakerScheduleReceipt.Stopped;
 
-            var key = (job.StreamEpoch, job.StartSample, job.EndSampleExclusive);
-            if (!job.IsPrefetch && !job.CandidateId.IsNone &&
-                _candidateWindows.TryGetValue(job.CandidateId, out var current) && current != key)
+            var key = (job.StreamEpoch, job.StartSample, job.EndSampleExclusive, job.Mode);
+            if (!job.IsPrefetch && !job.CandidateId.IsNone && _candidateWindows.TryGetValue(job.CandidateId, out var current) && current != key)
             {
-                if (_cache.IsInFlight(current.Epoch, current.Start, current.End))
+                if (_cache.IsInFlight(current.Epoch, current.Start, current.End, current.Mode))
                     return SpeakerScheduleReceipt.CandidateBusy(new SpeakerSampleRange(current.Start, current.End));
-                // Store publishes the evidence before the worker retires its candidate mapping.
-                // A caller observing that completion may already need the next window.
                 _candidateWindows.Remove(job.CandidateId);
             }
 
-            if (!_cache.TryReserve(job.StreamEpoch, job.StartSample, job.EndSampleExclusive))
+            if (!_cache.TryReserve(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, job.Mode))
             {
-                // Promote in place: the original reservation and wakeup belong to the same job.
-                // Adding again here used to extract the same window twice and exceed capacity.
                 if (!job.IsPrefetch)
                 {
                     QueuedJob? found = null;
                     foreach (QueuedJob queued in _queue)
                     {
-                        if ((queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive) == key)
+                        if ((queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive, queued.Job.Mode) == key)
                         {
                             found = queued;
                             break;
@@ -130,12 +171,13 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                     if (found is { } existing && existing.Job.Priority < job.Priority)
                     {
                         _queue.Remove(existing);
-                        if (existing.Job.IsPrefetch) _queuedPrefetchCount--;
+                        if (existing.Job.IsPrefetch)
+                            _queuedPrefetchCount--;
                         _queue.Add(existing with { Job = job });
                     }
                 }
 
-                bool inFlight = _cache.IsInFlight(key.Item1, key.Item2, key.Item3);
+                bool inFlight = _cache.IsInFlight(key.StreamEpoch, key.StartSample, key.EndSampleExclusive, key.Mode);
                 if (!job.IsPrefetch && !job.CandidateId.IsNone && inFlight)
                     TrackCandidateWindow(job.CandidateId, key);
 
@@ -144,48 +186,45 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
 
             if (job.IsPrefetch && (_queuedPrefetchCount >= _prefetchCapacity || _queue.Count >= _prefetchCapacity))
             {
-                _cache.Release(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, notify: false);
+                _cache.Release(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, notify: false, mode: job.Mode);
                 _diagnostics?.RecordPrefetchRejected();
                 return SpeakerScheduleReceipt.PrefetchRejected;
             }
             if (_queue.Count >= _capacity && !TryEvictQueuedPrefetch(in job))
             {
-                _cache.Release(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, notify: false);
+                _cache.Release(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, notify: false, mode: job.Mode);
                 Interlocked.Increment(ref _overloadCount);
                 _diagnostics?.RecordInferenceOverload();
                 return SpeakerScheduleReceipt.Overloaded;
             }
 
             _queue.Add(new QueuedJob(job, ++_sequence, Stopwatch.GetTimestamp()));
-            if (job.IsPrefetch) _queuedPrefetchCount++;
-            else if (!job.CandidateId.IsNone) TrackCandidateWindow(job.CandidateId, key);
+            if (job.IsPrefetch)
+                _queuedPrefetchCount++;
+            else if (!job.CandidateId.IsNone)
+                TrackCandidateWindow(job.CandidateId, key);
             _diagnostics?.ObserveQueueDepth(_queue.Count);
             _diagnostics?.RecordInferenceScheduled(job.IsPrefetch);
         }
-        // Coalesced wakeup: promotion, eviction and cancellation cannot leak semaphore permits.
+
         try { _available.Release(); } catch (SemaphoreFullException) { }
         return SpeakerScheduleReceipt.Queued(requestedRange);
     }
 
-    private void TrackCandidateWindow(SpeakerCandidateId candidateId, (long Epoch, long Start, long End) window)
+    private void TrackCandidateWindow(SpeakerCandidateId candidateId, (long Epoch, long Start, long End, SpeakerInferenceMode Mode) window)
     {
         if (_candidateWindows.TryGetValue(candidateId, out var previous) && previous == window)
             return;
 
         _candidateWindows[candidateId] = window;
-        // Wake an evidence waiter whose last evaluation had no in-flight deadline.
         _cache.Pulse();
     }
 
-    /// <summary>
-    /// Returns the candidate's actual outstanding window, including a reused prefetch. A newer
-    /// requested window cannot replace this identity while the scheduler reports CandidateBusy.
-    /// </summary>
     public bool TryGetPendingWindow(SpeakerCandidateId candidateId, out SpeakerSampleRange window)
     {
         lock (_lock)
         {
-            if (_candidateWindows.TryGetValue(candidateId, out var current) && _cache.IsInFlight(current.Epoch, current.Start, current.End))
+            if (_candidateWindows.TryGetValue(candidateId, out var current) && _cache.IsInFlight(current.Epoch, current.Start, current.End, current.Mode))
             {
                 window = new SpeakerSampleRange(current.Start, current.End);
                 return true;
@@ -196,7 +235,6 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         return false;
     }
 
-    /// <summary>Frees one queued prefetch reservation for a formal candidate.</summary>
     private bool TryEvictQueuedPrefetch(in SpeakerInferenceJob incoming)
     {
         QueuedJob? evicted = null;
@@ -214,11 +252,13 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
 
         _queue.Remove(prefetch);
         _queuedPrefetchCount--;
-        _cache.Release(prefetch.Job.StreamEpoch, prefetch.Job.StartSample, prefetch.Job.EndSampleExclusive);
+        if (prefetch.Job.Mode == SpeakerInferenceMode.CompetitorRender)
+            _competitorQueued = false;
+        else
+            _cache.Release(prefetch.Job.StreamEpoch, prefetch.Job.StartSample, prefetch.Job.EndSampleExclusive, mode: prefetch.Job.Mode);
         return true;
     }
 
-    /// <summary>Removes not-yet-started jobs of a candidate; cached embeddings are kept.</summary>
     public int Cancel(SpeakerCandidateId candidateId)
     {
         if (candidateId.IsNone)
@@ -231,8 +271,10 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             foreach (QueuedJob queued in _queue)
             {
                 if (queued.Job.CandidateId == candidateId && !queued.Job.IsPrefetch &&
-                    !_candidateWindows.Values.Contains((queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive)))
+                    !_candidateWindows.Values.Contains((queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive, queued.Job.Mode)))
+                {
                     (removed ??= []).Add(queued);
+                }
             }
             if (removed is null)
                 return 0;
@@ -242,7 +284,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         }
 
         foreach (QueuedJob queued in removed)
-            _cache.Release(queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive);
+            _cache.Release(queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive, mode: queued.Job.Mode);
         return removed.Count;
     }
 
@@ -261,10 +303,14 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             pending = _queue.ToArray();
             _queue.Clear();
             _queuedPrefetchCount = 0;
+            _competitorQueued = false;
         }
 
         foreach (QueuedJob queued in pending)
-            _cache.Release(queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive);
+        {
+            if (queued.Job.Mode != SpeakerInferenceMode.CompetitorRender)
+                _cache.Release(queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive, mode: queued.Job.Mode);
+        }
 
         try { stop?.Cancel(); }
         catch (ObjectDisposedException) { }
@@ -283,6 +329,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             _stopping = false;
             _candidateWindows.Clear();
             _queuedPrefetchCount = 0;
+            _competitorQueued = false;
         }
     }
 
@@ -295,19 +342,23 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
 
     private void WorkerLoop(CancellationToken cancellationToken)
     {
-        float[] window = new float[_timeline.Capacity];
+        float[] window = new float[Math.Max(_timeline.Capacity, _policy.Scoring.MaxEvaluationWindowSamples)];
         while (!cancellationToken.IsCancellationRequested)
         {
             QueuedJob? next = null;
             int queueDepth = 0;
             lock (_lock)
             {
-                if (_stopping) return;
+                if (_stopping)
+                    return;
                 if (_queue.Count > 0)
                 {
                     next = _queue.Max;
                     _queue.Remove(next.Value);
-                    if (next.Value.Job.IsPrefetch) _queuedPrefetchCount--;
+                    if (next.Value.Job.IsPrefetch)
+                        _queuedPrefetchCount--;
+                    if (next.Value.Job.Mode == SpeakerInferenceMode.CompetitorRender)
+                        _competitorQueued = false;
                     queueDepth = _queue.Count;
                 }
             }
@@ -315,6 +366,12 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             {
                 try { _available.Wait(cancellationToken); }
                 catch (OperationCanceledException) { return; }
+                continue;
+            }
+
+            if (queued.Job.Mode == SpeakerInferenceMode.CompetitorRender)
+            {
+                RunCompetitorJob(queued.Job);
                 continue;
             }
 
@@ -336,85 +393,49 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                 _diagnostics?.RecordInferenceCompleted(completedAt - started);
                 lock (_lock)
                 {
-                    var key = (queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive);
-                    foreach (var candidate in _candidateWindows.Where(pair => pair.Value == key).Select(pair => pair.Key).ToArray())
+                    var key = (queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive, queued.Job.Mode);
+                    foreach (SpeakerCandidateId candidate in _candidateWindows.Where(pair => pair.Value == key).Select(pair => pair.Key).ToArray())
                         _candidateWindows.Remove(candidate);
                 }
                 _cache.Pulse();
             }
 
-            if (_logger.IsEnabled(LogLevel.Debug))
-            {
-                if (!queued.Job.IsPrefetch)
-                {
-                    if (evidence.Kind == SpeakerWindowEvidenceKind.Ineligible)
-                    {
-                        _logger.LogDebug(
-                            "Speaker inference completed: candidate={CandidateId}, epoch={Epoch}, range=[{Start},{End}), kind={Kind}, " +
-                            "reason={Reason}, rms={Rms:F4}, speechRatio={SpeechRatio:F2}, clip={ClippingRatio:F4}, dc={DcOffset:F4}, " +
-                            "queueDepth={QueueDepth}, queueWaitMs={QueueWaitMs:F1}, embeddingMs={EmbeddingMs:F1}, " +
-                            "jobMs={JobMs:F1}, totalMs={TotalMs:F1}.",
-                            queued.Job.CandidateId.Value,
-                            queued.Job.StreamEpoch,
-                            queued.Job.StartSample,
-                            queued.Job.EndSampleExclusive,
-                            evidence.Kind,
-                            evidence.Reason,
-                            evidence.Quality.Rms,
-                            evidence.Quality.SpeechRatio,
-                            evidence.Quality.ClippingRatio,
-                            evidence.Quality.DcOffset,
-                            queueDepth,
-                            queueWaitMs,
-                            embeddingTicks * 1000d / Stopwatch.Frequency,
-                            Stopwatch.GetElapsedTime(started, completedAt).TotalMilliseconds,
-                            Stopwatch.GetElapsedTime(queued.EnqueuedAt, completedAt).TotalMilliseconds);
-                    }
-                    else
-                    {
-                        _logger.LogDebug(
-                            "Speaker inference completed: candidate={CandidateId}, epoch={Epoch}, range=[{Start},{End}), kind={Kind}, " +
-                            "queueDepth={QueueDepth}, queueWaitMs={QueueWaitMs:F1}, embeddingMs={EmbeddingMs:F1}, " +
-                            "jobMs={JobMs:F1}, totalMs={TotalMs:F1}.",
-                            queued.Job.CandidateId.Value,
-                            queued.Job.StreamEpoch,
-                            queued.Job.StartSample,
-                            queued.Job.EndSampleExclusive,
-                            evidence.Kind,
-                            queueDepth,
-                            queueWaitMs,
-                            embeddingTicks * 1000d / Stopwatch.Frequency,
-                            Stopwatch.GetElapsedTime(started, completedAt).TotalMilliseconds,
-                            Stopwatch.GetElapsedTime(queued.EnqueuedAt, completedAt).TotalMilliseconds);
-                    }
-                }
-                else if (evidence.Kind == SpeakerWindowEvidenceKind.Ineligible &&
-                    evidence.Reason is SpeakerVerificationReason.Clipping or SpeakerVerificationReason.DcOffset or SpeakerVerificationReason.InvalidEmbedding)
-                {
-                    _logger.LogDebug(
-                        "Speaker prefetch window rejected: epoch={Epoch}, range=[{Start},{End}), reason={Reason}, " +
-                        "rms={Rms:F4}, speechRatio={SpeechRatio:F2}, clip={ClippingRatio:F4}, dc={DcOffset:F4}.",
-                        queued.Job.StreamEpoch,
-                        queued.Job.StartSample,
-                        queued.Job.EndSampleExclusive,
-                        evidence.Reason,
-                        evidence.Quality.Rms,
-                        evidence.Quality.SpeechRatio,
-                        evidence.Quality.ClippingRatio,
-                        evidence.Quality.DcOffset);
-                }
-            }
+            LogCompletedJob(queued, evidence, queueDepth, queueWaitMs, embeddingTicks, started, completedAt);
+        }
+    }
+
+    private void RunCompetitorJob(in SpeakerInferenceJob job)
+    {
+        if (job.ExternalAudio is not { Length: > 0 } audio)
+            return;
+
+        try
+        {
+            SpeakerWindowQuality quality = _quality.Evaluate(audio);
+            if (!quality.AllFinite || quality.Rms < _policy.Scoring.RenderActiveRms)
+                return;
+
+            float[] embedding = _speaker.ExtractEmbedding(audio);
+            if (embedding is null || embedding.Length != _speaker.EmbeddingSize || !SpeakerEmbeddingMath.IsFiniteNonZero(embedding))
+                return;
+            if (_competitors.ObservePrototype(embedding))
+                _cache.Pulse();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "TTS competitor embedding extraction failed on epoch={Epoch}.", job.StreamEpoch);
         }
     }
 
     private SpeakerWindowEvidence RunJobCore(in SpeakerInferenceJob job, float[] scratch, out long embeddingTicks)
     {
         embeddingTicks = 0;
+        if (job.Mode is SpeakerInferenceMode.CompactedClean or SpeakerInferenceMode.CompactedNearEnd)
+            return RunCompactedJob(in job, scratch, out embeddingTicks);
+
         int length = checked((int)(job.EndSampleExclusive - job.StartSample));
         if (length <= 0 || length > scratch.Length)
-        {
             return Failed(job, SpeakerVerificationReason.CandidateRangeInvalid);
-        }
 
         Span<float> audio = scratch.AsSpan(0, length);
         if (!_timeline.TrySnapshot(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, audio, out SpeakerTimelineFailure failure))
@@ -434,9 +455,83 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                 job.EndSampleExclusive,
                 SpeakerWindowEvidenceKind.Ineligible,
                 ineligibilityReason,
-                quality);
+                quality,
+                job.Mode);
         }
 
+        SpeakerCompactedAudioStats stats = _timeline.MeasureWindowStats(
+            job.StreamEpoch,
+            job.StartSample,
+            job.EndSampleExclusive,
+            _policy.Scoring.RenderActiveRms,
+            in quality);
+        return ExtractAndScore(in job, audio, in quality, in stats, out embeddingTicks);
+    }
+
+    private SpeakerWindowEvidence RunCompactedJob(in SpeakerInferenceJob job, float[] scratch, out long embeddingTicks)
+    {
+        embeddingTicks = 0;
+        int maxSamples = Math.Min(_policy.Scoring.MaxEvaluationWindowSamples, scratch.Length);
+        bool useNearEndMask = job.Mode == SpeakerInferenceMode.CompactedNearEnd;
+        if (!_timeline.TryCompactSpeech(
+            job.StreamEpoch,
+            job.StartSample,
+            job.EndSampleExclusive,
+            _policy.MinFrameRms,
+            useNearEndMask,
+            _policy.Scoring.NearEndMaskMinProbability,
+            _policy.Scoring.RenderActiveRms,
+            maxSamples,
+            scratch,
+            out SpeakerCompactedAudioStats stats,
+            out SpeakerTimelineFailure failure))
+        {
+            _diagnostics?.RecordTimelineFailure(failure);
+            return Failed(job, MapTimelineFailure(failure));
+        }
+
+        int minSamples = Math.Max(400, Math.Min(_policy.Scoring.MinCompactedSpeechSamples, _policy.WindowSamples));
+        if (stats.CompactedSamples < minSamples)
+        {
+            _diagnostics?.RecordQualityRejected();
+            return new SpeakerWindowEvidence(
+                job.StreamEpoch,
+                job.StartSample,
+                job.EndSampleExclusive,
+                SpeakerWindowEvidenceKind.Ineligible,
+                SpeakerVerificationReason.InsufficientSpeech,
+                stats.Quality,
+                job.Mode,
+                compactedStats: stats);
+        }
+
+        SpeakerWindowQuality quality = stats.Quality;
+        SpeakerVerificationReason ineligibilityReason = _quality.ClassifyIneligibility(in quality);
+        if (ineligibilityReason != SpeakerVerificationReason.None)
+        {
+            _diagnostics?.RecordQualityRejected();
+            return new SpeakerWindowEvidence(
+                job.StreamEpoch,
+                job.StartSample,
+                job.EndSampleExclusive,
+                SpeakerWindowEvidenceKind.Ineligible,
+                ineligibilityReason,
+                quality,
+                job.Mode,
+                compactedStats: stats);
+        }
+
+        return ExtractAndScore(in job, scratch.AsSpan(0, stats.CompactedSamples), in quality, in stats, out embeddingTicks);
+    }
+
+    private SpeakerWindowEvidence ExtractAndScore(
+        in SpeakerInferenceJob job,
+        ReadOnlySpan<float> audio,
+        in SpeakerWindowQuality quality,
+        in SpeakerCompactedAudioStats stats,
+        out long embeddingTicks)
+    {
+        embeddingTicks = 0;
         float[] embedding;
         long embeddingStarted = Stopwatch.GetTimestamp();
         try
@@ -445,66 +540,151 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Speaker embedding extraction failed for window [{Start},{End}).", job.StartSample, job.EndSampleExclusive);
-            return Failed(job, SpeakerVerificationReason.ProviderError, quality);
+            _logger.LogWarning(ex, "Speaker embedding extraction failed for window [{Start},{End}) mode={Mode}.", job.StartSample, job.EndSampleExclusive, job.Mode);
+            return Failed(job, SpeakerVerificationReason.ProviderError, quality, stats);
         }
         finally
         {
             embeddingTicks = Stopwatch.GetTimestamp() - embeddingStarted;
         }
 
-        if (embedding is null || embedding.Length != _speaker.EmbeddingSize || !IsFiniteNonZero(embedding))
-        {
-            return Failed(job, SpeakerVerificationReason.InvalidEmbedding, quality);
-        }
+        if (embedding is null || embedding.Length != _speaker.EmbeddingSize || !SpeakerEmbeddingMath.TryNormalizeInPlace(embedding))
+            return Failed(job, SpeakerVerificationReason.InvalidEmbedding, quality, stats);
 
+        SpeakerCompetitorSnapshot competitors = _competitors.Snapshot;
         var evidence = new SpeakerWindowEvidence(
             job.StreamEpoch,
             job.StartSample,
             job.EndSampleExclusive,
             SpeakerWindowEvidenceKind.Scored,
             SpeakerVerificationReason.None,
-            quality);
+            quality,
+            job.Mode,
+            embedding,
+            stats,
+            competitors.Generation);
         try
         {
+            float speechSeconds = stats.CompactedSamples > 0 ? stats.CompactedSamples / (float)_policy.SampleRate : audio.Length / (float)_policy.SampleRate;
             foreach ((SpeakerPurposeBank kind, SpeakerPrototypeBank bank) in _banks)
             {
-                if (bank.IsUsable)
-                    evidence.SetScore(kind, SpeakerProfileMatcher.Score(_speaker, bank, embedding));
+                if (!bank.IsUsable)
+                    continue;
+                SpeakerPurposePolicy purposePolicy = ResolvePolicyForBank(kind);
+                _bankCohortStats.TryGetValue(kind, out SpeakerBankCohortStats cohortStats);
+                bool doubleTalkContext = kind == SpeakerPurposeBank.DoubleTalkNearEnd || stats.RenderActiveRatio > 0.1f;
+                SpeakerWindowScore score = SpeakerScoringBackend.Score(
+                    embedding,
+                    bank,
+                    purposePolicy.Threshold,
+                    purposePolicy.IndeterminateScoreMargin,
+                    _policy.Scoring,
+                    competitors,
+                    _cohort,
+                    in cohortStats,
+                    speechSeconds,
+                    stats.MeanNearEndProbability,
+                    doubleTalkContext);
+                evidence.SetScore(kind, score);
             }
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Speaker bank comparison failed for window [{Start},{End}).", job.StartSample, job.EndSampleExclusive);
-            return Failed(job, SpeakerVerificationReason.ProviderError, quality);
+            _logger.LogWarning(ex, "Speaker bank comparison failed for window [{Start},{End}) mode={Mode}.", job.StartSample, job.EndSampleExclusive, job.Mode);
+            return Failed(job, SpeakerVerificationReason.ProviderError, quality, stats);
         }
 
         return evidence;
     }
 
+    private SpeakerPurposePolicy ResolvePolicyForBank(SpeakerPurposeBank bank)
+        => bank == SpeakerPurposeBank.DoubleTalkNearEnd
+            ? _policy.Get(SpeakerVerificationPurpose.BargeInCommand)
+            : _policy.Get(SpeakerVerificationPurpose.Wakeup).Enabled
+                ? _policy.Get(SpeakerVerificationPurpose.Wakeup)
+                : _policy.Get(SpeakerVerificationPurpose.SingleTalk);
+
+    private void LogCompletedJob(
+        in QueuedJob queued,
+        SpeakerWindowEvidence evidence,
+        int queueDepth,
+        double queueWaitMs,
+        long embeddingTicks,
+        long started,
+        long completedAt)
+    {
+        if (!_logger.IsEnabled(LogLevel.Debug))
+            return;
+
+        if (!queued.Job.IsPrefetch)
+        {
+            if (evidence.Kind == SpeakerWindowEvidenceKind.Ineligible)
+            {
+                _logger.LogDebug(
+                    "Speaker inference completed: candidate={CandidateId}, epoch={Epoch}, range=[{Start},{End}), mode={Mode}, kind={Kind}, " +
+                    "reason={Reason}, rms={Rms:F4}, speechRatio={SpeechRatio:F2}, clip={ClippingRatio:F4}, dc={DcOffset:F4}, " +
+                    "queueDepth={QueueDepth}, queueWaitMs={QueueWaitMs:F1}, embeddingMs={EmbeddingMs:F1}, jobMs={JobMs:F1}, totalMs={TotalMs:F1}.",
+                    queued.Job.CandidateId.Value,
+                    queued.Job.StreamEpoch,
+                    queued.Job.StartSample,
+                    queued.Job.EndSampleExclusive,
+                    queued.Job.Mode,
+                    evidence.Kind,
+                    evidence.Reason,
+                    evidence.Quality.Rms,
+                    evidence.Quality.SpeechRatio,
+                    evidence.Quality.ClippingRatio,
+                    evidence.Quality.DcOffset,
+                    queueDepth,
+                    queueWaitMs,
+                    embeddingTicks * 1000d / Stopwatch.Frequency,
+                    Stopwatch.GetElapsedTime(started, completedAt).TotalMilliseconds,
+                    Stopwatch.GetElapsedTime(queued.EnqueuedAt, completedAt).TotalMilliseconds);
+            }
+            else
+            {
+                _logger.LogDebug(
+                    "Speaker inference completed: candidate={CandidateId}, epoch={Epoch}, range=[{Start},{End}), mode={Mode}, kind={Kind}, " +
+                    "compactedSamples={CompactedSamples}, echoMasked={EchoMasked}, queueDepth={QueueDepth}, queueWaitMs={QueueWaitMs:F1}, " +
+                    "embeddingMs={EmbeddingMs:F1}, jobMs={JobMs:F1}, totalMs={TotalMs:F1}.",
+                    queued.Job.CandidateId.Value,
+                    queued.Job.StreamEpoch,
+                    queued.Job.StartSample,
+                    queued.Job.EndSampleExclusive,
+                    queued.Job.Mode,
+                    evidence.Kind,
+                    evidence.CompactedStats.CompactedSamples,
+                    evidence.CompactedStats.EchoMaskedSamples,
+                    queueDepth,
+                    queueWaitMs,
+                    embeddingTicks * 1000d / Stopwatch.Frequency,
+                    Stopwatch.GetElapsedTime(started, completedAt).TotalMilliseconds,
+                    Stopwatch.GetElapsedTime(queued.EnqueuedAt, completedAt).TotalMilliseconds);
+            }
+        }
+        else if (evidence.Kind == SpeakerWindowEvidenceKind.Ineligible &&
+            evidence.Reason is SpeakerVerificationReason.Clipping or SpeakerVerificationReason.DcOffset or SpeakerVerificationReason.InvalidEmbedding)
+        {
+            _logger.LogDebug(
+                "Speaker prefetch window rejected: epoch={Epoch}, range=[{Start},{End}), reason={Reason}, " +
+                "rms={Rms:F4}, speechRatio={SpeechRatio:F2}, clip={ClippingRatio:F4}, dc={DcOffset:F4}.",
+                queued.Job.StreamEpoch,
+                queued.Job.StartSample,
+                queued.Job.EndSampleExclusive,
+                evidence.Reason,
+                evidence.Quality.Rms,
+                evidence.Quality.SpeechRatio,
+                evidence.Quality.ClippingRatio,
+                evidence.Quality.DcOffset);
+        }
+    }
+
     private static SpeakerWindowEvidence Failed(
         in SpeakerInferenceJob job,
         SpeakerVerificationReason reason,
-        SpeakerWindowQuality quality = default)
-        => new(
-            job.StreamEpoch,
-            job.StartSample,
-            job.EndSampleExclusive,
-            SpeakerWindowEvidenceKind.Failed,
-            reason,
-            quality);
-
-    private static bool IsFiniteNonZero(float[] embedding)
-    {
-        double sumSq = 0;
-        for (int i = 0; i < embedding.Length; i++)
-        {
-            if (!float.IsFinite(embedding[i]))
-                return false;
-            sumSq += (double)embedding[i] * embedding[i];
-        }
-        return sumSq > 0;
-    }
+        SpeakerWindowQuality quality = default,
+        SpeakerCompactedAudioStats stats = default)
+        => new(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, SpeakerWindowEvidenceKind.Failed, reason, quality, job.Mode, compactedStats: stats);
 
     internal static SpeakerVerificationReason MapTimelineFailure(SpeakerTimelineFailure failure)
         => failure switch
@@ -523,7 +703,6 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
     {
         public static QueuedJobComparer Instance { get; } = new();
 
-        /// <summary>Higher priority sorts last so <see cref="SortedSet{T}.Max"/> is the next job; ties keep FIFO.</summary>
         public int Compare(QueuedJob x, QueuedJob y)
         {
             int priority = ((int)x.Job.Priority).CompareTo((int)y.Job.Priority);

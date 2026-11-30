@@ -25,6 +25,7 @@ internal sealed class SpeakerVerificationPolicy
         float minFrameRms,
         bool prefixHighConfidenceEnabled,
         int prefixHighConfidenceSamples,
+        SpeakerScoringPolicy scoring,
         SpeakerPurposePolicy wakeup,
         SpeakerPurposePolicy bargeInCommand,
         SpeakerPurposePolicy singleTalk)
@@ -38,6 +39,7 @@ internal sealed class SpeakerVerificationPolicy
         MinFrameRms = minFrameRms;
         PrefixHighConfidenceEnabled = prefixHighConfidenceEnabled;
         PrefixHighConfidenceSamples = prefixHighConfidenceSamples;
+        Scoring = scoring;
         _wakeup = wakeup;
         _bargeInCommand = bargeInCommand;
         _singleTalk = singleTalk;
@@ -52,6 +54,7 @@ internal sealed class SpeakerVerificationPolicy
     public float MinFrameRms { get; }
     public bool PrefixHighConfidenceEnabled { get; }
     public int PrefixHighConfidenceSamples { get; }
+    public SpeakerScoringPolicy Scoring { get; }
 
     public SpeakerPurposePolicy Get(SpeakerVerificationPurpose purpose)
         => purpose switch
@@ -162,6 +165,8 @@ internal sealed class SpeakerVerificationPolicy
             }
         }
 
+        SpeakerScoringPolicy scoring = CreateScoring(options.Scoring ?? new SpeakerScoringOptions(), speaker, retentionSamples);
+
         return new SpeakerVerificationPolicy(
             speaker.SampleRate,
             windowSamples,
@@ -172,9 +177,68 @@ internal sealed class SpeakerVerificationPolicy
             options.MinFrameRms,
             options.PrefixHighConfidenceEnabled,
             prefixSamples,
+            scoring,
             wakeup,
             bargeIn,
             singleTalk);
+    }
+
+    private static SpeakerScoringPolicy CreateScoring(SpeakerScoringOptions options, ISpeakerService speaker, long retentionSamples)
+    {
+        if (options.CohortTopK is < 1 or > 200)
+            throw new InvalidOperationException("Speaker.Scoring.CohortTopK must be within [1, 200].");
+        if (!float.IsFinite(options.AsNormWeight) || options.AsNormWeight is < 0f or > 1f)
+            throw new InvalidOperationException("Speaker.Scoring.AsNormWeight must be finite and within [0, 1].");
+        if (!float.IsFinite(options.AsNormTargetZ) || options.AsNormTargetZ is < -5f or > 10f)
+            throw new InvalidOperationException("Speaker.Scoring.AsNormTargetZ must be finite and within [-5, 10].");
+        if (!float.IsFinite(options.AsNormScale) || options.AsNormScale is <= 0f or > 20f)
+            throw new InvalidOperationException("Speaker.Scoring.AsNormScale must be finite and within (0, 20].");
+        if (!float.IsFinite(options.AsNormMaxAdjustment) || options.AsNormMaxAdjustment is < 0f or > 0.5f)
+            throw new InvalidOperationException("Speaker.Scoring.AsNormMaxAdjustment must be finite and within [0, 0.5].");
+        if (!float.IsFinite(options.TtsOrthogonalFloor) || options.TtsOrthogonalFloor is < 0.25f or > 1f)
+            throw new InvalidOperationException("Speaker.Scoring.TtsOrthogonalFloor must be finite and within [0.25, 1].");
+        if (!float.IsFinite(options.TtsEchoDominanceMinScore) || options.TtsEchoDominanceMinScore is < 0f or > 1f)
+            throw new InvalidOperationException("Speaker.Scoring.TtsEchoDominanceMinScore must be finite and within [0, 1].");
+        if (!float.IsFinite(options.TtsEchoDominanceMargin) || options.TtsEchoDominanceMargin is < 0f or > 1f)
+            throw new InvalidOperationException("Speaker.Scoring.TtsEchoDominanceMargin must be finite and within [0, 1].");
+        if (!float.IsFinite(options.TtsCompetitorPenaltyWeight) || options.TtsCompetitorPenaltyWeight is < 0f or > 1f)
+            throw new InvalidOperationException("Speaker.Scoring.TtsCompetitorPenaltyWeight must be finite and within [0, 1].");
+        if (!float.IsFinite(options.QmfDurationReferenceSeconds) || options.QmfDurationReferenceSeconds is <= 0f or > 10f)
+            throw new InvalidOperationException("Speaker.Scoring.QmfDurationReferenceSeconds must be finite and within (0, 10].");
+        if (!float.IsFinite(options.QmfDurationFloor) || options.QmfDurationFloor is <= 0f or > 1f)
+            throw new InvalidOperationException("Speaker.Scoring.QmfDurationFloor must be finite and within (0, 1].");
+        if (options.MaxEvaluationWindowMs is < 500 or > 10000)
+            throw new InvalidOperationException("Speaker.Scoring.MaxEvaluationWindowMs must be within [500, 10000].");
+        if (options.MinCompactedSpeechMs is < 100 or > 2000)
+            throw new InvalidOperationException("Speaker.Scoring.MinCompactedSpeechMs must be within [100, 2000].");
+        if (options.MinCompactedSpeechMs > options.MaxEvaluationWindowMs)
+            throw new InvalidOperationException("Speaker.Scoring.MinCompactedSpeechMs must be <= MaxEvaluationWindowMs.");
+        if (!float.IsFinite(options.NearEndMaskMinProbability) || options.NearEndMaskMinProbability is < 0f or > 1f)
+            throw new InvalidOperationException("Speaker.Scoring.NearEndMaskMinProbability must be finite and within [0, 1].");
+        if (!float.IsFinite(options.RenderActiveRms) || options.RenderActiveRms is < 0f or > 1f)
+            throw new InvalidOperationException("Speaker.Scoring.RenderActiveRms must be finite and within [0, 1].");
+        if (options.MaxCompetitorPrototypes is < 0 or > 16)
+            throw new InvalidOperationException("Speaker.Scoring.MaxCompetitorPrototypes must be within [0, 16].");
+
+        int maxEvalSamples = checked((int)Math.Min(retentionSamples, MillisecondsToSamples(speaker, options.MaxEvaluationWindowMs)));
+        int minCompactedSamples = MillisecondsToSamples(speaker, options.MinCompactedSpeechMs);
+        return new SpeakerScoringPolicy(
+            options.CohortTopK,
+            options.AsNormWeight,
+            options.AsNormTargetZ,
+            options.AsNormScale,
+            options.AsNormMaxAdjustment,
+            options.TtsOrthogonalFloor,
+            options.TtsEchoDominanceMinScore,
+            options.TtsEchoDominanceMargin,
+            options.TtsCompetitorPenaltyWeight,
+            options.QmfDurationReferenceSeconds,
+            options.QmfDurationFloor,
+            maxEvalSamples,
+            minCompactedSamples,
+            options.NearEndMaskMinProbability,
+            options.RenderActiveRms,
+            options.MaxCompetitorPrototypes);
     }
 
     private static SpeakerPurposePolicy CreatePurpose(

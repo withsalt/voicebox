@@ -6,4 +6,6 @@ internal readonly record struct SpeakerInferenceJob(
     long EndSampleExclusive,
     SpeakerInferencePriority Priority,
     SpeakerCandidateId CandidateId,
-    bool IsPrefetch);
+    bool IsPrefetch,
+    SpeakerInferenceMode Mode = SpeakerInferenceMode.RawWindow,
+    float[]? ExternalAudio = null);

@@ -12,7 +12,8 @@ internal readonly record struct SpeakerCandidateProgress(
     bool HasFocusInterval,
     bool StrongUpstreamEvidence,
     bool HasRecentOwnerPrior,
-    SpeakerSampleRange ActiveCandidateJob)
+    SpeakerSampleRange ActiveCandidateJob,
+    int FullCoverageSpeechSamples = 0)
 {
     public bool CandidateExhausted => InputComplete && RingCaughtUp;
 

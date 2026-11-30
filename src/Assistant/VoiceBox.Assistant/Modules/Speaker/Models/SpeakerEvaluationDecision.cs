@@ -21,7 +21,8 @@ internal readonly record struct SpeakerEvaluationDecision
         bool hasReportedScore,
         SpeakerSampleRange pendingWindow,
         bool isExistingCandidateJob,
-        bool isPrefixJob)
+        bool isPrefixJob,
+        SpeakerInferenceMode requestedMode)
     {
         Kind = kind;
         Status = status;
@@ -37,6 +38,7 @@ internal readonly record struct SpeakerEvaluationDecision
         PendingWindow = pendingWindow;
         IsExistingCandidateJob = isExistingCandidateJob;
         IsPrefixJob = isPrefixJob;
+        RequestedMode = requestedMode;
     }
 
     public SpeakerEvaluationDecisionKind Kind { get; }
@@ -53,6 +55,7 @@ internal readonly record struct SpeakerEvaluationDecision
     public SpeakerSampleRange PendingWindow { get; }
     public bool IsExistingCandidateJob { get; }
     public bool IsPrefixJob { get; }
+    public SpeakerInferenceMode RequestedMode { get; }
 
     public float Score => HasReportedScore ? ReportedScore.Reported : 0f;
 
@@ -79,7 +82,8 @@ internal readonly record struct SpeakerEvaluationDecision
             hasReportedScore: true,
             SpeakerSampleRange.Empty,
             isExistingCandidateJob: false,
-            isPrefixJob: false);
+            isPrefixJob: false,
+            SpeakerInferenceMode.RawWindow);
 
     public static SpeakerEvaluationDecision Mismatch(
         SpeakerVerificationReason reason,
@@ -100,7 +104,8 @@ internal readonly record struct SpeakerEvaluationDecision
             hasReportedScore: true,
             SpeakerSampleRange.Empty,
             isExistingCandidateJob: false,
-            isPrefixJob: false);
+            isPrefixJob: false,
+            SpeakerInferenceMode.RawWindow);
 
     public static SpeakerEvaluationDecision InsufficientEvidence(
         SpeakerVerificationReason reason,
@@ -121,7 +126,8 @@ internal readonly record struct SpeakerEvaluationDecision
             hasReportedScore: hasReportedScore,
             SpeakerSampleRange.Empty,
             isExistingCandidateJob: false,
-            isPrefixJob: false);
+            isPrefixJob: false,
+            SpeakerInferenceMode.RawWindow);
 
     public static SpeakerEvaluationDecision Unavailable(SpeakerVerificationReason reason, int requiredMatches)
         => new(
@@ -138,7 +144,8 @@ internal readonly record struct SpeakerEvaluationDecision
             hasReportedScore: false,
             SpeakerSampleRange.Empty,
             isExistingCandidateJob: false,
-            isPrefixJob: false);
+            isPrefixJob: false,
+            SpeakerInferenceMode.RawWindow);
 
     public static SpeakerEvaluationDecision WaitForAudio(SpeakerVerificationReason reason)
         => new(
@@ -155,7 +162,8 @@ internal readonly record struct SpeakerEvaluationDecision
             hasReportedScore: false,
             SpeakerSampleRange.Empty,
             isExistingCandidateJob: false,
-            isPrefixJob: false);
+            isPrefixJob: false,
+            SpeakerInferenceMode.RawWindow);
 
     public static SpeakerEvaluationDecision WaitForExistingInference(SpeakerSampleRange pendingWindow)
         => new(
@@ -172,9 +180,13 @@ internal readonly record struct SpeakerEvaluationDecision
             hasReportedScore: false,
             pendingWindow,
             isExistingCandidateJob: true,
-            isPrefixJob: false);
+            isPrefixJob: false,
+            SpeakerInferenceMode.RawWindow);
 
-    public static SpeakerEvaluationDecision ScheduleInference(SpeakerSampleRange requestedWindow, bool isPrefixJob)
+    public static SpeakerEvaluationDecision ScheduleInference(
+        SpeakerSampleRange requestedWindow,
+        bool isPrefixJob,
+        SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
         => new(
             SpeakerEvaluationDecisionKind.NeedsInference,
             SpeakerVerificationStatus.Pending,
@@ -189,5 +201,6 @@ internal readonly record struct SpeakerEvaluationDecision
             hasReportedScore: false,
             requestedWindow,
             isExistingCandidateJob: false,
-            isPrefixJob: isPrefixJob);
+            isPrefixJob: isPrefixJob,
+            mode);
 }

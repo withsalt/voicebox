@@ -60,6 +60,9 @@ namespace VoiceBox.Assistant.Api.Configuration
         /// </summary>
         public SpeakerConfirmationOptions Confirmation { get; set; } = new();
 
+        /// <summary>紧凑扩张窗评估、双讲近端掩码与打分后端（TTS 负类、Cohort AS-Norm、QMF 校准）参数。</summary>
+        public SpeakerScoringOptions Scoring { get; set; } = new();
+
         internal string ResolveProfilePath()
             => Path.GetFullPath(Path.IsPathRooted(ProfilePath) ? ProfilePath : Path.Combine(AppContext.BaseDirectory, ProfilePath));
 
@@ -77,6 +80,7 @@ namespace VoiceBox.Assistant.Api.Configuration
             WakeupStrongScoreMargin = WakeupStrongScoreMargin,
             Threshold = Threshold,
             Confirmation = Confirmation?.Clone()!,
+            Scoring = Scoring?.Clone()!,
         };
     }
 }

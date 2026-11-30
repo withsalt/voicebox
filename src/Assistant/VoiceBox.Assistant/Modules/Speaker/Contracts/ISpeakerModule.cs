@@ -1,6 +1,7 @@
 using VoiceBox.Assistant.Composition.Plans;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
+using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Contracts;
@@ -19,6 +20,8 @@ internal interface ISpeakerModule : ISpeakerEvidenceProvider, ISpeakerVerificati
     SpeakerVerificationPolicy Policy { get; }
 
     void SetPlaybackActive(bool active);
+
+    void ObserveNearEndQuality(in SpeakerNearEndFrameQuality quality) { }
 
     void Start();
 

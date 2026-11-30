@@ -28,13 +28,35 @@ internal sealed class SpeakerCaptureFrameFactory
             return false;
         }
 
+        ReadOnlyMemory<float> render = frame.RenderReference;
+        float renderRms = ComputeRms(render.Span);
         identity = new SpeakerCaptureFrame(
             timeline.SourceRange,
             frame.SampleRate,
             frame.Channels,
             audio,
             frame.HasDiscontinuity,
-            _descriptor.FrontendFingerprint);
+            _descriptor.FrontendFingerprint,
+            render,
+            renderRms);
         return true;
+    }
+
+    private static float ComputeRms(ReadOnlySpan<float> samples)
+    {
+        if (samples.IsEmpty)
+            return 0f;
+        double energy = 0;
+        int count = 0;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            float value = samples[i];
+            if (float.IsFinite(value))
+            {
+                energy += (double)value * value;
+                count++;
+            }
+        }
+        return count > 0 ? (float)Math.Sqrt(energy / count) : 0f;
     }
 }

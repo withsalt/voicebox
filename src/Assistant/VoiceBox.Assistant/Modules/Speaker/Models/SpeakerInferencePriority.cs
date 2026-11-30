@@ -1,15 +1,12 @@
-using Microsoft.Extensions.Logging;
-using System.Diagnostics;
-using VoiceBox.Core.Services.SpeakerService;
-
 namespace VoiceBox.Assistant.Modules.Speaker.Models;
 
-/// <summary>Scheduling priority; higher runs first. Prefetch always yields to a formal candidate.</summary>
+/// <summary>Scheduling priority; higher runs first. Background learning and prefetch always yield to formal candidates.</summary>
 internal enum SpeakerInferencePriority
 {
-    WakeupPrefetch = 0,
-    BargeInPrefetch = 1,
-    SingleTalk = 2,
-    WakeupCandidate = 3,
-    BargeInCommandCandidate = 4,
+    CompetitorLearning = 0,
+    WakeupPrefetch = 1,
+    BargeInPrefetch = 2,
+    SingleTalk = 3,
+    WakeupCandidate = 4,
+    BargeInCommandCandidate = 5,
 }

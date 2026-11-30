@@ -25,7 +25,11 @@ internal readonly record struct SpeakerVerificationResult(
     long PendingWindowStartSample = -1,
     long PendingWindowEndSampleExclusive = -1,
     int MissingWindows = 0,
-    long LatestEvaluatedWindowStartSample = -1)
+    long LatestEvaluatedWindowStartSample = -1,
+    float LogLikelihoodRatio = 0f,
+    float CompetitorScore = float.NaN,
+    float OrthogonalOwnerScore = float.NaN,
+    float CohortNormalizedScore = float.NaN)
 {
     public bool IsFinal => Status != SpeakerVerificationStatus.Pending;
 

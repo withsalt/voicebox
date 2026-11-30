@@ -3,8 +3,9 @@ using VoiceBox.Assistant.Modules.Speaker.Models;
 namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 
 /// <summary>
-/// Pure functional core for speaker verification decisions. Holds no references to loggers,
-/// schedulers, speaker services, audio timelines, or mutable caches.
+/// Pure functional core for speaker verification decisions, combining compacted growing-window
+/// evaluation, quality-weighted multi-window embedding fusion, echo-dominance rejection, and
+/// continuous SPRT LLR acceptance/rejection. Holds zero runtime infrastructure or mutable state.
 /// </summary>
 internal sealed class SpeakerDecisionPolicy
 {
@@ -23,47 +24,101 @@ internal sealed class SpeakerDecisionPolicy
             return SpeakerEvaluationDecision.Unavailable(readFailure, policy.RequiredMatches);
 
         bool speechSufficientOrFocus = progress.SpeechSufficient || progress.HasFocusInterval;
+        bool hasCompactedScored = summary.Compacted.State == SpeakerCompactedObservationState.Scored;
+        int fullCoverageSpeech = progress.FullCoverageSpeechSamples > 0 ? progress.FullCoverageSpeechSamples : policy.MinimumSpeechSamples;
 
-        // 2. Latest scored window high confidence, zero rejected votes, and sufficient speech or focus.
-        if (summary.LatestScoredHighConfidence && summary.RejectedWindows == 0 && speechSufficientOrFocus)
+        // 2. High-confidence fast acceptance (SPRT upper fast boundary) with zero rejected votes and no echo dominance.
+        if (summary.RejectedWindows == 0 && !summary.HasEchoDominatedEvidence && speechSufficientOrFocus)
         {
-            long priorEnd = summary.LatestMatchedRange.IsValid
-                ? summary.LatestMatchedRange.EndSampleExclusive
-                : summary.LatestScoredRange.EndSampleExclusive;
-            return SpeakerEvaluationDecision.Match(
-                SpeakerVerificationReason.HighConfidenceMatch,
-                requiredMatches: 1,
-                supportingRange: summary.LatestScoredRange,
-                priorEvidenceEnd: priorEnd,
-                score: summary.BestWindowScore,
-                highConfidence: true);
+            if (summary.LatestScoredHighConfidence)
+            {
+                long priorEnd = summary.LatestMatchedRange.IsValid
+                    ? summary.LatestMatchedRange.EndSampleExclusive
+                    : summary.LatestScoredRange.EndSampleExclusive;
+                return SpeakerEvaluationDecision.Match(
+                    SpeakerVerificationReason.HighConfidenceMatch,
+                    requiredMatches: 1,
+                    supportingRange: summary.LatestScoredRange,
+                    priorEvidenceEnd: priorEnd,
+                    score: summary.BestWindowScore,
+                    highConfidence: true);
+            }
+
+            if (hasCompactedScored && summary.Compacted.IsHighConfidence)
+            {
+                return SpeakerEvaluationDecision.Match(
+                    SpeakerVerificationReason.HighConfidenceMatch,
+                    requiredMatches: 1,
+                    supportingRange: summary.Compacted.Range,
+                    priorEvidenceEnd: summary.Compacted.Range.EndSampleExclusive,
+                    score: summary.Compacted.Score,
+                    highConfidence: true);
+            }
+
+            if (summary.HasFusedScore && summary.FusedIsHighConfidence)
+            {
+                SpeakerSampleRange supporting = CombineRange(summary.FirstMatchedRange, summary.LatestMatchedRange, summary.LatestScoredRange);
+                return SpeakerEvaluationDecision.Match(
+                    SpeakerVerificationReason.HighConfidenceMatch,
+                    requiredMatches: 1,
+                    supportingRange: supporting,
+                    priorEvidenceEnd: supporting.EndSampleExclusive,
+                    score: summary.FusedScore,
+                    highConfidence: true);
+            }
         }
 
-        // 3. Latest scored window normal match, zero rejected votes, and strong upstream or recent owner prior.
+        // 3. Strong upstream evidence or recent owner prior + positive current match.
         bool strongUpstream = policy.AllowStrongUpstreamOneVote && progress.StrongUpstreamEvidence;
         bool recentOwnerPrior = progress.HasRecentOwnerPrior;
-        if (summary.LatestScoredMatched && summary.RejectedWindows == 0 && (strongUpstream || recentOwnerPrior) && speechSufficientOrFocus)
+        if (summary.RejectedWindows == 0 && !summary.HasEchoDominatedEvidence && (strongUpstream || recentOwnerPrior) && speechSufficientOrFocus)
         {
-            long priorEnd = summary.LatestMatchedRange.IsValid
-                ? summary.LatestMatchedRange.EndSampleExclusive
-                : summary.LatestScoredRange.EndSampleExclusive;
-            return SpeakerEvaluationDecision.Match(
-                strongUpstream ? SpeakerVerificationReason.StrongUpstreamMatch : SpeakerVerificationReason.RecentOwnerPriorMatch,
-                requiredMatches: 1,
-                supportingRange: summary.LatestScoredRange,
-                priorEvidenceEnd: priorEnd,
-                score: summary.BestWindowScore,
-                usedStrongUpstream: strongUpstream,
-                usedRecentOwnerPrior: !strongUpstream && recentOwnerPrior);
+            if (summary.LatestScoredMatched)
+            {
+                long priorEnd = summary.LatestMatchedRange.IsValid
+                    ? summary.LatestMatchedRange.EndSampleExclusive
+                    : summary.LatestScoredRange.EndSampleExclusive;
+                return SpeakerEvaluationDecision.Match(
+                    strongUpstream ? SpeakerVerificationReason.StrongUpstreamMatch : SpeakerVerificationReason.RecentOwnerPriorMatch,
+                    requiredMatches: 1,
+                    supportingRange: summary.LatestScoredRange,
+                    priorEvidenceEnd: priorEnd,
+                    score: summary.BestWindowScore,
+                    usedStrongUpstream: strongUpstream,
+                    usedRecentOwnerPrior: !strongUpstream && recentOwnerPrior);
+            }
+
+            if (hasCompactedScored && summary.Compacted.IsMatch)
+            {
+                return SpeakerEvaluationDecision.Match(
+                    strongUpstream ? SpeakerVerificationReason.StrongUpstreamMatch : SpeakerVerificationReason.RecentOwnerPriorMatch,
+                    requiredMatches: 1,
+                    supportingRange: summary.Compacted.Range,
+                    priorEvidenceEnd: summary.Compacted.Range.EndSampleExclusive,
+                    score: summary.Compacted.Score,
+                    usedStrongUpstream: strongUpstream,
+                    usedRecentOwnerPrior: !strongUpstream && recentOwnerPrior);
+            }
+
+            if (summary.HasFusedScore && summary.FusedIsMatch)
+            {
+                SpeakerSampleRange supporting = CombineRange(summary.FirstMatchedRange, summary.LatestMatchedRange, summary.LatestScoredRange);
+                return SpeakerEvaluationDecision.Match(
+                    strongUpstream ? SpeakerVerificationReason.StrongUpstreamMatch : SpeakerVerificationReason.RecentOwnerPriorMatch,
+                    requiredMatches: 1,
+                    supportingRange: supporting,
+                    priorEvidenceEnd: supporting.EndSampleExclusive,
+                    score: summary.FusedScore,
+                    usedStrongUpstream: strongUpstream,
+                    usedRecentOwnerPrior: !strongUpstream && recentOwnerPrior);
+            }
         }
 
-        // 4. Normal matched votes reach RequiredMatches with sufficient speech (rejected votes allowed).
-        if (summary.MatchedWindows >= policy.RequiredMatches && progress.SpeechSufficient)
+        // 4. Multi-window majority, compacted growing/short utterance match, or quality-weighted fused SPRT match.
+        if (summary.MatchedWindows >= policy.RequiredMatches && progress.SpeechSufficient && !summary.HasEchoDominatedEvidence)
         {
             SpeakerSampleRange supporting = CombineRange(summary.FirstMatchedRange, summary.LatestMatchedRange, summary.LatestScoredRange);
-            long priorEnd = summary.LatestMatchedRange.IsValid
-                ? summary.LatestMatchedRange.EndSampleExclusive
-                : supporting.EndSampleExclusive;
+            long priorEnd = summary.LatestMatchedRange.IsValid ? summary.LatestMatchedRange.EndSampleExclusive : supporting.EndSampleExclusive;
             return SpeakerEvaluationDecision.Match(
                 SpeakerVerificationReason.MajorityMatch,
                 requiredMatches: policy.RequiredMatches,
@@ -72,9 +127,47 @@ internal sealed class SpeakerDecisionPolicy
                 score: summary.BestWindowScore);
         }
 
-        // 5. Prefix high confidence when allowed and no rejected votes exist.
+        if (hasCompactedScored && summary.Compacted.IsMatch && speechSufficientOrFocus && !summary.Compacted.Score.IsEchoDominated)
+        {
+            bool sufficientCompactedEvidence = progress.CandidateExhausted
+                || summary.Compacted.CompactedSpeechSamples >= fullCoverageSpeech
+                || summary.MatchedWindows >= policy.RequiredMatches
+                || summary.Compacted.Score.LogLikelihoodRatio >= 1.5f;
+            if (sufficientCompactedEvidence)
+            {
+                return SpeakerEvaluationDecision.Match(
+                    SpeakerVerificationReason.CompactedUtteranceMatch,
+                    requiredMatches: 1,
+                    supportingRange: summary.Compacted.Range,
+                    priorEvidenceEnd: summary.Compacted.Range.EndSampleExclusive,
+                    score: summary.Compacted.Score);
+            }
+        }
+
+        if (summary.HasFusedScore
+            && summary.FusedIsMatch
+            && summary.ObservedWindows >= policy.RequiredMatches
+            && summary.RejectedWindows == 0
+            && !summary.HasEchoDominatedEvidence
+            && progress.SpeechSufficient
+            && summary.CumulativeLlr >= 0f)
+        {
+            SpeakerSampleRange supporting = CombineRange(summary.FirstMatchedRange, summary.LatestMatchedRange, summary.LatestScoredRange);
+            return SpeakerEvaluationDecision.Match(
+                SpeakerVerificationReason.AggregatedMatch,
+                requiredMatches: policy.RequiredMatches,
+                supportingRange: supporting,
+                priorEvidenceEnd: supporting.EndSampleExclusive,
+                score: summary.FusedScore);
+        }
+
+        // 5. Prefix high confidence when allowed and no rejected votes or echo dominance exist.
         bool prefixAllowed = prefixHighConfidenceEnabled && AllowsPrefix(completionMode);
-        if (prefixAllowed && summary.RejectedWindows == 0 && summary.Prefix.State == SpeakerPrefixObservationState.Scored && summary.Prefix.IsHighConfidence)
+        if (prefixAllowed
+            && summary.RejectedWindows == 0
+            && !summary.HasEchoDominatedEvidence
+            && summary.Prefix.State == SpeakerPrefixObservationState.Scored
+            && summary.Prefix.IsHighConfidence)
         {
             return SpeakerEvaluationDecision.Match(
                 SpeakerVerificationReason.PrefixHighConfidenceMatch,
@@ -85,28 +178,65 @@ internal sealed class SpeakerDecisionPolicy
                 highConfidence: true);
         }
 
-        // 6. Early majority rejection when allowed by purpose or candidate exhaustion.
-        if ((CanRejectBeforeExhausted(completionMode) || progress.CandidateExhausted) &&
-            summary.RejectedWindows >= policy.RequiredMatches &&
-            summary.MatchedWindows == 0)
+        // 6. Early rejection: echo-dominated mismatch, compacted mismatch, or majority mismatch.
+        if (CanRejectBeforeExhausted(completionMode) || progress.CandidateExhausted)
         {
-            SpeakerSampleRange supporting = CombineRange(summary.FirstRejectedRange, summary.LatestRejectedRange, summary.LatestScoredRange);
-            return SpeakerEvaluationDecision.Mismatch(
-                SpeakerVerificationReason.MajorityMismatch,
-                requiredMatches: policy.RequiredMatches,
-                supportingRange: supporting,
-                score: summary.BestWindowScore);
+            if (hasCompactedScored && summary.Compacted.Score.IsEchoDominated && summary.MatchedWindows == 0)
+            {
+                return SpeakerEvaluationDecision.Mismatch(
+                    SpeakerVerificationReason.EchoDominatedMismatch,
+                    requiredMatches: 1,
+                    supportingRange: summary.Compacted.Range,
+                    score: summary.Compacted.Score);
+            }
+
+            if (summary.RejectedWindows >= policy.RequiredMatches
+                && summary.MatchedWindows == 0
+                && summary.Compacted.State != SpeakerCompactedObservationState.Missing
+                && !(hasCompactedScored && summary.Compacted.IsMatch))
+            {
+                SpeakerSampleRange supporting = CombineRange(summary.FirstRejectedRange, summary.LatestRejectedRange, summary.LatestScoredRange);
+                return SpeakerEvaluationDecision.Mismatch(
+                    summary.HasEchoDominatedEvidence ? SpeakerVerificationReason.EchoDominatedMismatch : SpeakerVerificationReason.MajorityMismatch,
+                    requiredMatches: policy.RequiredMatches,
+                    supportingRange: supporting,
+                    score: summary.BestWindowScore);
+            }
+
+            if (hasCompactedScored
+                && summary.Compacted.IsRejected
+                && summary.MatchedWindows == 0
+                && progress.SpeechSufficient
+                && (summary.Compacted.HasEchoMasking || summary.MissingWindows == 0)
+                && (progress.CandidateExhausted || summary.Compacted.CompactedSpeechSamples >= fullCoverageSpeech))
+            {
+                return SpeakerEvaluationDecision.Mismatch(
+                    summary.Compacted.Score.IsEchoDominated ? SpeakerVerificationReason.EchoDominatedMismatch : SpeakerVerificationReason.MajorityMismatch,
+                    requiredMatches: 1,
+                    supportingRange: summary.Compacted.Range,
+                    score: summary.Compacted.Score);
+            }
         }
 
-        // 7. Inference need: keep existing in-flight candidate job, else request Prefix, else earliest missing window.
+        // 7. Inference need: keep existing in-flight candidate job, else Prefix, else echo-masked
+        // CompactedNearEnd (prioritized before raw windows to avoid scoring echo-contaminated audio),
+        // else earliest missing standard window, else clean Compacted (short, silence-diluted, or growing).
         if (progress.ActiveCandidateJob.IsValid)
             return SpeakerEvaluationDecision.WaitForExistingInference(progress.ActiveCandidateJob);
 
         if (prefixAllowed && summary.RejectedWindows == 0 && summary.Prefix.State == SpeakerPrefixObservationState.Missing && summary.Prefix.Range.IsValid)
             return SpeakerEvaluationDecision.ScheduleInference(summary.Prefix.Range, isPrefixJob: true);
 
+        if (summary.Compacted.State == SpeakerCompactedObservationState.Missing && summary.Compacted.HasEchoMasking && summary.Compacted.Range.IsValid)
+        {
+            return SpeakerEvaluationDecision.ScheduleInference(summary.Compacted.Range, isPrefixJob: false, mode: summary.Compacted.Mode);
+        }
+
         if (summary.NextMissingWindow.IsValid)
-            return SpeakerEvaluationDecision.ScheduleInference(summary.NextMissingWindow, isPrefixJob: false);
+            return SpeakerEvaluationDecision.ScheduleInference(summary.NextMissingWindow, isPrefixJob: false, mode: SpeakerInferenceMode.RawWindow);
+
+        if (summary.Compacted.State == SpeakerCompactedObservationState.Missing && summary.Compacted.Range.IsValid)
+            return SpeakerEvaluationDecision.ScheduleInference(summary.Compacted.Range, isPrefixJob: false, mode: summary.Compacted.Mode);
 
         // 8. Continue collecting / waiting for audio according to purpose completion semantics.
         if (!progress.GeometryComplete && !progress.CandidateExhausted)
@@ -122,14 +252,18 @@ internal sealed class SpeakerDecisionPolicy
             return SpeakerEvaluationDecision.WaitForAudio(SpeakerVerificationReason.WaitingForEvidence);
 
         // 9. Terminal without match.
-        if (summary.ObservedWindows == 0 && summary.FailedWindows > 0)
+        if (summary.ObservedWindows == 0 && !hasCompactedScored && (summary.FailedWindows > 0 || summary.Compacted.State == SpeakerCompactedObservationState.Failed))
         {
+            SpeakerVerificationReason failure = summary.Compacted.State == SpeakerCompactedObservationState.Failed
+                ? summary.Compacted.FailureReason
+                : summary.LatestFailureReason;
             return SpeakerEvaluationDecision.Unavailable(
-                summary.LatestFailureReason == SpeakerVerificationReason.None ? SpeakerVerificationReason.ProviderError : summary.LatestFailureReason,
+                failure == SpeakerVerificationReason.None ? SpeakerVerificationReason.ProviderError : failure,
                 policy.RequiredMatches);
         }
 
         if (summary.ObservedWindows == 0 &&
+            !hasCompactedScored &&
             progress.SelectedWindowCount == 0 &&
             prefixAllowed &&
             summary.Prefix.State == SpeakerPrefixObservationState.Failed)
@@ -139,11 +273,23 @@ internal sealed class SpeakerDecisionPolicy
                 policy.RequiredMatches);
         }
 
+        if (hasCompactedScored
+            && summary.Compacted.IsRejected
+            && summary.MatchedWindows == 0
+            && (summary.Compacted.Score.IsEchoDominated || progress.SpeechSufficient))
+        {
+            return SpeakerEvaluationDecision.Mismatch(
+                summary.Compacted.Score.IsEchoDominated ? SpeakerVerificationReason.EchoDominatedMismatch : SpeakerVerificationReason.MajorityMismatch,
+                requiredMatches: 1,
+                supportingRange: summary.Compacted.Range,
+                score: summary.Compacted.Score);
+        }
+
         if (summary.RejectedWindows > summary.MatchedWindows && summary.RejectedWindows > 0)
         {
             SpeakerSampleRange supporting = CombineRange(summary.FirstRejectedRange, summary.LatestRejectedRange, summary.LatestScoredRange);
             return SpeakerEvaluationDecision.Mismatch(
-                SpeakerVerificationReason.MajorityMismatch,
+                summary.HasEchoDominatedEvidence ? SpeakerVerificationReason.EchoDominatedMismatch : SpeakerVerificationReason.MajorityMismatch,
                 requiredMatches: policy.RequiredMatches,
                 supportingRange: supporting,
                 score: summary.BestWindowScore);
@@ -183,10 +329,8 @@ internal sealed class SpeakerDecisionPolicy
         SpeakerPurposePolicy policy,
         SpeakerPurposeCompletionMode completionMode)
     {
-        if (summary.ObservedWindows == 0)
+        if (summary.ObservedWindows == 0 && summary.Compacted.State != SpeakerCompactedObservationState.Scored)
         {
-            // Overload is governed by InputComplete (not CandidateExhausted): open SingleTalk
-            // defers while ASR runs; completed queries and realtime purposes fail closed.
             if (!progress.InputComplete && DefersOverloadWhileInputOpen(completionMode))
                 return SpeakerEvaluationDecision.WaitForExistingInference(SpeakerSampleRange.Empty);
 

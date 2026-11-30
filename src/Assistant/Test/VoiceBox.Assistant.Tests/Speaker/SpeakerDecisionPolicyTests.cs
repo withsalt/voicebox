@@ -399,6 +399,126 @@ public sealed class SpeakerDecisionPolicyTests
         Assert.Equal(SpeakerVerificationReason.RuntimeStopping, stopped.Reason);
     }
 
+    [Fact]
+    public void CompactedUtterance_MatchesShortExhaustedCandidateAndEchoDominatedRejectsEarly()
+    {
+        SpeakerPurposePolicy purpose = Purpose(SpeakerVerificationPurpose.BargeInCommand, requiredMatches: 2);
+        var shortRange = new SpeakerSampleRange(0, 4800);
+        var matchScore = new SpeakerWindowScore(0.62f, 0.64f, 0.63f, CalibratedScore: 0.63f, LogLikelihoodRatio: 1.2f);
+        SpeakerCandidateProgress exhaustedShort = Progress(inputComplete: true, ringCaughtUp: true, speechSufficient: true, selectedWindows: 0);
+
+        SpeakerEvidenceSummary compactedMatch = EmptySummary() with
+        {
+            HasBestScore = true,
+            BestWindowScore = matchScore,
+            Compacted = new SpeakerCompactedObservation(
+                SpeakerCompactedObservationState.Scored,
+                shortRange,
+                SpeakerInferenceMode.CompactedNearEnd,
+                4800,
+                matchScore,
+                IsMatch: true,
+                IsHighConfidence: false,
+                IsRejected: false,
+                SpeakerVerificationReason.None),
+        };
+        SpeakerEvaluationDecision matched = _policy.Decide(in exhaustedShort, in compactedMatch, purpose, SpeakerPurposeCompletionMode.SlidingRealtime, false);
+        Assert.Equal(SpeakerVerificationStatus.Match, matched.Status);
+        Assert.Equal(SpeakerVerificationReason.CompactedUtteranceMatch, matched.Reason);
+        Assert.Equal(shortRange, matched.SupportingRange);
+
+        // Echo-dominated compacted evidence rejects immediately even before input completes.
+        SpeakerCandidateProgress openCandidate = Progress(inputComplete: false, ringCaughtUp: true, speechSufficient: false, selectedWindows: 0);
+        var echoScore = new SpeakerWindowScore(0.15f, 0.16f, 0.15f, CalibratedScore: 0.15f, LogLikelihoodRatio: -5.0f, CompetitorScore: 0.92f, IsEchoDominated: true);
+        SpeakerEvidenceSummary echoDominated = EmptySummary() with
+        {
+            HasBestScore = true,
+            BestWindowScore = echoScore,
+            HasEchoDominatedEvidence = true,
+            Compacted = new SpeakerCompactedObservation(
+                SpeakerCompactedObservationState.Scored,
+                shortRange,
+                SpeakerInferenceMode.CompactedNearEnd,
+                4800,
+                echoScore,
+                IsMatch: false,
+                IsHighConfidence: false,
+                IsRejected: true,
+                SpeakerVerificationReason.None,
+                HasEchoMasking: true),
+        };
+        SpeakerEvaluationDecision rejected = _policy.Decide(in openCandidate, in echoDominated, purpose, SpeakerPurposeCompletionMode.SlidingRealtime, false);
+        Assert.Equal(SpeakerVerificationStatus.Mismatch, rejected.Status);
+        Assert.Equal(SpeakerVerificationReason.EchoDominatedMismatch, rejected.Reason);
+    }
+
+    [Fact]
+    public void MultiWindowFusedEmbedding_MatchesAmbiguousWindowsViaAggregatedMatch()
+    {
+        SpeakerPurposePolicy purpose = Purpose(SpeakerVerificationPurpose.BargeInCommand, requiredMatches: 2);
+        SpeakerCandidateProgress progress = Progress(inputComplete: false, ringCaughtUp: true, speechSufficient: true, selectedWindows: 2);
+        var w1 = new SpeakerSampleRange(0, 8000);
+        var w2 = new SpeakerSampleRange(1600, 9600);
+        var fusedScore = new SpeakerWindowScore(0.64f, 0.65f, 0.64f, CalibratedScore: 0.64f, LogLikelihoodRatio: 1.4f);
+
+        SpeakerEvidenceSummary summary = EmptySummary() with
+        {
+            AmbiguousWindows = 2,
+            HasBestScore = true,
+            BestWindowScore = fusedScore,
+            HasLatestScoredWindow = true,
+            LatestScoredRange = w2,
+            HasFusedScore = true,
+            FusedScore = fusedScore,
+            FusedIsMatch = true,
+            CumulativeLlr = 1.4f,
+        };
+
+        SpeakerEvaluationDecision decision = _policy.Decide(in progress, in summary, purpose, SpeakerPurposeCompletionMode.SlidingRealtime, false);
+        Assert.Equal(SpeakerVerificationStatus.Match, decision.Status);
+        Assert.Equal(SpeakerVerificationReason.AggregatedMatch, decision.Reason);
+        Assert.Equal(fusedScore, decision.ReportedScore);
+    }
+
+    [Fact]
+    public void SchedulingPriority_EchoMaskedCompactedRunsBeforeRawWindow_CleanCompactedRunsAfterRawWindow()
+    {
+        SpeakerPurposePolicy purpose = Purpose(SpeakerVerificationPurpose.BargeInCommand, requiredMatches: 2);
+        SpeakerCandidateProgress progress = Progress(inputComplete: false, ringCaughtUp: true, speechSufficient: true, selectedWindows: 1);
+        var rawRange = new SpeakerSampleRange(0, 8000);
+        var compactedRange = new SpeakerSampleRange(0, 9600);
+
+        SpeakerEvidenceSummary echoMaskedSummary = EmptySummary() with
+        {
+            MissingWindows = 1,
+            NextMissingWindow = rawRange,
+            Compacted = new SpeakerCompactedObservation(
+                SpeakerCompactedObservationState.Missing,
+                compactedRange,
+                SpeakerInferenceMode.CompactedNearEnd,
+                4800,
+                default,
+                false,
+                false,
+                false,
+                SpeakerVerificationReason.None,
+                HasEchoMasking: true),
+        };
+        SpeakerEvaluationDecision echoDecision = _policy.Decide(in progress, in echoMaskedSummary, purpose, SpeakerPurposeCompletionMode.SlidingRealtime, false);
+        Assert.Equal(SpeakerEvaluationDecisionKind.NeedsInference, echoDecision.Kind);
+        Assert.Equal(SpeakerInferenceMode.CompactedNearEnd, echoDecision.RequestedMode);
+        Assert.Equal(compactedRange, echoDecision.PendingWindow);
+
+        SpeakerEvidenceSummary cleanSummary = echoMaskedSummary with
+        {
+            Compacted = echoMaskedSummary.Compacted with { Mode = SpeakerInferenceMode.CompactedClean, HasEchoMasking = false },
+        };
+        SpeakerEvaluationDecision cleanDecision = _policy.Decide(in progress, in cleanSummary, purpose, SpeakerPurposeCompletionMode.SlidingRealtime, false);
+        Assert.Equal(SpeakerEvaluationDecisionKind.NeedsInference, cleanDecision.Kind);
+        Assert.Equal(SpeakerInferenceMode.RawWindow, cleanDecision.RequestedMode);
+        Assert.Equal(rawRange, cleanDecision.PendingWindow);
+    }
+
     private static SpeakerPurposePolicy Purpose(
         SpeakerVerificationPurpose purpose,
         bool allowStrongUpstream = true,

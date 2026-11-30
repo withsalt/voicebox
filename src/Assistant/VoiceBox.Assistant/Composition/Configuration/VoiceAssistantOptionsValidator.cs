@@ -63,6 +63,7 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException("Speaker.Threshold must be null, finite, and within [-1, 1].", optionsParameterName);
             }
             ValidateConfirmation(speaker.Confirmation, speaker.Threshold, optionsParameterName);
+            ValidateScoring(speaker.Scoring, optionsParameterName);
             if (options.TtsSpeed is { } ttsSpeed && (!float.IsFinite(ttsSpeed) || ttsSpeed <= 0))
                 throw new ArgumentException("TtsSpeed must be null, finite, and > 0.", optionsParameterName);
             if (options.Listening is not { } listening)
@@ -168,6 +169,47 @@ namespace VoiceBox.Assistant.Composition.Configuration
                     $"{name}.HighConfidenceThreshold must be greater than the effective normal threshold.",
                     optionsParameterName);
             }
+        }
+
+        private static void ValidateScoring(SpeakerScoringOptions scoring, string optionsParameterName)
+        {
+            const string name = "Speaker.Scoring";
+            if (scoring is null)
+                throw new ArgumentException($"{name} must not be null.", optionsParameterName);
+            if (scoring.CohortTopK is < 1 or > 200)
+                throw new ArgumentException($"{name}.CohortTopK must be within [1, 200].", optionsParameterName);
+            if (!float.IsFinite(scoring.AsNormWeight) || scoring.AsNormWeight is < 0f or > 1f)
+                throw new ArgumentException($"{name}.AsNormWeight must be finite and within [0, 1].", optionsParameterName);
+            if (!float.IsFinite(scoring.AsNormTargetZ) || scoring.AsNormTargetZ is < -5f or > 10f)
+                throw new ArgumentException($"{name}.AsNormTargetZ must be finite and within [-5, 10].", optionsParameterName);
+            if (!float.IsFinite(scoring.AsNormScale) || scoring.AsNormScale is <= 0f or > 20f)
+                throw new ArgumentException($"{name}.AsNormScale must be finite and within (0, 20].", optionsParameterName);
+            if (!float.IsFinite(scoring.AsNormMaxAdjustment) || scoring.AsNormMaxAdjustment is < 0f or > 0.5f)
+                throw new ArgumentException($"{name}.AsNormMaxAdjustment must be finite and within [0, 0.5].", optionsParameterName);
+            if (!float.IsFinite(scoring.TtsOrthogonalFloor) || scoring.TtsOrthogonalFloor is < 0.25f or > 1f)
+                throw new ArgumentException($"{name}.TtsOrthogonalFloor must be finite and within [0.25, 1].", optionsParameterName);
+            if (!float.IsFinite(scoring.TtsEchoDominanceMinScore) || scoring.TtsEchoDominanceMinScore is < 0f or > 1f)
+                throw new ArgumentException($"{name}.TtsEchoDominanceMinScore must be finite and within [0, 1].", optionsParameterName);
+            if (!float.IsFinite(scoring.TtsEchoDominanceMargin) || scoring.TtsEchoDominanceMargin is < 0f or > 1f)
+                throw new ArgumentException($"{name}.TtsEchoDominanceMargin must be finite and within [0, 1].", optionsParameterName);
+            if (!float.IsFinite(scoring.TtsCompetitorPenaltyWeight) || scoring.TtsCompetitorPenaltyWeight is < 0f or > 1f)
+                throw new ArgumentException($"{name}.TtsCompetitorPenaltyWeight must be finite and within [0, 1].", optionsParameterName);
+            if (!float.IsFinite(scoring.QmfDurationReferenceSeconds) || scoring.QmfDurationReferenceSeconds is <= 0f or > 10f)
+                throw new ArgumentException($"{name}.QmfDurationReferenceSeconds must be finite and within (0, 10].", optionsParameterName);
+            if (!float.IsFinite(scoring.QmfDurationFloor) || scoring.QmfDurationFloor is <= 0f or > 1f)
+                throw new ArgumentException($"{name}.QmfDurationFloor must be finite and within (0, 1].", optionsParameterName);
+            if (scoring.MaxEvaluationWindowMs is < 500 or > 10000)
+                throw new ArgumentException($"{name}.MaxEvaluationWindowMs must be within [500, 10000].", optionsParameterName);
+            if (scoring.MinCompactedSpeechMs is < 100 or > 2000)
+                throw new ArgumentException($"{name}.MinCompactedSpeechMs must be within [100, 2000].", optionsParameterName);
+            if (scoring.MinCompactedSpeechMs > scoring.MaxEvaluationWindowMs)
+                throw new ArgumentException($"{name}.MinCompactedSpeechMs must be <= MaxEvaluationWindowMs.", optionsParameterName);
+            if (!float.IsFinite(scoring.NearEndMaskMinProbability) || scoring.NearEndMaskMinProbability is < 0f or > 1f)
+                throw new ArgumentException($"{name}.NearEndMaskMinProbability must be finite and within [0, 1].", optionsParameterName);
+            if (!float.IsFinite(scoring.RenderActiveRms) || scoring.RenderActiveRms is < 0f or > 1f)
+                throw new ArgumentException($"{name}.RenderActiveRms must be finite and within [0, 1].", optionsParameterName);
+            if (scoring.MaxCompetitorPrototypes is < 0 or > 16)
+                throw new ArgumentException($"{name}.MaxCompetitorPrototypes must be within [0, 16].", optionsParameterName);
         }
 
         /// <summary>

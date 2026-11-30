@@ -5,9 +5,10 @@ namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 
 /// <summary>
 /// Multi-prototype identity rule. A window matches when either the two closest prototypes agree
-/// (<c>top2Mean &gt;= threshold</c>) or the centroid and the best prototype both agree; a single
-/// outlying prototype can never authorize on its own. High confidence additionally requires the
-/// top-2 agreement to clear the high threshold while the centroid still supports it.
+/// (<c>effectiveTop2 &gt;= threshold</c>) or the centroid and the best prototype both agree; a single
+/// outlying prototype can never authorize on its own, and echo-dominated evidence never matches.
+/// High confidence additionally requires the top-2 agreement to clear the high threshold while the
+/// centroid still supports it.
 /// </summary>
 internal static class SpeakerProfileMatcher
 {
@@ -42,15 +43,17 @@ internal static class SpeakerProfileMatcher
     /// <summary>Threshold comparisons use <c>&gt;=</c> everywhere; boundary tests pin this.</summary>
     public static bool IsMatch(in SpeakerWindowScore score, float threshold)
         => score.IsFinite &&
-           (score.Top2MeanScore >= threshold || (score.CentroidScore >= threshold && score.BestPrototypeScore >= threshold));
+           !score.IsEchoDominated &&
+           (score.EffectiveTop2 >= threshold || (score.EffectiveCentroid >= threshold && score.EffectiveBest >= threshold));
 
     public static bool IsHighConfidence(in SpeakerWindowScore score, float threshold, float highConfidenceThreshold)
         => score.IsFinite &&
+           !score.IsEchoDominated &&
            highConfidenceThreshold > threshold &&
-           score.Top2MeanScore >= highConfidenceThreshold &&
-           score.CentroidScore >= threshold;
+           score.EffectiveTop2 >= highConfidenceThreshold &&
+           score.EffectiveCentroid >= threshold;
 
-    /// <summary>Clearly below threshold: not even the indeterminate margin is reached.</summary>
+    /// <summary>Clearly below threshold or dominated by active TTS echo.</summary>
     public static bool IsRejected(in SpeakerWindowScore score, float threshold, float indeterminateMargin)
-        => score.IsFinite && score.Reported < threshold - indeterminateMargin;
+        => score.IsFinite && (score.IsEchoDominated || score.Reported < threshold - indeterminateMargin);
 }
