@@ -2661,24 +2661,7 @@ public sealed partial class VoiceAssistantLifecycleTests
              publishSpeechEnded: static (_, _) => { },
             reportDataPlaneFault: static _ => { });
 
-        var request = new NearEndConfirmationLease(
-            OperationId: 1,
-            InitialAudio: [],
-            Decision: default,
-            Selection: new ActiveNearEndPreRollSelection(
-                "test",
-                Samples: 0,
-                StreamEpoch: 1,
-                DecisionStartSample: 0,
-                DecisionEndSample: 0,
-                SelectedStartSample: 0,
-                SelectedEndSample: 0),
-            EndpointVadCandidate: false,
-            IdentityRequired: false,
-            IdentityAuthorized: false,
-            CandidateId: default,
-            OwnerTurnId: 1,
-            SpeakerResult: default);
+        var request = CreateConfirmationLease(0);
         var confirmed = new SpeakingDecision(
             SpeakingDecisionKind.ConfirmedBargeIn,
             AsrSessionId: null,
@@ -2946,24 +2929,7 @@ public sealed partial class VoiceAssistantLifecycleTests
              publishSpeechEnded: static (_, _) => { },
             reportDataPlaneFault: faults.Add);
 
-        var request = new NearEndConfirmationLease(
-            OperationId: 1,
-            InitialAudio: [],
-            Decision: default,
-            Selection: new ActiveNearEndPreRollSelection(
-                "test",
-                Samples: 0,
-                StreamEpoch: 1,
-                DecisionStartSample: 0,
-                DecisionEndSample: 0,
-                SelectedStartSample: 0,
-                SelectedEndSample: 0),
-            EndpointVadCandidate: false,
-            IdentityRequired: false,
-            IdentityAuthorized: false,
-            CandidateId: default,
-            OwnerTurnId: 1,
-            SpeakerResult: default);
+        var request = CreateConfirmationLease(0);
         var confirmed = new SpeakingDecision(
             SpeakingDecisionKind.ConfirmedBargeIn,
             AsrSessionId: null,
@@ -3077,24 +3043,7 @@ public sealed partial class VoiceAssistantLifecycleTests
             reportDataPlaneFault: static _ => { });
         drainOwner = coordinator;
 
-        var request = new NearEndConfirmationLease(
-            OperationId: 1,
-            InitialAudio: [],
-            Decision: default,
-            Selection: new ActiveNearEndPreRollSelection(
-                "test",
-                Samples: 0,
-                StreamEpoch: 1,
-                DecisionStartSample: 0,
-                DecisionEndSample: 0,
-                SelectedStartSample: 0,
-                SelectedEndSample: 0),
-            EndpointVadCandidate: false,
-            IdentityRequired: false,
-            IdentityAuthorized: false,
-            CandidateId: default,
-            OwnerTurnId: 1,
-            SpeakerResult: default);
+        var request = CreateConfirmationLease(0);
         var confirmed = new SpeakingDecision(
             SpeakingDecisionKind.ConfirmedBargeIn,
             AsrSessionId: null,
@@ -3206,39 +3155,8 @@ public sealed partial class VoiceAssistantLifecycleTests
         drainOwner = coordinator;
 
         FeedRecognitionAudio(coordinator, startSample: 0, samples: [1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f]);
-        var request = new NearEndConfirmationLease(
-            OperationId: 1,
-            InitialAudio: [],
-            Decision: default,
-            Selection: new ActiveNearEndPreRollSelection(
-                "test",
-                Samples: 4,
-                StreamEpoch: 1,
-                DecisionStartSample: 0,
-                DecisionEndSample: 8,
-                SelectedStartSample: 0,
-                SelectedEndSample: 4),
-            EndpointVadCandidate: false,
-            IdentityRequired: false,
-            IdentityAuthorized: false,
-            CandidateId: default,
-            OwnerTurnId: 1,
-            SpeakerResult: default);
-        var confirmed = new SpeakingDecision(
-            SpeakingDecisionKind.ConfirmedBargeIn,
-            AsrSessionId: null,
-            ResponseToCancel: null,
-            InterruptedTurnId: 1,
-            OldState: AssistantState.Speaking,
-            TurnId: 1,
-            ConfirmedCandidateSamples: 0,
-            ConfirmedCandidateRms: 0,
-            ConfirmedConfirmationSamples: 0,
-            ConfirmedConfirmationRms: 0,
-            ConfirmationMinDurationMs: 0,
-            ConfirmationMinRms: 0,
-            ConfirmationInitialSuppressionMs: 0,
-            ConfirmedBargeInDiagnostics: default);
+        var request = CreateConfirmationLease(4);
+        var confirmed = CreateConfirmedDecision();
 
         coordinator.ApplyConfirmedCapture(request, confirmed);
         Assert.Equal(8L, coordinator.Module.Capture.DirectFeedNextSample);
@@ -3465,152 +3383,6 @@ public sealed partial class VoiceAssistantLifecycleTests
     }
 
     [Fact]
-    public async Task ActiveNearEndCapture_TakenConfirmationReplaysExactTailAndDuration()
-    {
-        var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
-        var coordinator = CreateDataPlaneCoordinator(services, faults);
-        coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
-        ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f, 5f]);
-
-        Assert.True(coordinator.TryAcquire(1, out var taken));
-        coordinator.ObserveDuplexAudio(
-            CreateDuplexFrame(sequence: 1, startSample: 0, sampleCount: 5),
-            playbackStartupGuardActive: false,
-            latestNearEndSpeech: true);
-        Assert.True(coordinator.Module.Replay.HasFrames);
-
-        coordinator.ApplyConfirmedCapture(taken, CreateConfirmedDecision());
-        await coordinator.AttachAsrSessionAsync(1, "validation-taken-tail");
-
-        Assert.Empty(faults);
-        Assert.False(coordinator.Module.Replay.HasFrames);
-        Assert.Equal(0.6d, coordinator.Module.Capture.SpeechDurationMs, 6);
-        Assert.Equal([3f, 4f, 5f], services.Asr.FedAudio["validation-taken-tail"].SelectMany(static chunk => chunk));
-    }
-
-    [Fact]
-    public async Task ActiveNearEndCapture_TailWaitsForRecognitionTimelineThenDrainsOnce()
-    {
-        var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
-        var coordinator = CreateDataPlaneCoordinator(services, faults);
-        coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
-        ObserveRecognitionAudio(coordinator, 0, [1f, 2f]);
-
-        Assert.True(coordinator.TryAcquire(1, out var taken));
-        coordinator.ObserveDuplexAudio(
-            CreateDuplexFrame(sequence: 1, startSample: 0, sampleCount: 5),
-            playbackStartupGuardActive: false,
-            latestNearEndSpeech: true);
-        coordinator.ApplyConfirmedCapture(taken, CreateConfirmedDecision());
-
-        Assert.True(coordinator.Module.Replay.HasFrames);
-        Assert.Equal(0d, coordinator.Module.Capture.SpeechDurationMs);
-
-        FeedRecognitionAudio(coordinator, 2, [3f, 4f, 5f]);
-        await coordinator.AttachAsrSessionAsync(1, "validation-late-tail");
-
-        Assert.Empty(faults);
-        Assert.False(coordinator.Module.Replay.HasFrames);
-        Assert.Equal(0.6d, coordinator.Module.Capture.SpeechDurationMs, 6);
-        Assert.Equal([3f, 4f, 5f], services.Asr.FedAudio["validation-late-tail"].SelectMany(static chunk => chunk));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ActiveNearEndCapture_ConfirmationTailRejectsEitherTimelineIdentityMismatch(bool generationMismatch)
-    {
-        var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
-        var coordinator = CreateDataPlaneCoordinator(services, faults);
-        ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
-        coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
-        Assert.True(coordinator.TryAcquire(1, out NearEndConfirmationLease taken));
-
-        long generation = coordinator.Module.Timeline.Generation;
-        long streamEpoch = coordinator.Module.Timeline.StreamEpoch;
-        var tail = generationMismatch
-            ? new NearEndConfirmationTailFrame(generation + 1, streamEpoch, 2, 4, false, true, 0.1)
-            : new NearEndConfirmationTailFrame(generation, streamEpoch + 1, 2, 4, false, true, 0.1);
-        Assert.True(coordinator.Module.Replay.TryWrite(in tail));
-
-        coordinator.ApplyConfirmedCapture(taken, CreateConfirmedDecision());
-
-        AssistantFailure failure = Assert.Single(faults);
-        Assert.Equal("confirmation-tail-timeline-mismatch", failure.MessageKey);
-        Assert.True(coordinator.Module.Replay.HasFrames);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ActiveNearEndCapture_DiscontinuityRetiresConfirmationTailWithoutFault(bool explicitDiscontinuity)
-    {
-        var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
-        var coordinator = CreateDataPlaneCoordinator(services, faults);
-        await coordinator.AttachAsrSessionAsync(1, "validation-discontinuity-tail");
-        coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
-        ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
-
-        Assert.True(coordinator.TryAcquire(1, out var taken));
-        coordinator.ObserveDuplexAudio(
-            CreateDuplexFrame(sequence: 1, startSample: 0, sampleCount: 5),
-            playbackStartupGuardActive: false,
-            latestNearEndSpeech: true);
-        coordinator.ApplyConfirmedCapture(taken, CreateConfirmedDecision());
-        Assert.True(coordinator.Module.Replay.HasFrames);
-
-        float[] discontinuousAudio = [5f, 6f];
-        var discontinuousRange = new CaptureRange(
-            StreamEpoch: 1,
-            StartSequenceNumber: 2,
-            EndSequenceNumber: 2,
-            StartSample: 5,
-            EndSampleExclusive: 7,
-            TimestampTicks: 2);
-        var discontinuousFrame = new ProcessedCaptureFrame(
-            discontinuousRange,
-            SampleRate: 16000,
-            Channels: 1,
-            Audio: discontinuousAudio,
-            DelaySamples: 0,
-            HasDiscontinuity: explicitDiscontinuity);
-        MainAudioObservation discontinuousObservation = coordinator.ObserveRecognitionAudio(discontinuousFrame);
-        coordinator.FeedFromRecognitionAudio(discontinuousAudio, discontinuousObservation);
-
-        Assert.Empty(faults);
-        Assert.False(coordinator.Module.Replay.HasFrames);
-
-        FeedRecognitionAudio(coordinator, 7, [8f, 9f]);
-        Assert.Equal([3f, 4f, 8f, 9f], services.Asr.FedAudio["validation-discontinuity-tail"].SelectMany(static chunk => chunk));
-    }
-
-    [Fact]
-    public void ActiveNearEndCapture_ConfirmationTailWaitsForAnActiveCapture()
-    {
-        var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
-        var coordinator = CreateDataPlaneCoordinator(services, faults);
-        coordinator.SeedPendingConfirmation(CreateConfirmationLease(2));
-        ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
-        Assert.True(coordinator.TryAcquire(1, out _));
-        coordinator.ObserveDuplexAudio(
-            CreateDuplexFrame(sequence: 1, startSample: 0, sampleCount: 4),
-            playbackStartupGuardActive: false,
-            latestNearEndSpeech: true);
-
-        // Capture is still idle: feeding the recognition observation must leave the tail queued.
-        FeedRecognitionAudio(coordinator, 4, [5f, 6f]);
-        Assert.Empty(faults);
-        Assert.True(coordinator.Module.Replay.HasFrames);
-        Assert.False(coordinator.Module.Replay.DrainActive);
-        Assert.Empty(services.Asr.FedAudio);
-    }
-
-    [Fact]
     public async Task NearEndDataPlane_ProcessedCaptureAndDuplexConcurrency_Converges()
     {
         var services = TestServices.Create();
@@ -3686,25 +3458,6 @@ public sealed partial class VoiceAssistantLifecycleTests
         // The steady callback path only reads immutable state, computes a decision and records
         // bounded metadata; a small tolerance absorbs runtime bookkeeping noise.
         Assert.InRange(allocated, 0, 256);
-    }
-
-    [Fact]
-    public void ActiveNearEndCapture_ZeroLengthConfirmationTailIsNotQueued()
-    {
-        var services = TestServices.Create();
-        var faults = new List<AssistantFailure>();
-        var coordinator = CreateDataPlaneCoordinator(services, faults);
-        coordinator.SeedPendingConfirmation(CreateConfirmationLease(4));
-        ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
-        Assert.True(coordinator.TryAcquire(1, out _));
-
-        coordinator.ObserveDuplexAudio(
-            CreateDuplexFrame(sequence: 1, startSample: 0, sampleCount: 4),
-            playbackStartupGuardActive: false,
-            latestNearEndSpeech: true);
-
-        Assert.Empty(faults);
-        Assert.False(coordinator.Module.Replay.HasFrames);
     }
 
     [Fact]
@@ -3820,21 +3573,17 @@ public sealed partial class VoiceAssistantLifecycleTests
         await coordinator.DrainAsrFeedQueueAsync();
         Assert.Equal([1f, 2f], services.Asr.FedAudio["validation-drain-one"].SelectMany(static chunk => chunk));
 
-        // The bounded replay queue is overflowed through the public duplex path: the first
-        // overflow reports one terminal data-plane fault, later overflows are absorbed.
+        // Overflowing the bounded pending ASR queue reports one terminal data-plane fault;
+        // later overflows are absorbed without duplicate faults.
         var faultServices = TestServices.Create();
         var faultFaults = new List<AssistantFailure>();
         var faulted = CreateDataPlaneCoordinator(faultServices, faultFaults);
-        faulted.SeedPendingConfirmation(CreateConfirmationLease(0));
+        faulted.ApplyConfirmedCapture(CreateConfirmationLease(0), CreateConfirmedDecision());
         for (int index = 0; index < 258; index++)
-        {
-            faulted.ObserveDuplexAudio(
-                CreateDuplexFrame(sequence: index + 1, startSample: index, sampleCount: 1),
-                playbackStartupGuardActive: false);
-        }
+            FeedRecognitionAudio(faulted, index, [(float)index]);
 
         AssistantFailure fault = Assert.Single(faultFaults);
-        Assert.Equal("confirmation-tail-overflow", fault.MessageKey);
+        Assert.Equal("asr-pending-queue-overflow", fault.MessageKey);
     }
 
     [Fact]
@@ -3917,15 +3666,15 @@ public sealed partial class VoiceAssistantLifecycleTests
             CreateDuplexFrame(sequence: 1, startSample: 0, sampleCount: 2),
             playbackStartupGuardActive: false,
             latestNearEndSpeech: true);
-        Assert.True(coordinator.Module.Replay.HasFrames);
+        Assert.Equal(2, coordinator.Module.Journal.ResumedSpeechEndSample);
         NearEndConfirmationLease stale = taken with { OperationId = 2 };
         confirmations.Abort(in stale);
         Assert.True(confirmations.GetDiagnosticSnapshot().ConfirmationPending);
-        Assert.True(coordinator.Module.Replay.HasFrames);
+        Assert.Equal(2, coordinator.Module.Journal.ResumedSpeechEndSample);
 
         confirmations.Abort(in taken);
         Assert.False(confirmations.GetDiagnosticSnapshot().ConfirmationPending);
-        Assert.False(coordinator.Module.Replay.HasFrames);
+        Assert.Equal(0, coordinator.Module.Journal.ResumedSpeechEndSample);
         Assert.Empty(faults);
     }
 
@@ -4604,10 +4353,10 @@ public sealed partial class VoiceAssistantLifecycleTests
         // The learned echo envelope is negative evidence rather than a hard veto. A strong,
         // time-aligned near-end probability can therefore win the fused decision.
         EmitNearEndFrames(services, count: 8, renderRms: 0.08, captureRms: 0.015, emitMainAudio: true);
+        await accepted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         EmitSilenceFrames(services, count: 12, renderRms: 0.08);
 
         await WaitUntilAsync(() => services.Asr.FinishCount >= 2);
-        await accepted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal(1, services.Audio.ClearQueueCount);
         await WaitUntilAsync(() => services.Audio.PlaybackGain == 1f);
         Assert.Equal(new[] { 0.15f, 1f }, services.Audio.PlaybackGainChanges);
@@ -5404,24 +5153,33 @@ public sealed partial class VoiceAssistantLifecycleTests
     }
 
     private static NearEndConfirmationLease CreateConfirmationLease(long selectedEndSample)
-        => new(
+    {
+        var selection = new ActiveNearEndPreRollSelection(
+            "test",
+            Samples: checked((int)selectedEndSample),
+            StreamEpoch: 1,
+            DecisionStartSample: 0,
+            DecisionEndSample: selectedEndSample + 4,
+            SelectedStartSample: 0,
+            SelectedEndSample: selectedEndSample);
+        var plan = new NearEndCapturePlan(
+            StreamEpoch: 1,
+            StartSample: 0,
+            Source: "test",
+            EndpointVadCandidate: false,
+            PreferEndpointVadStart: false,
+            Ready: true);
+        return new NearEndConfirmationLease(
             OperationId: 1,
             CandidateId: default,
             OwnerTurnId: 1,
-            Selection: new ActiveNearEndPreRollSelection(
-                "test",
-                Samples: checked((int)selectedEndSample),
-                StreamEpoch: 1,
-                DecisionStartSample: 0,
-                DecisionEndSample: selectedEndSample + 4,
-                SelectedStartSample: 0,
-                SelectedEndSample: selectedEndSample),
-            InitialAudio: [],
+            CaptureStart: NearEndCaptureStart.Ready(plan, selection, []),
             Decision: default,
             EndpointVadCandidate: false,
             IdentityRequired: false,
             IdentityAuthorized: false,
             SpeakerResult: default);
+    }
 
     private static SpeakingDecision CreateConfirmedDecision()
         => new(

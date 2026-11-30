@@ -157,22 +157,6 @@ internal static class NearEndDiagnosticsLog
             trigger);
     }
 
-    public static void LogTimelineCandidateCreated(ILogger logger, in BargeInDecision decision)
-    {
-        if (!logger.IsEnabled(LogLevel.Debug))
-            return;
-
-        logger.LogDebug(
-            "主动近端 barge-in 创建时间线候选: decisionReason={DecisionReason}, " +
-            "scoreMs={ScoreMs:F0}/{RequiredMs:F0}, range=[{StartSample},{EndSample}), epoch={StreamEpoch}.",
-            decision.Reason,
-            decision.ScoreDurationMs,
-            decision.RequiredDurationMs,
-            decision.StartSample,
-            decision.EndSampleExclusive,
-            decision.StreamEpoch);
-    }
-
     public static void LogCandidateCannotStart(ILogger logger, string outcome, in BargeInDecision decision)
     {
         if (!logger.IsEnabled(LogLevel.Debug))

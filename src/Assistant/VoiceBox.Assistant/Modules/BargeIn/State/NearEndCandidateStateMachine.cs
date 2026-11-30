@@ -42,6 +42,8 @@ internal sealed class NearEndCandidateStateMachine
     public bool EndpointObserved { get; private set; }
     public SpeakerVerificationResult SpeakerResult { get; private set; }
     public long Generation { get; private set; }
+    public long DeniedAnchorEpoch { get; private set; }
+    public long DeniedAnchorFloor { get; private set; }
 
     /// <summary>Opens an identity-confirmed candidate that must wait for its own speaker Match.</summary>
     public void BeginSpeaker(
@@ -67,32 +69,6 @@ internal sealed class NearEndCandidateStateMachine
         _pendingWindowStart = _pendingWindowEnd = -1;
         StrongUpstreamEvidence = strongUpstreamEvidence;
         DtdInterruptObserved = decision.Action == BargeInAction.Interrupt;
-        EndpointObserved = false;
-        SpeakerResult = default;
-        Generation = checked(Generation + 1);
-    }
-
-    /// <summary>
-    /// Opens an acoustic timeline candidate: the Interrupt is the whole authorization. The main
-    /// recognition stream can lag the detection stream, so the first confirmed decision is pinned
-    /// here; a retry must not adopt a continuously advancing window.
-    /// </summary>
-    public void BeginAuthorizedTimeline(in BargeInDecision decision, long ownerTurnId)
-    {
-        State = Status.Authorized;
-        IdentityRequired = false;
-        CandidateId = default;
-        OwnerTurnId = ownerTurnId;
-        Decision = decision;
-        AuthorizedDecision = decision;
-        StreamEpoch = decision.StreamEpoch;
-        MainStartSample = -1;
-        EndSample = decision.EndSampleExclusive;
-        DeadlineSample = decision.EndSampleExclusive;
-        InferenceReadyTimestamp = -1;
-        _pendingWindowStart = _pendingWindowEnd = -1;
-        StrongUpstreamEvidence = false;
-        DtdInterruptObserved = true;
         EndpointObserved = false;
         SpeakerResult = default;
         Generation = checked(Generation + 1);
@@ -191,4 +167,82 @@ internal sealed class NearEndCandidateStateMachine
     }
 
     public bool IsCurrent(long generation) => Active && Generation == generation;
+
+    public void TryMarkEndpointObserved(long streamEpoch, long endSampleExclusive)
+    {
+        if (Active && !Authorized && StreamEpoch == streamEpoch && endSampleExclusive > MainStartSample)
+            MarkEndpointObserved(endSampleExclusive);
+    }
+
+    public bool TryGetDeniedAnchorFloor(long streamEpoch, out long floor)
+    {
+        if (DeniedAnchorEpoch == streamEpoch && DeniedAnchorFloor > 0)
+        {
+            floor = DeniedAnchorFloor;
+            return true;
+        }
+
+        floor = 0;
+        return false;
+    }
+
+    public void RecordDeniedAnchor(in BargeInDecision decision, in SpeakerVerificationResult verdict)
+    {
+        long deniedEpoch = StreamEpoch;
+        long deniedFloor = ComputeDeniedAnchorFloor(in decision, in verdict, MainStartSample, EndSample);
+        if (deniedEpoch <= 0 || deniedFloor <= 0)
+            return;
+
+        if (DeniedAnchorEpoch != deniedEpoch)
+        {
+            DeniedAnchorEpoch = deniedEpoch;
+            DeniedAnchorFloor = deniedFloor;
+        }
+        else
+        {
+            DeniedAnchorFloor = Math.Max(DeniedAnchorFloor, deniedFloor);
+        }
+    }
+
+    public void ClearDeniedAnchor()
+    {
+        DeniedAnchorEpoch = 0;
+        DeniedAnchorFloor = 0;
+    }
+
+    public bool TryBuildSpeakerQuery(long generation, out SpeakerEvidenceQuery query)
+    {
+        query = default;
+        if (!Active || Authorized || !IsCurrent(generation) || MainStartSample < 0)
+            return false;
+
+        long candidateEnd = Math.Min(EndSample, DeadlineSample);
+        if (candidateEnd <= MainStartSample)
+            return false;
+
+        bool inputComplete = EndSample >= DeadlineSample || EndpointObserved;
+        query = new SpeakerEvidenceQuery(
+            SpeakerVerificationPurpose.BargeInCommand,
+            StreamEpoch,
+            MainStartSample,
+            candidateEnd,
+            InputComplete: inputComplete,
+            StrongUpstreamEvidence: StrongUpstreamEvidence,
+            CandidateId: CandidateId,
+            OwnerTurnId: OwnerTurnId);
+        return true;
+    }
+
+    private static long ComputeDeniedAnchorFloor(in BargeInDecision decision, in SpeakerVerificationResult verdict, long deniedAnchor, long deniedEnd)
+    {
+        long floor = deniedAnchor >= 0 ? checked(deniedAnchor + 1) : 0;
+        if (verdict.LatestEvaluatedWindowStartSample >= 0)
+            floor = Math.Max(floor, checked(verdict.LatestEvaluatedWindowStartSample + 1));
+        else if (decision.StartSample > 0)
+            floor = Math.Max(floor, decision.StartSample);
+
+        if (deniedEnd > 0 && floor > deniedEnd)
+            floor = deniedEnd;
+        return floor;
+    }
 }

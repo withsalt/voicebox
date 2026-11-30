@@ -40,9 +40,7 @@ internal sealed class PlaybackDuckingPolicy
     public CommandBatch Update(
         in DuplexAudioFrame frame,
         in BargeInDecision decision,
-        bool candidateActive,
         bool confirmationPending,
-        bool allowsDucking,
         long ownerTurnId,
         float duckGain,
         int releaseMs)
@@ -53,8 +51,7 @@ internal sealed class PlaybackDuckingPolicy
             first = Restore();
         }
 
-        if (!allowsDucking ||
-            frame.HasDiscontinuity ||
+        if (frame.HasDiscontinuity ||
             !NearEndDecisionRules.HasUsableTimeline(in decision) ||
             decision.StreamEpoch != frame.StreamEpoch ||
             duckGain >= 1)
@@ -64,7 +61,7 @@ internal sealed class PlaybackDuckingPolicy
 
         // Once DTD confirms, keep the reduced gain until the owner stops and clears its audio.
         // Do not briefly restore the old reply while the control loop catches up.
-        if (candidateActive || confirmationPending || decision.Action == BargeInAction.Interrupt)
+        if (confirmationPending || decision.Action == BargeInAction.Interrupt)
             return new CommandBatch(first, Command.None);
 
         long releaseSamples = AssistantAudioFormat.SamplesFromMilliseconds(

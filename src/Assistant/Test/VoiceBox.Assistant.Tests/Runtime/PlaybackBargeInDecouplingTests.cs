@@ -86,8 +86,8 @@ public sealed partial class VoiceAssistantLifecycleTests
 
         Assert.Equal(1, confirmations);
         Assert.True(harness.TryAcquire(confirmationOperationId, out NearEndConfirmationLease lease));
-        Assert.NotNull(lease.CapturePlan);
-        Assert.True(lease.CapturePlan!.Value.Ready);
+        Assert.True(lease.CaptureStart.IsReady);
+        Assert.True(lease.CapturePlan.Ready);
         Assert.Equal(identity, lease.IdentityRequired);
         Assert.Equal(identity, lease.IdentityAuthorized);
         Assert.False(harness.GetDiagnosticSnapshot().CandidateActive);
@@ -146,8 +146,8 @@ public sealed partial class VoiceAssistantLifecycleTests
         harness.ObserveDuplexAudio(CreateDuplexFrame(1, 0, 320), playbackStartupGuardActive: false);
         Assert.Equal(1, confirmations);
         Assert.True(harness.TryAcquire(confirmationOperationId, out NearEndConfirmationLease lease));
-        Assert.NotNull(lease.CapturePlan);
-        Assert.False(lease.CapturePlan!.Value.Ready);
+        Assert.False(lease.CaptureStart.IsReady);
+        Assert.False(lease.CapturePlan.Ready);
 
         harness.ApplyConfirmedCapture(lease, CreateConfirmedDecision());
         Assert.Equal(1, harness.GetDiagnosticSnapshot().ActiveTurnId);
@@ -384,9 +384,10 @@ public sealed partial class VoiceAssistantLifecycleTests
             EndpointVadCandidate: true,
             PreferEndpointVadStart: false,
             Ready: false);
-        NearEndConfirmationLease lease = CreateConfirmationLease(320) with
+        NearEndConfirmationLease baseLease = CreateConfirmationLease(320);
+        NearEndConfirmationLease lease = baseLease with
         {
-            CapturePlan = plan,
+            CaptureStart = NearEndCaptureStart.Pending(plan, baseLease.Selection),
             EndpointVadCandidate = true,
         };
         harness.SeedPendingConfirmation(lease);

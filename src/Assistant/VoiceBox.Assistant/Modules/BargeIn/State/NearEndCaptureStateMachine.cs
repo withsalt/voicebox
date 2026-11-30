@@ -34,7 +34,11 @@ internal sealed class NearEndCaptureStateMachine
         public static Finalization None => default;
     }
 
+    public readonly record struct PendingCapture(long TurnId, NearEndCapturePlan Plan, NearEndConfirmationLease Lease);
+
     private long _activeTurnId;
+    private PendingCapture? _pending;
+    private NearEndSpeechOrigin _speechOrigin;
     private long _nextSample;
     private long _directFeedSamples;
     private int _feedsInFlight;
@@ -85,6 +89,10 @@ internal sealed class NearEndCaptureStateMachine
 
     public long EndDrainDeadlineSample => _drainDeadlineSample;
 
+    public NearEndSpeechOrigin SpeechOrigin => _speechOrigin;
+
+    public bool HasPendingCapture => State == Status.Pending && _pending.HasValue && _activeTurnId == _pending.Value.TurnId;
+
     /// <summary>
     /// Lock-free read used by the duplex callback to skip frames before taking the data-plane
     /// lock. It is the only unsynchronized access on this machine.
@@ -92,9 +100,17 @@ internal sealed class NearEndCaptureStateMachine
     public long ReadActiveTurnIdVolatile() => Volatile.Read(ref _activeTurnId);
 
     /// <summary>Starts the capture for a committed turn. In-flight feeds and observations stay counted.</summary>
-    public void Start(long turnId, long firstFeedSample, double speechDurationMs, string preRollSource, int preRollSamples)
+    public void Start(
+        long turnId,
+        long firstFeedSample,
+        double speechDurationMs,
+        string preRollSource,
+        int preRollSamples,
+        in NearEndSpeechOrigin speechOrigin)
     {
         _activeTurnId = turnId;
+        _pending = null;
+        _speechOrigin = speechOrigin;
         ResetDrainFields();
         State = Status.DirectFeed;
         _nextSample = firstFeedSample;
@@ -106,21 +122,64 @@ internal sealed class NearEndCaptureStateMachine
     }
 
     /// <summary>
-    /// Registers capture ownership for an authorized interruption before its pre-roll is available.
-    /// The turn owns the capture, but no audio is accepted until <see cref="ActivatePending"/>.
+    /// Registers capture ownership together with its pending plan, confirmation lease and speech
+    /// origin. No audio is accepted until <see cref="ActivatePending"/> promotes it.
     /// </summary>
-    public void BeginPending(long turnId, long startSample, double speechDurationMs, string preRollSource, int preRollSamples)
+    public void BeginPending(
+        long turnId,
+        in NearEndCapturePlan plan,
+        in NearEndConfirmationLease lease,
+        double speechDurationMs,
+        in NearEndSpeechOrigin speechOrigin)
     {
         _activeTurnId = turnId;
+        _pending = new PendingCapture(turnId, plan, lease);
+        _speechOrigin = speechOrigin;
         ResetDrainFields();
         State = Status.Pending;
-        _nextSample = startSample;
+        _nextSample = plan.StartSample;
         _directFeedSamples = 0;
         _speechDurationMs = speechDurationMs;
         _silenceMs = 0;
-        _preRollSource = preRollSource;
-        _preRollSamples = preRollSamples;
+        _preRollSource = lease.Selection.Source;
+        _preRollSamples = lease.Selection.Samples;
     }
+
+    public bool TryGetPending(out PendingCapture pending)
+    {
+        if (State == Status.Pending && _pending is { } value && _activeTurnId == value.TurnId)
+        {
+            pending = value;
+            return true;
+        }
+
+        pending = default;
+        return false;
+    }
+
+    public bool RebasePending(long streamEpoch, long endSample)
+    {
+        if (!TryGetPending(out PendingCapture pending))
+            return false;
+        if (pending.Plan.StreamEpoch == streamEpoch && pending.Plan.StartSample <= endSample)
+            return false;
+
+        _pending = pending with
+        {
+            Plan = pending.Plan with
+            {
+                StreamEpoch = streamEpoch,
+                StartSample = endSample,
+            },
+        };
+        _nextSample = endSample;
+        return true;
+    }
+
+    public void ClearSpeechOrigin() => _speechOrigin = default;
+
+    public bool EndpointPredatesSpeech(long streamEpoch, long endpointSample)
+        => _speechOrigin.PredatesSpeech(streamEpoch, endpointSample);
 
     /// <summary>
     /// Promotes a pending capture once its first feed position is available. The caller drains the
@@ -131,6 +190,7 @@ internal sealed class NearEndCaptureStateMachine
         if (State != Status.Pending)
             return false;
 
+        _pending = null;
         State = Status.DirectFeed;
         ResetDrainFields();
         _nextSample = firstFeedSample;
@@ -142,6 +202,8 @@ internal sealed class NearEndCaptureStateMachine
     public void Stop()
     {
         _activeTurnId = 0;
+        _pending = null;
+        _speechOrigin = default;
         State = Status.Idle;
         _nextSample = 0;
         _directFeedSamples = 0;

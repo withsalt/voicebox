@@ -53,7 +53,8 @@ public sealed partial class VoiceAssistantLifecycleTests
 
         AssistantRuntime runtime = GetPrivateField<AssistantRuntime>(assistant, "_runtime");
         NearEndDataPlane endpoint = GetPrivateField<NearEndDataPlane>(runtime, "_nearEnd");
-        NearEndCaptureStateMachine capture = GetPrivateField<NearEndCaptureStateMachine>(endpoint, "_capture");
+        NearEndState state = GetPrivateField<NearEndState>(endpoint, "_state");
+        NearEndCaptureStateMachine capture = GetPrivateField<NearEndCaptureStateMachine>(state, "_capture");
         long turnId = capture.ActiveTurnId;
         int finishCount = services.Asr.FinishCount;
 
@@ -196,7 +197,7 @@ public sealed partial class VoiceAssistantLifecycleTests
     }
 
     [Fact]
-    public async Task ActiveNearEndCapture_ReplayResumptionIsAppliedBeforeItsPcmReachesOldTarget()
+    public async Task ActiveNearEndCapture_QueuedResumedSpeechPreventsOldEndpointFromTruncatingImmediateCommit()
     {
         var services = TestServices.Create();
         var faults = new List<AssistantFailure>();
@@ -207,16 +208,15 @@ public sealed partial class VoiceAssistantLifecycleTests
         coordinator.ObserveUnownedEndpointSpeechEnded();
         coordinator.ObserveEndpointSpeechEnded();
         coordinator.ObserveDuplexAudio(CreateDuplexFrame(1, 4, 20), false, latestNearEndSpeech: true);
-        await coordinator.AttachAsrSessionAsync(1, "resumed-replay");
+        await coordinator.AttachAsrSessionAsync(1, "resumed-immediate");
         float[] resumedAudio = Enumerable.Range(5, 20).Select(static value => (float)value).ToArray();
         coordinator.DataPlane.BeginEndpointObservation();
         try
         {
-            // Confirmation commits during a capture callback, before the main PCM catches
-            // up to the already queued DTD tail. The processed endpoint is still provisional.
+            // Confirmation commits after duplex observed resumed speech past the acknowledged
+            // unowned endpoint. The old endpoint must be filtered out instead of draining at 4.
             coordinator.ApplyConfirmedCapture(CreateConfirmationLease(4), CreateConfirmedDecision());
-            Assert.True(coordinator.Module.Replay.HasFrames);
-            Assert.True(coordinator.Module.Capture.EndDrainPending);
+            Assert.False(coordinator.Module.Capture.EndDrainPending);
             FeedRecognitionAudio(coordinator, 4, resumedAudio);
         }
         finally
@@ -224,10 +224,45 @@ public sealed partial class VoiceAssistantLifecycleTests
             coordinator.DataPlane.CompleteEndpointObservation();
         }
 
-        Assert.False(coordinator.Module.Replay.HasFrames);
         Assert.False(coordinator.Module.Capture.EndDrainPending);
         Assert.Equal(0, speechEnded);
         Assert.Empty(faults);
-        Assert.Equal(resumedAudio, services.Asr.FedAudio["resumed-replay"].SelectMany(static chunk => chunk));
+        Assert.Equal(resumedAudio, services.Asr.FedAudio["resumed-immediate"].SelectMany(static chunk => chunk));
+    }
+
+    [Fact]
+    public async Task ActiveNearEndCapture_QueuedResumedSpeechPreventsOldEndpointFromTruncatingPendingActivation()
+    {
+        var services = TestServices.Create();
+        var faults = new List<AssistantFailure>();
+        int speechEnded = 0;
+        var coordinator = CreateDataPlaneCoordinator(services, faults, (_, _) => speechEnded++);
+        ObserveRecognitionAudio(coordinator, 0, [1f, 2f, 3f, 4f]);
+        var pendingPlan = new NearEndCapturePlan(
+            StreamEpoch: 1,
+            StartSample: 4,
+            Source: "main-timeline",
+            EndpointVadCandidate: false,
+            PreferEndpointVadStart: false,
+            Ready: false);
+        NearEndConfirmationLease baseLease = CreateConfirmationLease(4);
+        NearEndConfirmationLease lease = baseLease with { CaptureStart = NearEndCaptureStart.Pending(pendingPlan, baseLease.Selection) };
+        coordinator.SeedPendingConfirmation(lease);
+        coordinator.ObserveUnownedEndpointSpeechEnded();
+        coordinator.ObserveEndpointSpeechEnded();
+        coordinator.ObserveDuplexAudio(CreateDuplexFrame(1, 4, 20), false, latestNearEndSpeech: true);
+        await coordinator.AttachAsrSessionAsync(1, "resumed-pending");
+
+        coordinator.ApplyConfirmedCapture(lease, CreateConfirmedDecision());
+        Assert.True(coordinator.Module.Capture.Pending);
+
+        float[] resumedAudio = Enumerable.Range(5, 20).Select(static value => (float)value).ToArray();
+        FeedRecognitionAudio(coordinator, 4, resumedAudio);
+
+        Assert.False(coordinator.Module.Capture.Pending);
+        Assert.False(coordinator.Module.Capture.EndDrainPending);
+        Assert.Equal(0, speechEnded);
+        Assert.Empty(faults);
+        Assert.Equal(resumedAudio, services.Asr.FedAudio["resumed-pending"].SelectMany(static chunk => chunk));
     }
 }

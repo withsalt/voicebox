@@ -180,32 +180,36 @@ public sealed partial class VoiceAssistantLifecycleTests
         Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Policies.NearEndEndpointPolicy"));
         Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.State.NearEndSpeakerCandidateState"));
         Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.State.NearEndCaptureSession"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Buffering.NearEndReplayBuffer"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Models.NearEndConfirmationTailFrame"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Contracts.INearEndAuthorizationPolicy"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Policies.AcousticAuthorizationPolicy"));
+        Assert.Null(assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Policies.SpeakerAuthorizationPolicy"));
 
         Type dataPlane = assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Controllers.NearEndDataPlane")!;
+        Type state = assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.State.NearEndState")!;
+        Type capturePipeline = assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Controllers.NearEndCapturePipeline")!;
+        Type acousticTrigger = assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Controllers.AcousticNearEndTrigger")!;
+        Type speakerTrigger = assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Controllers.SpeakerNearEndTrigger")!;
+        Type planner = assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Policies.NearEndCapturePlanner")!;
+        Type effects = assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.Controllers.NearEndEffectExecutor")!;
         Type detector = assembly.GetType("VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers.RenderAwarePlaybackBargeInDetector")!;
 
-        // Timeline, endpoint, candidate, capture, confirmation, replay, ducking and effects each
-        // have exactly one owner type.
-        string[] dataPlaneFieldTypes = dataPlane
-            .GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
-            .Select(static field => field.FieldType.Name)
-            .ToArray();
-        Assert.Contains("NearEndTimelineBuffer", dataPlaneFieldTypes);
-        Assert.Contains("NearEndEndpointTracker", dataPlaneFieldTypes);
-        Assert.Contains("NearEndCandidateStateMachine", dataPlaneFieldTypes);
-        Assert.Contains("NearEndCaptureStateMachine", dataPlaneFieldTypes);
-        Assert.Contains("NearEndConfirmationJournal", dataPlaneFieldTypes);
-        Assert.Contains("NearEndReplayBuffer", dataPlaneFieldTypes);
-        Assert.Contains("PlaybackDuckingPolicy", dataPlaneFieldTypes);
+        // NearEndDataPlane is a thin composition facade holding only layered collaborators, never locks or raw sub-machines.
+        FieldInfo[] dataPlaneFields = dataPlane.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        string[] dataPlaneFieldTypes = dataPlaneFields.Select(static field => field.FieldType.Name).ToArray();
+        string[] dataPlaneFieldNames = dataPlaneFields.Select(static field => field.Name).ToArray();
+        Assert.Contains("NearEndState", dataPlaneFieldTypes);
+        Assert.Contains("INearEndTriggerStrategy", dataPlaneFieldTypes);
+        Assert.Contains("NearEndConfirmationCoordinator", dataPlaneFieldTypes);
+        Assert.Contains("NearEndCapturePipeline", dataPlaneFieldTypes);
+        Assert.Contains("NearEndEndpointCoordinator", dataPlaneFieldTypes);
         Assert.Contains("NearEndEffectExecutor", dataPlaneFieldTypes);
-
-        // The retired flattened state must not reappear on the aggregate root.
-        string[] dataPlaneFieldNames = dataPlane
-            .GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
-            .Select(static field => field.Name)
-            .ToArray();
         foreach (string retired in new[]
         {
+            "_lock",
+            "_feedGate",
+            "_speakerEvaluationGate",
             "_activeTurnId",
             "_directFeed",
             "_endDrainPending",
@@ -216,6 +220,66 @@ public sealed partial class VoiceAssistantLifecycleTests
         {
             Assert.DoesNotContain(retired, dataPlaneFieldNames);
         }
+
+        // NearEndState privately owns the single state lock and every near-end sub-state owner, with zero runtime infrastructure.
+        FieldInfo[] stateFields = state.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        string[] stateFieldTypes = stateFields.Select(static field => field.FieldType.Name).ToArray();
+        FieldInfo stateLockField = Assert.Single(stateFields, static field => field.Name == "_lock");
+        Assert.True(stateLockField.IsPrivate);
+        Assert.Contains("NearEndTimelineBuffer", stateFieldTypes);
+        Assert.Contains("NearEndEndpointTracker", stateFieldTypes);
+        Assert.Contains("NearEndCandidateStateMachine", stateFieldTypes);
+        Assert.Contains("NearEndCaptureStateMachine", stateFieldTypes);
+        Assert.Contains("NearEndConfirmationJournal", stateFieldTypes);
+        Assert.Contains("NearEndPendingTimerSlot", stateFieldTypes);
+        Assert.Contains("PlaybackDuckingPolicy", stateFieldTypes);
+        Assert.Contains("NearEndSpeakerWaitSlot", stateFieldTypes);
+        Assert.DoesNotContain(stateFields, static field => field.Name is "_feedGate" or "_speakerEvaluationGate");
+        Assert.DoesNotContain(stateFields, static field => field.FieldType.Name is
+            "ILogger" or
+            "TimeProvider" or
+            "IRuntimeTaskTracker" or
+            "NearEndEffectExecutor" or
+            "IActiveNearEndConversationView" or
+            "IActiveNearEndDecisionSource" or
+            "IRuntimeLivenessView" or
+            "IPlaybackDuckingControl" or
+            "IActiveNearEndSignalSink" or
+            "INearEndRecognitionAudioSink" or
+            "ISpeakerEvidenceProvider");
+        Assert.DoesNotContain(
+            state.GetProperties(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public),
+            static prop => prop.PropertyType == typeof(object));
+
+        // Operation gates are strictly private to their single owners, and BargeIn has zero BoundedMpscQueue references.
+        Type[] bargeInTypes = assembly.GetTypes()
+            .Where(static type => type.Namespace?.StartsWith("VoiceBox.Assistant.Modules.BargeIn", StringComparison.Ordinal) == true)
+            .ToArray();
+        foreach (Type type in bargeInTypes)
+        {
+            FieldInfo[] fields = type.GetFields(BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            Assert.DoesNotContain(fields, static field => field.FieldType.Name.StartsWith("BoundedMpscQueue", StringComparison.Ordinal));
+            if (type != capturePipeline)
+                Assert.DoesNotContain(fields, static field => field.Name == "_feedGate");
+            if (type != speakerTrigger)
+                Assert.DoesNotContain(fields, static field => field.Name == "_speakerEvaluationGate");
+        }
+
+        Assert.True(Assert.Single(capturePipeline.GetFields(BindingFlags.Instance | BindingFlags.NonPublic), static f => f.Name == "_feedGate").IsPrivate);
+        Assert.True(
+            Assert.Single(speakerTrigger.GetFields(BindingFlags.Instance | BindingFlags.NonPublic), static f => f.Name == "_speakerEvaluationGate").IsPrivate);
+
+        // Static dual-mode isolation: acoustic trigger carries zero speaker state; speaker trigger carries zero ducking policy.
+        FieldInfo[] acousticFields = acousticTrigger.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        Assert.DoesNotContain(acousticFields, static field => field.FieldType.Name is
+            "NearEndSpeakerWaitSlot" or "ISpeakerEvidenceProvider" or "IRuntimeTaskTracker" or "TimeProvider" or "NearEndCandidateStateMachine");
+        FieldInfo[] speakerFields = speakerTrigger.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        Assert.DoesNotContain(speakerFields, static field => field.FieldType.Name == "PlaybackDuckingPolicy");
+
+        // Planner is pure static/stateless and NearEndEffectExecutor does not reverse-depend on NearEndState.
+        Assert.True(planner.IsAbstract && planner.IsSealed);
+        Assert.Empty(planner.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public));
+        Assert.DoesNotContain(effects.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public), field => field.FieldType == state);
 
         // The alignment stage is a dedicated pipeline collaborator.
         Assert.Contains(

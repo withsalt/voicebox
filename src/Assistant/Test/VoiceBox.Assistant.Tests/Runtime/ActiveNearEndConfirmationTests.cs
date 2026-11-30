@@ -120,10 +120,11 @@ public sealed partial class VoiceAssistantLifecycleTests
 
             AssistantRuntime runtime = GetPrivateField<AssistantRuntime>(assistant, "_runtime");
             var bargeIn = GetPrivateField<BargeInHandler>(runtime, "_bargeIn");
-            var lease = CreateConfirmationLease(320) with
+            NearEndConfirmationLease baseLease = CreateConfirmationLease(320);
+            var lease = baseLease with
             {
                 OwnerTurnId = ownerMatches ? bargeIn.CurrentTurnId : bargeIn.CurrentTurnId + 1,
-                InitialAudio = [new float[320]],
+                CaptureStart = NearEndCaptureStart.Ready(baseLease.CapturePlan, baseLease.Selection, [new float[320]]),
                 Decision = default(BargeInDecision) with { Action = BargeInAction.Interrupt },
             };
             var confirmations = new TestNearEndConfirmationStore(lease, commitSucceeds);

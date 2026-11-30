@@ -14,9 +14,11 @@ internal sealed class NearEndModule
 
     public required NearEndTimelineBuffer Timeline { get; init; }
 
+    public required NearEndEndpointTracker Endpoint { get; init; }
+
+    public required NearEndCandidateStateMachine Candidate { get; init; }
+
     public required NearEndCaptureStateMachine Capture { get; init; }
 
     public required NearEndConfirmationJournal Journal { get; init; }
-
-    public required NearEndReplayBuffer Replay { get; init; }
 }

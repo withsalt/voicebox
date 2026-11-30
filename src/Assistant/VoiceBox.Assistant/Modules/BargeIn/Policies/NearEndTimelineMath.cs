@@ -26,24 +26,6 @@ internal static class NearEndTimelineMath
         return Math.Clamp(frame.FrameCount * 1000.0 / frame.SampleRate, 1, 100);
     }
 
-    /// <summary>
-    /// Duration of the sub-frame tail [tailStart, EndSampleExclusive). Capture coordinates count
-    /// interleaved samples, so the frame fraction divides by frame samples per channel, not by the
-    /// raw interleaved sample count.
-    /// </summary>
-    public static double ComputeTailDurationMs(in DuplexAudioFrame frame, long tailStartSample)
-    {
-        if (frame.SampleRate <= 0 || frame.FrameCount <= 0 || frame.Channels == 0)
-            return 0;
-
-        long interleavedSamples = frame.EndSampleExclusive - tailStartSample;
-        if (interleavedSamples <= 0)
-            return 0;
-
-        double samplesPerChannel = frame.FrameCount * (double)frame.Channels;
-        return ComputeFrameDurationMs(in frame) * (interleavedSamples / samplesPerChannel);
-    }
-
     public static long ComputeDecisionHistoryStart(in BargeInDecision decision, BargeInRuntimeOptions options, AssistantAudioFormat audioFormat, int preRollSamples)
     {
         int candidateMs = Math.Max(options.PlaybackMaxCandidateMs, options.ActiveNearEndWindowMs);

@@ -1,5 +1,6 @@
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
+using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 
@@ -77,6 +78,39 @@ internal sealed class NearEndEffectExecutor
     {
         bool accepted = _recognitionAudio.TryFeed(turnId, audio);
         return accepted ? new NearEndEffectResult(true) : new NearEndEffectResult(false, _recognitionAudio.HasAttachedSession(turnId));
+    }
+
+    /// <summary>
+    /// Executes lock-free cleanup intents in deterministic order: cancel background wait, dispose
+    /// superseded pending timer, cancel external speaker candidate, then restore playback gain.
+    /// </summary>
+    public void ExecuteCleanup(in NearEndCleanupIntents intents)
+    {
+        if (intents.IsEmpty)
+            return;
+
+        if (intents.SpeakerWaitToCancel is { } waitToCancel)
+        {
+            try { waitToCancel.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        intents.PendingTimerToDispose?.Dispose();
+        ExecuteCancelCandidate(intents.CancelledCandidate);
+        PlaybackDuckingPolicy.Command restore = intents.PlaybackRestore;
+        ExecuteRestore(in restore);
+    }
+
+    public void ExecuteCancelCandidate(SpeakerCandidateId candidateId)
+    {
+        if (!candidateId.IsNone)
+            _ = Execute(new NearEndEffect.CancelSpeakerCandidate(candidateId));
+    }
+
+    public void ExecuteRestore(in PlaybackDuckingPolicy.Command restore)
+    {
+        if (restore.Kind == PlaybackDuckingPolicy.Kind.Restore)
+            _ = Execute(new NearEndEffect.RestorePlayback(restore.OwnerTurnId, restore.Sequence));
     }
 
     private NearEndEffectResult ExecuteDuck(NearEndEffect.DuckPlayback duck)

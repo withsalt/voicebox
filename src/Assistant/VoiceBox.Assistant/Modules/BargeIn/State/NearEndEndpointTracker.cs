@@ -1,4 +1,6 @@
 using VoiceBox.Assistant.Modules.BargeIn.Buffering;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
+using VoiceBox.Assistant.Modules.BargeIn.Policies;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.State;
 
@@ -39,6 +41,12 @@ internal sealed class NearEndEndpointTracker
         CandidateActive = true;
         CandidateGeneration = _timeline.Generation;
         CandidateStreamEpoch = _timeline.StreamEpoch;
+    }
+
+    public void RestartCandidate()
+    {
+        ClearCandidate();
+        BeginCandidate();
     }
 
     public void ClearCandidate()
@@ -123,5 +131,89 @@ internal sealed class NearEndEndpointTracker
     {
         CandidateLocationAttempted = true;
         return _timeline.TryLocate(audio, out streamEpoch, out startSample, out endSample);
+    }
+
+    /// <summary>
+    /// DTD remains the acoustic authority. Once a candidate is authorized, the main recognition
+    /// VAD may extend its endpoint so low-energy syllables are not truncated.
+    /// </summary>
+    public bool IsLatestSpeechActive(bool latestNearEndSpeech)
+        => CaptureObserved ? CaptureSpeechActive : latestNearEndSpeech;
+
+    /// <summary>
+    /// Resolves the located VAD candidate start on the shared timeline. Sets
+    /// <paramref name="waitForLocation"/> when VAD raised <c>OnSpeechStarted</c> and its first
+    /// audio chunk has not been attempted yet.
+    /// </summary>
+    public bool TryGetCandidateStart(in BargeInDecision decision, long maxAgeSamples, out long streamEpoch, out long startSample, out bool waitForLocation)
+    {
+        streamEpoch = 0;
+        startSample = 0;
+        waitForLocation = false;
+        if (!CandidateActive ||
+            CandidateGeneration != _timeline.Generation ||
+            CandidateStreamEpoch == 0 ||
+            CandidateStreamEpoch != _timeline.StreamEpoch ||
+            !NearEndDecisionRules.HasUsableTimeline(in decision) ||
+            CandidateStreamEpoch != decision.StreamEpoch)
+        {
+            return false;
+        }
+
+        if (!CandidateLocated)
+        {
+            // FireRed raises OnSpeechStarted immediately before its first OnSpeaking.
+            // A detector-thread confirmation can race through that narrow interval;
+            // wait/retry so the exact VAD start is not lost.
+            waitForLocation = !CandidateLocationAttempted;
+            return false;
+        }
+
+        long ageSamples = decision.EndSampleExclusive - CandidateStartSample;
+        if (ageSamples < 0 || ageSamples > maxAgeSamples || CandidateEndSample <= CandidateStartSample)
+            return false;
+
+        streamEpoch = CandidateStreamEpoch;
+        startSample = CandidateStartSample;
+        return true;
+    }
+
+    /// <summary>
+    /// Reconciles pre-commit unowned endpoint state when a capture enters <c>DirectFeed</c>
+    /// (either via immediate commit or pending activation). Returns true when an already-observed
+    /// endpoint requires starting end-drain at <paramref name="drainTargetSample"/>.
+    /// </summary>
+    public bool ReconcileOnCaptureActive(
+        long streamEpoch,
+        long captureStartSample,
+        long captureEndSample,
+        bool endpointVadCandidate,
+        bool rebased,
+        bool requireAcknowledgedEndpoint,
+        in NearEndSpeechOrigin speechOrigin,
+        out long drainTargetSample)
+    {
+        drainTargetSample = 0;
+        bool hasCurrentEndpoint = UnownedObserved && UnownedGeneration == _timeline.Generation && UnownedStreamEpoch == streamEpoch;
+        ObserveCaptureStarted(endpointVadCandidate && !rebased && !hasCurrentEndpoint);
+        if (hasCurrentEndpoint && speechOrigin.PredatesSpeech(streamEpoch, UnownedEndSample))
+        {
+            ClearUnowned();
+            hasCurrentEndpoint = false;
+        }
+
+        bool acknowledged = !requireAcknowledgedEndpoint || UnownedProcessed;
+        long upperBound = requireAcknowledgedEndpoint ? Math.Max(captureEndSample, captureStartSample) : captureEndSample;
+        bool shouldDrain = hasCurrentEndpoint && acknowledged && UnownedEndSample >= captureStartSample && UnownedEndSample <= upperBound;
+        if (shouldDrain)
+        {
+            MarkCaptureSpeechEnded();
+            drainTargetSample = requireAcknowledgedEndpoint ? captureEndSample : UnownedEndSample;
+        }
+
+        if (!hasCurrentEndpoint || UnownedProcessed || UnownedEndSample < captureStartSample)
+            ClearUnowned();
+        ClearCandidate();
+        return shouldDrain;
     }
 }

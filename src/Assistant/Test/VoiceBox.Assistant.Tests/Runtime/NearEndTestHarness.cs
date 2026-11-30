@@ -75,7 +75,7 @@ internal sealed class NearEndTestHarness
         // different taken lease is a test bug, not a silent no-op.
         if (_module.Journal.HasTaken)
         {
-            if (!_module.Journal.TryGetReplayRequest(out NearEndConfirmationLease taken) ||
+            if (!_module.Journal.TryPeekActive(out NearEndConfirmationLease taken) ||
                 taken.OperationId != lease.OperationId ||
                 taken.CandidateId != lease.CandidateId)
             {
@@ -102,6 +102,5 @@ internal sealed class NearEndTestHarness
     {
         if (!_module.Journal.TryQueue(in lease))
             throw new InvalidOperationException("A confirmation is already queued.");
-        _module.Replay.ResetNextSample(lease.Selection.SelectedEndSample);
     }
 }

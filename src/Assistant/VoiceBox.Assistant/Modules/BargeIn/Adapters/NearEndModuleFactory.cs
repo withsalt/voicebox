@@ -8,8 +8,9 @@ using VoiceBox.Assistant.Modules.BargeIn.State;
 namespace VoiceBox.Assistant.Modules.BargeIn.Adapters;
 
 /// <summary>
-/// Builds and validates one near-end module. A requested module without its required capability
-/// throws here; there is no runtime algorithm fallback and no dual implementation.
+/// Builds and validates one near-end module. Mode-specific trigger strategies and state slots are
+/// selected statically at build time so acoustic-only and identity-confirmed compositions never
+/// carry each other's unused state, locks or background wait paths.
 /// </summary>
 internal static class NearEndModuleFactory
 {
@@ -28,48 +29,55 @@ internal static class NearEndModuleFactory
 
         bool identityRequired = dependencies.SpeakerEvidence is not null;
         BargeInRuntimeOptions options = BargeInRuntimeOptions.From(dependencies.Options, dependencies.AudioFormat, identityRequired);
-        INearEndAuthorizationPolicy authorization = identityRequired
-            ? SpeakerAuthorizationPolicy.Instance
-            : AcousticAuthorizationPolicy.Instance;
+        TimeProvider timeProvider = dependencies.TimeProvider ?? TimeProvider.System;
 
         var timeline = new NearEndTimelineBuffer(options.ReservoirSamples);
-        var endpoint = new NearEndEndpointTracker(timeline);
+        var endpointTracker = new NearEndEndpointTracker(timeline);
         var candidate = new NearEndCandidateStateMachine();
-        var capture = new NearEndCaptureStateMachine();
+        var captureState = new NearEndCaptureStateMachine();
         var journal = new NearEndConfirmationJournal();
-        var replay = new NearEndReplayBuffer();
-        var ducking = new PlaybackDuckingPolicy();
-        var effects = new NearEndEffectExecutor(
-            dependencies.Playback,
-            dependencies.Control,
-            dependencies.RecognitionAudio,
-            dependencies.SpeakerEvidence);
-        var dataPlane = new NearEndDataPlane(
+        var pendingTimer = new NearEndPendingTimerSlot();
+        PlaybackDuckingPolicy? ducking = identityRequired ? null : new PlaybackDuckingPolicy();
+        NearEndSpeakerWaitSlot? speakerWait = identityRequired ? new NearEndSpeakerWaitSlot() : null;
+
+        var effects = new NearEndEffectExecutor(dependencies.Playback, dependencies.Control, dependencies.RecognitionAudio, dependencies.SpeakerEvidence);
+        var state = new NearEndState(
             options,
+            dependencies.AudioFormat,
+            timeline,
+            endpointTracker,
+            candidate,
+            captureState,
+            journal,
+            pendingTimer,
+            ducking,
+            speakerWait);
+        var capture = new NearEndCapturePipeline(state, effects, timeProvider, dependencies.Logger);
+        var endpoint = new NearEndEndpointCoordinator(state, capture);
+        var confirmation = new NearEndConfirmationCoordinator(state, capture, dependencies.Conversation, effects, dependencies.Logger);
+        INearEndTriggerStrategy trigger = identityRequired
+            ? new SpeakerNearEndTrigger(state, confirmation, dependencies.Conversation, effects, timeProvider, dependencies.Logger, dependencies.TaskTracker)
+            : new AcousticNearEndTrigger(state, confirmation, dependencies.Conversation, effects);
+
+        var dataPlane = new NearEndDataPlane(
+            state,
+            trigger,
+            confirmation,
+            capture,
+            endpoint,
             dependencies.Conversation,
             dependencies.Decisions,
-            dependencies.AudioFormat,
-            dependencies.Logger,
             dependencies.Runtime,
-            authorization,
-            effects,
-            dependencies.TimeProvider ?? TimeProvider.System,
-            timeline,
-            endpoint,
-            candidate,
-            capture,
-            journal,
-            replay,
-            ducking,
-            dependencies.TaskTracker);
+            effects);
 
         return new NearEndModule
         {
             DataPlane = dataPlane,
             Timeline = timeline,
-            Capture = capture,
+            Endpoint = endpointTracker,
+            Candidate = candidate,
+            Capture = captureState,
             Journal = journal,
-            Replay = replay,
         };
     }
 }

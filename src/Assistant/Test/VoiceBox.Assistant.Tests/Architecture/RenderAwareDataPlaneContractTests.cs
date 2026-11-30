@@ -32,13 +32,21 @@ public sealed class RenderAwareDataPlaneContractTests
         Type[] dataPlaneTypes =
         [
             typeof(NearEndDataPlane),
+            typeof(NearEndState),
+            typeof(NearEndCapturePipeline),
+            typeof(NearEndEndpointCoordinator),
+            typeof(NearEndConfirmationCoordinator),
+            typeof(AcousticNearEndTrigger),
+            typeof(SpeakerNearEndTrigger),
+            typeof(NearEndCapturePlanner),
+            typeof(NearEndPendingTimerSlot),
+            typeof(NearEndSpeakerWaitSlot),
             typeof(NearEndEffectExecutor),
             typeof(NearEndTimelineBuffer),
             typeof(NearEndEndpointTracker),
             typeof(NearEndCandidateStateMachine),
             typeof(NearEndCaptureStateMachine),
             typeof(NearEndConfirmationJournal),
-            typeof(NearEndReplayBuffer),
             typeof(PlaybackDuckingPolicy),
             typeof(RenderAwarePlaybackBargeInDetector),
             typeof(RenderAwareDtdEvidencePolicy),
@@ -75,29 +83,49 @@ public sealed class RenderAwareDataPlaneContractTests
     [Fact]
     public void NearEndDataPlane_UsesOnlySmallTypedCollaboratorsAndOneEffectExecutor()
     {
+        Type[] nearEndOrchestrators =
+        [
+            typeof(NearEndDataPlane),
+            typeof(NearEndState),
+            typeof(NearEndCapturePipeline),
+            typeof(NearEndEndpointCoordinator),
+            typeof(NearEndConfirmationCoordinator),
+            typeof(AcousticNearEndTrigger),
+            typeof(SpeakerNearEndTrigger),
+        ];
+
+        foreach (Type type in nearEndOrchestrators)
+        {
+            FieldInfo[] typeFields = type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            Assert.DoesNotContain(typeFields, field => typeof(Delegate).IsAssignableFrom(field.FieldType));
+            foreach (ConstructorInfo ctor in type.GetConstructors())
+                Assert.DoesNotContain(ctor.GetParameters(), parameter => typeof(Delegate).IsAssignableFrom(parameter.ParameterType));
+
+            // Playback, control ingress, recognition and speaker ports are reachable only through the executor.
+            Assert.DoesNotContain(typeFields, field => field.FieldType == typeof(IPlaybackDuckingControl));
+            Assert.DoesNotContain(typeFields, field => field.FieldType == typeof(IActiveNearEndSignalSink));
+            Assert.DoesNotContain(typeFields, field => field.FieldType == typeof(INearEndRecognitionAudioSink));
+            Assert.DoesNotContain(typeFields, field => field.FieldType.Name == "ISpeakerEvidenceProvider");
+        }
+
         FieldInfo[] fields = typeof(NearEndDataPlane).GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.DoesNotContain(fields, field => typeof(Delegate).IsAssignableFrom(field.FieldType));
-
-        ConstructorInfo constructor = Assert.Single(typeof(NearEndDataPlane).GetConstructors());
-        Assert.DoesNotContain(constructor.GetParameters(), parameter => typeof(Delegate).IsAssignableFrom(parameter.ParameterType));
-
         Type[] requiredCollaborators =
         [
+            typeof(NearEndState),
+            typeof(INearEndTriggerStrategy),
+            typeof(NearEndConfirmationCoordinator),
+            typeof(NearEndCapturePipeline),
+            typeof(NearEndEndpointCoordinator),
             typeof(IActiveNearEndConversationView),
             typeof(IActiveNearEndDecisionSource),
             typeof(IRuntimeLivenessView),
-            typeof(INearEndAuthorizationPolicy),
             typeof(NearEndEffectExecutor),
         ];
         Assert.All(requiredCollaborators, port => Assert.Contains(fields, field => field.FieldType == port));
 
-        // Playback, control ingress and recognition are reachable only through the executor.
-        Assert.DoesNotContain(fields, field => field.FieldType == typeof(IPlaybackDuckingControl));
-        Assert.DoesNotContain(fields, field => field.FieldType == typeof(IActiveNearEndSignalSink));
-        Assert.DoesNotContain(fields, field => field.FieldType == typeof(INearEndRecognitionAudioSink));
-
         FieldInfo[] executorFields = typeof(NearEndEffectExecutor).GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.DoesNotContain(executorFields, field => typeof(Delegate).IsAssignableFrom(field.FieldType));
+        Assert.DoesNotContain(executorFields, field => field.FieldType == typeof(NearEndState));
         Assert.Contains(executorFields, field => field.FieldType == typeof(IPlaybackDuckingControl));
         Assert.Contains(executorFields, field => field.FieldType == typeof(IActiveNearEndSignalSink));
         Assert.Contains(executorFields, field => field.FieldType == typeof(INearEndRecognitionAudioSink));
@@ -117,6 +145,11 @@ public sealed class RenderAwareDataPlaneContractTests
             typeof(ActiveNearEndDiagnosticSnapshot),
             typeof(MainAudioObservation),
             typeof(ActiveNearEndProcessingState),
+            typeof(NearEndSpeechOrigin),
+            typeof(NearEndCleanupIntents),
+            typeof(NearEndCaptureStart),
+            typeof(NearEndCommitIntent),
+            typeof(NearEndActivationIntent),
         ];
         foreach (Type type in immutableSnapshots)
         {
@@ -135,7 +168,6 @@ public sealed class RenderAwareDataPlaneContractTests
             typeof(BoundedFractionalRenderBuffer),
             typeof(NearEndAudioReservoir),
             typeof(NearEndTimelineBuffer),
-            typeof(NearEndReplayBuffer),
             typeof(TimelineMonoResampler),
             typeof(TimelinePairResampler),
         ];
