@@ -281,7 +281,7 @@ public sealed partial class VoiceAssistantLifecycleTests
                 StreamEpoch: 1,
                 StartSample: Math.Max(0, currentEnd - 5760),
                 EndSampleExclusive: currentEnd),
-            new AssistantAudioFormat(new DuplexAssistantAudioFrontend(services.Audio).Input, new SpeechSynthesisStreamAdapter(services.Tts, null, null)),
+            new AssistantAudioFormat(new DuplexAssistantAudioFrontend(services.Audio).Input, services.Tts.OutputSampleRate, services.Tts.OutputChannels),
             NullLogger.Instance,
             () => false,
             () => true,
@@ -376,8 +376,8 @@ public sealed partial class VoiceAssistantLifecycleTests
                 Enable = true,
                 ActiveNearEndPreRollMs = 0,
             }, new TestRecognitionAudioPort(services.Asr), () => Speaking, (_, _, _) => Decision,
-                new AssistantAudioFormat(new DuplexAssistantAudioFrontend(services.Audio).Input,
-                    new SpeechSynthesisStreamAdapter(services.Tts, null, null)), NullLogger.Instance,
+                new AssistantAudioFormat(new DuplexAssistantAudioFrontend(services.Audio).Input, services.Tts.OutputSampleRate, services.Tts.OutputChannels),
+                NullLogger.Instance,
                 () => false, () => PlaybackActive, _ => { Confirmations++; return true; },
                 (_, _) => { }, speaker);
             ObserveRecognitionAudio(Harness, 0, Audio);

@@ -1,5 +1,4 @@
 using VoiceBox.Assistant.Api.Playback;
-using VoiceBox.Assistant.Modules.Response.Models;
 using System.Runtime.ExceptionServices;
 using VoiceBox.Assistant.Modules.Playback.Models;
 using VoiceBox.Assistant.Modules.Playback.Contracts;

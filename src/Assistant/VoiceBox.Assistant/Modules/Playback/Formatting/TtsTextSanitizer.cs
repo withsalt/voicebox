@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace VoiceBox.Assistant.Modules.Response.Formatting
+namespace VoiceBox.Assistant.Modules.Playback.Formatting
 {
     /// <summary>
     /// 把 LLM 输出里对 TTS 朗读没意义、且容易导致音素生成错乱的字符过滤掉。

@@ -166,7 +166,7 @@ public sealed class RenderAwareDataPlaneContractTests
         Type[] boundedComponents =
         [
             typeof(BoundedFractionalRenderBuffer),
-            typeof(NearEndAudioReservoir),
+            typeof(CaptureTimelineReservoir),
             typeof(NearEndTimelineBuffer),
             typeof(TimelineMonoResampler),
             typeof(TimelinePairResampler),

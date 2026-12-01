@@ -359,6 +359,43 @@ public sealed partial class VoiceAssistantLifecycleTests
         }
     }
 
+    [Fact]
+    public void ModuleReverseDependenciesStayDecoupled()
+    {
+        string modulesRoot = Path.Combine(FindRepositoryRoot(), "src", "Assistant", "VoiceBox.Assistant", "Modules");
+        (string Module, string[] ForbiddenMarkers)[] rules =
+        [
+            (
+                "AudioFrontend",
+                [
+                    "VoiceBox.Assistant.Modules.Playback",
+                    "VoiceBox.Assistant.Modules.Response",
+                    "VoiceBox.Assistant.Modules.Recognition",
+                    "VoiceBox.Assistant.Modules.BargeIn",
+                    "VoiceBox.Assistant.Modules.Speaker",
+                    "VoiceBox.Assistant.Modules.TurnBoundary",
+                    "VoiceBox.Assistant.Modules.Wakeup",
+                ]
+            ),
+            ("Playback", ["VoiceBox.Assistant.Modules.Response"]),
+            ("TurnBoundary", ["VoiceBox.Assistant.Modules.BargeIn.Buffering"]),
+        ];
+
+        string[] violations = rules
+            .SelectMany(rule => EnumerateSourceFiles(Path.Combine(modulesRoot, rule.Module))
+                .SelectMany(path =>
+                {
+                    string source = File.ReadAllText(path);
+                    return rule.ForbiddenMarkers
+                        .Where(marker => source.Contains(marker, StringComparison.Ordinal))
+                        .Select(marker => $"{Path.GetRelativePath(modulesRoot, path)} references '{marker}'.");
+                }))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.True(violations.Length == 0, "Module dependency violations:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
+    }
+
     private static IEnumerable<string> EnumerateSourceFiles(string root)
         => Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Contains("\\bin\\", StringComparison.OrdinalIgnoreCase))

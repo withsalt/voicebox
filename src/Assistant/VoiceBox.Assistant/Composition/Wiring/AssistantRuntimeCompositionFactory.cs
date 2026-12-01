@@ -107,7 +107,7 @@ internal static class AssistantRuntimeCompositionFactory
         AssistantControlSignalGateway controlSignals = new(ingress, operations, correlation, controlLoop, snapshots, turnContexts, inputGate, runScope);
 
         // --- Shared value objects and playback/diagnostics collaborators. ----------------------
-        AssistantAudioFormat audioFormat = new(runtimePlan.Audio.Input, runtimePlan.SpeechSynthesis);
+        AssistantAudioFormat audioFormat = new(runtimePlan.Audio.Input, runtimePlan.SpeechSynthesis.OutputSampleRate, runtimePlan.SpeechSynthesis.OutputChannels);
         PlaybackStartupGuard startupGuard = new(timeProvider);
         PlaybackTextEchoGuard echoGuard = new();
         BargeInDiagnosticsCoordinator diagnostics = new(listeningOptions, audioFormat, journal, logger);

@@ -264,8 +264,8 @@ public sealed partial class VoiceAssistantLifecycleTests
                     0.1, 0, 0, 0, "endpoint-regression", StreamEpoch: 1,
                     StartSample: 0, EndSampleExclusive: End,
                     LatestFrameAccepted: SpeechActive, FirstAcceptedStartSample: 0),
-                new AssistantAudioFormat(new DuplexAssistantAudioFrontend(services.Audio).Input,
-                    new SpeechSynthesisStreamAdapter(services.Tts, null, null)), NullLogger.Instance,
+                new AssistantAudioFormat(new DuplexAssistantAudioFrontend(services.Audio).Input, services.Tts.OutputSampleRate, services.Tts.OutputChannels),
+                NullLogger.Instance,
                 () => false, () => true, _ => true, (_, _) => Ended++, speaker);
             ObserveRecognitionAudio(Harness, 0, Audio);
             Harness.ObserveEndpointSpeechStarted();

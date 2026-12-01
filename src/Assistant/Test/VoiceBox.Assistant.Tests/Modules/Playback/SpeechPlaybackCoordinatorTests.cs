@@ -3,7 +3,6 @@ using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Modules.Playback.Contracts;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Models;
-using VoiceBox.Assistant.Modules.Response.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;

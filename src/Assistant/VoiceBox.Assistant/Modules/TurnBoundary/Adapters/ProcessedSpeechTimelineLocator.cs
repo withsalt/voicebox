@@ -1,6 +1,6 @@
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
-using VoiceBox.Assistant.Modules.BargeIn.Buffering;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
+using VoiceBox.Assistant.Realtime.Timeline;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Modules.TurnBoundary.Adapters;
@@ -13,14 +13,14 @@ namespace VoiceBox.Assistant.Modules.TurnBoundary.Adapters;
 /// </summary>
 internal sealed class ProcessedSpeechTimelineLocator : IProcessedCaptureFrameSink, ISpeechTimelineLocator
 {
-    private readonly NearEndAudioReservoir _reservoir;
+    private readonly CaptureTimelineReservoir _reservoir;
     private readonly object _lock = new();
 
     public ProcessedSpeechTimelineLocator(int capacitySamples)
     {
         if (capacitySamples <= 0)
             throw new ArgumentOutOfRangeException(nameof(capacitySamples));
-        _reservoir = new NearEndAudioReservoir(capacitySamples);
+        _reservoir = new CaptureTimelineReservoir(capacitySamples);
     }
 
     public void OnProcessedCapture(in ProcessedCaptureFrame frame)

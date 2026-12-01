@@ -1,5 +1,5 @@
 using System.Threading.Channels;
-using VoiceBox.Assistant.Modules.Response.Formatting;
+using VoiceBox.Assistant.Modules.Playback.Formatting;
 
 namespace VoiceBox.Assistant.Modules.Playback.Buffering;
 

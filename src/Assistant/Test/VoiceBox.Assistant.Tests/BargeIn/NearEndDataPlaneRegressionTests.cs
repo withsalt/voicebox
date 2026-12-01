@@ -425,7 +425,7 @@ public sealed class NearEndDataPlaneRegressionTests
                 Options = options,
                 Conversation = conversation,
                 Decisions = decisions,
-                AudioFormat = new AssistantAudioFormat(new StubAudioInput(), new StubSynthesizer()),
+                AudioFormat = new AssistantAudioFormat(new StubAudioInput(), 16000, 1),
                 Logger = logger ?? new RecordingLogger(),
                 Runtime = new StubLivenessView(),
                 Playback = playback,
@@ -570,13 +570,5 @@ public sealed class NearEndDataPlaneRegressionTests
         public uint ChannelCount => 1;
         public SampleFormat SampleFormat => SampleFormat.Float32;
         public bool IsCapturing => true;
-    }
-
-    private sealed class StubSynthesizer : ISpeechSynthesizer
-    {
-        public int OutputSampleRate => 16000;
-        public int OutputChannels => 1;
-        public IAsyncEnumerable<SynthesizedAudioChunk> SynthesizeAsync(string text, CancellationToken cancellationToken)
-            => AsyncEnumerable.Empty<SynthesizedAudioChunk>();
     }
 }

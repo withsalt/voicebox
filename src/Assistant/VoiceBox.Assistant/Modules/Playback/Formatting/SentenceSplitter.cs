@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace VoiceBox.Assistant.Modules.Response.Formatting
+namespace VoiceBox.Assistant.Modules.Playback.Formatting
 {
     /// <summary>
     /// Accumulates streamed text into speakable sentences, splitting at punctuation once the

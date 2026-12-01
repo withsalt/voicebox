@@ -7,6 +7,7 @@ using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
+using VoiceBox.Assistant.Modules.Playback.Models;
 using VoiceBox.Assistant.Modules.Recognition.Formatting;
 using VoiceBox.Assistant.Modules.Response.Adapters;
 using VoiceBox.Assistant.Modules.Response.Models;

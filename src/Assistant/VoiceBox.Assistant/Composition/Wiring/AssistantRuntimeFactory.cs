@@ -34,7 +34,7 @@ internal static class AssistantRuntimeFactory
         ILogger resolvedLogger = logger ?? NullLogger<AssistantRuntime>.Instance;
         TimeProvider resolvedTime = overrides?.TimeProvider ?? TimeProvider.System;
         AssistantRuntimePlan plan = composition.RuntimePlan;
-        var audioFormat = new AssistantAudioFormat(plan.Audio.Input, plan.SpeechSynthesis);
+        var audioFormat = new AssistantAudioFormat(plan.Audio.Input, plan.SpeechSynthesis.OutputSampleRate, plan.SpeechSynthesis.OutputChannels);
 
         // Composition needs a sender identity before the facade exists; when the host supplies
         // none, the facade replaces this placeholder before any event can be raised.

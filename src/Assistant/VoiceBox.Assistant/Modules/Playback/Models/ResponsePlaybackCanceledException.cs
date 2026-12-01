@@ -1,4 +1,4 @@
-namespace VoiceBox.Assistant.Modules.Response.Models;
+namespace VoiceBox.Assistant.Modules.Playback.Models;
 
 /// <summary>Playback was stopped by its scheduler, including before response cancellation arrives.</summary>
 internal sealed class ResponsePlaybackCanceledException(OperationCanceledException innerException)

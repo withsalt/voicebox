@@ -1,5 +1,4 @@
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
-using VoiceBox.Assistant.Modules.Playback.Contracts;
 
 namespace VoiceBox.Assistant.Modules.AudioFrontend.Models
 {
@@ -9,19 +8,19 @@ namespace VoiceBox.Assistant.Modules.AudioFrontend.Models
     internal sealed class AssistantAudioFormat
     {
         private readonly IAssistantAudioInput _input;
-        private readonly ISpeechSynthesizer _speechSynthesis;
+        private readonly int _fallbackSampleRate;
+        private readonly int _fallbackChannels;
 
-        public AssistantAudioFormat(IAssistantAudioInput input, ISpeechSynthesizer speechSynthesis)
+        public AssistantAudioFormat(IAssistantAudioInput input, int fallbackSampleRate, int fallbackChannels)
         {
             _input = input ?? throw new ArgumentNullException(nameof(input));
-            _speechSynthesis = speechSynthesis ?? throw new ArgumentNullException(nameof(speechSynthesis));
+            _fallbackSampleRate = fallbackSampleRate;
+            _fallbackChannels = Math.Max(1, fallbackChannels);
         }
 
-        public int AudioSampleRate
-            => _input.SampleRate is> 0 and <= int.MaxValue ? (int)_input.SampleRate : _speechSynthesis.OutputSampleRate;
+        public int AudioSampleRate => _input.SampleRate is > 0 and <= int.MaxValue ? (int)_input.SampleRate : _fallbackSampleRate;
 
-        public int AudioChannels
-            => _input.ChannelCount is> 0 and <= int.MaxValue ? (int)_input.ChannelCount : Math.Max(1, _speechSynthesis.OutputChannels);
+        public int AudioChannels => _input.ChannelCount is > 0 and <= int.MaxValue ? (int)_input.ChannelCount : _fallbackChannels;
 
         public int WakeupSampleRate => AudioSampleRate;
 

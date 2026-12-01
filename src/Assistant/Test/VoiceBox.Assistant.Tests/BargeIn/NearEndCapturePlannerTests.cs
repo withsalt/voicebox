@@ -278,7 +278,7 @@ public sealed class NearEndCapturePlannerTests
         Assert.Equal(0, rebased.SpeechDurationMs);
     }
 
-    private static AssistantAudioFormat CreateFormat() => new(new StubAudioInput(), new StubSynthesizer());
+    private static AssistantAudioFormat CreateFormat() => new(new StubAudioInput(), 16000, 1);
 
     private static void AddRange(NearEndTimelineBuffer timeline, long streamEpoch, long startSample, int length)
     {
@@ -315,13 +315,5 @@ public sealed class NearEndCapturePlannerTests
         public uint ChannelCount => 1;
         public SampleFormat SampleFormat => SampleFormat.Float32;
         public bool IsCapturing => true;
-    }
-
-    private sealed class StubSynthesizer : ISpeechSynthesizer
-    {
-        public int OutputSampleRate => 16000;
-        public int OutputChannels => 1;
-        public IAsyncEnumerable<SynthesizedAudioChunk> SynthesizeAsync(string text, CancellationToken cancellationToken)
-            => AsyncEnumerable.Empty<SynthesizedAudioChunk>();
     }
 }

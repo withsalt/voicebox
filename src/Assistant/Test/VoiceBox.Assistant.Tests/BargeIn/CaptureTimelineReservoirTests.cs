@@ -1,15 +1,15 @@
-using VoiceBox.Assistant.Modules.BargeIn.Buffering;
+using VoiceBox.Assistant.Realtime.Timeline;
 using VoiceBox.Core.Services.AudioService.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
 
-public sealed class NearEndAudioReservoirTests
+public sealed class CaptureTimelineReservoirTests
 {
     [Fact]
     public void SnapshotLast_ReturnsBoundedTailInTimelineOrder()
     {
-        var reservoir = new NearEndAudioReservoir(6);
+        var reservoir = new CaptureTimelineReservoir(6);
         long position = 100;
         Add(reservoir, [1, 2, 3], 1, ref position);
         Add(reservoir, [4, 5, 6], 1, ref position);
@@ -25,7 +25,7 @@ public sealed class NearEndAudioReservoirTests
     [Fact]
     public void ExactSnapshot_ReturnsCandidateIntervalWithoutShifting()
     {
-        var reservoir = new NearEndAudioReservoir(12);
+        var reservoir = new CaptureTimelineReservoir(12);
         long position = 50;
         Add(reservoir, [1, 2, 3, 4], 3, ref position);
         long candidateStart = 51;
@@ -38,7 +38,7 @@ public sealed class NearEndAudioReservoirTests
     [Fact]
     public void ExactSnapshot_FailsWhenCandidateStartWasEvicted()
     {
-        var reservoir = new NearEndAudioReservoir(4);
+        var reservoir = new CaptureTimelineReservoir(4);
         long position = 0;
         Add(reservoir, [1, 2, 3, 4], 1, ref position);
         Add(reservoir, [5, 6], 1, ref position);
@@ -51,7 +51,7 @@ public sealed class NearEndAudioReservoirTests
     [Fact]
     public void ExactSnapshot_FailsInsteadOfTruncatingAtSafetyLimit()
     {
-        var reservoir = new NearEndAudioReservoir(8);
+        var reservoir = new CaptureTimelineReservoir(8);
         long position = 0;
         Add(reservoir, [1, 2, 3, 4, 5, 6], 1, ref position);
 
@@ -61,7 +61,7 @@ public sealed class NearEndAudioReservoirTests
     [Fact]
     public void ExactRangeSnapshot_ReturnsOneRetainedIntervalAfterLaterFramesArrive()
     {
-        var reservoir = new NearEndAudioReservoir(8);
+        var reservoir = new CaptureTimelineReservoir(8);
         long position = 0;
         Add(reservoir, [1, 2, 3, 4], 1, ref position);
         Add(reservoir, [5, 6, 7, 8], 1, ref position);
@@ -76,7 +76,7 @@ public sealed class NearEndAudioReservoirTests
     [Fact]
     public void ExactRangeSnapshot_AcceptsRetainedAndCurrentBoundsIncludingWrap()
     {
-        var reservoir = new NearEndAudioReservoir(8);
+        var reservoir = new CaptureTimelineReservoir(8);
         long position = 0;
         Add(reservoir, [1, 2, 3, 4, 5, 6, 7, 8], 1, ref position);
         Add(reservoir, [9, 10, 11, 12], 1, ref position);
@@ -88,7 +88,7 @@ public sealed class NearEndAudioReservoirTests
     [Fact]
     public void ExactRangeSnapshot_AcceptsZeroStartAndPartialRingWithoutWrap()
     {
-        var reservoir = new NearEndAudioReservoir(8);
+        var reservoir = new CaptureTimelineReservoir(8);
         long position = 0;
         Add(reservoir, [1, 2, 3], 1, ref position);
 
@@ -99,7 +99,7 @@ public sealed class NearEndAudioReservoirTests
     [Fact]
     public void ExactRangeSnapshot_CopiesAnIntervalAcrossRingBoundary()
     {
-        var reservoir = new NearEndAudioReservoir(8);
+        var reservoir = new CaptureTimelineReservoir(8);
         long position = 0;
         Add(reservoir, [1, 2, 3, 4, 5, 6, 7, 8], 1, ref position);
         Add(reservoir, [9, 10, 11, 12], 1, ref position);
@@ -111,7 +111,7 @@ public sealed class NearEndAudioReservoirTests
     [Fact]
     public void ExactRangeSnapshot_RejectsNegativeReversedAndEmptyIntervals()
     {
-        var reservoir = new NearEndAudioReservoir(8);
+        var reservoir = new CaptureTimelineReservoir(8);
         long position = 0;
         Add(reservoir, [1, 2, 3], 1, ref position);
 
@@ -123,7 +123,7 @@ public sealed class NearEndAudioReservoirTests
     [Fact]
     public void GapResetsTimelineAndReportsDiscontinuity()
     {
-        var reservoir = new NearEndAudioReservoir(8);
+        var reservoir = new CaptureTimelineReservoir(8);
         long position = 0;
         Add(reservoir, [1, 2, 3], 1, ref position);
         var gap = new CaptureRange(1, 2, 2, 10, 12, 2);
@@ -140,7 +140,7 @@ public sealed class NearEndAudioReservoirTests
     [Fact]
     public void EpochChangeInvalidatesOldSnapshotDomain()
     {
-        var reservoir = new NearEndAudioReservoir(8);
+        var reservoir = new CaptureTimelineReservoir(8);
         long firstPosition = 0;
         Add(reservoir, [1, 2], 1, ref firstPosition);
         long secondPosition = 0;
@@ -154,7 +154,7 @@ public sealed class NearEndAudioReservoirTests
     [Fact]
     public void Locate_FindsVadChunkBeforeCurrentPredictTail()
     {
-        var reservoir = new NearEndAudioReservoir(16);
+        var reservoir = new CaptureTimelineReservoir(16);
         long position = 100;
         Add(reservoir, [1, 2, 3, 4, 5, 6, 7, 8], 7, ref position);
 
@@ -164,7 +164,7 @@ public sealed class NearEndAudioReservoirTests
         Assert.Equal(105, end);
     }
 
-    private static void Add(NearEndAudioReservoir reservoir, float[] audio, long epoch, ref long position)
+    private static void Add(CaptureTimelineReservoir reservoir, float[] audio, long epoch, ref long position)
     {
         long start = position;
         position += audio.Length;

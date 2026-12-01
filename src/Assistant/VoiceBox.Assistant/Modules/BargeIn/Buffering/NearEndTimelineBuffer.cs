@@ -1,3 +1,4 @@
+using VoiceBox.Assistant.Realtime.Timeline;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Buffering;
@@ -10,14 +11,13 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Buffering;
 /// </summary>
 internal sealed class NearEndTimelineBuffer
 {
-    private readonly NearEndAudioReservoir _reservoir;
+    private readonly CaptureTimelineReservoir _reservoir;
     private long _generation;
     private long _invalidatedGeneration;
     private long _streamEpoch;
     private long _endSample;
 
-    public NearEndTimelineBuffer(int capacitySamples)
-        => _reservoir = new NearEndAudioReservoir(capacitySamples);
+    public NearEndTimelineBuffer(int capacitySamples) => _reservoir = new CaptureTimelineReservoir(capacitySamples);
 
     public long Generation => _generation;
 

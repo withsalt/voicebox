@@ -1,5 +1,3 @@
-using VoiceBox.Assistant.Modules.Response.Models;
-
 namespace VoiceBox.Assistant.Modules.Playback.Models;
 
 internal sealed class SpeechPlaybackRequest : IDisposable

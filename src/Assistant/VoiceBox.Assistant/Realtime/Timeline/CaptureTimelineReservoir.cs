@@ -1,6 +1,6 @@
 using VoiceBox.Core.Services.AudioService.Models;
 
-namespace VoiceBox.Assistant.Modules.BargeIn.Buffering
+namespace VoiceBox.Assistant.Realtime.Timeline
 {
     /// <summary>
     /// Bounded capture-timeline reservoir. Snapshot requests are exact: data is never
@@ -10,7 +10,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Buffering
     /// under its single state lock, and the standalone processed-timeline locator guards its own
     /// calls with its own lock.
     /// </summary>
-    internal sealed class NearEndAudioReservoir
+    internal sealed class CaptureTimelineReservoir
     {
         private readonly float[] _buffer;
         private int _writeIndex;
@@ -19,8 +19,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Buffering
         private long _endSample;
         private bool _hasTimeline;
 
-        public NearEndAudioReservoir(int capacitySamples)
-            => _buffer = capacitySamples <= 0 ? Array.Empty<float>() : new float[capacitySamples];
+        public CaptureTimelineReservoir(int capacitySamples) => _buffer = capacitySamples <= 0 ? Array.Empty<float>() : new float[capacitySamples];
 
         /// <summary>Returns true when an existing timeline had to be discarded.</summary>
         public bool Add(ReadOnlySpan<float> audio, in CaptureRange sourceRange, bool hasDiscontinuity = false)
@@ -30,8 +29,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Buffering
             if (audio.IsEmpty)
                 return false;
 
-            bool resetExisting = _hasTimeline &&
-                (hasDiscontinuity || _streamEpoch != sourceRange.StreamEpoch || _endSample != sourceRange.StartSample);
+            bool resetExisting = _hasTimeline && (hasDiscontinuity || _streamEpoch != sourceRange.StreamEpoch || _endSample != sourceRange.StartSample);
             if (!_hasTimeline || resetExisting)
             {
                 ClearLocked();
@@ -90,8 +88,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Buffering
             int oldestIndex = (_writeIndex - _count + _buffer.Length) % _buffer.Length;
             for (int offset = _count - audio.Length; offset >= 0; offset--)
             {
-                if (!SamplesEqual(GetSample(oldestIndex, offset), audio[0]) ||
-                    !SamplesEqual(GetSample(oldestIndex, offset + audio.Length - 1), audio[^1]))
+                if (!SamplesEqual(GetSample(oldestIndex, offset), audio[0]) || !SamplesEqual(GetSample(oldestIndex, offset + audio.Length - 1), audio[^1]))
                 {
                     continue;
                 }
@@ -131,8 +128,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Buffering
 
             long retainedStart = _endSample - _count;
             long length = _endSample - startSample;
-            if (!_hasTimeline || streamEpoch != _streamEpoch || startSample < retainedStart ||
-                startSample > _endSample || length > maxSamples)
+            if (!_hasTimeline || streamEpoch != _streamEpoch || startSample < retainedStart || startSample > _endSample || length > maxSamples)
             {
                 return false;
             }
@@ -199,10 +195,8 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Buffering
             _hasTimeline = false;
         }
 
-        private float GetSample(int oldestIndex, int offset)
-            => _buffer[(oldestIndex + offset) % _buffer.Length];
+        private float GetSample(int oldestIndex, int offset) => _buffer[(oldestIndex + offset) % _buffer.Length];
 
-        private static bool SamplesEqual(float left, float right)
-            => BitConverter.SingleToInt32Bits(left) == BitConverter.SingleToInt32Bits(right);
+        private static bool SamplesEqual(float left, float right) => BitConverter.SingleToInt32Bits(left) == BitConverter.SingleToInt32Bits(right);
     }
 }

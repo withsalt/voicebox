@@ -106,7 +106,7 @@ internal sealed class AssistantCapabilityGraph
         }
 
         var speechSynthesis = new SpeechSynthesisStreamAdapter(_speechSynthesis, _options.TtsVoice, _options.TtsSpeed);
-        var audioFormat = new AssistantAudioFormat(_audio.Input, speechSynthesis);
+        var audioFormat = new AssistantAudioFormat(_audio.Input, speechSynthesis.OutputSampleRate, speechSynthesis.OutputChannels);
         var runtime = new AssistantRuntimePlan(
             _audio,
             new VadTurnBoundaryAdapter(_turnBoundary),

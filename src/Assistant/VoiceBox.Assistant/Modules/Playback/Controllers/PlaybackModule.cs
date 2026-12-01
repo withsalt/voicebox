@@ -3,7 +3,6 @@ using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
-using VoiceBox.Assistant.Modules.Response.Models;
 using VoiceBox.Assistant.Realtime.Resampling;
 using VoiceBox.Assistant.Modules.Playback.Contracts;
 using VoiceBox.Assistant.Modules.Playback.Adapters;

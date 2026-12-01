@@ -208,8 +208,8 @@ public sealed partial class VoiceAssistantLifecycleTests
             Enable = true,
             ActiveNearEndPreRollMs = 0,
         }, new TestRecognitionAudioPort(services.Asr), () => true, (_, _, _) => decision,
-            new AssistantAudioFormat(new DuplexAssistantAudioFrontend(services.Audio).Input,
-                new SpeechSynthesisStreamAdapter(services.Tts, null, null)), NullLogger.Instance,
+            new AssistantAudioFormat(new DuplexAssistantAudioFrontend(services.Audio).Input, services.Tts.OutputSampleRate, services.Tts.OutputChannels),
+            NullLogger.Instance,
             () => false, () => true, _ => true, (_, _) => { }, evidence, clock);
     }
 

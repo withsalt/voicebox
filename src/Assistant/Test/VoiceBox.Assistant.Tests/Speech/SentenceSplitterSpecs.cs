@@ -1,4 +1,4 @@
-using VoiceBox.Assistant.Modules.Response.Formatting;
+using VoiceBox.Assistant.Modules.Playback.Formatting;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;

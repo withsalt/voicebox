@@ -4,7 +4,6 @@ using System.Threading.Channels;
 using VoiceBox.Assistant.Modules.Playback.Buffering;
 using VoiceBox.Assistant.Modules.Playback.Contracts;
 using VoiceBox.Assistant.Modules.Playback.Models;
-using VoiceBox.Assistant.Modules.Response.Models;
 using VoiceBox.Audio.Common.Resampling.Service;
 
 namespace VoiceBox.Assistant.Modules.Playback.Controllers

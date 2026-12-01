@@ -3,7 +3,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Modules.Playback.Contracts;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Models;
-using VoiceBox.Assistant.Modules.Response.Models;
 using VoiceBox.Audio.Common.Resampling.Service;
 using Xunit;
 
