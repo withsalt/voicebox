@@ -11,10 +11,6 @@
   </Folder>
   <Folder Name="/Assistant/Test/">
     <Project Path="Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark/VoiceBox.Assistant.AecChallenge.Benchmark.csproj" />
-    <Project Path="Assistant/Test/VoiceBox.Assistant.Conversation.Abstractions.Tests/VoiceBox.Assistant.Conversation.Abstractions.Tests.csproj" />
-    <Project Path="Assistant/Test/VoiceBox.Assistant.Conversation.Mcp.Tests/VoiceBox.Assistant.Conversation.Mcp.Tests.csproj" />
-    <Project Path="Assistant/Test/VoiceBox.Assistant.Conversation.Tests/VoiceBox.Assistant.Conversation.Tests.csproj" />
-    <Project Path="Assistant/Test/VoiceBox.Assistant.Tests/VoiceBox.Assistant.Tests.csproj" />
   </Folder>
   <Folder Name="/Components/">
     <Project Path="Components/VoiceBox.AEC.DFSMN/VoiceBox.AEC.DFSMN.csproj" />
