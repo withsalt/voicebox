@@ -1,41 +1,66 @@
-# VoiceBox.Assistant 架构重构设计文档（v2.2）
+# VoiceBox.Assistant 架构重构设计文档（v3.1 定稿）
 
-> **文档状态**：待评审（Design Review） — 尚未修改任何生产或测试代码
-> **v2.2 修订说明**：
-> - 完整保留顶层按业务模块划分（`Modules/*`）的清晰结构与合理子职责切分，避免制造巨型 `TurnCoordinator` / `NearEndCoreState`；
-> - 将贯穿整个运行时生命周期的音频采集链路统一融合为单一的 `Runtime/Pipelines/AudioCapturePipeline`（合并原 `AudioFrameRouter` + `CaptureConversationPipeline` + `RenderReferencePipeline` + `SpeakerCapturePipeline`），让音频帧全生命周期流向一目了然；VAD 边界事件与接收纪元仍留在 `Modules/TurnBoundary/SpeechBoundaryIngress`。
-> **前序审计基线**：当前 `VoiceBox.Assistant` 含 **463 个 `.cs` 文件 / 39,970 物理行（35,274 非空行） / 55 个接口（40 个单实现）**；`Architecture/` 契约测试含 **16 个文件 / 5,774 物理行**。
+> **文档状态**：定稿（Approved Final Design） — 全部 ADR 已由项目负责人最终拍板，尚未修改任何代码
+> **v3.1 定稿依据**：在完整吸收红队评审报告（`docs/voicebox-assistant-redesign-review.md`）全部已核实 P0 / O / U / C 问题的基础上，正式锁定最终 4 项 ADR：
+> - **ADR-01（方案 1A）**：单专用线程 `TurnCoordinator` + 唯一权威不可变 `TurnState` + 极简纯函数 `TurnReducer.Reduce(TurnState, ControlMessage) -> TurnDecision` + 轻量 `TurnAction` 值类型，彻底淘汰 12 处分裂 Owner、19 个 Effect 文件、`TurnCommitter`、`EffectRunner` 与四阶段 Saga；
+> - **ADR-02（方案 2C）**：离线声纹注册独立为 `VoiceBox.Assistant.SpeakerEnrollment`，单向引用 `VoiceBox.Assistant`，**禁用 `InternalsVisibleTo`**，将在线/离线共享的 Profile 存储、Identity Tap 描述与纯质量/向量工具升为稳定 `public` 契约，在线认证内部实现全部保持 `internal`；
+> - **ADR-03（方案 3A）**：删除伪 `"Ready"` `Modules` 字典、`CapabilityGraphHash` SHA-256 与 `BuildWithCompositionInfo()`，将 `VoiceAssistantDiagnostics` 瘦身为只读 `VoiceAssistantRuntimeInfo`（真实 `LifecycleState` + `TurnState` + `WakeMode`）并同期改造 `Hosting`；同时作为开发期主动功能删除（Breaking Removal）移除 Cohort/AS-Norm 与 `PrefixHighConfidence`；
+> - **ADR-04**：严格保持 `VoiceAssistant.CreateBuilder()...Build()` 与全部 **10 个公开事件** 100% 兼容，明确列出 Breaking 变更清单，开发期不保留灰度、双跑、兼容开关或 Obsolete 转发壳；
+> - **测试基线**：原 `VoiceBox.Assistant.Tests` 及 3 个 Conversation 测试项目已在 `commit a6150d1` 有意删除，Phase 0 先清理 `VoiceBox.Assistant.slnx` 4 个失效引用恢复可构建，Phase 1 起重建精简行为单测项目。
+>
+> **经仓库核实的现状基线**：`src/Assistant/VoiceBox.Assistant` 现含 **463 个 `.cs` 文件 / 39,970 物理行 / 55 个接口（40 个单实现） / 45 个含锁文件（346 处 `lock` 语句 + 6 个 `SemaphoreSlim`）**。
 
 ---
 
-## 1. 已拍板架构决策（ADR）与设计尺度
+## 0. 红队评审问题吸收与已锁定 ADR 总览
 
-### 1.1 四项核心决策
+### 0.1 已全部核实并采纳的评审修正（P0 / O / U / C）
 
-| ADR | 决策内容 | 直接收益 |
+| 评审编号 | 核实结论与 v3.0 落实位置 |
+|---|---|
+| **P0-1 测试基线失效** | 彻底删除旧 §9.1 对 16 份已删契约测试的承诺；Phase 0 先清理 `VoiceBox.Assistant.slnx:42-45` 的 4 个死引用恢复 `dotnet build`；后续新建精简行为单测项目（§9.1）。 |
+| **P0-2 状态模型不全** | 补齐 **全部 26 种 `AssistantSignalKind` → 新 `ControlMessageKind` 全量映射表**（§4.3）、补齐 **5 个 Handler（1,663 行）行为去向表**（§4.4）、补全 `ActiveTurn` / `TurnState` 全部必要字段（§4.2）。 |
+| **P0-3 `Heard`/`Rejected` 与 7 项诊断字段** | 核实生产源码事实并明确契约：7 项声学诊断字段由 `BargeInAuthorized` 带入 `ActiveTurn` 同时供给 `Heard` 与 `Accepted`（不再依赖全局双锁 `BargeInDecisionJournal`）；显式保留 `BargeInRejected` 路径以兑现 EO-12..15（§4.3、§5.2）。 |
+| **P0-4 纯同步 Dispatch vs 句末排空** | 核实 `RecognitionModule.DrainAudioAsync()` 实际同步返回 `CompletedTask`；显式引入 `PendingSpeechEnd` / `DrainBarrier` 状态，NearEnd 句末保留 `BargeInSpeechEnded → 异步排空 → BargeInSpeechDrainCompleted` 两步协议，控制线程 `Dispatch` 保持纯同步无 `.GetAwaiter().GetResult()`（§4.2、§4.3）。 |
+| **P0-5 音频线程无锁读模型** | 废除单一 `volatile int _publishedState`，改为不可变 `TurnView` 快照由控制线程原子 `Volatile.Write` 发布；保留 `HasPendingListeningProjection` 消除起音 `Idle` 空窗（§4.2.4）。 |
+| **O-1 发布器预算与构造环** | 修正 `EventPublisher` 真实预算为 **~350–450 行**；完整保留发布线程故障自报 `Faulted` + 通过独立 `TerminalFaultLatch` 锁存控制面（彻底避免 `EventPublisher ↔ ControlMailbox` 构造环）、EO-20、R7（§5.1）。 |
+| **O-2 生命周期预算与并发竞态** | 修正为 **3 个清晰职责文件（~650–850 行）**：`AssistantLifecycle` + `TaskSupervisor` + `FaultConverger`，补齐 7 态生命周期状态表，完整保留 Stop-during-Start / Stop 幂等 / 逆序回滚 / Dispose 序（§4.5）。 |
+| **O-3 采集管线真实评估** | 明确记录 4 个管线类真实规模为 **552 行**（61+16+177+298），合并为唯一 `AudioCapturePipeline` 的核心收益是全生命周期单一线性视图（~320–380 行，去重后约 10–11 个依赖，非 24 个）；双扫修复靠传入预计算 `in BargeInDecision` 与单次解析 `RenderDelayHint`，单帧锁降幅来自 `NearEndState` 粗粒度步进而非管线合并（§6.1）。 |
+| **O-5 资源生命周期分离** | 明确 `ActiveTurn` 只承载不可变识别交接快照；每个 Response 操作的 CTS 创建/取消/释放由 `ResponseCoordinator` 独立管理，解决“回合已退回 Idle 但异步回复仍在收尾”的生命周期问题（§4.2、§6.4）。 |
+| **O-6 Recognition 队列优先级** | 仅删外层 2 个冗余队列（`FeederPending` / `Capture._pendingAudio`），`RecognitionSession` 内部保留 **bootstrap 严先于 live 的双段/Deque 队列**（共享 256 有界容量），绝不用无优先级 FIFO（§6.4）。 |
+| **C-1 ~ C-7 全部并发与工程细节** | 修复 `_lastQuery` 跨线程写（§6.3）、全量 **45 文件 / 346 锁 + 6 信号量** 锁清单与独立 Provider Gate 分类（§8）、`SpeechAudioReady` 0→1 合并 + 原子取号入队（§4.2.1）、有界 pending-background FIFO（§4.3）、Phase 0 独立修 7 个已核实 Bug + 每阶段独立可构建（§11）、补全全部 9 个 Benchmark Probe API 与覆盖后 `SpeakerPurposeSet` 校验（§9.2）。 |
+| **U-1 ~ U-6 勘误与总账一致** | 更正 `BargeInDetector` / `IRenderReferenceSource` / Enrollment ~20 行死耦合 / Cohort & Prefix 属“功能删除”而非“死码” / `Hosting` 生产调用 `BuildWithCompositionInfo` 等事实；补齐 **55 接口逐项处置表**（§7.3）与 **463 文件总账 100% 严丝合缝的处置汇总**（§10）；不再用估算 LOC 当验收指标。 |
+
+### 0.2 最终锁定的 4 项 ADR
+
+| ADR | 最终拍板结论 | 关键设计护栏 |
 |---|---|---|
-| **ADR-01：控制面 Actor 化** | 彻底淘汰“纯函数 `TurnKernel` + 12 处分裂可变 Owner + 四阶段 Observe/Commit/Revalidate/Compensate 契约 + `TurnCommitter` + `AssistantEffectRunner`”，改为**单专用线程全权状态机 Actor**：`ControlMailbox` + `TurnCoordinator` 直接持有唯一权威 `ActiveTurn`。 | 消除分裂状态与分布式事务式仪式；正常回合控制面跳数从 ~110 跳 / 9 次往返压至 ~30 跳 / 4–5 次；打断从“3 连同步假 Commit + 第 4 次注定失败清理 Commit”简化为 1 次原子迁移。 |
-| **ADR-02：离线声纹注册独立成项目** | 将 `Modules/Speaker/Enrollment`（24 文件 / 1,655 非空行）抽离为独立项目 `src/Assistant/VoiceBox.Assistant.SpeakerEnrollment`，同步删除其零调用的 `nearEndDetector` 死耦合。 | `VoiceBox.Assistant` 回归纯粹的在线语音交互运行时，斩断 Enrollment 对 `BargeIn.RenderAware` 的反向连线。 |
-| **ADR-03：直接删除 3 个休眠 / 仅契约测试消费的功能** | ① 删除伪 `"Ready"` `VoiceAssistantDiagnostics` + `CapabilityGraphHash` SHA-256 + `BuildWithCompositionInfo()`；② 删除 AS-Norm `SpeakerCohortStore` / `SpeakerCohort` 及 6 个配置属性；③ 删除 `PrefixHighConfidenceEnabled` 路径及相关配置/模型。 | 消除无生产调用的死配置、死持久化与伪监控代码。 |
-| **ADR-04：公共 API 兼容红线** | 严格保持 `VoiceAssistant.CreateBuilder()...Build()` 主构造链、`VoiceAssistant` 核心方法与全部 **10 个公开事件** 100% 兼容；允许清理仅契约测试调用的公开表面及 ADR-02/03 对应的公开类型与属性。 | 现有业务集成与 `VoiceAssistantDemo` 主流程无感平滑迁移。 |
-
-### 1.2 “克制减法”原则（防钟摆摆过头）
-
-减法的目的是**去冗余、去套壳、去假纯核**，而不是把合理的模块边界拍扁成大泥球：
-
-- **保留顶层业务模块边界**：保留 `Api/`、`Composition/`、`Hosting/`、`Runtime/`、`Modules/`（8 个内聚能力模块）、`Realtime/`、`Diagnostics/` 七大顶层边界，一眼看清“运行时底座”与“领域能力模块”。
-- **只删套壳，按生命周期与内聚边界合理聚合**：贯穿整个助手生命周期的音频采集管线天然只有一个，融合为单一 `AudioCapturePipeline`（~260 行，线性直观、零多态数组跳转）；同时**拒绝制造跨领域巨型上帝类**（不把模块内部业务策略塞进 `TurnCoordinator`，不把 `NearEnd` 的 5 个子状态机揉成一块巨石）。
-- **目录只做“必要分层”**：删掉 `Modules/*` 下仅放 1 个文件的空壳目录（如 `Extensions/`、`Exceptions/`、`Adapters/`、`Contracts/` 泛滥），按实际体量保留 **0–4 个语义子目录**（小模块平铺即可，大模块如 `BargeIn` / `Speaker` 按子领域划分）。
-- **5 条绝对架构红线不变**：
-  1. `VoiceBox.Assistant` 只依赖 `Conversation.Abstractions`（不依赖具体会话/LLM/MCP/`VoiceBox.APM.WebRtc`/`IAudioServiceManager`），`IServiceProvider` 只出现在 `Hosting/`。
-  2. 音频回调零堆分配、不阻塞、不做 I/O、不调用用户委托、不在锁内调用 Provider；Critical 邮箱溢出确定性收敛为终态故障。
-  3. 缺失依赖或能力不兼容在 `Build()` 阶段确定性失败（保留 `VBX-COMP-*` 错误码），不静默降级、不提前启动设备。
-  4. 在线声纹与离线注册严格共享 post-AEC / pre-DNR Identity Tap 与前端指纹；确认开启时未经当前窗口 Match 绝不降音、不停播。
-  5. 全部对外公开事件由单发布线程严格遵守 **EO-01..EO-21** 全序（含 R7 栅栏、EO-20、EO-21，并修复现网 EO-13 与后台文本抢跑）。
+| **ADR-01：控制面 Actor + 极简纯 Reducer（方案 1A）** | 单专用线程 `TurnCoordinator` + 唯一权威不可变 `TurnState` + 极简纯函数 `TurnReducer.Reduce(TurnState, ControlMessage) -> TurnDecision`（返回轻量值类型 `TurnAction` 列表并在 `TurnCoordinator` 内单 `switch` 执行）。 | **绝不退化回旧版**：① 一切回合状态只在 `TurnState`，零外部复制 Owner；② `Reduce` 纯计算零副作用，`TurnCoordinator` 严格按“算 `next` → 原子发布 `TurnView` → 线性执行 `actions`”顺序走，永不中途同步重入；③ 彻底删光 19 个 Effect 文件、`EffectRunner`、`TurnCommitter`、`AssistantControlLoopTurnWriter` 与四阶段 Saga。 |
+| **ADR-02：独立 `SpeakerEnrollment` + 公开共享存储契约（方案 2C）** | 新建 `src/Assistant/VoiceBox.Assistant.SpeakerEnrollment` 单向引用 `VoiceBox.Assistant`，**不配置 `InternalsVisibleTo`**；将在线/离线真正共享的少量 Profile 存储、Identity Tap 描述与纯质量/向量工具升为稳定 `public` 契约。 | 在线声纹运行时内部实现（`SpeakerVerifier`、`SpeakerAudioTimelineBuffer`、`SpeakerInferenceScheduler`、`SpeakerEvidenceCache`、`SpeakerEvidenceReader`、`SpeakerScoringBackend`、`SpeakerDecisionPolicy`、`VadSpeakerGate` 等）100% 保持 `internal`，内部重构绝不破坏 `SpeakerEnrollment` 编译。 |
+| **ADR-03：精简 Hosting 运行时信息 + 主动功能删除（方案 3A）** | ① 删除伪 `"Ready"` `Modules` 字典、`CapabilityGraphHash` SHA-256 与 `BuildWithCompositionInfo()`，将 `VoiceAssistantDiagnostics` 瘦身为只读 `VoiceAssistantRuntimeInfo`（真实 `LifecycleState` + `TurnState` + `WakeMode`）并与 `Hosting` 同步改造；② 作为开发期 Breaking Feature Removal 移除 Cohort/AS-Norm（6 配置属性 + 存储/评分分支）与 `PrefixHighConfidence`（2 配置属性 + 2 模型/评估分支）。 | 删除与 `Hosting` 改造在同一 Phase 完成，保证每个阶段独立可构建。 |
+| **ADR-04：清晰兼容边界与 Breaking 清单** | 严格保持 `VoiceAssistant.CreateBuilder()...Build()` 主构造链与全部 **10 个公开事件** 100% 兼容；开发期不做灰度/双跑/Obsolete 壳，全部 Breaking 变更在 §7.2 显式列出并同期更新 `Hosting` / `VoiceAssistantDemo` / `AecChallenge.Benchmark`。 | 业务主接入点零破坏，内部和外围彻底清爽。 |
 
 ---
 
-## 2. 项目与程序集拓扑
+## 1. 架构目标与设计尺度
+
+### 1.1 五条不可退让的架构红线
+
+1. **程序集边界**：`VoiceBox.Assistant` 只依赖 `VoiceBox.Assistant.Conversation.Abstractions`（纯 BCL），严禁引入 `VoiceBox.Assistant.Conversation`、`Conversation.Mcp`、`IStreamLLMService`、`VoiceBox.APM.WebRtc` 或 `IAudioServiceManager`；`IServiceProvider` 只允许出现在 `Hosting/`。
+2. **实时线程安全**：音频回调路径零堆分配、不阻塞、不做 I/O、不调用用户委托、不在状态锁内调用外部 Provider；Critical 控制邮箱溢出必须确定性触发终态故障，绝不静默丢弃。
+3. **构建期快速失败（Fail-Closed）**：缺失必需角色、重复注册、格式不匹配或能力不兼容（如 Split Audio + BargeIn、开启 `Speaker.Confirmation.Enable` 却缺 `ISpeakerService` 或缺 Identity Tap）必须在 `Build()` 阶段抛出 `AssistantCompositionException`（保留全部 `VBX-COMP-*` 错误码），不静默降级、不提前启动设备。
+4. **声纹安全隔离**：在线认证与离线注册严格共享 post-AEC/APM、pre-independent-DNR 的 Identity Tap 与前端指纹；确认开启时未经当前候选窗口 Match 绝不降音、不停播、不产生打断副作用。
+5. **公开事件全序（EO-01..EO-21）**：所有对外公开事件由单一发布线程严格有序投递，保留 R7 首可见增量栅栏、EO-20 预览先于定稿、EO-21 接受后开预览，并修复现网 EO-13 顺序颠倒与后台响应文本抢跑。
+
+### 1.2 “克制减法”准则
+
+- **完整保留七大顶层边界与 `Modules/` 8 个独立业务模块**：`Api/`、`Composition/`、`Hosting/`、`Runtime/`、`Modules/`（`AudioFrontend` / `TurnBoundary` / `Recognition` / `Response` / `Playback` / `Wakeup` / `Speaker` / `BargeIn`）、`Realtime/`、`Diagnostics/`。
+- **不以估算 LOC 为验收目标**：预算仅作防膨胀参考，所有验收严格以“编译通过 + 新建行为单测全绿 + `AecChallenge.Benchmark` 评测无回归”为准。
+- **开发期一次性切换**：重构完成后不保留新旧双轨、兼容开关、灰度标志或 Obsolete 转发壳。
+
+---
+
+## 2. 项目与程序集拓扑（ADR-02 方案 2C，零 IVT）
 
 ```mermaid
 flowchart LR
@@ -44,12 +69,12 @@ flowchart LR
     Dtd["VoiceBox.DTD.RenderAware"]
     ConvAbs["VoiceBox.Assistant.Conversation.Abstractions"]
 
-    Assistant["VoiceBox.Assistant (在线语音助手运行时)"]
-    Enrollment["VoiceBox.Assistant.SpeakerEnrollment (新建: 离线声纹注册)"]
+    Assistant["VoiceBox.Assistant (在线运行时 + 稳定 public Profile/Tap 契约)"]
+    Enrollment["VoiceBox.Assistant.SpeakerEnrollment (新建: 离线声纹注册, 零IVT)"]
     Conv["VoiceBox.Assistant.Conversation"]
     Mcp["VoiceBox.Assistant.Conversation.Mcp"]
     Demo["VoiceAssistantDemo"]
-    Tests["VoiceBox.Assistant.Tests"]
+    NewTests["VoiceBox.Assistant.Tests (重建精简行为测试)"]
     Bench["VoiceBox.Assistant.AecChallenge.Benchmark"]
 
     Assistant --> ConvAbs
@@ -68,46 +93,49 @@ flowchart LR
     Demo --> Enrollment
     Demo --> Conv
 
-    Tests --> Assistant
-    Tests --> Enrollment
-    Tests --> Conv
+    NewTests --> Assistant
+    NewTests --> Enrollment
+    NewTests --> Conv
     Bench --> Assistant
-    Bench --> Conv
 ```
 
-### `VoiceBox.Assistant.SpeakerEnrollment` 抽离方案
-- 新建 `src/Assistant/VoiceBox.Assistant.SpeakerEnrollment/VoiceBox.Assistant.SpeakerEnrollment.csproj`（加入 `VoiceBox.Assistant.slnx` 与 `VoiceBox.All.slnx`）。
-- 通过 `VoiceBox.Assistant` 配置 `<InternalsVisibleTo Include="VoiceBox.Assistant.SpeakerEnrollment" />` 实现单向复用（`VoiceAssistantSpeakerOptions`、`SpeakerCaptureDescriptor`、`SpeakerCaptureFrameFactory`、`SpeakerProfileStore`、`OwnerSpeakerProfile`、`SpeakerPrototypeBank`、`SpeakerEmbeddingMath`、`SpeakerWindowQualityEvaluator`），无循环依赖，无需多拆第 3 个共享小项目。
-- 迁出同时清理：删除 0 调用的 `IPlaybackBargeInDetector? nearEndDetector` 9 参构造器及 ~200 行死分支；合并重复的 Clean/DoubleTalk Bank 构建与确认方法；修复 `SpeakerEnrollmentCheckpoint.ResetDoubleTalkForRebuild` 误清 `CleanConfirmationPassed` 的 Bug；删除 `SimilarityToBankMedoid` 等死字段；`SpeakerEmbeddingMath.cs` 留在 `VoiceBox.Assistant/Modules/Speaker/Scoring/`。
+### `VoiceBox.Assistant` 向 `SpeakerEnrollment` 暴露的稳定 `public` 共享契约清单（经源码核实）
+
+严格最小化、语义稳定、零在线运行时内部泄露（不引入 `InternalsVisibleTo`）：
+1. **Identity Tap 契约（3 个）**：`SpeakerCaptureDescriptor`、`SpeakerCaptureFrame`、`SpeakerCaptureFrameFactory`（保证离线注册与在线认证 100% 同源的抽头与前端指纹）。
+2. **Profile 持久化与模型（7 个）**：`SpeakerProfileStore`、`OwnerSpeakerProfile`、`OwnerSpeakerProfileVariant`、`OwnerSpeakerProfileQuality`、`SpeakerProfileProvider`、`SpeakerPrototypeBank`、`SpeakerPrototype`、`SpeakerPurposeBank`（以及 `VoiceAssistantSpeakerOptions.ResolveProfilePath()` 升级为 `public`）。
+3. **纯质量与向量数学工具（3 个）**：`SpeakerWindowQuality`、`SpeakerWindowQualityEvaluator`、`SpeakerEmbeddingMath`。
+
+*(注：原 `SpeakerProfileBuilder`、`SpeakerBankBuildResult`、`SpeakerEnrollmentSegment*` 及仅被注册调用的确认打分逻辑全部迁入 `VoiceBox.Assistant.SpeakerEnrollment`，不暴露 `SpeakerProfileMatcher`、`SpeakerWindowScore` 或任何在线调度/缓存/策略类型。)*
 
 ---
 
-## 3. 新架构全景与模块化目录结构
+## 3. 总体架构与物理目录结构
 
-### 3.1 总体架构图（清晰区分 Runtime 与 Modules）
+### 3.1 运行时架构图
 
 ```mermaid
 flowchart TB
     Host["Host / Demo / DI (Hosting)"]
     Builder["Composition: VoiceAssistantBuilder + OptionsValidator"]
-    Facade["VoiceAssistant (唯一对外门面)"]
+    Facade["VoiceAssistant (唯一公开门面)"]
 
     subgraph Runtime["Runtime (精简运行时底座)"]
-        Lifecycle["Lifecycle: AssistantLifecycle + TaskSupervisor"]
+        Lifecycle["Lifecycle: AssistantLifecycle + TaskSupervisor + FaultConverger"]
         Mailbox["Control: ControlMailbox (Critical 0-alloc + Async)"]
-        Coordinator["Control: TurnCoordinator (唯一 ActiveTurn 状态机)"]
-        Publisher["Publishing: EventPublisher (单发布线程, EO-01..EO-21)"]
-        Pipelines["Pipelines: AudioCapturePipeline (全生命周期唯一采集管线)"]
+        Coordinator["Control: TurnCoordinator + TurnReducer + TurnView"]
+        Publisher["Publishing: EventPublisher (单发布线程 + TerminalFaultLatch)"]
+        Pipeline["Pipelines: AudioCapturePipeline (全生命周期唯一采集入口)"]
     end
 
-    subgraph Modules["Modules (8 个独立内聚的领域能力模块)"]
+    subgraph Modules["Modules (8 个独立业务能力模块)"]
         Audio["AudioFrontend (Duplex / Split)"]
-        Boundary["TurnBoundary (SpeechBoundaryIngress + SpeechCandidateGate)"]
+        Boundary["TurnBoundary (SpeechBoundaryIngress + SpeechCandidateOwner)"]
         Recognition["Recognition (Pipeline + Session + StreamAsrAdapter)"]
-        Response["Response (Coordinator + StreamAdapter + BackgroundBridge)"]
-        Playback["Playback (Coordinator + TtsPump + Preroll/Drain)"]
-        Wakeup["Wakeup (可选: WakeupGate + DetectorAdapter)"]
-        Speaker["Speaker (可选: Verifier + VadGate + Timeline/Inference/Scoring)"]
+        Response["Response (Coordinator + ConversationResponseAdapter + BackgroundBridge)"]
+        Playback["Playback (SpeechPlaybackCoordinator + TtsPlaybackPump)"]
+        Wakeup["Wakeup (可选: WakeupGate + WakeupDetectorAdapter)"]
+        Speaker["Speaker (可选: Verifier + VadSpeakerGate + Timeline/Inference/Scoring)"]
         BargeIn["BargeIn (可选: NearEnd + RenderAware DTD + EchoGuard)"]
     end
 
@@ -116,16 +144,17 @@ flowchart TB
     Facade --> Publisher
     Facade --> Playback
 
-    Audio --> Pipelines
-    Pipelines -->|"Duplex: Identity Tap"| Speaker
-    Pipelines -->|"Duplex: 单次 DTD + 1-2 锁"| BargeIn
-    Pipelines -->|"Processed: KWS"| Wakeup
-    Pipelines -->|"Processed: VAD"| Boundary
-    Boundary -->|"起音/音频/句末 (0-alloc)"| Mailbox
-    BargeIn -->|"BargeInAuthorized / SpeechEnded"| Mailbox
+    Audio --> Pipeline
+    Pipeline -->|"Duplex: Identity Tap"| Speaker
+    Pipeline -->|"Duplex: 预计算 Decision -> NearEnd"| BargeIn
+    Pipeline -->|"Processed: KWS"| Wakeup
+    Pipeline -->|"Processed: VAD"| Boundary
+    Boundary -->|"起音/合并音频信号/句末 (0-alloc)"| Mailbox
+    BargeIn -->|"BargeInAuthorized / BargeInSpeechEnded"| Mailbox
     Wakeup -->|"WakeupObserved"| Mailbox
 
     Mailbox --> Coordinator
+    Coordinator -->|"原子发布不可变只读快照"| Pipeline
     Coordinator --> Boundary
     Coordinator --> Recognition
     Coordinator --> Response
@@ -144,422 +173,436 @@ flowchart TB
     Publisher --> Host
 ```
 
-### 3.2 保留清晰模块划分的物理目录结构
-
-对比原目录：**七大顶层分区完全保留**，只是把每个目录里“套壳包装 + 假图/假计划 + 60 个微 DTO + 僵尸分支”清干净，让模块内部层次清晰、一目了然：
+### 3.2 目录与核心文件布局（总账与 §10 完全对齐）
 
 ```text
-src/Assistant/
-├── VoiceBox.Assistant.SpeakerEnrollment/         # [独立项目] 离线声纹注册 (~15 文件 / ~1,100 LOC)
-│   ├── SpeakerEnrollmentCoordinator.cs
-│   ├── SpeakerEnrollmentCaptureSession.cs
-│   ├── SpeakerEnrollmentSegmentCollector.cs
-│   ├── SpeakerEnrollmentQualityEvaluator.cs
-│   ├── SpeakerEnrollmentProfileAssembler.cs
-│   ├── SpeakerProfileBuilder.cs
-│   ├── SpeakerEnrollmentCheckpoint.cs
-│   ├── SpeakerEnrollmentOptions.cs
-│   ├── Contracts/                                # ISpeakerEnrollmentPacer, ISpeakerEnrollmentStimulusPlayer
-│   ├── Exceptions/                               # SpeakerEnrollmentException, SpeakerEnrollmentSegmentException
-│   └── Models/                                   # 公开注册进度/质量/结果模型
-│
-└── VoiceBox.Assistant/                           # [目标 ~210-235 文件 / ~22K-24.5K LOC]
-    ├── VoiceAssistant.cs                         # 唯一公开门面（删除内部重复门面 AssistantRuntime）
-    │
-    ├── Api/                                      # [公开契约] 保持原结构与命名空间 100% 稳定
-    │   ├── Configuration/                        # 10 个公开选项类（移除 Cohort 6 属性与 Prefix 2 属性）
-    │   ├── Events/                               # 10 个公开 EventArgs + 枚举
-    │   ├── Playback/                             # SpeechEnqueueResult, SpeechPlaybackQueuePosition
-    │   └── State/                                # AssistantState
-    │
-    ├── Composition/                              # [组合根] 从 19 文件 7 层官僚链精简为 3 文件
-    │   ├── VoiceAssistantBuilder.cs              # 唯一组合根：校验 + 一次性装配（删 CapabilityGraph/Plan/Factory 等）
-    │   ├── VoiceAssistantOptionsValidator.cs     # 全局唯一配置与声纹几何校验器
-    │   └── AssistantCompositionException.cs      # 保留全部 VBX-COMP-* 失败码
-    │
-    ├── Hosting/                                  # [宿主集成] 从 10 文件精简为 4 文件（删伪 Diagnostics 与 Hash）
-    │   ├── VoiceAssistantServiceCollectionExtensions.cs
-    │   ├── VoiceAssistantOptionsValidateOnStart.cs
-    │   ├── VoiceAssistantHostedLifecycle.cs
-    │   └── VoiceAssistantHostingTelemetry.cs     # ActivitySource + Meter + RuntimeTelemetryObserver
-    │
-    ├── Realtime/                                 # [跨模块共享的底层实时音频原语]
-    │   ├── AudioResamplerPool.cs
-    │   └── CaptureTimelineReservoir.cs
-    │
-    ├── Diagnostics/                              # [旁路诊断与离线评测]
-    │   ├── Metrics/AecMetricsSampler.cs          # 直消费 IAcousticProcessingMetricsSource（删 1:1 拷贝适配器）
-    │   ├── Recording/RecognitionAudioRecordingService.cs
-    │   └── Benchmarking/                         # VoiceAssistantBenchmarkProbe + 最小快照（服务 AecChallenge.Benchmark）
-    │
-    ├── Runtime/                                  # [精简运行时底座: ~12 文件，职责分明，零上帝类]
-    │   ├── Control/
-    │   │   ├── ControlMailbox.cs                 # Critical 0-alloc 环 + Async 有界通道 + 序号归并 + 溢出终态
-    │   │   ├── ControlMessage.cs                 # 单一消息结构（取代 AssistantSignal/TurnSignal/ControlEnvelope/RuntimeCommand）
-    │   │   ├── ControlResult.cs                  # 单一返回结构（取代 4 个相同 (bool, bool, long) 结构体）
-    │   │   ├── ActiveTurn.cs                     # 控制线程独占的唯一权威回合对象
-    │   │   ├── TurnCoordinator.cs                # 单线程 Actor 核心（~260L：只管回合主干迁移，领域策略留在 Modules）
-    │   │   └── InputGate.cs
-    │   ├── Lifecycle/
-    │   │   ├── AssistantLifecycle.cs             # 合并启停状态机、固定拓扑启停/回滚、事件订阅与故障收敛（~220L）
-    │   │   └── TaskSupervisor.cs                 # 后台任务统一监管与停机等待
-    │   ├── Publishing/
-    │   │   └── EventPublisher.cs                 # 单发布线程 + 泛型 SafeInvoke + Drain + R7 Barrier（~180L）
-    │   └── Pipelines/
-    │       └── AudioCapturePipeline.cs           # 贯穿全生命周期的唯一采集管线（合并 Router + CaptureConversation + RenderReference + SpeakerCapture，~260L）
-    │
-    └── Modules/                                  # [完整保留 8 大业务能力模块！模块内只留真实职责，砍掉一切套壳]
-        │
-        ├── AudioFrontend/                        # [~9 文件] 双工 / 分体音频抽象（删 IRenderReferenceSource 等冗余接口）
-        │   ├── IAssistantAudioFrontend.cs
-        │   ├── IAssistantAudioOutput.cs
-        │   ├── DuplexAssistantAudioFrontend.cs
-        │   ├── SplitAssistantAudioFrontend.cs
-        │   ├── AssistantAudioFormat.cs
-        │   ├── SpeakerCaptureDescriptor.cs
-        │   ├── SpeakerCaptureFrame.cs
-        │   └── SpeakerCaptureFrameFactory.cs
-        │
-        ├── TurnBoundary/                         # [~5 文件] VAD 语音边界与门槛门控（删 VadTurnBoundaryAdapter 及 7 个错放模型）
-        │   ├── ISpeechTimelineLocator.cs         # 真实 2 实现接口：NearEndMonitor vs ProcessedSpeechTimelineLocator
-        │   ├── ProcessedSpeechTimelineLocator.cs
-        │   ├── SpeechBoundaryIngress.cs          # VAD 事件直连入口、接收纪元、唤醒回放纪元与音频暂存
-        │   └── SpeechCandidateGate.cs            # 精简版 Idle 监听门槛 + Thinking 打断门槛（删死 Speaking 分支）
-        │
-        ├── Recognition/                          # [~8 文件] 流式识别引擎（拆解 1,153L 上帝类，删 TurnOwner/CaptureState 重复层）
-        │   ├── IRecognitionProviderAdapter.cs
-        │   ├── StreamRecognitionProviderAdapter.cs
-        │   ├── RecognitionPipeline.cs            # 会话注册表、终态去重、统一 TeardownSessionAsync、音频泵
-        │   ├── RecognitionSession.cs             # 4 队列合 1 有序缓冲、直通/排空互斥、EO-20 锁内预览
-        │   ├── AsrTextNormalizer.cs
-        │   └── RecognitionOutcome.cs
-        │
-        ├── Response/                             # [~4 文件] 会话消费与前台/后台桥接（合并 EffectHandler，消 4 方 CTS 乒乓）
-        │   ├── ResponseCoordinator.cs            # 自管 ResponseOperation CTS + R7 栅栏 + 播放编排
-        │   ├── ConversationStreamAdapter.cs      # 协议校验 + 前台边界信号
-        │   └── ConversationBackgroundBridge.cs   # 吸收 BackgroundResponsePlayback，修复后台文本抢跑
-        │
-        ├── Playback/                             # [~11 文件] TTS 合成与播放队列（删 PlaybackModule/Adapter 4 层套壳）
-        │   ├── ISpeechSynthesizer.cs
-        │   ├── SpeechSynthesisStreamAdapter.cs
-        │   ├── SpeechPlaybackCoordinator.cs      # 吸收 PlaybackModule 入口与停播/降音控制，直连 IAssistantAudioOutput
-        │   ├── TtsPlaybackPump.cs                # 切句 → 合成 → 重采样 → PrerollGate → 写入 → 排空
-        │   ├── SpeakableSentenceQueue.cs
-        │   ├── SentenceSplitter.cs
-        │   ├── TtsTextSanitizer.cs
-        │   ├── BoundedPlaybackWriter.cs
-        │   ├── PlaybackDrainWaiter.cs
-        │   ├── PlaybackStartupGuard.cs
-        │   └── Models/                           # SpeakableTextDelta, SpeechPlaybackRequest, SynthesizedAudioChunk, PlaybackStopOutcome
-        │
-        ├── Wakeup/                               # [~8 文件] 唤醒词门控（删 WakeupModuleFactory/WakeupModule/IWakeupModule 套壳）
-        │   ├── WakeupGate.cs                     # 重命名清理后的 WakeupSessionGate（去冗余内锁与死属性）
-        │   ├── WakeupDetectorAdapter.cs          # 保留同线程回调防重入与版本化启停
-        │   ├── WakeupPreRollTimeline.cs          # 内联无内锁环形缓冲（每帧省 3 次锁）
-        │   ├── WakeupSpeakerAuthorization.cs
-        │   └── Models/                           # WakeupModeState, WakeupAudioDecision, WakeupAuthorizationOutcome, WakeupTriggerKind
-        │
-        ├── BargeIn/                              # [~38-42 文件，原 91 文件] 保持子领域清晰，单帧 12 锁 → 1-2 锁
-        │   ├── PlaybackTextEchoGuard.cs          # 打断后整句回声文本过滤
-        │   ├── BargeInOutcomeFilter.cs           # 打断回合整句有效性判定（原 BargeInRecognitionOutcomeCoordinator 瘦身）
-        │   ├── BargeInDecisionAccumulator.cs
-        │   ├── NearEnd/                          # 保留清晰子状态机，去 7 个纯转发壳与堆分配命令
-        │   │   ├── NearEndMonitor.cs             # 唯一门面（实现 ISpeechTimelineLocator，删 Module*/Endpoint/Confirmation 壳）
-        │   │   ├── INearEndTrigger.cs            # 保留唯二静态模式策略
-        │   │   ├── AcousticNearEndTrigger.cs
-        │   │   ├── SpeakerNearEndTrigger.cs
-        │   │   ├── NearEndState.cs               # 粗粒度原子帧步进（每帧 1-2 锁），协调下方 5 个内聚子状态机
-        │   │   ├── NearEndEndpointTracker.cs
-        │   │   ├── NearEndCandidateStateMachine.cs
-        │   │   ├── NearEndCaptureStateMachine.cs
-        │   │   ├── NearEndConfirmationJournal.cs
-        │   │   ├── PlaybackDuckingPolicy.cs
-        │   │   ├── NearEndCapturePipeline.cs     # 保留 _feedGate 串行补喂与排空
-        │   │   ├── NearEndActions.cs             # 锁外直接执行器（零堆分配，删 NearEndEffect 与 RecognitionNearEndAudioSink）
-        │   │   └── NearEndDiagnosticsLog.cs
-        │   ├── RenderAware/                      # 归位全部 RenderAware 专用类（原散落于 Realtime/Timeline）
-        │   │   ├── IPlaybackBargeInDetector.cs
-        │   │   ├── IPlaybackBargeInDetectorFactory.cs
-        │   │   ├── IRenderDelayEstimator.cs
-        │   │   ├── RenderAwarePlaybackBargeInDetector.cs
-        │   │   ├── PostAecObservationAligner.cs  # 从 Detector 拆出的清晰子组件
-        │   │   ├── RenderAwarePlaybackBargeInDetectorFactory.cs
-        │   │   ├── CompositeRenderDelayEstimator.cs
-        │   │   ├── AdaptiveRenderDelayTracker.cs # 归位 + 重命名反编译变量
-        │   │   ├── RenderAlignmentStage.cs       # 归位
-        │   │   ├── BoundedFractionalRenderBuffer.cs # 归位 + 删死 _validity 路径
-        │   │   ├── TimelineMonoResampler.cs      # 归位
-        │   │   ├── TimelinePairResampler.cs      # 归位
-        │   │   ├── ConsensusAccumulator.cs       # 统一 3× 重复的 3 次一致观测晋升逻辑
-        │   │   ├── RuntimeEchoProfile.cs
-        │   │   ├── AcousticPathChangeGuard.cs
-        │   │   ├── RenderAwareDtdEvidencePolicy.cs
-        │   │   ├── RenderAwareDetectorMetrics.cs
-        │   │   └── DspHopMath.cs
-        │   └── Models/                           # 精简领域值类型（删死字段与内部一次性微 DTO）
-        │
-        └── Speaker/                              # [~35-38 文件，原 105 文件] 清晰 4 分区 + 单点打分
-            ├── ISpeakerVerifier.cs               # 唯一精简声纹契约（删 ISpeakerModule/Factory/State/GateHost）
-            ├── SpeakerVerifier.cs                # 吸收 SpeakerModule 转发壳，砍掉 179L AssembleResult 样板
-            ├── VadSpeakerGate.cs                 # 吸收 SpeakerVerificationState（修复 _lastQuery 无锁竞态）
-            ├── Timeline/
-            │   ├── SpeakerAudioTimelineBuffer.cs # 消除 3× 重复压紧循环（-200L）
-            │   └── NearEndQualityRing.cs         # 拆出独立 10ms DTD 质量元数据环
-            ├── Inference/
-            │   ├── SpeakerInferenceScheduler.cs  # 仅做优先级推理调度，彻底剥离打分逻辑
-            │   ├── SpeakerEvidenceCache.cs       # 只存 (NormalizedEmbedding, Quality, CompactedStats)
-            │   └── SpeakerSpeechPrefetchGate.cs
-            ├── Scoring/
-            │   ├── SpeakerEvidenceReader.cs      # 含 2 个静态选窗函数，纯读取 + 调用单点打分
-            │   ├── SpeakerScoringBackend.cs      # 唯一打分入口（删 Cohort/AS-Norm，留多原型 + TTS 正交 + QMF）
-            │   ├── SpeakerDecisionPolicy.cs      # 统一三通道匹配规则，吸收压紧决策启发式，删 Prefix 分支
-            │   ├── SpeakerVerificationPolicy.cs  # 仅存验证后的几何与单份共享确认策略（消除重复校验）
-            │   ├── SpeakerWindowQualityEvaluator.cs
-            │   ├── SpeakerEmbeddingMath.cs       # 从 Enrollment 迁回
-            │   ├── SpeakerCompetitorBank.cs
-            │   ├── SpeakerCompetitorTracker.cs
-            │   └── RecentOwnerMatchState.cs
-            ├── Profiles/
-            │   └── SpeakerProfileStore.cs        # 删 CohortStore、WithVariant、AudioTap 遗留
-            ├── Diagnostics/
-            │   └── SpeakerDiagnostics.cs         # 严格守卫 LogLevel.Debug（默认关闭时热路径零加锁）
-            └── Models/                           # 从 60 文件收敛至 ~16 个真实领域模型
+src/Assistant/VoiceBox.Assistant/
+├── VoiceAssistant.cs                         # 唯一公开门面（删除内部重复门面 AssistantRuntime）
+├── Api/                                      # [26 文件] Configuration(10) / Events(13) / Playback(2) / State(1)
+├── Composition/                              # [3 文件] VoiceAssistantBuilder, VoiceAssistantOptionsValidator, AssistantCompositionException
+├── Hosting/                                  # [5 文件] ServiceCollectionExtensions, OptionsValidateOnStart, HostedLifecycle, HostingTelemetry, VoiceAssistantRuntimeInfo
+├── Realtime/                                 # [2 文件] AudioResamplerPool, CaptureTimelineReservoir
+├── Diagnostics/                              # [8 文件] AecMetricsSampler, RecognitionAudioRecordingService, Benchmarking(6)
+├── Runtime/                                  # [~18 文件]
+│   ├── Control/
+│   │   ├── ControlMailbox.cs                 # Critical 0-alloc 环(16) + Async 有界通道(32) + 原子取号入队 + 溢出终态锁存
+│   │   ├── ControlMessage.cs                 # 统一控制消息值类型
+│   │   ├── ControlResult.cs                  # 唯一控制返回结构 (Accepted, StateChanged, PublicationSequence)
+│   │   ├── ControlOperationRegistry.cs       # 异步请求/响应 TCS 关联 + Benchmark 中断准入进度视图 (IInterruptionAdmissionProgressView)
+│   │   ├── TurnState.cs                      # 唯一权威不可变回合状态（含 TurnAction 轻量动作值类型与 TurnDecision）
+│   │   ├── TurnView.cs                       # 不可变无锁读模型 (Volatile.Write 原子发布) + ITurnStateView + WaitForChangeAsync
+│   │   ├── TurnReducer.cs                    # 极简纯状态迁移函数 Reduce(TurnState, ControlMessage) -> TurnDecision (~280L)
+│   │   ├── TurnCoordinator.cs                # 单专用线程控制循环执行器（同步分发、单 switch 执行 TurnAction、有界 PendingBackground FIFO）
+│   │   ├── InputGate.cs
+│   │   ├── BoundedMpscQueue.cs
+│   │   └── CorrelatedObservationQueue.cs
+│   ├── Lifecycle/
+│   │   ├── AssistantLifecycle.cs             # 7 态启停状态机 + 固定安全拓扑启停/回滚 + 事件订阅 Attach/Detach + 自建资源释放
+│   │   ├── TaskSupervisor.cs                 # IRuntimeTaskTracker 实现：统一监管后台任务与停机等待
+│   │   ├── FaultConverger.cs                 # 共享 TerminalFaultLatch + 幂等一次性故障收敛（打破 EventPublisher↔Mailbox 环）
+│   │   ├── RuntimeRunScope.cs                # IRuntimeLivenessView 实现
+│   │   └── AssistantRuntimeEventIds.cs       # 结构化日志 EventId 目录
+│   ├── Publishing/
+│   │   └── EventPublisher.cs                 # 单发布线程 + 泛型 SafeInvoke + 故障自报与 Latch + EO-20 预览 + R7 Barrier (~350-450L)
+│   └── Pipelines/
+│       └── AudioCapturePipeline.cs           # 贯穿全生命周期的唯一采集管线（合并 Router+SpeakerCapture+CaptureConversation+RenderReference，~320-380L）
+└── Modules/                                  # [8 个清晰业务能力模块]
+    ├── AudioFrontend/                        # [9 文件] IAssistantAudioFrontend, IAssistantAudioOutput, IProcessedCaptureSource, Duplex/Split, Format, SpeakerCapture*(public 共享契约)
+    ├── TurnBoundary/                         # [4 文件] ISpeechTimelineLocator, ProcessedSpeechTimelineLocator, SpeechBoundaryIngress, SpeechCandidateOwner(精简)
+    ├── Recognition/                          # [9 文件] IRecognitionProviderAdapter, StreamRecognitionProviderAdapter, IRecognitionPreviewSink, IRecognitionAudioFeeder, RecognitionPipeline, RecognitionSession(双段优先队列), AsrTextNormalizer, RecognitionOutcome, RecognitionTranscriptSnapshot
+    ├── Response/                             # [4 文件] ResponseCoordinator(自管 ResponseOperation CTS), ConversationResponseAdapter, ConversationBackgroundBridge, ResponseOperationOutcomeKind
+    ├── Playback/                             # [16 文件] ISpeechSynthesizer, SpeechSynthesisStreamAdapter, IPlaybackStartedSink, IScheduledSpeechSink, SpeechPlaybackCoordinator(直连 IAssistantAudioOutput), TtsPlaybackPump, SpeakableSentenceQueue, SentenceSplitter, TtsTextSanitizer, BoundedPlaybackWriter, PlaybackDrainWaiter, PlaybackStartupGuard, Models(4)
+    ├── Wakeup/                               # [9 文件] WakeupGate, WakeupDetectorAdapter, WakeupPreRollTimeline(内联无内锁环), WakeupSpeakerAuthorization, Models(5)
+    ├── BargeIn/                              # [~49 文件] 顶层(3: PlaybackTextEchoGuard, BargeInOutcomeFilter, BargeInDecisionAccumulator) + NearEnd(13: 保留5个子状态机, 删7套壳+NearEndEffect) + RenderAware(22: 归位5个Timeline类+PostAecObservationAligner+ConsensusAccumulator) + Contracts/Models(11)
+    └── Speaker/                              # [~40 文件] ISpeakerVerifier, SpeakerVerifier, VadSpeakerGate(带锁版本化状态+LastQuery), Timeline(2), Inference(3), Scoring(9, 含 public Quality/Math), Profiles(1: public SpeakerProfileStore), Diagnostics(1), Models(~18, 含 public Profile/Prototype 共享模型)
 ```
-
-> **公开命名空间兼容保证**：`VoiceBox.Assistant`、`VoiceBox.Assistant.Composition.Builder`、`VoiceBox.Assistant.Api.*`、`VoiceBox.Assistant.Hosting.*`、`VoiceBox.Assistant.Diagnostics.Recording` 下的公开类型**命名空间保持原样不变**，外部调用方零修改；迁入 `VoiceBox.Assistant.SpeakerEnrollment` 的离线注册类型仅需在 `VoiceAssistantDemo` 中增加项目引用并调整 `using`。
 
 ---
 
-## 4. 核心控制面 Actor 详细设计（ADR-01）
+## 4. 核心控制面详细设计（解决 P0-2 / P0-3 / P0-4 / P0-5 / O-2 / O-4 / O-5 / C-4 / C-5）
 
-### 4.1 为什么不变成新的巨型上帝类？
+### 4.1 单线程控制面 + 极简纯 `TurnReducer`（ADR-01 方案 1A）
 
-为了避免把原本 5 个 Handler（共 ~1,600 行）直接粘成一个 800 行 `TurnCoordinator`，新控制面坚持**“薄编排 + 模块各守其责”**：
+控制面采用“**单线程 Actor（`TurnCoordinator`）+ 唯一不可变权威状态（`TurnState`）+ 极简纯决策函数（`TurnReducer`）**”：
+1. **消灭 12 处分裂状态**：一切回合状态只在 `TurnState` 内维护，不再分散在 `BargeInValidationTurnOwner`、`DeferredRecognitionLedger`、`TurnContextStore`、`TurnStateProjection`、`AssistantRuntimeLifecycle._publishedState`、`RecognitionCaptureState` 等 12 个对象中。
+2. **消灭四阶段 Observe/Commit/Revalidate/Compensate 契约**：`TurnCoordinator` 在单一专用控制线程上严格按 **① `TurnReducer.Reduce(_state, in msg)`（纯计算、零副作用）→ ② 替换 `_state` 并原子发布 `TurnView` → ③ 按序 `switch` 执行 `TurnAction` 列表** 三步线性推进；**绝不在决策期间同步重入修改状态**，零补偿回滚仪式。
+3. **消灭官僚层**：彻底删除 `TurnCommitter`、`AssistantControlLoopTurnWriter`、19 个 `AssistantEffect` 文件与 `AssistantEffectRunner`；动作仅用一个轻量 `readonly struct TurnAction` 表达，直接在 `TurnCoordinator.ExecuteActions` 内派发。
+4. **控制线程 100% 同步无阻塞分发**：彻底消除 `AssistantControlLoop.cs:282-291` 的 `.AsTask().GetAwaiter().GetResult()`。
+5. **新建单测极速可测**：全部 26 种消息迁移与并发边界可直接对 `TurnReducer.Reduce` 编写毫秒级无 Mock 确定性单测。
 
-- **`TurnCoordinator`（~260–300 行）**：只负责在单一专用控制线程上维护唯一权威 `ActiveTurn? _current`，执行状态转移、调用各能力模块入口、并向 `EventPublisher` 入队状态型事件。
-- **领域细节留在各 `Modules/` 内，绝不泄漏进 `TurnCoordinator`**：
-  - Idle 监听门槛与 Thinking 态音频门槛 → 留在 `Modules/TurnBoundary/SpeechCandidateGate`；
-  - 单讲/Thinking 声纹候选窗口与超时截止 → 留在 `Modules/Speaker/VadSpeakerGate`；
-  - 打断后整句空文本/填充词/TTS 回声文本过滤 → 留在 `Modules/BargeIn/BargeInOutcomeFilter` + `PlaybackTextEchoGuard`；
-  - 唤醒模式超时与预录截取 → 留在 `Modules/Wakeup/WakeupGate`；
-  - 播放队列、owner-scoped 停播与降音恢复 → 留在 `Modules/Playback/SpeechPlaybackCoordinator`；
-  - 启停顺序、订阅 Attach/Detach、故障收敛与资源释放 → 留在 `Runtime/Lifecycle/AssistantLifecycle` + `TaskSupervisor`。
+### 4.2 核心状态与并发模型
 
-### 4.2 核心数据结构骨架
+#### 1) `ControlMailbox`（解决 C-4）
+- **Critical 通道**（容量 16，数组环形队列，音频线程专用）：`bool TryPostCritical(in ControlMessage msg)` 严格 0 分配、非阻塞。
+  - **取号与入队不可分割**：Critical 通道使用极短自旋/锁保护“分配全局 `_nextSeq` + 写入环形槽”（O(1) 几纳秒），避免“取号后线程被 OS 抢占超过 40ms 误触发 gap 看门狗”。
+  - **`SpeechAudioReady` 强制 0→1 合并**：保留现网 `SpeechBoundaryIngress` 的 `Interlocked.CompareExchange(ref _audioDrainScheduled, 1, 0)` 合并机制——绝不按每帧 VAD 投递，控制线程读空暂存音频后再复位标志。
+  - 溢出即原子锁存 `TerminalFaultLatch`（`VBX-CTRL-001`）并唤醒控制线程。
+- **Async 通道**（容量 32，其中 8 槽专供生命周期命令）：支持 `SendAsync(msg, ct)` 背压等待，经 `ControlOperationRegistry` 返回 `ControlResult`（含 R7 所需的 `PublicationSequence`）。
+- **Barrier 语义**：`StopBarrier` 之前已接受的消息正常排空，之后的新业务消息在消费端确定性拒绝并唤醒等待中的 TCS。
 
-#### 1) `ControlMailbox`（双通道有界保序邮箱）
-- **Critical 通道**（容量 16，循环数组，音频线程专用）：`bool TryPostCritical(in ControlMessage message)` **严格 0 堆分配、非阻塞**；容量溢出原子锁存终态故障 `VBX-CTRL-001` 并唤醒控制线程，绝不静默丢弃或阻塞音频线程。
-- **Async 通道**（容量 32，其中为生命周期保留 8 槽，非音频线程专用）：`ValueTask<ControlResult> SendAsync(ControlMessage message, CancellationToken ct)` 支持背压等待与结果回传（例如 `ResponseSpeakableStarted` 返回 `Speaking` 事件的 `PublicationSequence` 供 R7 栅栏等待）；`StopBarrier` 提供有序停机屏障。
-- **全局归并 + 100% 同步消费**：两通道共享单个 `Interlocked.Increment(ref _nextSeq)` 按严格 FIFO 归并消费（保留 40ms gap 看门狗）；消费分发函数 `Dispatch(in ControlMessage)` **纯同步无 `async`**，彻底消除现网专用线程上的 `.AsTask().GetAwaiter().GetResult()` 阻塞反模式。
-
-#### 2) `ControlMessage`（单一统一消息，取代 `AssistantSignal` + `TurnSignal` + `ControlEnvelope` + `RuntimeCommand`）
-
-```csharp
-internal enum ControlMessageKind : byte
-{
-    // --- 数据面 / 音频线程 (Critical 通道, 0-alloc) ---
-    WakeupObserved,                 // KWS 命中或模式变化
-    SpeechStarted,                  // VAD 起音 (AdmissionEpoch, IsWakeupReplay)
-    SpeechAudioReady,               // VAD 说话中增量音频可用
-    SpeechEnded,                    // VAD 句末 (AdmissionEpoch, Duration)
-    BargeInAuthorized,              // 播放期打断已通过声学或声纹授权 (Lease 序号)
-    BargeInSpeechEnded,             // NearEnd 捕获句末 (TurnId, Duration)
-    PlaybackTransportStarted,       // 设备首帧开播 (启动 PlaybackStartupGuard + 重置 VAD/DTD)
-    SpeakerGateResolved,            // SingleTalk 或 Thinking 态 VAD 声纹裁决完成
-
-    // --- 能力模块异步完成通知 (Async 通道) ---
-    RecognitionStarted,             // ASR 会话就绪 (TurnId, OperationId, SessionId)
-    RecognitionCompleted,           // ASR 整句完成 (TurnId, OperationId, FinalText, RawText, Duration, Audio)
-    RecognitionFailed,              // ASR 启动或识别失败 (TurnId, OperationId, Failure)
-    ResponseSpeakableStarted,       // 首个可见回复到达 (返回 StateChanged->Speaking 的 PublicationSequence)
-    ResponseGenerated,              // 会话文本生成完成 (TurnId, OperationId, Text)
-    ResponseFinished,               // 回复+播放完整结束、取消或失败 (TurnId, OperationId, Outcome, Text, Elapsed)
-    BackgroundResponseRequested,    // 后台会话输出请求播报 (Idle 时原子进入 Thinking)
-
-    // --- 生命周期与故障 ---
-    StopBarrier,                    // 有序停机屏障
-    TerminalFault,                  // 致命故障收敛
-}
-```
-
-#### 3) `ActiveTurn`（控制线程独占的唯一权威回合状态）
+#### 2) 补全后的 `TurnState` / `ActiveTurn` 字段（解决 P0-2 / P0-3 / P0-4 / O-5）
 
 ```csharp
-internal sealed class ActiveTurn
+internal sealed record TurnState
 {
-    public long TurnId { get; }
-    public AssistantState Phase { get; set; }           // Listening | Recognizing | Thinking | Speaking
-    public bool IsBargeIn { get; }                      // true: 播放期打断回合 (后置回声过滤 + 延迟 Recognizing)
-    public long InterruptedTurnId { get; }              // 仅用于日志/诊断，回合内只读不污染下轮
-    public BargeInTriggerSource? BargeInSource { get; }
-    public BargeInDecisionDiagnostics? BargeInDiagnostics { get; }
+    public static readonly TurnState Initial = new();
+
+    // --- 核心身份与阶段 ---
+    public AssistantState Phase { get; init; } = AssistantState.Idle;
+    public long TurnId { get; init; }
+    public long NextTurnOrdinal { get; init; } = 1;
+    public AssistantWakeMode WakeMode { get; init; } = AssistantWakeMode.Disabled;
+    public ResponseLifecycle ResponseLifecycle { get; init; } = ResponseLifecycle.None;
+
+    // --- 播放期打断 / 验证回合上下文（补全原 TurnSnapshot + BargeInValidationTurnOwner + BargeInDecisionJournal）---
+    public long ValidationTurnId { get; init; }          // 非 0 表示当前存在尚未终结识别过滤的打断验证回合
+    public long InterruptedTurnId { get; init; }         // 被打断的原播放回合（回合终结/新回合开启时清零，修现网泄漏 Bug）
+    public AssistantState PreviousState { get; init; }   // 拒绝/ASR启动失败回退目标状态
+    public long CandidateId { get; init; }
+    public bool PhysicalStopIssued { get; init; }        // 保障每候选物理停播恰好一次
+    public PhysicalStopTrigger PhysicalStopTrigger { get; init; }
+    public BargeInTriggerSource BargeInSource { get; init; }
+    public BargeInDecisionDiagnostics BargeInDiagnostics { get; init; } // 直接承载 7 项公开事件诊断字段，取代全局 Journal
 
     // --- 单讲声纹复核 (SingleTalk) ---
-    public TurnAuthorizationStatus Authorization { get; set; }
-    public ParkedRecognition? ParkedRecognition { get; set; }
+    public TurnAuthorizationStatus Authorization { get; init; } = TurnAuthorizationStatus.NotRequired;
+    public ParkedRecognition? ParkedRecognition { get; init; }  // 暂存等待声纹裁决的整句识别结果
 
-    // --- ASR 关联 ---
-    public long AsrOperationId { get; set; }
-    public string? AsrSessionId { get; set; }
-    public bool SpeechEndedBeforeAsrReady { get; set; }
-    public TimeSpan SpeechDuration { get; set; }
+    // --- ASR 会话与句末排空状态（解决 P0-4）---
+    public long AsrOperationId { get; init; }
+    public string? AsrSessionId { get; init; }
+    public bool PendingSpeechEnd { get; init; }          // 句末早于 ASR Session Ready 或等待 NearEnd Drain
+    public TimeSpan SpeechDuration { get; init; }
 
-    // --- 识别产物交接（彻底取代 TurnContextStore）---
-    public string? RawRecognitionText { get; set; }
-    public ReadOnlyMemory<float> RecognizedAudio { get; set; }
-
-    // --- 回复关联 ---
-    public long ResponseOperationId { get; set; }
-    public bool ResponseGeneratedPublished { get; set; }
+    // --- 识别 → 回复不可变交接快照（解决 O-5：不再承载可变 CTS！）---
+    public string? RawRecognitionText { get; init; }
+    public ReadOnlyMemory<float> RecognizedAudio { get; init; }
+    public long ResponseOperationId { get; init; }
 }
 ```
 
-`TurnCoordinator` 仅持有 `ActiveTurn? _current`（`null` 即 `Idle`）与全系统唯一的公开状态投影 `volatile int _publishedState`（彻底消除原 4 份重复状态投影）。
+#### 3) 资源所有权边界（解决 O-5）
+- **`TurnState` / `ActiveTurn` 绝不持有 `CancellationTokenSource`！**
+- 每个回复操作的 `ResponseOperation`（包含链接 `runToken` 的 `CancellationTokenSource`、当前 `TurnId`、`OperationId`）由 **`ResponseCoordinator` 独占创建、取消与释放**。
+- 当回合取消、被打断、或提前退回 `Idle` 而后台异步回复任务仍在收尾退出时，`ResponseCoordinator` 按 `(TurnId, OperationId)` 自行完成资源清理与 `Dispose`，彻底消除 `TurnContextStore` + `ResponseTurnResources` + `_pendingResourceReleases` 的四方 CTS 乒乓。
 
-### 4.3 全场景状态转移一览
+#### 4) 音频线程无锁读模型 `TurnView`（解决 P0-5）
 
-| 场景 | 触发消息 | `TurnCoordinator` 单线程原子动作 | 对外公开事件顺序 |
+```csharp
+internal sealed record TurnView(
+    AssistantState State,
+    long TurnId,
+    long NextTurnOrdinal,
+    long ValidationTurnId,
+    bool CandidateActive,
+    bool InputGateOpen)
+{
+    public bool IsIdleWithoutCandidate => State == AssistantState.Idle && !CandidateActive && ValidationTurnId == 0;
+    public bool IsSpeakingWithoutPendingCandidate => State == AssistantState.Speaking && !CandidateActive && ValidationTurnId == 0;
+    public bool IsCurrentTurn(long turnId) => turnId > 0 && TurnId == turnId;
+}
+```
+
+- 控制线程每次迁移后通过 `Volatile.Write(ref _view, nextView)` 原子发布，并通知 `WaitForChangeAsync`（供后台响应等待 Idle）；音频线程、`AudioCapturePipeline`、`NearEndMonitor`、`SpeechBoundaryIngress`、`VoiceAssistantBenchmarkProbe` 全部**无锁只读 `TurnView`**。
+- **保留 `HasPendingListeningProjection`**：`VoiceAssistant.State` 沿用现网逻辑——当生命周期为 `Stopped/Disposed` 返回 `Stopped`；否则若 `TurnView.State == Idle && SpeechBoundaryIngress.HasPendingListeningProjection` 返回 `Listening`，保证起音瞬间轮询 `State` 不出现 `Idle` 空窗。
+
+---
+
+### 4.3 全部 26 种 `AssistantSignalKind` → 新 `ControlMessageKind` 全量映射表（解决 P0-2 / P0-3 / P0-4 / C-5）
+
+| # | 旧 `AssistantSignalKind` | 新 `ControlMessageKind` | 通道 | 状态迁移 (`Phase` / 关键字段) | 副作用 / 模块调用 | 公开事件 |
+|---|---|---|---|---|---|---|
+| 1 | `SpeechStarted` | `SpeechStarted` | Critical | 纪元过期→忽略；`Idle` 无门槛→创建回合 `Listening`（SingleTalk 开 `PendingSpeaker`）；有门槛或 `Thinking`→开 `SpeechCandidateOwner` 候选 | 开 `InputGate`；若直接进 `Listening` 则 `RecognitionPipeline.StartSessionAsync` + `VadSpeakerGate.BeginCandidate`；排空暂存音频 | `StateChanged(Idle→Listening)`（仅直接进入时） |
+| 2 | `SpeechAudioAvailable` | `SpeechAudioReady`（**0→1 合并**） | Critical | 排空 `SpeechBoundaryIngress` 音频：① 候选期过门槛+声纹→进入 `Listening`（Idle）或取消回复进 `Listening`（Thinking）；② 已在 `Listening/Recognizing`→喂 `RecognitionPipeline`；SingleTalk 同步出裁决则更新 `Authorization` | 取消旧回复（Thinking 打断时）；启动 ASR / 喂 PCM；单讲声纹通过时若存在 `ParkedRecognition` 立即推进 | Idle 确认：`StateChanged(Idle→Listening)`；Thinking 打断：`StateChanged(Thinking→Listening)` |
+| 3 | `SpeechEnded` | `SpeechEnded` | Critical | 纪元过期→忽略；丢弃未达门槛候选；若等待声纹则 `VadSpeakerGate.CompleteInput`；否则设 `PendingSpeechEnd=true` 并推进识别收尾 | `NearEndMonitor.ObserveEndpointSpeechEnded` / `StopCapture`；关 `InputGate`；若 `AsrSessionId` 就绪则同步 `DrainAudioSync()` 后触发 `RecognitionPipeline.FinishAsync` | 无（或等待 ASR 完成） |
+| 4 | `WakeupModeChanged` | `WakeupModeChanged` | Critical/Async | 更新 `WakeMode = msg.ToMode` | 无 | `WakeModeChanged(From→To)`（EO-01/02） |
+| 5 | `WakeupObserved` | `WakeupObserved` | Critical | 更新 `WakeMode`；若为 `InSessionWakeup` 且当前非 `Idle`：取消当前回合，清 `ValidationTurnId/InterruptedTurnId` 归 `Idle` | 停播 `StopOwned(oldTurnId)` + 取消回复/ASR + 推进 `SpeechBoundaryIngress` 纪元 + 重置 VAD/NearEnd + 重放唤醒尾音 + 开 `InputGate` | `WakeModeChanged`(如有) ≺ `WakeupDetected` ≺ `StateChanged(old→Idle)`（EO-02/03） |
+| 6 | `InterruptionRequested` | **删除（0 生产调用）** | — | 旧代码 Router 无处理分支，纯死枚举 | — | — |
+| 7 | `InterruptionResolved` | **`BargeInRejected`**（拆出显式拒绝消息；原“延迟接受清理第 4 次注定失败 Commit”彻底删除！） | Critical | 仅当 `ValidationTurnId == msg.TurnId` 且尚未接受时生效：清空验证上下文，恢复 `PreviousState` | 若恢复为 `Idle` 且非连续对话则 `WakeupGate.ReturnToWakeWord()`；`NearEnd.StopCapture`；开 `InputGate` | `BargeInValidation(Rejected)` ≺ `StateChanged(old→restored)`（EO-14） |
+| 8 | `ActiveNearEndInterruptionRequested` | **`BargeInAuthorized`**（携 `Lease` + `Source` + 7 项 `Diagnostics`） | Critical | 校验 `lease.OwnerTurnId == TurnId && Phase == Speaking`（开启声纹时必 `IdentityAuthorized`）：**单次原子迁移**完成记入 `ValidationTurnId=newTurnId`、设 `PhysicalStopIssued=true`、切 `Phase=Listening`、`TurnId=newTurnId`、清旧 `InterruptedTurnId` | `NearEnd.TryAcquire + TryCommit`；先 `SpeechPlaybackCoordinator.TryStopActivePlayback(oldTurnId)` 再 `ResponseCoordinator.Cancel(oldTurnId)`；启动 `RecognitionPipeline.StartSessionAsync(newTurnId, previewOpen: true)` | ① `BargeInValidation(Heard, 7诊断字段)`（EO-15）≺ ② `BargeInValidation(Accepted, reason, 7诊断字段)` ≺ ③ `StateChanged(Speaking→Listening)`（**修正 EO-13**）≺ 后续 `UserSpeaking`（EO-21） |
+| 9 | `ActiveNearEndSpeechEnded` | `BargeInSpeechEnded` | Critical | 校验 `ValidationTurnId == msg.TurnId`：标记 `PendingSpeechEnd=true` | 通过 `TaskSupervisor` 发起 `DrainNearEndRecognitionAudioAsync(turnId, duration)`，排空完毕回投 `BargeInSpeechDrainCompleted`（解决 P0-4） | 无 |
+| 10 | `ActiveNearEndSpeechDrainCompleted` | `BargeInSpeechDrainCompleted` | Critical | 校验 `ValidationTurnId == msg.TurnId`：进入打断整句识别收尾 | 关 `InputGate`；触发 `RecognitionPipeline.FinishAsync` + `BargeInOutcomeFilter` | 无 |
+| 11 | `PlaybackTransportStarted` | `PlaybackTransportStarted` | Critical | 校验 `IsCurrentTurn(msg.TurnId)`（状态不变） | `BargeIn` 重置决策态 + 清 NearEnd 缓冲 + `VAD.Reset()` + 启动 `PlaybackStartupGuard` | 无 |
+| 12 | `SpeakerGateResolved` | `SpeakerGateResolved` | Critical | ① SingleTalk：更新 `Authorization`（Match→若已存在 `ParkedRecognition` 立即推进 `Thinking`；Denied→若已存在 `ParkedRecognition` 无回复回 `Idle`）；② Thinking VAD 候选：Match→取消回复进 `Listening`（如有待决句末则接续收尾）；Denied→丢弃候选 | 释放/推进 `ParkedRecognition` 或取消 Thinking 回复启动 ASR | 按推进结果发 `UserSpoke`+`StateChanged(→Thinking)` 或 `StateChanged(→Idle)` |
+| 13 | `RecognitionStarted` | `RecognitionStarted` | Async | 校验 `IsCurrentTurn(msg.TurnId)`：绑定 `AsrSessionId`；若 `ValidationTurnId == 0` 切 `Phase = Recognizing`；若 `PendingSpeechEnd` 已置位则立即进入收尾 | 补喂预录音频并开预览（非打断此时开，打断已于 `Accepted` 后开）；若 `PendingSpeechEnd` 则触发 `FinishAsync` | 非打断回合：`StateChanged(Listening→Recognizing)`（EO-04） |
+| 14 | `RecognitionCompleted` | `RecognitionCompleted` | Async | ① 若 `ValidationTurnId == TurnId`（打断回合）：先由 `BargeInOutcomeFilter` 过滤空/填充/回声，无效→清验证回 `Idle`，有效→清 `ValidationTurnId` 继续；② 若 SingleTalk `PendingSpeaker`→存入 `ParkedRecognition` 挂起；若 `Denied`→无回复回 `Idle`；③ 通过→切 `Thinking`，存入不可变交接快照 | 释放 ASR 会话；通过则 `ResponseCoordinator.StartTurnAsync(turnId, text, rawText, duration, audio)` | `UserSpoke` ≺ `StateChanged(→Thinking)`（EO-05/06/07） |
+| 15 | `RecognitionFailed` | `RecognitionFailed` | Async | 校验 `IsCurrentTurn(msg.TurnId)`（或未接受 `ValidationTurnId`）：若尚未接受验证则发 `BargeInRejected` 恢复 `PreviousState`；否则切 `Idle`，清 `ValidationTurnId`/`Authorization`/`ParkedRecognition` | `NearEnd.StopCapture`；清理会话与候选；开 `InputGate` | `StateChanged(old→Idle)`（或 `Rejected`+恢复） |
+| 16 | `ResponseStarted` | **删除（空转无状态迁移）** | — | 旧代码 Router:170 不进 Kernel，仅回 `IsCurrentTurn`；改由 `ResponseCoordinator` 读取 `TurnView.IsCurrentTurn` + 首个实际动作校验 | — | — |
+| 17 | `ResponseSpeakableStarted` | `ResponseSpeakableStarted` | Async | 校验 `IsCurrentTurn(msg.TurnId) && Phase is Thinking or Speaking`：切 `Phase = Speaking`、`ResponseLifecycle = Playing`，返回 `PublicationSequence` | `EventPublisher.PublishStateChanged(Thinking→Speaking)` 并将 `seq` 返回给 `ResponseCoordinator` 执行 R7 `WaitUntilDeliveredAsync(seq)` | `StateChanged(Thinking→Speaking)`（EO-08） |
+| 18 | `ResponseCompleted` | `ResponseGenerated` | Async | 校验 `IsCurrentTurn(msg.TurnId)`：设 `ResponseLifecycle = Generated` | 无 | `AssistantResponseGenerated`（EO-10） |
+| 19 | `ResponseFailed` | `ResponseFinished(Failed)` | Async | 校验 `IsCurrentTurn(msg.TurnId)`：切 `Idle`，清回合态，触发唤醒回退判断，开 `InputGate` | 取消关联回复操作、重置 BargeIn 决策态、唤醒活跃/回退 | `StateChanged(old→Idle)` |
+| 20 | `PlaybackCompleted` | `ResponseFinished(Completed)` | Async | 校验 `IsCurrentTurn(msg.TurnId) && Phase == Speaking`：切 `Idle`、`ResponseLifecycle = Completed`，触发唤醒回退判断，重开 `InputGate`，若存在 pending 后台队列则拉起下一条 | 清除 `PlaybackStartupGuard`、重置 BargeIn 决策态、唤醒活跃/回退、拉起队列中下一条后台消息 | `AssistantReplied` ≺ `StateChanged(Speaking→Idle)`（EO-10/11） |
+| 21 | `PlaybackFailed` | **删除（0 生产调用）** | — | 旧代码 Router 无处理分支，播放异常已由 `ResponseFinished(Failed)` 统一收敛 | — | — |
+| 22 | `ValidationCancelled` | 并入 `TurnEndedWithoutResponse`（原因：`bargein-empty-or-echo`） | Async | 校验 `IsCurrentTurn(msg.TurnId)`：清 `ValidationTurnId` 与回合态，切 `Idle`，开 `InputGate` | 重置候选/NearEnd，唤醒回退判断，拉起 pending 后台队列 | `StateChanged(old→Idle)` |
+| 23 | `TurnCompleted` | 并入 `ResponseFinished` / `TurnEndedWithoutResponse` | Async | 消除每轮正常回复额外多跑的第 9 次冗余控制循环往返；空文本/结束对话关键词/被取消回复统一以单次 `ResponseFinished(Cancelled/Empty)` 收尾 | 同 #19/#20（`endConversationRequested` 触发 `WakeupGate.ReturnToWakeWord()`） | 若尚未回 `Idle` 则 `StateChanged(old→Idle)` |
+| 24 | `OperationCanceled` | 并入 `ResponseFinished(Cancelled)` | Async | 校验 `IsCurrentTurn(msg.TurnId)`：切 `Idle`，开 `InputGate`（若非被新回合接管） | 清理回复态、拉起 pending 后台队列 | 若仍为当前回合则 `StateChanged(old→Idle)` |
+| 25 | `RuntimeFault` | `TerminalFault` | Terminal Latch | 标记控制循环终止、`ResponseLifecycle = Failed` | 调用 `FaultConverger.Converge(failure)`（幂等一次：置 Faulted、取消运行、发起停机） | `Faulted` ≺ `StateChanged(→Stopped)`（EO-16） |
+| 26 | `BackgroundResponseStarted` | `BackgroundResponseRequested` | Async | 若 `Phase == Idle && ValidationTurnId == 0`：立即创建后台回合 `Phase = Thinking` 并返回 `Accepted`；**若非 Idle：压入有界 `PendingBackground` FIFO（容量 16），待当前回合回 `Idle` 时按序唤醒**（解决 C-5，不丢消息！） | `ConversationBackgroundBridge` 等前台边界（`WaitForForegroundBoundaryAsync`）→ 请求准入 → 经 R7 栅栏进 `Speaking` 后再发 `AssistantText` 与播报 | `StateChanged(Idle→Thinking)` ≺ `StateChanged(Thinking→Speaking)` ≺ `AssistantText` ≺ `AssistantReplied` ≺ `StateChanged(→Idle)` |
+
+---
+
+### 4.4 原 5 个控制面 Handler（1,663 行）行为去向表（解决 O-4）
+
+| 原 Handler（物理行） | 方法 / 分支分组 | 新架构去向 | 说明 |
+|---|---|---|---:|
+| **`BargeInHandler`** (533L) | 8 个 1 行转发壳 (`IsValidating`, `ClearCandidates`, `ForgetDecisionContext`, 等) + `ConversationState` 死属性 + `IsIdle/SpeakingWithoutPendingCandidate` 重复属性 | **Delete** | 直接读 `TurnView` 或归位单一 Owner |
+| | 3 连同步 Commit 仪式 + 第 4 次故意拒绝的 `HandleValidationResolution` + 不可达 `CommitRequired` 补偿块 | **Delete** | 被单次原子 `BargeInAuthorized` 替代 |
+| | `HandlePlaybackTransportStarted` + `HandleActiveNearEndInterruptionRequested` + `TryAcquireAndCommitNearEndLease` + `CompleteTurn` | **Stays in `TurnCoordinator`** | 线性原子迁移，消去 26 参构造器 |
+| | `DrainActiveNearEndSpeechAsync` | **Moves to `Modules/BargeIn/NearEnd/NearEndCapturePipeline`** | 排空逻辑归回近端捕获所有者，完毕回投 `BargeInSpeechDrainCompleted` |
+| **`TurnBoundaryHandler`** (446L) | `HandleSpeechStarted` / `HandleSpeaking` / `HandleSpeechEnded` / `HandleActiveNearEndSpeechDrainCompleted` 核心流转 | **Stays in `TurnCoordinator`** | 直接调用 `SpeechCandidateOwner`、`VadSpeakerGate`、`RecognitionPipeline` |
+| | `IgnoreDuringPlaybackStartupGuard` + `ReportRecognitionQueueOverflow` | **Stays in `TurnCoordinator` / `AudioCapturePipeline`** | 保留保护期与 `VBX-CTRL-020` 溢出终态语义 |
+| **`RecognitionHandler`** (333L) | `StartAudioPump` / `DrainAudioAsync` / `CleanupAbandonedSessionAsync` / `TakeAbandonedSession` / `ResetSessionTracking` 转发壳 | **Delete** | `AssistantLifecycle` / `TurnCoordinator` 直接调用 `RecognitionPipeline`（顺手修复双次 Track Bug） |
+| | `HandleSessionStarted` / `BeginRecognition` / `HandleRecognitionCompleted` / `HandleRecognitionFailed` / `UnwindAsrStartFailure` | **Stays in `TurnCoordinator`** | 消除 `DeferredRecognitionLedger`（由 `TurnState.ValidationTurnId` 直接表达）与死 `!alreadyAccepted` 分支 |
+| **`SingleTalkAuthorizationHandler`** (216L) | `EnsureCandidate` / `ObserveCompletionGate` / `ParkCompletion` / `ApplyAuthorizationToParkedCompletion` / `TryPrepareVerdict` | **拆分两处**：状态 `ParkedRecognition` + 裁决迁移留在 **`TurnCoordinator`/`TurnReducer`**；候选开启与状态映射下沉至 **`Modules/Speaker/VadSpeakerGate`** | 消除重复封装，保留单讲并行 ASR + 暂存停放的完整语义 |
+| **`WakeupHandler`** (135L) | `HandleWakeupObserved`（含 `InSessionWakeup` 停播/清态/重放） | **Stays in `TurnCoordinator`**（~45 行） | 去掉与 `CancelOperationEffect` 重复的 `ResponseToCancel?.Cancel()`，去掉 `WakeupTriggerKind → KernelWakeupTriggerKind` 冗余映射 |
+
+> **重算后的控制面真实规模**：`Runtime/Control/`（含 `ControlMailbox`、`ControlMessage`、`ControlResult`、`ControlOperationRegistry`、`ActiveTurn`/`TurnState`、`TurnView`、`TurnReducer`、`TurnCoordinator`、`InputGate`、2 个底层队列）预计真实规模约 **~1,500–1,900 行**（绝非 260 行），较现网 `Kernel` + `Control` + `Effects` + `TurnContext` + `Gates` 合计 **~5,800 行** 实打实削减 **~65–70%** 且零语义丢失！
+
+---
+
+### 4.5 生命周期架构与 7 态转换表（解决 O-2）
+
+保留 3 个内聚文件（总预算 **~650–850 行**，不强行压缩到 220 行）：
+1. **`Runtime/Lifecycle/AssistantLifecycle.cs`（~400–480 行）**：持有 7 态状态机、`RuntimeRunScope`、事件订阅 Attach/Detach（内联原 `AssistantRuntimeSubscriptionOwner`）、按固定安全拓扑启动/逆序停机与启动失败回滚（`IConversationLifecycle → SpeakerVerifier → WakeupGate → BargeIn → AudioFrontend`），借用 Provider 永不 Dispose，Assistant 自建模块 Dispose 恰好一次。
+2. **`Runtime/Lifecycle/TaskSupervisor.cs`（~135 行）**：实现 `IRuntimeTaskTracker`，统一监管全部后台任务、观察日志异常并在停机时等待收敛。
+3. **`Runtime/Lifecycle/FaultConverger.cs`（~100 行）**：持有跨线程共享的 `TerminalFaultLatch`（保留原异常对象，取代原越权放在 `BargeInDataPlaneController` 的 `FatalFault`），负责幂等一次性故障收敛（置 `Faulted` → 唤醒失败挂起的控制操作 → 关 `InputGate` → 取消 `RunScope` → 调度单次异步 `StopAsync`）。
+
+**7 态生命周期迁移矩阵（完整保留 Stop-during-Start / Stop 幂等 / Dispose 序）**：
+
+| 当前态 | 事件 | 目标态 | 并发保障 |
 |---|---|---|---|
-| **1. 普通起音** | `SpeechStarted` | `Idle` 且无门槛（或门槛通过）：创建 `ActiveTurn(Listening, auth=SingleTalk?Pending:NotRequired)`，开 `InputGate`，发 `StateChanged(Idle→Listening)`，启动 `RecognitionPipeline.StartSessionAsync(turnId, previewOpen: true)`。 | `StateChanged(Idle→Listening)` |
-| **2. ASR 就绪** | `RecognitionStarted` | 校验 `_current?.TurnId == msg.TurnId`：绑定 `AsrSessionId`，补喂缓冲；非 `IsBargeIn` 回合切 `Recognizing` 并发 `StateChanged(Listening→Recognizing)`；若句末已先到则立即触发 `FinishAsync`。 | （非打断回合）`StateChanged(Listening→Recognizing)` |
-| **3. 句末与整句识别** | `SpeechEnded` → `RecognitionCompleted` | 句末关 `InputGate` 并异步 `FinishAsync`；完成后：① 若 `IsBargeIn`，委托 `BargeInOutcomeFilter` 过滤空/填充词/TTS 回声，无效则静默回 `Idle`；② 若 `SingleTalk` 仍 `PendingSpeaker` 则暂存 `ParkedRecognition`，若已拒绝则回 `Idle`；③ 通过则切 `Thinking`，顺序入队 `UserSpoke` → `StateChanged(→Thinking)`，启动 `ResponseCoordinator.StartTurnAsync`。 | `UserSpeaking*` ≺ `UserSpoke` ≺ `StateChanged(→Thinking)` |
-| **4. 首可见增量（R7）** | `ResponseSpeakableStarted` | 校验当前回合处于 `Thinking`：切 `Speaking`，入队 `StateChanged(Thinking→Speaking)` 并返回 `PublicationSequence`；`ResponseCoordinator` await 投递完成后再发首条可见 `AssistantText` 与喂 TTS。 | `StateChanged(→Speaking)` ≺ 首可见 `AssistantText` ≺ 首帧 TTS |
-| **5. 正常回复完成** | `ResponseGenerated` → `ResponseFinished(Completed)` | `ResponseGenerated` 发 `AssistantResponseGenerated`；播完 `ResponseFinished` 发 `AssistantReplied` → `_current = null` → 发 `StateChanged(Speaking→Idle)` → 按连续对话策略决定是否退回唤醒词并重开 `InputGate`。 | `AssistantResponseGenerated` ≺ `AssistantReplied` ≺ `StateChanged(→Idle)` |
-| **6. 播放期 Barge-In** | `BargeInAuthorized` | 校验 `lease.OwnerTurnId == _current?.TurnId && _current.Phase == Speaking`（确认开启时必 `lease.IdentityAuthorized`）：① 发 `BargeInValidation(Heard)`（保持 `Speaking`，EO-15）；② `SpeechPlaybackCoordinator.TryStopActivePlayback(oldTurnId)`（2 跳直达 `IAssistantAudioOutput.ClearQueue`）；③ `ResponseCoordinator.Cancel(oldTurnId)`；④ 原子替换为 `new ActiveTurn(newTurnId, Listening, isBargeIn: true)`；⑤ 先发 `BargeInValidation(Accepted, reason)` 再发 `StateChanged(Speaking→Listening)`（EO-12/13）；⑥ 启动 `RecognitionPipeline.StartSessionAsync(newTurnId, previewOpen: true)` 并提交 NearEnd 捕获 lease（自然满足 EO-21）。 | `BargeInValidation(Heard)` ≺ `BargeInValidation(Accepted)` ≺ `StateChanged(Speaking→Listening)` ≺ `UserSpeaking*` |
-| **7. Thinking 态打断** | `SpeechAudioReady`（门槛+声纹通过） | 取消 `ResponseCoordinator.Cancel(oldTurnId)`，切换 `ActiveTurn(Listening)`，发 `StateChanged(Thinking→Listening)`，启动 ASR。 | `StateChanged(Thinking→Listening)` |
-| **8. 会话内唤醒打断** | `WakeupObserved(InSessionWakeup)` | 发 `WakeModeChanged` + `WakeupDetected`；非 `Idle` 时停播 `StopOwned(oldTurnId)` + 取消回复/ASR + 推进 `SpeechBoundaryIngress` 纪元 + 重置 VAD/BargeIn + `_current = null` + 发 `StateChanged(old→Idle)` + 重放唤醒尾音并开 `InputGate`。 | `WakeModeChanged` ≺ `WakeupDetected` ≺ `StateChanged(old→Idle)` |
-| **9. 后台会话消息** | `BackgroundResponseRequested` | 仅当 `_current == null` 时创建后台 `ActiveTurn(Thinking)`，发 `StateChanged(Idle→Thinking)`，再由 `ResponseCoordinator` 经 R7 栅栏进 `Speaking` 后发 `AssistantText` 与播报（**修复现网后台文本抢跑 Bug**）。 | `StateChanged(→Thinking)` ≺ `StateChanged(→Speaking)` ≺ `AssistantText` ≺ `AssistantReplied` ≺ `StateChanged(→Idle)` |
-| **10. 致命故障 / 停机** | `TerminalFault` / `StopBarrier` | 故障先发 `Faulted` 并触发 `AssistantLifecycle.TriggerFaultStop()`；`StopBarrier` 拒绝后续业务消息并保证 `StateChanged(→Stopped)` 最后发布。 | `Faulted` ≺ `StateChanged(→Stopped)` |
+| `Created` | `StartAsync` 进入 | `Starting` | `_lifecycleLock` 内创建 `runCts` 与 `startupCompletion` TCS；非 `Created` 直接抛 `InvalidOperationException`（单次启动契约） |
+| `Starting` | 启动全部成功 | `Running` | 若期间已并发 `StopAsync` 抢占为 `Stopping`，`CompleteStart` 返回 `false` 并抛出取消，走启动回滚 |
+| `Starting` | 异常或取消 | `Stopped` | 关门 → 解绑订阅 → 取消 `runCts` → 停 Playback → 逆序回滚已启动模块 → 等任务 → 发 `StateChanged(→Stopped)` → 排空发布器 |
+| `Starting / Running / Faulted` | `StopAsync` | `Stopping` | 幂等返回同一 `_stopTask`；先取消 `runCts` 并等待 `startupCompletion` 完成后再执行 `StopRuntimeAsync`（Stop-during-Start） |
+| `Stopping` | `StopRuntimeAsync` 完成 | `Stopped` | `StopBarrier` → 关门/重置模块 → 停 Playback（保留异常但不阻断后续关闭）→ 解绑订阅 → 逆序停模块 → 清理残留 ASR → 释放 `runCts` → 发 `Stopped` → 排空发布器 |
+| 任意（除 `Disposed`/`Faulted`） | 致命故障 | `Faulted` | `FaultConverger` 幂等触发一次 `StopAsync` |
+| 任意 | `Dispose` | `Disposed` | 原子锁存 `_disposed` → 等待 `StopAsync` 完成 → 停控制循环 → 排空并释放 `EventPublisher` → 释放全部自建模块（绝不 Dispose 借用 Provider） |
 
 ---
 
-## 5. 事件发布面（`EventPublisher`）与 EO-01..EO-21 兑现矩阵
+## 5. 事件发布面（`EventPublisher`）与 EO-01..EO-21（解决 O-1 / P0-3）
 
-- 将原 `OrderedPublicationBoundary`（363L）+ `AssistantEventDispatcher`（215L）+ `AssistantRuntimePublicEventEffectHandler`（137L）+ `RecognitionPreviewSink`（33L）合并为单一 `Runtime/Publishing/EventPublisher.cs`（~180 行）：
-  - 单专用发布线程 `voicebox-assistant-events`，隔离慢订阅者。
-  - 单一泛型 `SafeInvoke<TArgs>`（15 行）替代 10 份复制粘贴的 `RaiseXxx`，逐订阅者异常隔离且固定 `sender = VoiceAssistant`（彻底删除 `placeholderSender` + `BindSender`）。
-  - 单锁 FIFO 入队取号 + `DrainAsync()` + `WaitUntilDeliveredAsync(seq)`（R7 栅栏）。
+### 5.1 `EventPublisher` 设计（真实预算 ~350–450 行）
 
-| 约束分组 | 覆盖 ID | 新架构保障机制 |
-|---|---|---|
-| **启动 / 停止 / 故障边界** | EO-01, EO-16, EO-17, EO-19 | Start/Stop 屏障 + `EventPublisher.DrainAsync()` + 构造直绑 `VoiceAssistant` 为唯一 `sender` |
-| **唤醒与基础回合链** | EO-02, EO-03, EO-04, EO-05, EO-06, EO-10, EO-11, EO-18 | `ControlMailbox` FIFO + `TurnCoordinator` 单线程原子状态机 + `ActiveTurn.IsBargeIn` 控制非打断才发 `Recognizing` |
-| **流式文本与首音栅栏** | EO-07, EO-08, EO-09 | `Thinking` 先入队后启动 `ResponseCoordinator`；首个可见 delta 经 `ResponseSpeakableStarted` + R7 `WaitUntilDeliveredAsync(speakingSeq)` 同时闸住首条 `AssistantText` 与首帧 TTS |
-| **流式识别预览互斥** | EO-20, EO-21 | `RecognitionSession._lock` 锁内入队 `EventPublisher`（与 `BeginTerminalDrain` 绝对互斥）；打断回合在 `Accepted` 入队后再开启预览 |
-| **打断验证事件序** | EO-12, EO-13, EO-14, EO-15 | `OnBargeInAuthorized` 先发 `Heard`（保 `Speaking`），授权停播后**先发 `Accepted` 再发 `StateChanged(→Listening)`**（**同步修复现网代码与文档 EO-13 顺序颠倒的 Bug**） |
+合并 `OrderedPublicationBoundary`（363L）+ `AssistantEventDispatcher`（215L）+ `AssistantRuntimePublicEventEffectHandler`（137L）+ `RecognitionPreviewSink`（33L）：
+- **单一专用线程 `voicebox-assistant-events`**：隔离慢订阅者，不阻塞音频线程、控制线程或 LLM 线程。
+- **泛型 `SafeInvoke<TArgs>`（~15 行）**：替换 10 份复制粘贴的 `RaiseXxx`，逐订阅者 `try/catch` 记日志；构造时直绑唯一 `VoiceAssistant` 实例为 `sender`（EO-19，删除 `placeholderSender` + `BindSender`）。
+- **无环故障收敛**：`EventPublisher` 依赖独立的 `TerminalFaultLatch`（而非 `ControlMailbox`），彻底消除 `EventPublisher ↔ ControlMailbox` 构造环；发布线程异常时：① 在同一发布线程发出终态 `Faulted` 水印并置 `IsFaulted = true`；② 写入 `TerminalFaultLatch` 触发控制面与生命周期停机收敛。
+- **保留核心能力**：单调 `PublicationSequence`、`DrainAsync(ct)`、R7 `WaitUntilDeliveredAsync(seq, ct)`、EO-20 锁内非阻塞 `PublishUserSpeaking`（实现 `IRecognitionPreviewSink`）、`PublishBargeInValidation` 直接消费 `ActiveTurn` 上的 7 项诊断字段。
 
----
+### 5.2 EO-01..EO-21 兑现核对
 
-## 6. 各业务模块精简与去壳详设（保留模块边界，拒绝新上帝类）
-
-### 6.1 `Modules/AudioFrontend/`、`Runtime/Pipelines/` 与 `Modules/TurnBoundary/`
-- **删冗余接口**：删除空标记接口 `IRenderReferenceSource`、`IDuplexAudioFrameSource`、`ISpeakerCaptureFrameSink`、`IAssistantAudioInput`；保留多态核心 `IAssistantAudioFrontend`（`Duplex` / `Split`）与 `IAssistantAudioOutput`。
-- **统一为贯穿全生命周期的单一采集管线 `Runtime/Pipelines/AudioCapturePipeline`（~260 行）**：
-  - 将原 4 个割裂的路由/管道类（`AudioFrameRouter` 54L + `SpeakerCapturePipeline` 16L + `CaptureConversationPipeline` 165L + `RenderReferencePipeline` 298L，其中 100 行为冗长日志格式化可移入 `NearEndDiagnosticsLog`）融合成一个贯穿全生命周期的采集入口，消除每次音频回调的多态 sink 数组遍历，打开一个文件即可自顶向下看清每一帧音频的完整顺序：
-    1. **`OnDuplexFrame(in DuplexAudioFrame)`**：① 节流采样 AEC 指标 → ② 若启用声纹，先于 DTD 零分配切出 Identity Tap 帧送入 `SpeakerVerifier` → ③ 若启用 BargeIn，**单次**推进 DTD 与 `NearEndMonitor`（**修复现网每帧调用 2 次 `GetRecentDecision` 与 2 次 `IsFreshDelayHint` 的热路径性能 Bug**）。
-    2. **`OnProcessedCapture(in ProcessedCaptureFrame)`**：① 若启用独立 SingleTalk 时间线则先写入 → ② 若启用唤醒则送入 `WakeupGate`（处理超时与唤醒重放）→ ③ 启动保护期继续喂 `NearEndMonitor` 保持预录连续 → ④ 按严格顺序执行 `BeginEndpointObservation → ObserveRecognitionAudio → VAD.Predict → FeedFromRecognitionAudio → CompleteEndpointObservation`。
-- **VAD 边界独立归属 `Modules/TurnBoundary/SpeechBoundaryIngress`（~230 行）**：直接订阅 `IVoiceActivityDetectService`（删除每次回调堆分配 `TurnBoundarySpeechEventArgs` 的 `VadTurnBoundaryAdapter` 与 0 Fake 的 `ITurnBoundarySource`），专职维护 VAD 起音/说话/句末事件、接收纪元、唤醒回放纪元与暂存音频，与 `AudioCapturePipeline` 职责互补而不臃肿。
-- **`Diagnostics/Metrics/AecMetricsSampler`**：直消费 `IAcousticProcessingMetricsSource`，删除 1:1 字段拷贝的 `AcousticProcessingDiagnosticsAdapter` 与 `AcousticProcessingMetricsSnapshot`。
-
-### 6.2 `Modules/BargeIn/`（91 文件 → ~40 文件，单帧 12 锁 → 1–2 锁）
-- **`RenderAware/` 归位与清理**：将仅服务 `RenderAwarePlaybackBargeInDetector` 的 5 个类从 `Realtime/Timeline/` 迁入 `Modules/BargeIn/RenderAware/`；抽 35 行 `ConsensusAccumulator` 消 3× 重复并清理反编译变量名 `num`..`num8`；拆出 `PostAecObservationAligner`；删除死字段 `_pushInferenceEnabled`、`_hopContainsGap`、`_pushRenderValid`、`BoundedFractionalRenderBuffer._validity`、`NearEndFrameDecision.ProvisionalPlaybackReferenceGap`/`TimestampTicks`/`RequiredRms`/`RenderActive`。
-- **`NearEnd/` 保留子状态机、去壳治锁乒乓**：
-  - **保留**各自职责清晰的 `NearEndEndpointTracker`、`NearEndCandidateStateMachine`、`NearEndCaptureStateMachine`、`NearEndConfirmationJournal`、`PlaybackDuckingPolicy`、`NearEndCapturePipeline`（`_feedGate`）、`AcousticNearEndTrigger` / `SpeakerNearEndTrigger`（静双态策略）。
-  - **删除纯转发壳与堆分配**：删除 `NearEndModule`、`NearEndModuleDependencies`、`NearEndModuleFactory`、`NearEndEndpointCoordinator`、`NearEndConfirmationCoordinator`、`NearEndPendingTimerSlot`、`NearEndSpeakerWaitSlot`、`RecognitionNearEndAudioSink` 及每帧堆分配的 `NearEndEffect` 命令层次（改用无分配 `NearEndActions`）。
-  - **根治锁乒乓**：`NearEndState` 内部将 45 个过细方法合并为粗粒度原子帧步进（`StepAcousticFrame` / `StepSpeakerFrame`），使单帧双工回调加锁从 **12–13 次骤降至 1–2 次**！
-- **清理遗留**：删除 `BargeInDataPlaneController`（全运行时 `FatalFault` 归位至 `AssistantLifecycle`）、`BargeInValidationTurnOwner`、`ConfirmedBargeInApplier`、`BargeInDecisionJournal`、`BargeInDiagnosticsCoordinator`；`BargeInDetector` 砍掉 100% 死掉的 `Speaking` 态分支并收敛为 `Modules/TurnBoundary/SpeechCandidateGate`。
-
-### 6.3 `Modules/Speaker/`（105 文件 → ~36 文件，8,587 → ~4,200 非空行）
-- 迁出离线注册 24 文件至 `VoiceBox.Assistant.SpeakerEnrollment`（ADR-02）；删除 Cohort/AS-Norm 与 Prefix 路径及配置（ADR-03）。
-- **去套壳**：删除 `SpeakerModuleFactory`、`ISpeakerModuleFactory`、`SpeakerModule`（67L 转发壳）、`ISpeakerVerificationState`、`SpeakerVerificationState`（并入 `VadSpeakerGate`，根治 `_lastQuery` 无锁竞态）、`IVadSpeakerGateHost`、`ISpeakerWindowSelectionStrategy`（2 个静态选窗函数）、`SpeakerVerificationPurposeExtensions`、`TimelineRequirement`。
-- **单点打分重构**：`SpeakerInferenceScheduler` 只做优先级调度与 Embedding 提取（移除全部 Bank/Competitor/策略依赖，714L → ~320L）；`SpeakerEvidenceCache` 只存 `(Embedding, Quality, CompactedStats)`；`SpeakerScoringBackend` 统一单点打分（消除双端打分重复与 `ResolvePolicyForBank` 潜在 Bug）。
-- **消除重复与热路径锁**：`SpeakerAudioTimelineBuffer` 消除 3× 复制粘贴压紧循环（-200L）并拆出 `NearEndQualityRing`；`SpeakerVerificationPolicy` 移除与 `VoiceAssistantOptionsValidator` 重复的 25+ 条校验（-150L）与 3 份重复 `SpeakerPurposePolicy`；`SpeakerDecisionPolicy` 统一三通道判定并消除 206L `SpeakerEvaluationDecision` + 179L `AssembleResult` 机械拷贝；`SpeakerDiagnostics` 严格守卫 `LogLevel.Debug`（关闭时热路径零加锁）；`Models/` 从 60 文件收敛至 ~16 文件。
-
-### 6.4 `Modules/Recognition/`、`Response/`、`Playback/`、`Wakeup/`
-- **`Modules/Recognition/`**：拆解 1,153 行 `RecognitionModule` 为 `RecognitionPipeline`（会话注册、终态去重、统一 `TeardownSessionAsync`、音频泵）+ `RecognitionSession`（4 个 `Queue<float[]>` 合并为 1 个有序缓冲、直通/排空互斥、EO-20 锁内预览）；删除 `RecognitionTurnOwner`、`RecognitionCaptureState`、`IRecognitionCaptureOwner`、`IRecognitionSessionControl`；修复重复 Track `recognition.audio-feed-pump` 与重复 `ActivateSessionAudio` Bug。
-- **`Modules/Response/`**：保持清晰 3 类——`ResponseCoordinator`（合并 `ResponseEffectHandler`，自管 `ResponseOperation` CTS，消 4 方 CTS 乒乓与死参数）+ `ConversationStreamAdapter` + `ConversationBackgroundBridge`（吸收 `BackgroundResponsePlayback` 并修复后台文本抢跑）。
-- **`Modules/Playback/`**：保留清晰分工——`SpeechPlaybackCoordinator`（吸收 `PlaybackModule` 入口与 `PlaybackInterruptionController` 的停播/降音，直连 `IAssistantAudioOutput`，**停播 6 跳→2 跳**）+ `TtsPlaybackPump` + 切句/净化/写入/排空/启动保护；删除 `PlaybackModule`、`BoundedPlaybackQueueAdapter`、`IBoundedPlaybackQueue`、`IPlaybackDeviceControl`、`ISpeechPlaybackRequestExecutor`。
-- **`Modules/Wakeup/`**：删除 `WakeupModuleFactory`、`WakeupModule`、`IWakeupModule`（0 Fake）；`WakeupGate` 直接暴露能力；删除 `WakeupAudioBuffer` 每帧 3 次冗余内锁、重复 `ClearForRestart()`、恒 true `IsListeningForWakeWordOrInSession` 与未用 `timestampTicks`。
+- **EO-01..11、EO-15..21**：100% 沿用并加强（详见 §4.3 映射表；EO-19 更干净；后台回复不再抢跑 `AssistantText`）。
+- **EO-12 / EO-13 / EO-14 精确定义**：
+  - **EO-12**：`BargeInValidation(Heard)` ≺ `BargeInValidation(Accepted/Rejected)`；整句 ASR 为空/填充词/回声时不发第二个 `BargeInValidation` 事件，直接无回复结束回 `Idle`。
+  - **EO-13（修复现网 Bug）**：`TurnCoordinator` 处理 `BargeInAuthorized` 时，严格先入队 `BargeInValidation(Accepted)` 再入队 `StateChanged(Speaking→Listening)`，消除现网 `TurnKernel.cs:451-466` 与文档颠倒的 Bug。
+  - **EO-14**：在验证回合尚未被接受即失败/取消（如 ASR 启动失败）时，严格先入队 `BargeInValidation(Rejected)` 再入队 `StateChanged(old→restored)`（若状态不同）与可能的 `WakeModeChanged(→WaitingForWakeWord)`。*(注：开启声纹确认时，未通过声纹的候选在 `SpeakerNearEndTrigger` 内部即被丢弃，不进入控制面、不发 `Heard`/`Rejected`、不影响原播放——与现网 `BargeInHandler.cs:260` 行为完全一致。)*
 
 ---
 
-## 7. 组合根、Hosting 与公开 API 精确变更对照
+## 6. 实时数据面与 8 大能力模块详设（解决 O-3 / O-5 / O-6 / C-1 / U-1 / U-6）
 
-### 7.1 组合根与生命周期
-- `VoiceAssistantBuilder.Build()`：经 `VoiceAssistantOptionsValidator` 一次性完成必需/可选依赖、音频格式与声纹几何校验（保留全部 `VBX-COMP-001`..`VBX-COMP-015`），直接装配 Runtime 与已启用 Modules 并返回 `VoiceAssistant`（彻底删除 `AssistantCapabilityGraph`、`AssistantComposition`、`AssistantRuntimePlan`、`AssistantRuntimeFactory`、`AssistantInstalledModules`、`AssistantRuntimeCompositionFactory`、`AssistantRuntimeCompositionServices`、`ModuleLifecyclePlan`、`ModuleOwnership`、`ResourceOwnership`、`AssistantRuntime`）。
-- `AssistantLifecycle`：固定安全启动序（`IConversationLifecycle → SpeakerVerifier → WakeupGate → BargeIn → AudioFrontend`，停机与失败回滚严格逆序），借用 Provider 永不 Dispose，自建模块 Dispose 一次（彻底删除魔法字符串 `ModuleOwnership` 线性扫描）。
-- `Hosting/`：保留 `AddVoiceBoxAssistant`、`AddVoiceBoxAssistantBargeIn`、`AddVoiceBoxAssistantHostedLifecycle`、`VoiceAssistantOptionsValidateOnStart`、`VoiceAssistantHostedLifecycle` 与 OpenTelemetry `ActivitySource`/`Meter`。
+### 6.1 `AudioFrontend` + `Runtime/Pipelines/AudioCapturePipeline` + `TurnBoundary`
+- **`Modules/AudioFrontend/`**：删除空标记接口 `IRenderReferenceSource`（0 生产调用），删除纯转发封装 `IDuplexAudioFrameSource`、`ISpeakerCaptureFrameSink`、`IAssistantAudioInput`（格式与事件直接暴露在 `IAssistantAudioFrontend`）；保留多态核心 `IAssistantAudioFrontend`（`Duplex` / `Split`）与 `IAssistantAudioOutput`（`IProcessedCaptureSource` 保留或内联事件）。
+- **`Runtime/Pipelines/AudioCapturePipeline`（~320–380 行，唯一全生命周期采集入口）**：
+  - 合并 `AudioFrameRouter`（61L）+ `SpeakerCapturePipeline`（16L）+ `CaptureConversationPipeline`（177L）+ `RenderReferencePipeline`（298L，其中 ~100 行 53 参调试日志迁出至 `NearEndDiagnosticsLog`），去重共有依赖后保持 **~10–11 个清晰依赖**。
+  - **修复双倍扫描与双倍新鲜度 Bug（O-3）**：
+    1. `delayHint` 在 `OnDuplexFrame` 解析一次后直接传入 `detector.Push(...)`；
+    2. `detector.GetRecentDecision(...)` **只计算一次**，将 `in BargeInDecision` 直接传给 `NearEndMonitor.ObserveDuplexAudio(in frame, in decision)`，杜绝每帧 O(N) 双重环形扫描与多余 `_detector._sync` 锁！
+  - 明确认知：管线合并提供单一全生命周期线性视图并消除多态数组跳转，**本身不减少 Detector/Speaker 锁次数**；真正的锁降幅来自 `NearEndState` 粗粒度步进（12 锁→1–2 锁）与 `GetRecentDecision` 去重。
+- **`Modules/TurnBoundary/`**：
+  - `SpeechBoundaryIngress` 直接订阅 `IVoiceActivityDetectService`（删除每块堆分配 `TurnBoundarySpeechEventArgs` 的 `VadTurnBoundaryAdapter` 与 0 Fake 的 `ITurnBoundarySource`）。
+  - 保留 `ISpeechTimelineLocator`（2 个生产实现：`NearEndMonitor` vs `ProcessedSpeechTimelineLocator`）。
+  - **`SpeechCandidateOwner`** 保留并精简（从 `Modules/BargeIn` 归位至 `Modules/TurnBoundary`）：专职 Idle 监听门槛 + Thinking 打断候选；删除 `BargeInDetector` 中因 `SpeechCandidateOwner:233` 排除 `Speaking` 而永不生效的 4 项 `speakingSettings` 抑制/裁切/重启逻辑，以及 0 生产调用的 `ConfirmedBargeInApplier.ApplyConfirmedListening`。
 
-### 7.2 公开 API 精确变更表
+### 6.2 `Modules/BargeIn/`
+- **`RenderAware/`**：将仅服务 `RenderAwarePlaybackBargeInDetector` 的 5 个类从 `Realtime/Timeline/` 迁入 `Modules/BargeIn/RenderAware/`；抽 `ConsensusAccumulator` 消除 3× 重复晋升逻辑并重命名 `num`..`num8`；拆出 `PostAecObservationAligner`；删除死字段 `_pushInferenceEnabled`、`_hopContainsGap`、`_pushRenderValid`、`BoundedFractionalRenderBuffer._validity`、`NearEndFrameDecision.ProvisionalPlaybackReferenceGap`/`TimestampTicks`/`RequiredRms`/`RenderActive`。
+- **`NearEnd/`**：保留全部 5 个清晰子状态机（`NearEndEndpointTracker`、`NearEndCandidateStateMachine`、`NearEndCaptureStateMachine`、`NearEndConfirmationJournal`、`PlaybackDuckingPolicy`）+ `NearEndCapturePipeline`（`_feedGate`）+ 静双态 `INearEndTriggerStrategy`（`AcousticNearEndTrigger` / `SpeakerNearEndTrigger`）。
+  - 删除纯转发壳与堆分配：`NearEndModule`、`NearEndModuleDependencies`、`NearEndModuleFactory`、`NearEndEndpointCoordinator`、`NearEndConfirmationCoordinator`、`NearEndPendingTimerSlot`、`NearEndSpeakerWaitSlot`、`RecognitionNearEndAudioSink`、`NearEndEffect` 命令层次（改用零分配 `NearEndActions`）。
+  - 根治锁乒乓：`NearEndState` 提供粗粒度原子帧步进，将声纹模式单帧 `NearEndState._lock` 获取从 **12–13 次降至 1–2 次**。
+- **清理遗留**：删除 `BargeInDataPlaneController`（`FatalFault` 归位 `FaultConverger`）、`BargeInValidationTurnOwner`（状态归位 `TurnState`）、`ConfirmedBargeInApplier`、`BargeInDecisionJournal`（诊断随消息入 `TurnState`）、`BargeInDiagnosticsCoordinator`。保留 `PlaybackTextEchoGuard` 与瘦身后的 `BargeInOutcomeFilter`（原 `BargeInRecognitionOutcomeCoordinator`）。
 
-| 分类 | 精确类型 / 成员 | 处置 | 影响面 |
+### 6.3 `Modules/Speaker/`（解决 C-1 & U-1 & U-3）
+- **离线注册拆分（ADR-02 方案 2C，零 IVT）**：离线注册迁出至 `VoiceBox.Assistant.SpeakerEnrollment`（单向引用 `VoiceBox.Assistant`），通过 §2 列出的稳定 `public` Profile/Identity-Tap/Quality/Math 契约共享，删除 `SpeakerEnrollmentCoordinator` 9 参死构造器（~20 行核心逻辑 + 透传选项）并修复 `SpeakerEnrollmentCheckpoint.ResetDoubleTalkForRebuild` Bug；所有在线认证内部组件 100% 保持 `internal`。
+- **可选功能主动删除（ADR-03）**：明确作为开发期 Breaking Feature Removal 移除 `SpeakerCohortStore` / `SpeakerCohort` / `SpeakerBankCohortStats` + `SpeakerScoringOptions` 6 属性，以及 `PrefixHighConfidenceEnabled/Ms` + 2 个 Prefix 模型与评估路径。
+- **去套壳与修复 C-1 竞态**：
+  - 删除 `SpeakerModuleFactory`、`ISpeakerModuleFactory`、`SpeakerModule`（67L 转发壳）、`ISpeakerVerificationState`、`IVadSpeakerGateHost`（保留 `VadSpeakerGate` 直接投递 `ControlMailbox` + `CorrelatedObservationQueue`）、`ISpeakerWindowSelectionStrategy`（3 文件改 2 个静态选窗函数）、`SpeakerVerificationPurposeExtensions`、`TimelineRequirement`。
+  - **彻底修复 `_lastQuery` 竞态（C-1）**：① 停止在音频线程 `SpeechBoundaryIngress.OnSpeechEnded` 上直接调用 `VadSpeakerGate.Reset()`，统一改在控制线程处理 `SpeechEnded` 时复位；② 保留版本化状态设计，并将 `_lastQuery` 与 `_version` 纳入同一把 `_stateLock` 下的不可变候选快照！
+- **单点打分与去重**：`SpeakerInferenceScheduler` 只提取归一化 Embedding + 质量统计（剥离全部 Bank/Competitor 依赖）；`SpeakerEvidenceCache` 只存 `(Embedding, Quality, CompactedStats)`；`SpeakerScoringBackend` 为全系统唯一打分入口（同步根除 `ResolvePolicyForBank` 潜在阈值错配 Bug）；`SpeakerAudioTimelineBuffer` 消除 3× 重复压紧循环（-200L）并拆出 `NearEndQualityRing`；`SpeakerVerificationPolicy` 移除与 `VoiceAssistantOptionsValidator` 重复的 25+ 条校验与 3 份重复 `SpeakerPurposePolicy`；`SpeakerDiagnostics` 严格守卫 `LogLevel.Debug`。
+
+### 6.4 `Modules/Recognition/`、`Response/`、`Playback/`、`Wakeup/`（解决 O-5 / O-6）
+- **`Modules/Recognition/`**：
+  - 拆解 1,153 行 `RecognitionModule` 为 `RecognitionPipeline` + `RecognitionSession`；删除 `RecognitionTurnOwner`、`RecognitionCaptureState`、`IRecognitionCaptureOwner`、`IRecognitionSessionControl`；修复重复 Track 泵任务与重复 `ActivateSessionAudio`、修复 `_pumpRunToken` 读无锁、删除死属性 `LatestSnapshot`。
+  - **保留 bootstrap 优先级（O-6）**：删除外层 `RecognitionTurn.FeederPending` 与 `RecognitionCaptureState._pendingAudio`，在 `RecognitionSession` 内部保留 **bootstrap 严先于 live 的双段/Deque 缓冲**（共享同一 256 容量上限），确保预录音频永远先于实时帧进入 `provider.FeedAudio`。
+- **`Modules/Response/`**：
+  - 合并 `ResponseModule` + `ResponseEffectHandler` 为 `ResponseCoordinator`，**独占拥有 `ResponseOperation` CTS 创建/取消/释放**（解决 O-5），删除死参数（`rawText`/`recognitionAlreadyPublished`/`turnResources == null`）与重复协议校验；保留 `ConversationResponseAdapter`（120 行）与合并后的 `ConversationBackgroundBridge`（吸收 `BackgroundResponsePlayback`，经 `BackgroundResponseRequested` + R7 栅栏后才发 `AssistantText`）。
+- **`Modules/Playback/`**：
+  - `SpeechPlaybackCoordinator` 吸收 `PlaybackModule` 公开入口与 `PlaybackInterruptionController` 的停播/降音方法，**直连 `IAssistantAudioOutput`**（停播 6 跳→2 跳，降音 5 跳→2 跳）；删除 `PlaybackModule`、`PlaybackInterruptionController`、`BoundedPlaybackQueueAdapter`、`IBoundedPlaybackQueue`、`IPlaybackDeviceControl`、`ISpeechPlaybackRequestExecutor`；完整保留 `TtsPlaybackPump`、`SpeakableSentenceQueue`、`SentenceSplitter`、`TtsTextSanitizer`、`BoundedPlaybackWriter`、`PlaybackDrainWaiter`、`PlaybackStartupGuard`、`ResponsePlaybackCanceledException`。
+- **`Modules/Wakeup/`**：
+  - 删除 `WakeupModuleFactory`、`WakeupModule`、`IWakeupModule`（0 Fake）；`WakeupGate` 直接提供能力；删除 `WakeupAudioBuffer` 冗余内锁（内联入 `WakeupPreRollTimeline`）、重复 `ClearForRestart()`、恒 true `IsListeningForWakeWordOrInSession`、未用 `timestampTicks` 与错放的 `WakeupInterruptDecision`。
+
+---
+
+## 7. 组合根、Hosting、公开 API Breaking 清单与 55 接口逐项处置
+
+### 7.1 组合根与 `Hosting/`（ADR-03 方案 3A）
+- `VoiceAssistantBuilder.Build()`：经唯一校验器 `VoiceAssistantOptionsValidator` 完成全部检查（保留全部 `VBX-COMP-001`..`VBX-COMP-015`），直接装配 Runtime 与已安装 Modules 并返回 `VoiceAssistant`（删除 `AssistantCapabilityGraph`、`AssistantComposition`、`AssistantRuntimePlan`、`AssistantRuntimeFactory`、`AssistantInstalledModules`、`AssistantRuntimeCompositionFactory`、`AssistantRuntimeCompositionServices`、`ModuleLifecyclePlan`、`ModuleOwnership`、`ResourceOwnership`、`AssistantCapability`、`AssistantCompositionProfile`、`AssistantCompositionSnapshot`、`AssistantRuntime`）。
+- **`Hosting/` 同步瘦身**：删除 `BuildWithCompositionInfo()`、`CapabilityGraphHash` SHA-256、伪 `"Ready"` `Modules` 字典及 3 个 5 行 Snapshot 模型，将 `VoiceAssistantDiagnostics` 瘦身为只读 `VoiceAssistantRuntimeInfo`（暴露真实 `LifecycleState` + `TurnState` + `WakeMode`），在 `VoiceAssistantServiceCollectionExtensions` 注册 `VoiceAssistant` + `VoiceAssistantRuntimeInfo`，`VoiceAssistantHostedLifecycle` 直接使用 `VoiceAssistantRuntimeInfo` 记录启停日志与状态。删除与 `Hosting` 改造在同一 Phase 完成（解决 C-6）。
+
+### 7.2 公开 API 精确变更与 Breaking 清单（ADR-02 / 03 / 04）
+
+| 类别 | 精确类型 / 成员 | 处置 | 同步适配方 |
 |---|---|---|---|
-| **100% 保持兼容** | `VoiceAssistant`（全部属性、方法与 **10 个事件**）；`VoiceAssistantBuilder`（除 `BuildWithCompositionInfo` 外全部 14 个公开方法）；`AssistantCompositionException` 及全部 `VBX-COMP-*`；`Api/Events/*`；`Api/Playback/*`；`Api/State/AssistantState`；`RecognitionAudioRecordingService`；`Hosting` 3 个 DI 扩展方法 | **完全保留** | `VoiceAssistantDemo` 主流程零修改 |
-| **删除（ADR-03/04）** | `VoiceAssistantBuilder.BuildWithCompositionInfo()`、`VoiceAssistantDiagnostics`、`VoiceAssistantRuntimeLifecycleSnapshot`、`VoiceAssistantTurnSnapshot`、`VoiceAssistantModuleHealthSnapshot` | 删除 | 全仓仅 `HostingDiagnosticsContractTests` 调用 |
-| **删除（ADR-03）** | `SpeakerScoringOptions`：`CohortPath`、`CohortTopK`、`AsNormWeight`、`AsNormTargetZ`、`AsNormScale`、`AsNormMaxAdjustment` | 删除 | 全仓仅单测使用 |
-| **删除（ADR-03）** | `VoiceAssistantSpeakerOptions`：`PrefixHighConfidenceEnabled`、`PrefixHighConfidenceMs` | 删除 | 全仓仅单测使用，默认关闭 |
-| **迁移（ADR-02）** | `SpeakerEnrollmentCoordinator`、`SpeakerEnrollmentOptions`、`ISpeakerEnrollmentPacer`、`ISpeakerEnrollmentStimulusPlayer`、2 个注册异常、8 个注册模型 | 迁至 `VoiceBox.Assistant.SpeakerEnrollment` | 更新 `VoiceAssistantDemo` 项目引用与 2 处 `using` |
+| **完全保留** | `VoiceAssistant`（全部属性、方法与 **10 个公开事件**）；`VoiceAssistantBuilder`（除 `BuildWithCompositionInfo` 外全部 14 个公开方法）；`AssistantCompositionException` 及 `VBX-COMP-*`；`Api/Events/*`；`Api/Playback/*`；`Api/State/AssistantState`；`RecognitionAudioRecordingService`；`Hosting` 3 个 `IServiceCollection` 扩展方法 | **100% 兼容** | 无需改动 |
+| **Breaking 替换（ADR-03 方案 3A）** | 删除 `VoiceAssistantBuilder.BuildWithCompositionInfo()`、`VoiceAssistantDiagnostics`、`VoiceAssistantRuntimeLifecycleSnapshot`、`VoiceAssistantTurnSnapshot`、`VoiceAssistantModuleHealthSnapshot`；替换为极简只读 `VoiceAssistantRuntimeInfo`（`LifecycleState` / `TurnState` / `WakeMode`） | 精简替换 | 同期更新 `Hosting/VoiceAssistantServiceCollectionExtensions.cs` 与 `VoiceAssistantHostedLifecycle.cs` |
+| **Breaking 功能删除（ADR-03）** | `SpeakerScoringOptions`：`CohortPath`、`CohortTopK`、`AsNormWeight`、`AsNormTargetZ`、`AsNormScale`、`AsNormMaxAdjustment` | 主动功能删除 | 无生产/Demo/Benchmark 调用方 |
+| **Breaking 功能删除（ADR-03）** | `VoiceAssistantSpeakerOptions`：`PrefixHighConfidenceEnabled`、`PrefixHighConfidenceMs` | 主动功能删除 | 无生产/Demo/Benchmark 调用方 |
+| **新增稳定 `public` 共享契约（ADR-02 方案 2C）** | `SpeakerCaptureDescriptor`、`SpeakerCaptureFrame`、`SpeakerCaptureFrameFactory`、`SpeakerProfileStore`、`OwnerSpeakerProfile`、`OwnerSpeakerProfileVariant`、`OwnerSpeakerProfileQuality`、`SpeakerProfileProvider`、`SpeakerPrototypeBank`、`SpeakerPrototype`、`SpeakerPurposeBank`、`SpeakerWindowQuality`、`SpeakerWindowQualityEvaluator`、`SpeakerEmbeddingMath`、`VoiceAssistantSpeakerOptions.ResolveProfilePath()` | 由 `internal` 升为稳定 `public`（替代 IVT） | 供 `VoiceBox.Assistant.SpeakerEnrollment` 直接调用 |
+| **Breaking 程序集迁移（ADR-02 方案 2C）** | `SpeakerEnrollmentCoordinator`、`SpeakerEnrollmentOptions`、`ISpeakerEnrollmentPacer`、`ISpeakerEnrollmentStimulusPlayer`、2 个注册异常、8 个注册模型 | 迁出至 `VoiceBox.Assistant.SpeakerEnrollment` | 同期更新 `VoiceAssistantDemo` 项目引用与 `using` |
+
+### 7.3 全部 55 个接口逐项处置清单（解决 U-5）
+
+| 处置 | 数量 | 精确接口清单与理由 |
+|---|---:|---|
+| **保留（多态核心 / 跨模块窄端口 / Benchmark 注入缝）** | **21** | **AudioFrontend (3)**：`IAssistantAudioFrontend`（Duplex/Split 2 实现）、`IAssistantAudioOutput`（Duplex/Split 2 实现）、`IProcessedCaptureSource`（2 实现）<br>**TurnBoundary (1)**：`ISpeechTimelineLocator`（NearEnd vs Standalone 2 实现）<br>**Recognition (3)**：`IRecognitionProviderAdapter`（ACL 防腐蚀）、`IRecognitionPreviewSink`（EO-20 跨模块解耦）、`IRecognitionAudioFeeder`（数据面窄喂数口）<br>**Playback (3)**：`ISpeechSynthesizer`（ACL 防腐蚀）、`IPlaybackStartedSink`（Playback→Control 解耦）、`IScheduledSpeechSink`（Playback→EchoGuard 解耦）<br>**BargeIn (6)**：`INearEndTriggerStrategy`（Acoustic/Speaker 2 实现）、`IPlaybackBargeInDetector`、`IPlaybackBargeInDetectorFactory`（Benchmark 注入缝）、`IRenderDelayEstimator`（测试/算法替换）、`IActiveNearEndConversationView`（数据面只读视图）、`IPlaybackDuckingControl`（BargeIn→Playback 窄口）<br>**Speaker (1)**：`ISpeakerEvidenceProvider`（整合精简为 `ISpeakerVerifier`，供 Wakeup/BargeIn/VadGate/Benchmark 复用）<br>**Runtime (2)**：`ITurnStateView`（`TurnView` 音频线程无锁只读视图）、`IRuntimeTaskTracker`（模块登记受监管任务）<br>**Diagnostics/Benchmark (2)**：`ICapturePositionView`、`IInterruptionAdmissionProgressView`（Benchmark 评测缝） |
+| **迁出至 `SpeakerEnrollment`** | **2** | `ISpeakerEnrollmentPacer`、`ISpeakerEnrollmentStimulusPlayer` |
+| **删除（纯转发套壳 / 死接口 / 过度切片 / 随旧控制面淘汰）** | **32** | **AudioFrontend (5)**：`IRenderReferenceSource`（空继承 0 调用）、`IAssistantAudioInput`、`IDuplexAudioFrameSource`、`IProcessedCaptureFrameSink`、`ISpeakerCaptureFrameSink`（随 `AudioCapturePipeline` 直调消除）<br>**TurnBoundary (1)**：`ITurnBoundarySource`（0 Fake 封装）<br>**Recognition (3)**：`IRecognitionCaptureOwner`、`IRecognitionSessionControl`（0 Fake 且重复 3/7 方法）、`IRecognitionAudioSnapshot`（识别产物随 `RecognitionCompleted` 直接回传）<br>**Playback (3)**：`IBoundedPlaybackQueue`、`IPlaybackDeviceControl`、`ISpeechPlaybackRequestExecutor`（全为 `IAssistantAudioOutput` 1:1 转发壳）<br>**Wakeup (1)**：`IWakeupModule`（0 Fake，套壳 `WakeupSessionGate`）<br>**Speaker (5)**：`ISpeakerModule`、`ISpeakerModuleFactory`、`ISpeakerVerificationState`、`ISpeakerWindowSelectionStrategy`、`IVadSpeakerGateHost`<br>**BargeIn (7)**：`IActiveNearEndDecisionSource`（仅被 `IPlaybackBargeInDetector` 继承）、`IActiveNearEndSignalSink`、`IBargeInValidationTurnView`、`ICandidatePreRollSource`、`INearEndConfirmationStore`、`INearEndRecognitionAudioSink`、`IValidationPreRollSource`<br>**Runtime (7)**：`IPlaybackStartupGuardView`、`IRuntimeLivenessView`、`IAssistantControlIngressReader`、`IAssistantControlLoopHandler`、`ICommittedTurnObserver`、`IRecognitionSignalPublisher`、`IAssistantEffectExecutor` |
+| **总计** | **55** | **21 保留 + 2 迁出 + 32 删除 = 55（100% 覆盖）** |
 
 ---
 
-## 8. 新版 4 级锁顺序与核心并发不变量
+## 8. 全量锁清单与 4 级锁顺序（解决 C-2 / C-3）
 
-彻底移除跨类裸传的 `object _lifecycleLock` 与十余把隐蔽锁，全系统收敛为严格单向的 **4 级锁序**（严禁反向嵌套；严禁在任何锁内调用 Provider / 用户回调 / 日志 Provider / `await` / `CTS.Cancel()`）：
+基于对现网 **45 个文件 / 346 处 `lock` 语句 + 6 个 `SemaphoreSlim`** 的全量扫描，逐一归类如下（任何新增嵌套锁必须登记本表并通过锁序并发测试）：
 
-| 层级 | 锁对象 | 唯一所有者与保护范围 | 允许向下获取的锁 |
+### 8.1 随重构直接删除的锁（11 个文件）
+`BargeInDecisionJournal`（`_triggerSourceLock`、`_decisionLock`）、`BargeInValidationTurnOwner._lock`、`DeferredRecognitionLedger._lock`、`TurnContextStore._lock`、`OperationCorrelationGate._lock`、`WakeupAudioBuffer._lock`、`SpeakerVerificationState._lock`（并入 `VadSpeakerGate`）、`AssistantRuntimeSubscriptionOwner._lock`（并入 `AssistantLifecycle`）、`AssistantFaultConverger._lifecycleLock`（归属 `AssistantLifecycle`）、`SpeakerEnrollmentSegmentCollector._lock`（迁出至 `SpeakerEnrollment`）。
+
+### 8.2 保留同步原语完整分级表（34 个文件，零遗漏）
+
+| 层级与类别 | 锁 / 信号量对象 | 所属文件 | 持有期间允许的操作与严禁事项 |
 |---|---|---|---|
-| **Level 1** | `AssistantLifecycle._lock` | 启停状态机与 `StartAsync`/`StopAsync`/`Dispose` 幂等门 | 无 |
-| **Level 2（操作顺序门）** | `NearEndCapturePipeline._feedGate`<br>`SpeakerNearEndTrigger._evalGate` | 串行化 ASR 补喂 / 声纹评估两段更新（二者严禁互相嵌套） | Level 3 |
-| **Level 3（模块状态锁）** | `NearEndState._lock`<br>`RecognitionPipeline._lock → RecognitionSession._lock`<br>`SpeechPlaybackCoordinator._gate`<br>`WakeupGate._lock`<br>`Speaker` 内部短锁（Timeline / Cache / Scheduler / Prior） | 各能力模块私有内存状态；`RecognitionPipeline._lock` 恒先于 `RecognitionSession._lock` | 仅 `RecognitionSession._lock` 在 EO-20 预览路径可入 Level 4 |
-| **Level 4（叶锁）** | `EventPublisher._queueLock` | 对外事件 FIFO 入队与序号递增（O(1)，零外调） | 无 |
+| **Level 1（生命周期锁）** | `_lifecycleLock` | `AssistantLifecycle` | 仅保护 7 态转换与 `_stopTask` 读写；严禁持锁执行启停/回调/等待。 |
+| | `_lock` | `TaskSupervisor` | 仅保护活跃任务字典增删与快照。 |
+| **Level 2（操作顺序门）** | `_feedGate` | `NearEndCapturePipeline` | 串行化 ASR 补喂、backlog 补发与句末排空；可按序进入 `NearEndState._lock` 或（释放后）`RecognitionPipeline._lock → RecognitionSession._lock`；严禁重入或持门执行停播/声纹评估。 |
+| | `_playbackGate` | `NearEndActions` | 串行化近端降音/恢复与单调序号；恒在 `NearEndState._lock` 与 `_feedGate` 释放后获取；仅允许向下进入 `SpeechPlaybackCoordinator._gate`（Level 3）。 |
+| | `_speakerEvaluationGate` | `SpeakerNearEndTrigger` | **非阻塞操作顺序门**（串行化声纹缓存查询/异步排队的读取与两段回写；**绝不**在门内同步执行 ONNX 推理）；允许按序进入 `NearEndState._lock` 与 `Speaker` 内部 Level 3 短锁；严禁嵌套在 `_feedGate` 内。 |
+| **Level 3（模块状态锁）** | `_lock` | `NearEndState` | 近端全部 5 个子状态机唯一状态锁；锁外经 `NearEndCleanupIntents` 值类型执行取消/定时器释放/降音恢复。 |
+| | `_sync` | `RenderAwarePlaybackBargeInDetector` | 保护重采样器、延迟追踪与 DTD 观测状态；不进入任何其他模块锁。 |
+| | `_lock` | `SpeechCandidateOwner`、`PlaybackTextEchoGuard` | 各自独立的内存短锁，不调用外部对象。 |
+| | `_lock` → `RecognitionSession._lock`（+ `SemaphoreSlim:_audioWakeup`） | `RecognitionPipeline` → `RecognitionSession` | 严格 `Pipeline._lock` (3a) 先于 `Session._lock` (3b)；仅 `Session._lock` 可在 EO-20 预览路径向下进入 Level 4 `EventPublisher._queueLock`；所有 ASR Provider 调用恒在全锁之外。 |
+| | `_gate`（+ `SemaphoreSlim:_availableItems/_availableSlots`） | `SpeechPlaybackCoordinator` | 保护播放队列与 owner 停播栅栏；`ClearQueue()` 与 `Cancellation.Cancel()` 恒在释放 `_gate` 后执行。 |
+| | `_operationLock` | `ResponseCoordinator` | 仅保护当前 `ResponseOperation` 槽读写；`Cancel()` 在锁外执行。 |
+| | `_lock` / `_stateLock` | `WakeupGate`、`WakeupDetectorAdapter` | 状态短锁，不与 `_providerGate` 同时持有。 |
+| | `_lock` / `_stateLock` / `_deadlineLock` / `_candidateLock` | `SpeakerAudioTimelineBuffer`、`SpeakerEvidenceCache`、`SpeakerInferenceScheduler`（+ `SemaphoreSlim:_available`）、`SpeakerSpeechPrefetchGate`、`RecentOwnerMatchState`、`SpeakerCompetitorBank`、`SpeakerCompetitorTracker`、`VadSpeakerGate`、`SpeakerDiagnostics` | 各 Speaker 子组件私有短锁；`Scheduler._lock` 可向内调 `Cache._lock`；`SpeakerDiagnostics._candidateLock` 仅在 `LogLevel.Debug` 开启时获取。 |
+| | `_lock` / `_wakeupReplayLock` | `ProcessedSpeechTimelineLocator`、`SpeechBoundaryIngress`、`AudioResamplerPool`、`AecMetricsSampler`、`RecognitionAudioRecordingService`（per-recording） | 独立局部短锁，无跨模块嵌套。 |
+| **Level 4（叶锁）** | `_queueLock`、`_progressLock`（+ `SemaphoreSlim:_available`） | `EventPublisher` | 仅 O(1) FIFO 入队/出队与进度 TCS 交换；零外调、零用户回调。 |
+| | `_lock`、`_changeLock`（+ `SemaphoreSlim:_available/_completionSlots/_lifecycleSlots/_slots`） | `ControlMailbox`、`ControlOperationRegistry`、`TurnView`、`BoundedMpscQueue` | 仅控制面队列与挂起 TCS 登记；零外调。 |
+| | `_lock` | `VoiceAssistantBenchmarkProbe` | 仅被动评测快照记录。 |
+| **独立类别：外部 Provider 串行门（非状态锁）** | `SemaphoreSlim:_providerGate` | `WakeupDetectorAdapter` | **专用于串行化外部 `IWakeupService` 调用**；恒在所有 Level 1–4 状态锁释放后获取，并通过 `_providerThreadId` 支持同步 `OnWakeup` 回调重入而不自锁。 |
 
-> `TurnCoordinator` 运行在单一专用控制线程上，保护 `ActiveTurn` **零锁开销**；`WakeupDetectorAdapter._providerGate` 为外部 Provider 串行门（非状态锁，恒在所有状态锁外获取，保留同线程回调重入防死锁）。
-
----
-
-## 9. 架构契约测试清理与 Benchmark 适配
-
-### 9.1 16 份 `Architecture/` 测试文件逐份处置
-
-| 处置策略 | 文件列表 | 操作说明 |
-|---|---|---|
-| **删除形式主义枷锁（7 份）** | `ArchitectureOwnershipContractTests`、`ControlLoopContractTests`、`ResponseOwnershipContractTests`、`RenderAwareDataPlaneContractTests`、`BroadCallbackDependencyClosureTests`、`LifecycleShellContractTests`、`ControlPlaneCommitSequenceTests` | 清除 2 份复制粘贴的自定义 IL 反汇编器与数百条反射私有字段/方法名/历史已删类断言；将其中的真行为守护（未装 BargeIn 不建检测器、`StopDuringStart` 收敛、日志不打用户原文）收入精简的 `ArchitectureInvariantsTests.cs`。 |
-| **精简为公开行为契约（5 份）** | `ArchitectureBoundaryContractTests`、`CompositionContractTests`、`CapabilityGraphPropertyTests`、`HostingDiagnosticsContractTests`、`WakeupSpeakerModuleContractTests` | 删除反射锁内部类名、删除 `TimelineRequirement`/`CapabilityGraphHash`/伪 `Diagnostics`；**保留**程序集依赖边界、`VBX-COMP-*` 组合失败、分体启停回滚、ONNX `SessionOptionsFactory` 克隆、DI 取消语义、Identity Tap 隔离。 |
-| **保留全部行为安全网（4 份）** | `ConversationBoundaryContractTests`（删末尾 1 个枚举硬编码测试）、`RecognitionModuleContractTests`（仅删前 92 行反射，保留全部 960 行识别行为单测）、`GoldenTraceContractTests`、`VoiceAssistantGoldenTraceTests` | 作为全程行为回归护栏；同步确认 EO-13 修正点。 |
-
-### 9.2 `VoiceBox.Assistant.AecChallenge.Benchmark` 最小缝隙
-保留 3 个极简 `internal` 评测缝隙（比现网更干净）：
-1. `VoiceAssistantBuilder.BuildForBenchmark(TimeProvider, VoiceAssistantBenchmarkProbe, ILogger<VoiceAssistant>?, IPlaybackBargeInDetectorFactory?, SpeakerPurposeSet?)`（无需再为传 `SpeakerPurposeSet` 而构造 `SpeakerModuleFactory`）。
-2. `VoiceAssistantBenchmarkProbe` + `VoiceAssistantBenchmarkSnapshot` + `ICapturePositionView`（只读观测，零业务侵入）。
-3. `BargeInDecision`、`ActiveNearEndDiagnosticSnapshot`。
+> **统一原则**：所有 Level 1–4 状态锁内严禁 `await`、文件/网络 I/O、用户委托、日志 Provider 或同步调用外部音视频/AI Provider。
 
 ---
 
-## 10. 量化减法预期（克制且彻底）
+## 9. 新建精简测试策略与 `AecChallenge.Benchmark` 完整契约（解决 P0-1 / C-7）
 
-| 区域 | 现状（文件 / 物理行） | 目标（文件 / 物理行） | 核心变化 |
-|---|---:|---:|---|
-| `Modules/Speaker` | 105 / 9,587 | **~36 / ~4,200**（另 15 文件迁至 `SpeakerEnrollment`） | 迁出注册；删 Cohort/Prefix/套壳/40+ 微 DTO；单点打分；去 3× 重复 |
-| `Modules/BargeIn` + `Realtime` | 99 / 10,606 | **~42 / ~5,800** | 归位 5 个 Timeline 类；保留清晰子状态机，去 7 套壳+`NearEndEffect`+死分支；单帧 12→1–2 锁 |
-| `Runtime`（含原 `Kernel` + `Control` + `Effects` + `TurnContext` + `Gates` + `Lifecycle` + `Publications` + `Pipelines`） | 103 / 8,660 | **~12 / ~2,200** | 淘汰 `TurnKernel` + 19 Effect + `EffectRunner` + 4 阶段提交 + 12 处分裂存储；落地 `ControlMailbox` + `TurnCoordinator` + `AssistantLifecycle` + `EventPublisher` + 单一 `AudioCapturePipeline` |
-| `Composition` + `Hosting` + `Diagnostics` + `VoiceAssistant` | 38 / 2,400 | **~15 / ~1,200** | 删 7 层组装壳、`AssistantRuntime`、伪 `Diagnostics`、`CapabilityGraphHash`、1:1 指标拷贝壳 |
-| `Modules/AudioFrontend` + `TurnBoundary` | 27 / 1,164 | **~13 / ~750** | 删 `IRenderReferenceSource`、`VadTurnBoundaryAdapter`、`ITurnBoundarySource` 及 7 个错放微模型 |
-| `Modules/Recognition` | 17 / 2,435 | **~8 / ~1,350** | 拆解 `RecognitionModule`；4 队列合 1；删 `TurnOwner`/`CaptureState`/`IRecognitionSessionControl` |
-| `Modules/Playback` + `Response` + `Wakeup` | 45 / 3,612 | **~23 / ~2,500** | 删 `PlaybackModule`/`BoundedPlaybackQueueAdapter`/`WakeupModule*` 套壳与冗余内锁，停播 6→2 跳 |
-| `Api/*` | 26 / 830 | **26 / ~760** | 主公开契约 100% 兼容，仅移除 Cohort/Prefix 8 属性 |
-| **`VoiceBox.Assistant` 合计** | **463 / 39,970** | **~210–230 / ~21,500–24,000** | **文件数约 -52%，代码量约 -42%，接口 55 → ~16–20，无新上帝类** |
-| **`Architecture/` 契约测试** | **16 / 5,774** | **~5–6 / ~1,500** | **零 IL 反汇编、零私有字段反射，保留全部真不变量与 Golden Trace** |
+### 9.1 解决方案清理与重建精简行为单测（无反射/IL 警察）
+
+- **现状确认**：`src/Assistant/Test/VoiceBox.Assistant.Tests` 与 3 个 `Conversation.*.Tests` 已在 `commit a6150d1` 有意删除，**不恢复任何旧测试与 16 份反射/IL 契约测试**。
+- **Phase 0 立即修复解决方案**：从 `src/Assistant/VoiceBox.Assistant.slnx:42-45` 删除 4 个已不存在项目的引用（`VoiceBox.All.slnx` 已不含此 4 项），确保 `dotnet build src/Assistant/VoiceBox.Assistant.slnx` 零报错。
+- **实施阶段新建精简测试项目** `src/Assistant/Test/VoiceBox.Assistant.Tests`（按阶段增量补齐，只测真实行为不变量，绝不引入自定义 IL 反汇编器或私有字段反射）：
+  1. **事件全序（EO-01..EO-21）**：覆盖完整问答链、R7 首可见增量栅栏、EO-13（`Accepted ≺ StateChanged`）、EO-14（`Rejected` 恢复）、EO-20（`UserSpeaking ≺ UserSpoke`）、EO-21（打断接受后才放行预览）、后台响应等待 Idle 且不抢跑 `AssistantText`。
+  2. **生命周期与故障收敛**：7 态转换、`Stop-during-Start`、`StopAsync` 幂等、启动失败逆序回滚、`Dispose` 并发 `Stop`、借用 Provider 不被 Dispose、发布线程故障自报 `Faulted` + 锁存控制面、订阅者抛异常隔离。
+  3. **控制面与数据面竞态**：26 种消息迁移单测（方案 1A 下零 Mock 毫秒级验证）、`speech-end-vs-asr-start` 顺序（验证 bootstrap 永不落后于 live）、`response-complete-vs-barge-in`、SingleTalk `ParkedRecognition` 匹配/拒绝、BargeIn KWS 开启/关闭与声纹授权/拒绝、`_lastQuery` 与 `SpeechAudioReady` 0→1 合并压力测试、Critical 通道溢出终态收敛。
+  4. **程序集依赖边界（仅 3 条真实红线测试）**：`VoiceBox.Assistant` 不引用 `Conversation`/`Mcp`/`VoiceBox.APM.WebRtc`/`IAudioServiceManager`、`IServiceProvider` 仅限于 `Hosting`、缺失/冲突组合在 `Build()` 阶段确定性抛 `VBX-COMP-*` 且不启动任何设备。
+
+### 9.2 `VoiceBox.Assistant.AecChallenge.Benchmark` 完整契约（解决 C-7）
+
+经全量扫描 `AecChallenge.Benchmark`，新架构必须完整保留以下 **全部评测缝隙** 并修复校验口径：
+1. **`VoiceAssistantBuilder.BuildForBenchmark`**：
+   - 签名：`internal VoiceAssistant BuildForBenchmark(TimeProvider timeProvider, VoiceAssistantBenchmarkProbe benchmarkProbe, ILogger<VoiceAssistant>? logger = null, IPlaybackBargeInDetectorFactory? playbackBargeInDetectorFactory = null, SpeakerPurposeSet? speakerPurposesOverride = null)`。
+   - **修复现网校验口径偏差（C-7）**：若传入 `speakerPurposesOverride`（如 `EndToEndEvaluator.cs:218` 的 `SingleTalk: false`），**使用覆盖后的 `SpeakerPurposeSet` 执行 `ValidateSpeakerGeometry`**，而非用默认 options 校验后再拿另一套 purposes 装配！
+2. **`VoiceAssistantBenchmarkProbe` 全部 9 项 API 保持完整可用**：
+   - `AttachCapturePosition(ICapturePositionView)`
+   - `AttachInterruptionAdmissionView(IInterruptionAdmissionProgressView)`（挂在 `ControlOperationRegistry` 上）
+   - `InterruptionAdmissionsSettled`（`BargeInCorpusEvaluator.cs:401`、`EndToEndEvaluator.cs:737,743` 依赖）
+   - `ObserveControlTrace(stage, turnId, operationId, detail)` + `GetControlTrace()` → `ControlTraceEntry[]`（`EndToEndEvaluator.cs:617` 依赖，新控制面保留等价轨迹锚点）
+   - `Observe(...)` + `GetSnapshot()` → `VoiceAssistantBenchmarkSnapshot`
+   - `ObserveControlPlaneProgress(ActiveNearEndDiagnosticSnapshot, AssistantState, bool)`（`SelfChecks.cs:56` 依赖）
+   - `ObserveTurnTransition(...)`（替代原 `ObserveKernelDecision`）
 
 ---
 
-## 11. 分 5 阶段落地执行计划与验收门禁
+## 10. 463 文件总账核对表（解决 U-4 / U-6，100% 精确自洽）
 
-每阶段独立编译、独立跑通全量测试与 Benchmark，保证步步绿灯、随时可验收：
+> 说明：基线为仓库 `HEAD` 精确扫描值（**463 文件 / 39,970 物理行**）；目标文件数为按 §3.2 / §7.3 逐项汇总的**精确算术合计**（参考估算，不作硬性 LOC 考核指标）。
 
-| 阶段 | 核心交付范围 | 验收门禁 |
-|---|---|---|
-| **Phase 1：拆形式主义枷锁 + 清死代码 + 修现网 Bug** | ① 清理 7 份纯反射/IL 契约测试并沉淀真不变量测试；② 删除伪 `VoiceAssistantDiagnostics` + `CapabilityGraphHash` + `BuildWithCompositionInfo()`、Cohort/AS-Norm 与 Prefix 路径/配置；③ 删除全仓零调用死代码（`InputGateChanged`、`IRenderReferenceSource`、`TimelineRequirement`、死 `Speaking` `BargeInDetector`、死 `RenderAware`/Speaker/Wakeup/Response 字段）；④ 修复 `RenderReferencePipeline` 双倍 `GetRecentDecision` & `IsFreshDelayHint`、重复 Track 泵任务、`TurnKernel` 漏清 `InterruptedTurnId`、`ResponseTurnResources` 重复赋值。 | `dotnet test src/Assistant/VoiceBox.Assistant.slnx` 全绿；`AecChallenge.Benchmark` 自检通过。 |
-| **Phase 2：独立 `SpeakerEnrollment` + 瘦身 `Modules/Speaker`** | ① 新建 `VoiceBox.Assistant.SpeakerEnrollment` 接入 `.slnx`，迁出离线注册、删死 `nearEndDetector` 耦合、修 `ResetDoubleTalkForRebuild` Bug、适配 `VoiceAssistantDemo`；② 精简在线 `Speaker`：去 `SpeakerModule*`/State 套壳合并进 `VadSpeakerGate`、落地 `SpeakerScoringBackend` 单点打分、去 `SpeakerAudioTimelineBuffer` 3× 重复并拆出 `NearEndQualityRing`、去重选项校验、守卫 `SpeakerDiagnostics` 锁、精简 `Models/`。 | `Speaker*Tests`、`VoiceAssistantSingleTalkTests`、`WakeupSessionGateTests`、全量 `Assistant.Tests` 与 Demo 编译全绿。 |
-| **Phase 3：治理 `Modules/BargeIn` 锁乒乓 + 精简 `Wakeup` & 单一采集管线** | ① 5 个 RenderAware 类归位到 `Modules/BargeIn/RenderAware/`，抽 `ConsensusAccumulator` 与 `PostAecObservationAligner`；② `NearEnd` 保留清晰子状态机，删 7 个套壳与 `NearEndEffect` 堆分配，收敛 `NearEndState` 粗粒度步进（12 锁 → 1–2 锁）；③ `Modules/Wakeup` 去壳并去 `WakeupAudioBuffer` 冗余内锁；④ 合并原 4 个采集路由/管道类为贯穿全生命周期的单一 `AudioCapturePipeline`，保持 `SpeechBoundaryIngress` 在 `Modules/TurnBoundary`（去 `VadTurnBoundaryAdapter`、`AcousticProcessingDiagnosticsAdapter`）。 | `RenderAware*Tests`、`ActiveNearEnd*Tests`、`PlaybackBargeInDecouplingTests`、`VoiceAssistantBargeIn*Tests`、`AecChallenge.Benchmark` 全绿。 |
-| **Phase 4：重构 `Modules/Recognition`、`Playback`、`Response`** | ① `Playback` 去 `PlaybackModule`/`BoundedPlaybackQueueAdapter` 套壳，由 `SpeechPlaybackCoordinator` 直连 `IAssistantAudioOutput`（停播 6→2 跳）；② `Recognition` 拆为 `RecognitionPipeline` + `RecognitionSession`（4 队列合 1、统一 `TeardownSessionAsync`）；③ `Response` 合并为 `ResponseCoordinator` + `ConversationStreamAdapter` + `ConversationBackgroundBridge`（消 4 方 CTS 乒乓并修后台文本时序）。 | `Recognition*Tests`、`SpeechPlaybackCoordinatorTests`、`TtsPlaybackPumpTests`、`ConversationIntegrationTests` 全绿。 |
-| **Phase 5：控制面 Actor 化 + 组合根/发布器收官 + 架构文档更新** | ① 落地 `Runtime/Publishing/EventPublisher`；② 落地 `Runtime/Control/`（`ControlMailbox` + `ControlMessage` + `ActiveTurn` + `TurnCoordinator`）与 `Runtime/Lifecycle/`（`AssistantLifecycle` + `TaskSupervisor`），整体替换 `TurnKernel` / `EffectRunner` / `TurnCommitter` / 5 个巨型 Handler / `TurnContextStore` 等 12 处分裂状态，修正 EO-13；③ 删除 7 层组装壳与 `AssistantRuntime`，`VoiceAssistantBuilder` 一步装配 `VoiceAssistant`；④ 更新 `docs/voicebox-assistant-architecture.md` 对齐最终代码。 | `src/Assistant/VoiceBox.Assistant.slnx` 全部单测、Golden Trace、并发与 Soak 压测、`AecChallenge.Benchmark` 与 `VoiceAssistantDemo` **100% 通过**。 |
+| 区域 | 现状文件 | 现状物理行 | 目标文件 | 核心文件去向说明（消除一切未交代的承态类） |
+|---|---:|---:|---:|---|
+| `(root)` (`VoiceAssistant.cs`) | 1 | 129 | **1** | 保留唯一公开门面 |
+| `Api` | 26 | 826 | **26** | 文件数不变；删 Cohort 6 属性与 Prefix 2 属性（ADR-03） |
+| `Composition` | 19 | 1,771 | **3** | 留 Builder / Validator / CompositionException；删 Graph / Plan / Factory / Ownership / InstalledModules / Services 等 16 文件 |
+| `Hosting` | 10 | 385 | **5** | 留 Extensions / ValidateOnStart / HostedLifecycle / Telemetry / `VoiceAssistantRuntimeInfo`；删伪 Diagnostics + 3 个 5 行 Snapshot + EventIds 合并 |
+| `Diagnostics` | 10 | 587 | **8** | 留 AecMetricsSampler / RecognitionAudioRecordingService / BenchmarkProbe(6)；删 `AcousticProcessingDiagnosticsAdapter` + `AcousticProcessingMetricsSnapshot` |
+| `Kernel` + `Runtime` | 33 + 71 = **104** | 1,181 + 7,687 = **8,868** | **18** | Control(11: Mailbox, Message, Result, OperationRegistry, ActiveTurn/TurnState, TurnView, TurnReducer, TurnCoordinator, InputGate, BoundedMpscQueue, CorrelatedObservationQueue) + Lifecycle(5: AssistantLifecycle, TaskSupervisor, FaultConverger, RuntimeRunScope, AssistantRuntimeEventIds) + Publishing(1: EventPublisher) + Pipelines(1: AudioCapturePipeline)。**全部旧 19 Effect、EffectRunner、TurnCommitter、5 Handler、TurnContextStore、OperationCorrelationGate、AssistantRuntime、4 个旧管线/路由均已明确归宿或淘汰** |
+| `Modules/AudioFrontend` | 14 | 635 | **9** | 删 `IRenderReferenceSource`、`IAssistantAudioInput`、`IDuplexAudioFrameSource`、`IProcessedCaptureFrameSink`、`ISpeakerCaptureFrameSink` |
+| `Modules/TurnBoundary` | 13 | 529 | **4** | 留 `ISpeechTimelineLocator`、`ProcessedSpeechTimelineLocator`、`SpeechBoundaryIngress`、`SpeechCandidateOwner`（从 BargeIn 归位）；删 `VadTurnBoundaryAdapter`、`ITurnBoundarySource` 及 7 个错放微模型 |
+| `Modules/Recognition` | 17 | 2,435 | **9** | 拆解 `RecognitionModule` 为 `RecognitionPipeline` + `RecognitionSession`（保留双段优先队列）；留 3 接口 + Adapter + Normalizer + Outcome + TranscriptSnapshot；删 TurnOwner / CaptureState / 3 冗余接口等 |
+| `Modules/Response` | 5 | 666 | **4** | 留 `ResponseCoordinator`（吸收 EffectHandler，自管 CTS）、`ConversationResponseAdapter`（保留！）、`ConversationBackgroundBridge`（吸收 BackgroundResponsePlayback）、`ResponseOperationOutcomeKind`；删 2 行 `ResponseTurnResult` |
+| `Modules/Playback` | 23 | 1,622 | **16** | 删 `PlaybackModule`、`PlaybackInterruptionController`、`BoundedPlaybackQueueAdapter`、`IBoundedPlaybackQueue`、`IPlaybackDeviceControl`、`ISpeechPlaybackRequestExecutor` + 1 冗余模型；留 `SpeechPlaybackCoordinator` + `TtsPlaybackPump` + 全套切句/写入/排空/保护 |
+| `Modules/Wakeup` | 17 | 1,324 | **9** | 留 `WakeupGate`、`WakeupDetectorAdapter`、`WakeupPreRollTimeline`、`WakeupSpeakerAuthorization` + 5 模型；删 `WakeupModuleFactory/Module/IWakeupModule`、`WakeupAudioBuffer`、`WakeupObservationQueue`、`WakeupInterruptDecision`、`WakeupTimeoutDecision`、扩展类 |
+| `Realtime` | 8 | 1,252 | **2** | 留 `AudioResamplerPool`、`CaptureTimelineReservoir`；其余 5 个 RenderAware 专用 Timeline 类归位 `Modules/BargeIn/RenderAware/`，`AudioFrameRouter` 并入 `AudioCapturePipeline` |
+| `Modules/BargeIn` | 91 | 9,354 | **49** | RenderAware(22: 原17 + 归位5 + `PostAecObservationAligner` + `ConsensusAccumulator` - 死模型2) + NearEnd(13: 保留5子状态机+Pipeline+Monitor+2Trigger+State+Actions+Log+接口，删7套壳+`NearEndEffect`) + 顶层(3: EchoGuard, OutcomeFilter, Accumulator) + Contracts/Models(11)；`SpeechCandidateOwner` 移至 TurnBoundary；删 `BargeInDataPlaneController` / `ValidationTurnOwner` / `ConfirmedBargeInApplier` / `DecisionJournal` / `DiagnosticsCoordinator` / `BargeInConfirmationPolicy` |
+| `Modules/Speaker` | 105 | 9,587 | **40** | 迁出 Enrollment 24 文件至 `SpeakerEnrollment`（精简为 ~15 文件，经 §2 稳定 `public` 契约零 IVT 共享）；删 Cohort(3)、Prefix(2)、6 套壳与策略微类、~30 个内部微 DTO；留 Timeline(2)、Inference(3)、Scoring(9)、Profiles(1)、Diagnostics(1)、Verifier/VadGate/接口(3)、Models(~18) |
+| **`VoiceBox.Assistant` 精确合计** | **463** | **39,970** | **203** | **算术校验：1+26+3+5+8+18+9+4+9+4+16+9+2+49+40 = 203（100% 精确一致！）**；另独立 `VoiceBox.Assistant.SpeakerEnrollment` ~15 文件 |
+
+---
+
+## 11. 分阶段实施计划与每阶段可构建验收门禁（解决 P0-1 / C-6 / 附录 A）
+
+每个阶段保证 **独立可编译、无断链、不留双轨与兼容开关**；验收命令在当前仓库 `HEAD` 上均可直接执行：
+
+### Phase 0：恢复构建基线 + 独立修复 7 个已核实现网 Bug（低风险热身提交）
+1. **清理 `VoiceBox.Assistant.slnx:42-45`**：移除 4 个已删除测试项目引用，确认 `dotnet build src/Assistant/VoiceBox.Assistant.slnx` 零报错。
+2. **独立修复红队已核实的 7 个现网 Bug**（不混入大架构重构，清晰可回溯）：
+   - `Kernel/TurnKernel.cs:451-466`：修正 EO-13 顺序（先 `BargeInValidation(Accepted)` 后 `StateChanged(→Listening)`）及清零 `InterruptedTurnId`。
+   - `AssistantRuntimeLifecycle.cs:154-157`：消除对 `recognition.audio-feed-pump` 的重复 `Track`。
+   - `RecognitionModule.cs:102,376`：消除重复 `ActivateSessionAudio`。
+   - `SpeakerEnrollmentCheckpoint.cs:30-35`：修复 `ResetDoubleTalkForRebuild` 误清 `CleanConfirmation*` 的 Bug。
+   - `ResponseTurnResources.cs:44-53`：消除重复赋值与泄漏路径及孤立注释。
+   - `RenderReferencePipeline.cs` + `NearEndDataPlane.cs`：传入预计算的 `in BargeInDecision` 与单次解析的 `RenderDelayHint`，消除每帧双倍扫描与双倍新鲜度计算。
+3. **验收门禁**：`dotnet build src/Assistant/VoiceBox.Assistant.slnx` 全绿 + `AecChallenge.Benchmark` 自检通过。
+
+### Phase 1：新建精简行为测试项目 + 落地 ADR-03 功能删除与 `Hosting` 同步改造
+1. 新建精简测试项目 `src/Assistant/Test/VoiceBox.Assistant.Tests`（加入 `VoiceBox.Assistant.slnx`），首批建立 3 条红线依赖测试 + 组合快速失败测试 + EO 事件顺序与生命周期基线行为测试。
+2. **同步落地 ADR-03（方案 3A）**（解决 C-6，保证单阶段可构建）：
+   - 删除 `BuildWithCompositionInfo()`、`CapabilityGraphHash` SHA-256、伪 `"Ready"` `Modules` 字典与 3 个 5 行 Snapshot，将 `VoiceAssistantDiagnostics` 瘦身为只读 `VoiceAssistantRuntimeInfo`（`LifecycleState` / `TurnState` / `WakeMode`），**同期完成 `Hosting` 改造**。
+   - 主动功能删除 Cohort/AS-Norm（`SpeakerCohortStore`/`SpeakerCohort` + 6 配置属性）与 `PrefixHighConfidenceEnabled/Ms`（+ 2 模型与评估分支）。
+   - 删除全仓已核实的真正死码（`InputGateChanged`/`SetInputGateEffect`、`IRenderReferenceSource`、`TimelineRequirement`、死 `RenderAware`/Speaker/Wakeup/Response 字段）。
+3. **验收门禁**：`dotnet test src/Assistant/VoiceBox.Assistant.slnx` 全绿 + `VoiceAssistantDemo` 编译通过 + `AecChallenge.Benchmark` 自检通过。
+
+### Phase 2：独立 `SpeakerEnrollment`（ADR-02 方案 2C，零 IVT）+ 瘦身 `Modules/Speaker`
+1. 新建 `VoiceBox.Assistant.SpeakerEnrollment` 接入 `.slnx`（单向引用 `VoiceBox.Assistant`，零 IVT）；将 §2 所列稳定共享的 Profile 存储、Identity Tap 描述与纯质量/向量工具升为 `public`；迁出离线注册与 `SpeakerProfileBuilder`，删除死 `nearEndDetector` 构造器与选项，同步更新 `VoiceAssistantDemo`。
+2. 重构在线 `Modules/Speaker`（全部运行时内部实现保持 `internal`）：去 `SpeakerModule*`/State 套壳、修复 C-1 `_lastQuery` 跨线程写（音频线程停调 `Reset` + 锁内不可变快照）、落地 `SpeakerScoringBackend` 单点打分、去 `SpeakerAudioTimelineBuffer` 3× 重复压紧循环并拆出 `NearEndQualityRing`、去重选项校验、守卫 `SpeakerDiagnostics` 锁、精简 `Models/`。
+3. **验收门禁**：新建 Speaker 行为单测（单点打分、压紧语音、SingleTalk 延后拒绝、`_lastQuery` 并发）+ `dotnet test` + Demo + Benchmark 全绿。
+
+### Phase 3：治理 `Modules/BargeIn` 锁乒乓 + 精简 `Wakeup` & 单一 `AudioCapturePipeline`
+1. 5 个 RenderAware 类从 `Realtime/Timeline/` 归位 `Modules/BargeIn/RenderAware/`，抽 `ConsensusAccumulator` 与 `PostAecObservationAligner`。
+2. `NearEnd` 保留 5 个清晰子状态机，删除 7 个套壳与 `NearEndEffect` 堆分配，收敛 `NearEndState` 粗粒度步进（单帧 12→1–2 锁），清理 `BargeInDetector` 不可达 `speakingSettings` 逻辑并归位 `SpeechCandidateOwner` 至 `TurnBoundary`。
+3. `Modules/Wakeup` 去 `WakeupModule*` 套壳与 `WakeupAudioBuffer` 冗余内锁。
+4. 合并 4 个采集路由/管线为单一 `Runtime/Pipelines/AudioCapturePipeline`，`SpeechBoundaryIngress` 直连 `IVoiceActivityDetectService`（去 `VadTurnBoundaryAdapter`、`AcousticProcessingDiagnosticsAdapter`）。
+5. **验收门禁**：新建 BargeIn/NearEnd/Wakeup 行为单测 + 锁序压测 + `AecChallenge.Benchmark` 端到端评测对比基线无退化。
+
+### Phase 4：重构 `Modules/Recognition`、`Playback`、`Response`
+1. `Playback`：去 `PlaybackModule` / `PlaybackInterruptionController` / `BoundedPlaybackQueueAdapter` 等 6 个套壳，由 `SpeechPlaybackCoordinator` 直连 `IAssistantAudioOutput`（停播 6→2 跳）。
+2. `Recognition`：拆为 `RecognitionPipeline` + `RecognitionSession`（保留 bootstrap 优先双段队列，删外层 2 冗余队列与 `TurnOwner`/`CaptureState`/`IRecognitionSessionControl`，统一 `TeardownSessionAsync`）。
+3. `Response`：合并为 `ResponseCoordinator`（独占 `ResponseOperation` CTS）+ `ConversationResponseAdapter` + `ConversationBackgroundBridge`（修复后台文本抢跑）。
+4. **验收门禁**：新建识别（含 `speech-end-vs-asr-start` 顺序）/ 播放（owner-scoped 停播栅栏与必恢复降音）/ 回复（R7 栅栏与后台消息顺序）行为单测 + `dotnet test` 全绿。
+
+### Phase 5：控制面与组合根一次性切换 + 文档收官
+1. 落地 `EventPublisher`（含 `TerminalFaultLatch` 故障测试、EO-20、R7）、`AssistantLifecycle` + `TaskSupervisor` + `FaultConverger`（补齐 Stop-during-Start/回滚/Dispose 并发测试）。
+2. 按 ADR-01（方案 1A）一次性切换控制面：`ControlMailbox` + `ControlMessage` + `TurnState` + `TurnView` + 极简纯 `TurnReducer` + `TurnCoordinator`，完整覆盖 26 种信号映射（为 `TurnReducer` 补齐全部 26 种消息无 Mock 确定性单测），同步删除旧 `TurnKernel` / 19 Effect / `EffectRunner` / `TurnCommitter` / 5 Handler / `TurnContextStore` / `OperationCorrelationGate` / 7 层组装壳 / `AssistantRuntime`，并按 C-7 更新 `BuildForBenchmark` 与全部 Probe 挂点。
+3. 重写 `docs/voicebox-assistant-architecture.md` 对齐最终代码，归档删除本评审过渡文档。
+4. **验收门禁**：`dotnet test src/Assistant/VoiceBox.Assistant.slnx`（全套新建行为单测 + `TurnReducer` 全覆盖单测 + 锁序与并发压力测试）+ `AecChallenge.Benchmark` 全场景评测 + `VoiceAssistantDemo` 编译实测 **100% 通过**。
