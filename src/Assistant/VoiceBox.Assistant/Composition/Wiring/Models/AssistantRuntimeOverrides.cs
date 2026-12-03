@@ -1,6 +1,5 @@
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
-using VoiceBox.Assistant.Modules.Speaker.Contracts;
 
 namespace VoiceBox.Assistant.Composition.Wiring.Models;
 
@@ -11,5 +10,4 @@ namespace VoiceBox.Assistant.Composition.Wiring.Models;
 internal sealed record AssistantRuntimeOverrides(
     TimeProvider? TimeProvider = null,
     VoiceAssistantBenchmarkProbe? BenchmarkProbe = null,
-    IPlaybackBargeInDetectorFactory? PlaybackBargeInDetectorFactory = null,
-    ISpeakerModuleFactory? SpeakerModuleFactory = null);
+    IPlaybackBargeInDetectorFactory? PlaybackBargeInDetectorFactory = null);

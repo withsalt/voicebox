@@ -188,18 +188,11 @@ public sealed class VoiceAssistantBuilder
         return this;
     }
 
-    public VoiceAssistant Build() => BuildWithCompositionInfo().Assistant;
-
-    /// <summary>
-    /// Builds an assistant together with its profile, capability graph hash and installed capabilities.
-    /// Logging is configured separately through <see cref="UseLoggerFactory"/>.
-    /// </summary>
-    public (VoiceAssistant Assistant, string ProfileId, string CapabilityGraphHash, IReadOnlyList<string> Capabilities) BuildWithCompositionInfo()
+    public VoiceAssistant Build()
     {
         ILogger<VoiceAssistant>? logger = _loggerFactory?.CreateLogger<VoiceAssistant>();
         AssistantComposition composition = BuildComposition(out VoiceAssistantOptions options);
-        var assistant = new VoiceAssistant(composition, options, logger);
-        return (assistant, composition.Snapshot.ProfileId, composition.Snapshot.CapabilityGraphHash, composition.Snapshot.Capabilities);
+        return new VoiceAssistant(composition, options, logger);
     }
 
     /// <summary>
@@ -212,13 +205,13 @@ public sealed class VoiceAssistantBuilder
         VoiceAssistantBenchmarkProbe benchmarkProbe,
         ILogger<VoiceAssistant>? logger = null,
         IPlaybackBargeInDetectorFactory? playbackBargeInDetectorFactory = null,
-        Modules.Speaker.Contracts.ISpeakerModuleFactory? speakerModuleFactory = null)
+        Modules.Speaker.Models.SpeakerPurposeSet? speakerPurposesOverride = null)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(benchmarkProbe);
         logger ??= _loggerFactory?.CreateLogger<VoiceAssistant>();
-        AssistantComposition composition = BuildComposition(out VoiceAssistantOptions options);
-        var overrides = new AssistantRuntimeOverrides(timeProvider, benchmarkProbe, playbackBargeInDetectorFactory, speakerModuleFactory);
+        AssistantComposition composition = BuildComposition(out VoiceAssistantOptions options, speakerPurposesOverride, timeProvider);
+        var overrides = new AssistantRuntimeOverrides(timeProvider, benchmarkProbe, playbackBargeInDetectorFactory);
         return new VoiceAssistant(composition, options, logger, overrides);
     }
 
@@ -229,12 +222,15 @@ public sealed class VoiceAssistantBuilder
     internal AssistantComposition BuildComposition()
         => BuildComposition(out _);
 
-    private AssistantComposition BuildComposition(out VoiceAssistantOptions options)
+    private AssistantComposition BuildComposition(
+        out VoiceAssistantOptions options,
+        Modules.Speaker.Models.SpeakerPurposeSet? speakerPurposesOverride = null,
+        TimeProvider? timeProvider = null)
     {
         IAssistantAudioFrontend audio = CreateAudioFrontend();
         try
         {
-            return BuildComposition(audio, out options);
+            return BuildComposition(audio, out options, speakerPurposesOverride, timeProvider);
         }
         catch
         {
@@ -245,7 +241,11 @@ public sealed class VoiceAssistantBuilder
         }
     }
 
-    private AssistantComposition BuildComposition(IAssistantAudioFrontend audio, out VoiceAssistantOptions options)
+    private AssistantComposition BuildComposition(
+        IAssistantAudioFrontend audio,
+        out VoiceAssistantOptions options,
+        Modules.Speaker.Models.SpeakerPurposeSet? speakerPurposesOverride = null,
+        TimeProvider? timeProvider = null)
     {
         IVoiceActivityDetectService turnBoundary = Require(_turnBoundary, "VBX-COMP-001", "TurnBoundary");
         IStreamASRService recognition = Require(_recognition, "VBX-COMP-001", "SpeechRecognition");
@@ -271,7 +271,9 @@ public sealed class VoiceAssistantBuilder
             _acousticMetricsSource,
             options,
             detectorLogger: _bargeInSpecified ? _loggerFactory?.CreateLogger<RenderAwarePlaybackBargeInDetector>() : null,
-            acousticPathDelayEstimatorFactory: _acousticPathDelayEstimatorFactory);
+            timeProvider: timeProvider,
+            acousticPathDelayEstimatorFactory: _acousticPathDelayEstimatorFactory,
+            speakerPurposesOverride: speakerPurposesOverride);
         return graph.ValidateAndCreateComposition();
     }
 

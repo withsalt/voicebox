@@ -16,9 +16,6 @@ internal interface IAssistantAudioFrontend
     /// <summary>Processed capture timeline; present only when declared by the provider.</summary>
     IProcessedCaptureSource? ProcessedCapture { get; }
 
-    /// <summary>Render reference timeline; present only when declared by the provider.</summary>
-    IRenderReferenceSource? RenderReference { get; }
-
     /// <summary>
     /// Duplex frames carrying the identity tap (after capture processor / AEC / APM, before any
     /// independent DNR) together with their own source timeline; present only when declared.

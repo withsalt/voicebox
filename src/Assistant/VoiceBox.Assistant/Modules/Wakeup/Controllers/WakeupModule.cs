@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Events;
-using VoiceBox.Assistant.Composition.Plans;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
@@ -20,7 +19,7 @@ internal sealed class WakeupModule : IWakeupModule
         int sampleRate,
         int channels,
         int replayLeadInMs,
-        ISpeakerEvidenceProvider? speakerEvidence,
+        ISpeakerVerifier? speakerEvidence,
         TimeProvider? timeProvider = null,
         int wakeupStrongScoreMargin = 15,
         int postTriggerEvidenceSamples = 0,
@@ -41,8 +40,6 @@ internal sealed class WakeupModule : IWakeupModule
     }
 
     public AssistantWakeMode Mode => _gate.Mode;
-
-    public AssistantTimelineRequirement TimelineRequirement => AssistantTimelineRequirement.ProcessedCaptureTimeline;
 
     public void Start() => _gate.Start();
 

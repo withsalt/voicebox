@@ -29,7 +29,6 @@ internal sealed class RenderReferencePipeline
     private readonly AecMetricsSampler _aecMetrics;
     private readonly IPlaybackStartupGuardView _playbackStartupGuard;
     private readonly VoiceAssistantBargeInOptions _bargeInOptions;
-    private readonly TimeProvider _timeProvider;
     private readonly ActiveNearEndConversationView _conversation;
     private readonly NearEndDataPlane _nearEnd;
     private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
@@ -37,7 +36,7 @@ internal sealed class RenderReferencePipeline
     private readonly IRuntimeLivenessView _runtime;
     private readonly PlaybackInterruptionController _playback;
     private readonly BargeInDataPlaneController _faults;
-    private readonly ISpeakerModule? _speaker;
+    private readonly ISpeakerVerifier? _speaker;
     private long _lastNearEndDiagnosticTicks;
 
     public RenderReferencePipeline(
@@ -45,7 +44,6 @@ internal sealed class RenderReferencePipeline
         AecMetricsSampler aecMetrics,
         IPlaybackStartupGuardView playbackStartupGuard,
         VoiceAssistantBargeInOptions bargeInOptions,
-        TimeProvider timeProvider,
         ActiveNearEndConversationView conversation,
         NearEndDataPlane nearEnd,
         VoiceAssistantBenchmarkProbe? benchmarkProbe,
@@ -53,13 +51,12 @@ internal sealed class RenderReferencePipeline
         IRuntimeLivenessView runtime,
         PlaybackInterruptionController playback,
         BargeInDataPlaneController faults,
-        ISpeakerModule? speaker = null)
+        ISpeakerVerifier? speaker = null)
     {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _aecMetrics = aecMetrics ?? throw new ArgumentNullException(nameof(aecMetrics));
         _playbackStartupGuard = playbackStartupGuard ?? throw new ArgumentNullException(nameof(playbackStartupGuard));
         _bargeInOptions = bargeInOptions ?? throw new ArgumentNullException(nameof(bargeInOptions));
-        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
         _nearEnd = nearEnd ?? throw new ArgumentNullException(nameof(nearEnd));
         _benchmarkProbe = benchmarkProbe;
@@ -77,7 +74,6 @@ internal sealed class RenderReferencePipeline
 
         DtdProcessBatch batch;
         RenderAwareBargeInSnapshot snapshot;
-        BargeInDecision decision;
         bool startupGuardActive;
         bool playbackTransportActive = false;
         bool decisionEnabled = false;
@@ -90,23 +86,12 @@ internal sealed class RenderReferencePipeline
             _aecMetrics.SampleIfDue(frame.TimestampTicks);
 
             RenderDelayHint? delayHint = null;
-            if (_aecMetrics.TryGetLatest(out AcousticProcessingMetricsSnapshot metrics) &&
-                IsFreshDelayHint(metrics.TimestampTicks, frame.TimestampTicks))
+            if (_aecMetrics.TryGetLatest(out AcousticProcessingMetricsSnapshot metrics) && metrics.TimestampTicks > 0)
             {
                 if (metrics.HasDelayMedianMs && metrics.DelayMedianMs >= 0)
-                {
-                    delayHint = new RenderDelayHint(
-                        metrics.DelayMedianMs,
-                        metrics.TimestampTicks > 0 ? metrics.TimestampTicks : frame.TimestampTicks,
-                        IsStable: true);
-                }
+                    delayHint = new RenderDelayHint(metrics.DelayMedianMs, metrics.TimestampTicks, IsStable: true);
                 else if (metrics.HasDelayMs && metrics.DelayMs >= 0)
-                {
-                    delayHint = new RenderDelayHint(
-                        metrics.DelayMs,
-                        metrics.TimestampTicks > 0 ? metrics.TimestampTicks : frame.TimestampTicks,
-                        IsStable: false);
-                }
+                    delayHint = new RenderDelayHint(metrics.DelayMs, metrics.TimestampTicks, IsStable: false);
             }
 
             startupGuardActive = _playbackStartupGuard.IsActiveAt(frame.TimestampTicks);
@@ -127,20 +112,14 @@ internal sealed class RenderReferencePipeline
             snapshot = _detector.GetSnapshot();
             if (_speaker is not null && batch.HasObservation && snapshot.HasObservation && snapshot.LastEndSampleExclusive > snapshot.LastStartSample)
             {
-                float postAecCorr = double.IsFinite(snapshot.LastPostAecRenderCorrelation) ? (float)snapshot.LastPostAecRenderCorrelation : float.NaN;
                 _speaker.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(
                     snapshot.StreamEpoch,
                     snapshot.LastStartSample,
                     snapshot.LastEndSampleExclusive,
                     snapshot.LatestProbability,
                     snapshot.LatestNearEndSpeech,
-                    snapshot.LastObservationEchoLike,
-                    postAecCorr));
+                    snapshot.LastObservationEchoLike));
             }
-            decision = _detector.GetRecentDecision(
-                TimeSpan.FromMilliseconds(_bargeInOptions.ActiveNearEndWindowMs),
-                _bargeInOptions.MinDurationMs,
-                _bargeInOptions.MinRms);
         }
         catch (ObjectDisposedException ex) when (
             _runtime.IsStopping)
@@ -154,11 +133,49 @@ internal sealed class RenderReferencePipeline
             return;
         }
 
-        _nearEnd.ObserveDuplexAudio(in frame, startupGuardActive, batch.IsNearEndSpeech);
+        bool decisionEvaluated;
+        BargeInDecision decision;
+        try
+        {
+            _nearEnd.ObserveDuplexAudio(in frame, startupGuardActive, batch.IsNearEndSpeech, out decisionEvaluated, out decision);
+        }
+        catch (ObjectDisposedException ex) when (_runtime.IsStopping)
+        {
+            _logger.LogDebug(ex, "Ignoring render-aware DTD decision read during shutdown.");
+            return;
+        }
+        catch (Exception ex)
+        {
+            _faults.HandleFatalDetectorFault(ex);
+            return;
+        }
+
+        if (_runtime.IsStopping)
+            return;
+
         // The diagnostic snapshot takes the near-end coordinator lock. Both consumers read
         // the same instant, so take it once, and skip it entirely when neither debug
         // logging nor a benchmark probe will read it.
         bool debugEnabled = _logger.IsEnabled(LogLevel.Debug);
+        if ((debugEnabled || _benchmarkProbe is not null) && !decisionEvaluated)
+        {
+            try
+            {
+                TimeSpan decisionWindow = TimeSpan.FromMilliseconds(_bargeInOptions.ActiveNearEndWindowMs);
+                decision = _detector.GetRecentDecision(decisionWindow, _bargeInOptions.MinDurationMs, _bargeInOptions.MinRms);
+            }
+            catch (ObjectDisposedException ex) when (_runtime.IsStopping)
+            {
+                _logger.LogDebug(ex, "Ignoring render-aware DTD decision read during shutdown.");
+                return;
+            }
+            catch (Exception ex)
+            {
+                _faults.HandleFatalDetectorFault(ex);
+                return;
+            }
+        }
+
         ActiveNearEndDiagnosticSnapshot nearEndDiagnostic =
             debugEnabled || _benchmarkProbe is not null
                 ? _nearEnd.GetDiagnosticSnapshot()
@@ -184,15 +201,6 @@ internal sealed class RenderReferencePipeline
             nearEndDiagnostic,
             _conversation.ConversationState,
             _conversation.IsSpeakingWithoutPendingCandidate);
-    }
-
-    private bool IsFreshDelayHint(long hintTimestampTicks, long frameTimestampTicks)
-    {
-        if (hintTimestampTicks <= 0 || frameTimestampTicks <= 0)
-            return false;
-
-        TimeSpan age = _timeProvider.GetElapsedTime(hintTimestampTicks, frameTimestampTicks);
-        return age >= TimeSpan.Zero && age <= TimeSpan.FromMilliseconds(_bargeInOptions.RenderAlignment.DelayHintMaxAgeMs);
     }
 
     private void LogNearEndDecisionDiagnosticsIfDue(

@@ -4,12 +4,12 @@ using VoiceBox.Core.Services.AudioService.Models;
 namespace VoiceBox.Assistant.Modules.AudioFrontend.Models;
 
 /// <summary>
-/// Immutable, Assistant-private description of the identity audio tap. Enrollment and online
-/// verification must share the same value so a profile variant is only ever compared against audio
-/// that went through the same acoustic front end. The independent DNR that follows the tap is
-/// deliberately not part of the fingerprint.
+/// Immutable description of the identity audio tap. Enrollment and online verification must share
+/// the same value so a profile variant is only ever compared against audio that went through the
+/// same acoustic front end. The independent DNR that follows the tap is deliberately not part of
+/// the fingerprint.
 /// </summary>
-internal sealed record SpeakerCaptureDescriptor(
+public sealed record SpeakerCaptureDescriptor(
     string TapId,
     int SampleRate,
     int Channels,
@@ -59,14 +59,7 @@ internal sealed record SpeakerCaptureDescriptor(
             .Append("|model=").Append(model)
             .ToString();
 
-        return new SpeakerCaptureDescriptor(
-            PostCaptureProcessorTapId,
-            sampleRate,
-            channels,
-            processorId,
-            processorDigest,
-            model,
-            fingerprint);
+        return new SpeakerCaptureDescriptor(PostCaptureProcessorTapId, sampleRate, channels, processorId, processorDigest, model, fingerprint);
     }
 
     /// <summary>
@@ -80,8 +73,9 @@ internal sealed record SpeakerCaptureDescriptor(
         Core.Services.AcousticProcessing.IAcousticProcessingMetricsSource? acousticDiagnostics)
     {
         ArgumentNullException.ThrowIfNull(audio);
-        int sampleRate = audio.Options.SampleRate is> 0 and <= int.MaxValue ? (int)audio.Options.SampleRate : 1;
-        int channels = audio.Options.ChannelCount is> 0 and <= int.MaxValue ? (int)audio.Options.ChannelCount : 1;
+        ArgumentNullException.ThrowIfNull(audio.Options);
+        int sampleRate = audio.Options.SampleRate is > 0 and <= int.MaxValue ? (int)audio.Options.SampleRate : 1;
+        int channels = audio.Options.ChannelCount is > 0 and <= int.MaxValue ? (int)audio.Options.ChannelCount : 1;
         return Create(
             sampleRate,
             channels,
@@ -93,6 +87,5 @@ internal sealed record SpeakerCaptureDescriptor(
             modelDigest: null);
     }
 
-    private static string Normalize(string? value)
-        => string.IsNullOrWhiteSpace(value) ? Unknown : value.Trim();
+    private static string Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? Unknown : value.Trim();
 }

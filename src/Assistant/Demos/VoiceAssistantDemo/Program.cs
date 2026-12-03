@@ -10,8 +10,7 @@ using VoiceBox.Assistant.Composition.Builder;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Recording;
-using VoiceBox.Assistant.Modules.Speaker.Configuration;
-using VoiceBox.Assistant.Modules.Speaker.Enrollment;
+using VoiceBox.Assistant.SpeakerEnrollment;
 using VoiceBox.APM.WebRtc;
 
 namespace VoiceAssistantDemo

@@ -29,7 +29,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
     private readonly ITurnStateView _turnState;
     private readonly IRecognitionAudioFeeder _recognitionAudio;
     private readonly NearEndDataPlane? _nearEnd;
-    private readonly VadSpeakerGateCoordinator _speakerGate;
+    private readonly VadSpeakerGate _speakerGate;
     private readonly VoiceAssistantListeningOptions _listeningOptions;
     private readonly BoundedMpscQueue<DeferredSpeakingAudio> _deferredSpeakingAudio = new(DeferredSpeakingAudioCapacity);
     private long _speechAdmissionEpoch;
@@ -45,7 +45,7 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
         IRecognitionAudioFeeder recognitionAudio,
         VoiceAssistantListeningOptions listeningOptions,
         NearEndDataPlane? nearEnd,
-        VadSpeakerGateCoordinator speakerGate)
+        VadSpeakerGate speakerGate)
     {
         _controlIngress = controlIngress ?? throw new ArgumentNullException(nameof(controlIngress));
         _projection = projection ?? throw new ArgumentNullException(nameof(projection));
@@ -157,7 +157,14 @@ internal sealed class SpeechBoundaryIngress : ICommittedTurnObserver
         if (endpointObservationApplied)
         {
             _nearEnd!.ObserveEndpointSpeechEnded();
-            _speakerGate.Reset();
+            if (_speakerGate.HasActiveCandidate)
+            {
+                _controlIngress.TryEnqueueCritical(
+                    AssistantSignal.SpeechEnded(0, e.Duration, endpointObservationApplied: true, admissionEpoch),
+                    Stopwatch.GetTimestamp(),
+                    AssistantSignalSource.CaptureCallback,
+                    out _);
+            }
             return;
         }
 

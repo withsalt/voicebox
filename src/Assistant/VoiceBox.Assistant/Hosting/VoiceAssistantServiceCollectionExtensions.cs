@@ -34,7 +34,7 @@ public static class VoiceAssistantServiceCollectionExtensions
             ServiceDescriptor.Singleton<IValidateOptions<VoiceAssistantOptions>, VoiceAssistantOptionsValidateOnStart>());
         services.TryAddSingleton<VoiceAssistantHostInstance>(CreateHostInstance);
         services.TryAddSingleton(static provider => provider.GetRequiredService<VoiceAssistantHostInstance>().Assistant);
-        services.TryAddSingleton(static provider => provider.GetRequiredService<VoiceAssistantHostInstance>().Diagnostics);
+        services.TryAddSingleton(static provider => provider.GetRequiredService<VoiceAssistantHostInstance>().RuntimeInfo);
         return services;
     }
 
@@ -54,14 +54,8 @@ public static class VoiceAssistantServiceCollectionExtensions
 
     private static VoiceAssistantHostInstance CreateHostInstance(IServiceProvider provider)
     {
-        VoiceAssistantBuilder builder = CreateBuilder(provider);
-        var result = builder.BuildWithCompositionInfo();
-        var diagnostics = new VoiceAssistantDiagnostics(
-            result.Assistant,
-            result.ProfileId,
-            result.CapabilityGraphHash,
-            result.Capabilities);
-        return new VoiceAssistantHostInstance(result.Assistant, diagnostics);
+        VoiceAssistant assistant = CreateBuilder(provider).Build();
+        return new VoiceAssistantHostInstance(assistant, new VoiceAssistantRuntimeInfo(assistant));
     }
 
     private static VoiceAssistantBuilder CreateBuilder(IServiceProvider provider)
@@ -108,7 +102,7 @@ public static class VoiceAssistantServiceCollectionExtensions
         return builder;
     }
 
-    private sealed record VoiceAssistantHostInstance(VoiceAssistant Assistant, VoiceAssistantDiagnostics Diagnostics);
+    private sealed record VoiceAssistantHostInstance(VoiceAssistant Assistant, VoiceAssistantRuntimeInfo RuntimeInfo);
 
     private sealed class VoiceAssistantBargeInModuleRegistration;
 }

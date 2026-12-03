@@ -1,5 +1,5 @@
-using VoiceBox.Assistant.Modules.Speaker.Enrollment;
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Speaker.Policies;
 
 namespace VoiceBox.Assistant.Modules.Speaker.State;
 

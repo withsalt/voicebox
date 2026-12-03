@@ -3,6 +3,7 @@
     <Project Path="Assistant/VoiceBox.Assistant.Conversation.Abstractions/VoiceBox.Assistant.Conversation.Abstractions.csproj" />
     <Project Path="Assistant/VoiceBox.Assistant.Conversation.Mcp/VoiceBox.Assistant.Conversation.Mcp.csproj" />
     <Project Path="Assistant/VoiceBox.Assistant.Conversation/VoiceBox.Assistant.Conversation.csproj" />
+    <Project Path="Assistant/VoiceBox.Assistant.SpeakerEnrollment/VoiceBox.Assistant.SpeakerEnrollment.csproj" />
     <Project Path="Assistant/VoiceBox.Assistant/VoiceBox.Assistant.csproj" />
   </Folder>
   <Folder Name="/Assistant/Demos/">
@@ -11,6 +12,7 @@
   </Folder>
   <Folder Name="/Assistant/Test/">
     <Project Path="Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark/VoiceBox.Assistant.AecChallenge.Benchmark.csproj" />
+    <Project Path="Assistant/Test/VoiceBox.Assistant.Tests/VoiceBox.Assistant.Tests.csproj" />
   </Folder>
   <Folder Name="/Components/">
     <Project Path="Components/VoiceBox.AEC.DFSMN/VoiceBox.AEC.DFSMN.csproj" />

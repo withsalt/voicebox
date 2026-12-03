@@ -1,12 +1,7 @@
-using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Core.Services.SpeakerService;
-
 namespace VoiceBox.Assistant.Modules.Speaker.Models;
 
-/// <summary>Validated, immutable decision parameters for one verification purpose.</summary>
+/// <summary>Validated, immutable confirmation parameters shared across enabled online speaker purposes.</summary>
 internal sealed record SpeakerPurposePolicy(
-    SpeakerVerificationPurpose Purpose,
-    bool Enabled,
     float Threshold,
     float HighConfidenceThreshold,
     float IndeterminateScoreMargin,

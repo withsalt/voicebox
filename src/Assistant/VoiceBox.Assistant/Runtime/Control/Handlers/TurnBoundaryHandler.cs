@@ -37,7 +37,7 @@ internal sealed class TurnBoundaryHandler
     private readonly RecognitionTurnOwner _recognitionTurn;
     private readonly BargeInValidationTurnOwner _validation;
     private readonly IRecognitionAudioFeeder _recognitionAudio;
-    private readonly VadSpeakerGateCoordinator _speakerGate;
+    private readonly VadSpeakerGate _speakerGate;
     private readonly BargeInDiagnosticsCoordinator _diagnostics;
     private readonly IPlaybackStartupGuardView _startupGuard;
     private readonly InputGate _gate;
@@ -58,7 +58,7 @@ internal sealed class TurnBoundaryHandler
         RecognitionTurnOwner recognitionTurn,
         BargeInValidationTurnOwner validation,
         IRecognitionAudioFeeder recognitionAudio,
-        VadSpeakerGateCoordinator speakerGate,
+        VadSpeakerGate speakerGate,
         BargeInDiagnosticsCoordinator diagnostics,
         IPlaybackStartupGuardView startupGuard,
         InputGate gate,

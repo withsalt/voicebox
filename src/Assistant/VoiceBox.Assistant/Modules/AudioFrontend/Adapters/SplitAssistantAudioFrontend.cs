@@ -37,8 +37,6 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IPr
 
     public IProcessedCaptureSource? ProcessedCapture => this;
 
-    public IRenderReferenceSource? RenderReference => null;
-
     public IDuplexAudioFrameSource? DuplexFrames => null;
 
     /// <summary>

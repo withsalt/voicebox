@@ -90,9 +90,6 @@ internal readonly record struct TurnSignal
             Authorization,
             CandidateId);
 
-    public static TurnSignal InputGateChanged(long sourceSequence, long sourceTick, bool isOpen)
-        => new(TurnSignalKind.InputGateChanged, sourceSequence, sourceTick, 0, 0, isOpen, 0, null, null, default);
-
     /// <summary>
     /// Opens a Listening turn. <paramref name="authorization"/> is <c>NotRequired</c> for the plain
     /// single-talk path and <c>PendingSpeaker</c> when the effective SingleTalk purpose requires the

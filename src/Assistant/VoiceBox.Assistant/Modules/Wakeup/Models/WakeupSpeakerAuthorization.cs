@@ -13,7 +13,7 @@ namespace VoiceBox.Assistant.Modules.Wakeup.Models;
 /// </summary>
 internal sealed class WakeupSpeakerAuthorization
 {
-    private readonly ISpeakerEvidenceProvider _speakerEvidence;
+    private readonly ISpeakerVerifier _speakerEvidence;
     private readonly TimeProvider _timeProvider;
     private readonly int _strongScoreMargin;
     private readonly int _postTriggerEvidenceSamples;
@@ -22,7 +22,7 @@ internal sealed class WakeupSpeakerAuthorization
     private SpeakerVerificationResult _lastResult;
 
     public WakeupSpeakerAuthorization(
-        ISpeakerEvidenceProvider speakerEvidence,
+        ISpeakerVerifier speakerEvidence,
         TimeProvider timeProvider,
         int strongScoreMargin,
         int postTriggerEvidenceSamples)

@@ -3,9 +3,9 @@ using VoiceBox.Assistant.Modules.Speaker.Models;
 namespace VoiceBox.Assistant.Modules.Speaker.Evidence;
 
 /// <summary>
-/// Embedding/score cache keyed by <c>(streamEpoch, start, end, mode)</c>. Embeddings are extracted
-/// once per key; per-bank calibrated scores and normalized embeddings are stored beside them so
-/// live competitor re-scoring and embedding fusion never re-run the model.
+/// Normalized embedding cache keyed by <c>(streamEpoch, start, end, mode)</c>. Embeddings are
+/// extracted once per key and scored lazily on read so live competitor updates and embedding fusion
+/// never re-run the model.
 /// </summary>
 internal sealed class SpeakerEvidenceCache
 {

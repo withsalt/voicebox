@@ -43,7 +43,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
     private readonly AssistantTaskSupervisor _tasks;
     private readonly AssistantRuntimePublicEventEffectHandler _publicEvents;
     private readonly RecognitionHandler _recognition;
-    private readonly VadSpeakerGateCoordinator _speakerGate;
+    private readonly VadSpeakerGate _speakerGate;
     private readonly BargeInDataPlaneController _bargeInDataPlane;
     private readonly NearEndDataPlane? _nearEnd;
     private readonly OrderedPublicationBoundary _publications;
@@ -72,7 +72,7 @@ internal sealed class AssistantRuntimeLifecycle : ICommittedTurnObserver
         AssistantTaskSupervisor tasks,
         AssistantRuntimePublicEventEffectHandler publicEvents,
         RecognitionHandler recognition,
-        VadSpeakerGateCoordinator speakerGate,
+        VadSpeakerGate speakerGate,
         BargeInDataPlaneController bargeInDataPlane,
         NearEndDataPlane? nearEnd,
         OrderedPublicationBoundary publications,

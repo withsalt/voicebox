@@ -7,7 +7,7 @@ namespace VoiceBox.Assistant.Modules.AudioFrontend.Models;
 /// any independent DNR, paired with optional borrowed playback render reference metadata. Both
 /// spans are valid only while the synchronous router dispatch runs.
 /// </summary>
-internal readonly record struct SpeakerCaptureFrame(
+public readonly record struct SpeakerCaptureFrame(
     CaptureRange SourceRange,
     uint SampleRate,
     uint Channels,

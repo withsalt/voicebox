@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
-using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
@@ -18,7 +17,7 @@ namespace VoiceBox.Assistant.Modules.Speaker.Controllers;
 /// the bounded observation queue that carries the verdict payload alongside its correlated signal,
 /// so the gate never blocks a verification thread on the control loop.
 /// </summary>
-internal sealed class VadSpeakerGateHost : IVadSpeakerGateHost
+internal sealed class VadSpeakerGateHost
 {
     private const int ObservationCapacity = 8;
 

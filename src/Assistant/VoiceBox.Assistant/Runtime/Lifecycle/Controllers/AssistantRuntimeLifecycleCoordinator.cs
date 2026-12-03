@@ -20,7 +20,7 @@ internal sealed class AssistantRuntimeLifecycleCoordinator
     private readonly IReadOnlyList<ModuleOwnership> _ownership;
     private readonly IAssistantAudioFrontend _audio;
     private readonly IWakeupModule? _wakeup;
-    private readonly ISpeakerModule? _speaker;
+    private readonly ISpeakerVerifier? _speaker;
     private readonly IPlaybackBargeInDetector? _bargeIn;
     private readonly AssistantTaskSupervisor _tasks;
     private readonly ILogger _logger;
@@ -33,7 +33,7 @@ internal sealed class AssistantRuntimeLifecycleCoordinator
         IReadOnlyList<ModuleOwnership> ownership,
         IAssistantAudioFrontend audio,
         IWakeupModule? wakeup,
-        ISpeakerModule? speaker,
+        ISpeakerVerifier? speaker,
         IPlaybackBargeInDetector? bargeIn,
         AssistantTaskSupervisor tasks,
         ILogger logger,

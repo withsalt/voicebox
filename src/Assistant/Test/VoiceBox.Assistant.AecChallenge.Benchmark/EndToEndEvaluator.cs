@@ -13,7 +13,6 @@ using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Diagnostics.Benchmarking.Models;
-using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.AECService;
@@ -215,9 +214,8 @@ internal sealed class EndToEndEvaluator : IDisposable
         if (_speaker is not null)
             builder.AddSpeakerVerification(_speaker);
         // The bootstrap VAD/ASR turn is synthetic. Only the interruption is a measured speaker trial.
-        var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: true, SingleTalk: false);
-        SpeakerModuleFactory? speakerFactory = _speaker is null ? null : new SpeakerModuleFactory(_speaker, assistantOptions.Speaker, purposes);
-        using var assistant = builder.BuildForBenchmark(_timeProvider, probe, speakerModuleFactory: speakerFactory);
+        SpeakerPurposeSet? purposes = _speaker is null ? null : new SpeakerPurposeSet(Wakeup: false, BargeInCommand: true, SingleTalk: false);
+        using var assistant = builder.BuildForBenchmark(_timeProvider, probe, speakerPurposesOverride: purposes);
 
         var terminal = new TaskCompletionSource<BargeInValidationEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
         BargeInValidationEventArgs? heard = null;

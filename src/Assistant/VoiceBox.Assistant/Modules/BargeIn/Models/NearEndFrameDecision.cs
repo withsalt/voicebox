@@ -14,7 +14,6 @@ internal readonly record struct NearEndFrameDecision(
         long StartSample = 0,
         long EndSampleExclusive = 0,
         bool HasDiscontinuity = false,
-        bool ProvisionalPlaybackReferenceGap = false,
         double PostAecResidualRatio = double.NaN,
         double RenderCorrelation = double.NaN,
         double PostAecRenderCorrelation = double.NaN);

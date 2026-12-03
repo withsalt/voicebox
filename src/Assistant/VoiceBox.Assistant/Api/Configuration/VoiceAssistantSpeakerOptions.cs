@@ -29,15 +29,6 @@ namespace VoiceBox.Assistant.Api.Configuration
         /// </summary>
         public float MinFrameRms { get; set; } = 0.005f;
 
-        /// <summary>
-        /// 可选 300ms 前缀高置信路径。默认关闭；仅在同时具备 owner 与非 owner 设备数据、且前缀高置信 FAR
-        /// 不差于整窗高置信时才允许打开。打开后只走高置信 Match，不计普通票。
-        /// </summary>
-        public bool PrefixHighConfidenceEnabled { get; set; } = false;
-
-        /// <summary>前缀高置信路径使用的语音起点后毫秒数，必须小于 provider 窗长。默认 300。</summary>
-        public int PrefixHighConfidenceMs { get; set; } = 300;
-
         /// <summary>唤醒候选在 KWS focus 之后最多再收集多少毫秒证据。默认 300。</summary>
         public int WakeupPostTriggerEvidenceMs { get; set; } = 300;
 
@@ -60,11 +51,15 @@ namespace VoiceBox.Assistant.Api.Configuration
         /// </summary>
         public SpeakerConfirmationOptions Confirmation { get; set; } = new();
 
-        /// <summary>紧凑扩张窗评估、双讲近端掩码与打分后端（TTS 负类、Cohort AS-Norm、QMF 校准）参数。</summary>
+        /// <summary>紧凑扩张窗评估、双讲近端掩码与打分后端（TTS 负类、QMF 校准）参数。</summary>
         public SpeakerScoringOptions Scoring { get; set; } = new();
 
-        internal string ResolveProfilePath()
-            => Path.GetFullPath(Path.IsPathRooted(ProfilePath) ? ProfilePath : Path.Combine(AppContext.BaseDirectory, ProfilePath));
+        public string ResolveProfilePath()
+        {
+            if (string.IsNullOrWhiteSpace(ProfilePath))
+                throw new InvalidOperationException("Speaker.ProfilePath cannot be null or whitespace.");
+            return Path.GetFullPath(Path.IsPathRooted(ProfilePath) ? ProfilePath : Path.Combine(AppContext.BaseDirectory, ProfilePath));
+        }
 
         internal VoiceAssistantSpeakerOptions Clone() => new()
         {
@@ -74,8 +69,6 @@ namespace VoiceBox.Assistant.Api.Configuration
             MaxRealtimeWindowMs = MaxRealtimeWindowMs,
             PrefetchMaxWindows = PrefetchMaxWindows,
             MinFrameRms = MinFrameRms,
-            PrefixHighConfidenceEnabled = PrefixHighConfidenceEnabled,
-            PrefixHighConfidenceMs = PrefixHighConfidenceMs,
             WakeupPostTriggerEvidenceMs = WakeupPostTriggerEvidenceMs,
             WakeupStrongScoreMargin = WakeupStrongScoreMargin,
             Threshold = Threshold,

@@ -28,8 +28,7 @@ internal readonly record struct SpeakerVerificationResult(
     long LatestEvaluatedWindowStartSample = -1,
     float LogLikelihoodRatio = 0f,
     float CompetitorScore = float.NaN,
-    float OrthogonalOwnerScore = float.NaN,
-    float CohortNormalizedScore = float.NaN)
+    float OrthogonalOwnerScore = float.NaN)
 {
     public bool IsFinal => Status != SpeakerVerificationStatus.Pending;
 

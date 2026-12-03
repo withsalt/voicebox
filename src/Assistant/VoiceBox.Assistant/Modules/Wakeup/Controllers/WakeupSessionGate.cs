@@ -51,7 +51,7 @@ internal sealed class WakeupSessionGate : IDisposable
         int sampleRate,
         int channels,
         int replayLeadInMs,
-        ISpeakerEvidenceProvider? speakerEvidence,
+        ISpeakerVerifier? speakerEvidence,
         TimeProvider? timeProvider = null,
         int wakeupStrongScoreMargin = 15,
         int postTriggerEvidenceSamples = 0,

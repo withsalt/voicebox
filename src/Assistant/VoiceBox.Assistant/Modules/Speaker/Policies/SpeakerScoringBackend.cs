@@ -1,13 +1,12 @@
-using VoiceBox.Assistant.Modules.Speaker.Enrollment;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 
 /// <summary>
 /// Pure, stateless speaker scoring backend combining multi-prototype consensus, online TTS
-/// competitor echo-dominance detection + regularized orthogonal subspace de-echoing, optional
-/// adaptive symmetric cohort normalization (AS-Norm), and duration/quality-aware QMF LLR calibration.
-/// Holds no provider handles, mutable state, or runtime infrastructure.
+/// competitor echo-dominance detection + regularized orthogonal subspace de-echoing, and
+/// duration/quality-aware QMF LLR calibration. Holds no provider handles, mutable state, or
+/// runtime infrastructure.
 /// </summary>
 internal static class SpeakerScoringBackend
 {
@@ -28,8 +27,6 @@ internal static class SpeakerScoringBackend
         float indeterminateMargin,
         SpeakerScoringPolicy scoring,
         SpeakerCompetitorSnapshot? competitors,
-        SpeakerCohort? cohort,
-        in SpeakerBankCohortStats bankCohortStats,
         float speechDurationSeconds,
         float meanNearEndProbability,
         bool isDoubleTalkContext)
@@ -141,29 +138,7 @@ internal static class SpeakerScoringBackend
             }
         }
 
-        // 2. Adaptive Symmetric Cohort Score Normalization (AS-Norm).
-        float cohortNormalizedScore = float.NaN;
-        if (cohort is { IsUsable: true } && cohort.ComputeTopKStats(embedding, out float testMean, out float testStd))
-        {
-            float baseReported = Math.Max(effTop2, effCentroid);
-            float zTest = (baseReported - testMean) / testStd;
-            cohortNormalizedScore = bankCohortStats.IsValid
-                ? 0.5f * (zTest + (baseReported - bankCohortStats.CentroidMean) / bankCohortStats.CentroidStd)
-                : zTest;
-
-            float deltaCohort = Math.Clamp(
-                scoring.AsNormWeight * ((cohortNormalizedScore - scoring.AsNormTargetZ) / scoring.AsNormScale),
-                -scoring.AsNormMaxAdjustment,
-                scoring.AsNormMaxAdjustment);
-            if (!isEchoDominated && float.IsFinite(deltaCohort) && deltaCohort != 0f)
-            {
-                effCentroid = Math.Clamp(effCentroid + deltaCohort, -1f, 1f);
-                effBest = Math.Clamp(effBest + deltaCohort, -1f, 1f);
-                effTop2 = Math.Clamp(effTop2 + deltaCohort, -1f, 1f);
-            }
-        }
-
-        // 3. Quality Measure Function (QMF) reliability weighting & calibrated LLR.
+        // 2. Quality Measure Function (QMF) reliability weighting & calibrated LLR.
         float calibratedScore = Math.Clamp(Math.Max(effTop2, effCentroid), -1f, 1f);
         float durationReliability = ComputeDurationReliability(speechDurationSeconds, scoring.QmfDurationReferenceSeconds, scoring.QmfDurationFloor);
         float nearEndReliability = float.IsFinite(meanNearEndProbability) ? 0.5f + 0.5f * Math.Clamp(meanNearEndProbability, 0f, 1f) : 1f;
@@ -185,7 +160,6 @@ internal static class SpeakerScoringBackend
             llr,
             competitorScore,
             orthogonalScore,
-            cohortNormalizedScore,
             isEchoDominated,
             qualityWeight,
             effCentroid,

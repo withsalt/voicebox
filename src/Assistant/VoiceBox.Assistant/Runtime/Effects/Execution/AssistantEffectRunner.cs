@@ -2,14 +2,12 @@ using VoiceBox.Assistant.Kernel.Effects;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Runtime.Effects.Handlers;
-using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Assistant.Runtime.TurnContext;
 
 namespace VoiceBox.Assistant.Runtime.Effects.Execution;
 
 internal sealed class AssistantEffectRunner : IAssistantEffectExecutor
 {
-    private readonly InputGate _inputGate;
     private readonly RecognitionEffectHandler _recognition;
     private readonly ResponseEffectHandler _responses;
     private readonly PlaybackInterruptionController _playbackInterruption;
@@ -18,7 +16,6 @@ internal sealed class AssistantEffectRunner : IAssistantEffectExecutor
     private readonly TurnCompletionCoordinator _turnCompletion;
 
     public AssistantEffectRunner(
-        InputGate inputGate,
         RecognitionEffectHandler recognition,
         ResponseEffectHandler responses,
         PlaybackInterruptionController playbackInterruption,
@@ -26,7 +23,6 @@ internal sealed class AssistantEffectRunner : IAssistantEffectExecutor
         ResponseModule responseModule,
         TurnCompletionCoordinator turnCompletion)
     {
-        _inputGate = inputGate ?? throw new ArgumentNullException(nameof(inputGate));
         _recognition = recognition ?? throw new ArgumentNullException(nameof(recognition));
         _responses = responses ?? throw new ArgumentNullException(nameof(responses));
         _playbackInterruption = playbackInterruption ?? throw new ArgumentNullException(nameof(playbackInterruption));
@@ -41,7 +37,6 @@ internal sealed class AssistantEffectRunner : IAssistantEffectExecutor
         cancellationToken.ThrowIfCancellationRequested();
         return effect switch
         {
-            SetInputGateEffect value => SetInputGate(value),
             PublishWakeModeChangedEffect value => _events.PublishWakeModeChangedAsync(value, cancellationToken),
             PublishWakeupDetectedEffect value => _events.PublishWakeupDetectedAsync(value, cancellationToken),
             PrepareRecognitionEffect value => _recognition.PrepareRecognitionAsync(value, cancellationToken),
@@ -59,15 +54,6 @@ internal sealed class AssistantEffectRunner : IAssistantEffectExecutor
             CompleteTurnEffect value => CompleteTurn(value),
             _ => throw new ArgumentOutOfRangeException(nameof(effect), effect.GetType().Name, null),
         };
-    }
-
-    private ValueTask SetInputGate(SetInputGateEffect effect)
-    {
-        if (effect.IsOpen)
-            _inputGate.Open();
-        else
-            _inputGate.Close();
-        return ValueTask.CompletedTask;
     }
 
     private ValueTask StopOwnedPlayback(long turnId)

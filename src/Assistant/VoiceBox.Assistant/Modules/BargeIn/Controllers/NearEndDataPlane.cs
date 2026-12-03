@@ -71,8 +71,15 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
     public bool TryLocate(ReadOnlySpan<float> audio, out long streamEpoch, out long startSample, out long endSample)
         => _endpoint.TryLocate(audio, out streamEpoch, out startSample, out endSample);
 
-    public void ObserveDuplexAudio(in DuplexAudioFrame frame, bool playbackStartupGuardActive, bool latestNearEndSpeech = false)
+    public void ObserveDuplexAudio(
+        in DuplexAudioFrame frame,
+        bool playbackStartupGuardActive,
+        bool latestNearEndSpeech,
+        out bool decisionEvaluated,
+        out BargeInDecision decision)
     {
+        decisionEvaluated = false;
+        decision = default;
         if (playbackStartupGuardActive || !_state.Options.Enable || _runtime.IsStopping)
         {
             _trigger.OnTriggerSuspended();
@@ -90,7 +97,9 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
                 return;
             }
 
-            _capture.ObserveActiveDuplexFrame(activeTurnId, in frame, GetRecentDecision());
+            decision = GetRecentDecision();
+            decisionEvaluated = true;
+            _capture.ObserveActiveDuplexFrame(activeTurnId, in frame, decision);
             return;
         }
 
@@ -113,7 +122,9 @@ internal sealed class NearEndDataPlane : INearEndConfirmationStore, ISpeechTimel
         if (_confirmation.ObserveQueuedDuplexFrame(in frame, latestNearEndSpeech))
             return;
 
-        _trigger.ProcessDuplexFrame(in frame, GetRecentDecision());
+        decision = GetRecentDecision();
+        decisionEvaluated = true;
+        _trigger.ProcessDuplexFrame(in frame, decision);
     }
 
     public void BeginEndpointObservation() => _capture.BeginEndpointObservation();

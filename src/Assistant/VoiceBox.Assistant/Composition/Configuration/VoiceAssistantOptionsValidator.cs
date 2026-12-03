@@ -51,8 +51,6 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException("Speaker.PrefetchMaxWindows must be within [1, 64].", optionsParameterName);
             if (!float.IsFinite(speaker.MinFrameRms) || speaker.MinFrameRms is < 0f or > 1f)
                 throw new ArgumentException("Speaker.MinFrameRms must be finite and within [0, 1].", optionsParameterName);
-            if (speaker.PrefixHighConfidenceMs is < 0 or > 60000)
-                throw new ArgumentException("Speaker.PrefixHighConfidenceMs must be within [0, 60000].", optionsParameterName);
             if (speaker.WakeupPostTriggerEvidenceMs is < 0 or > 60000)
                 throw new ArgumentException("Speaker.WakeupPostTriggerEvidenceMs must be within [0, 60000].", optionsParameterName);
             if (speaker.WakeupStrongScoreMargin is < 0 or > 100)
@@ -176,16 +174,6 @@ namespace VoiceBox.Assistant.Composition.Configuration
             const string name = "Speaker.Scoring";
             if (scoring is null)
                 throw new ArgumentException($"{name} must not be null.", optionsParameterName);
-            if (scoring.CohortTopK is < 1 or > 200)
-                throw new ArgumentException($"{name}.CohortTopK must be within [1, 200].", optionsParameterName);
-            if (!float.IsFinite(scoring.AsNormWeight) || scoring.AsNormWeight is < 0f or > 1f)
-                throw new ArgumentException($"{name}.AsNormWeight must be finite and within [0, 1].", optionsParameterName);
-            if (!float.IsFinite(scoring.AsNormTargetZ) || scoring.AsNormTargetZ is < -5f or > 10f)
-                throw new ArgumentException($"{name}.AsNormTargetZ must be finite and within [-5, 10].", optionsParameterName);
-            if (!float.IsFinite(scoring.AsNormScale) || scoring.AsNormScale is <= 0f or > 20f)
-                throw new ArgumentException($"{name}.AsNormScale must be finite and within (0, 20].", optionsParameterName);
-            if (!float.IsFinite(scoring.AsNormMaxAdjustment) || scoring.AsNormMaxAdjustment is < 0f or > 0.5f)
-                throw new ArgumentException($"{name}.AsNormMaxAdjustment must be finite and within [0, 0.5].", optionsParameterName);
             if (!float.IsFinite(scoring.TtsOrthogonalFloor) || scoring.TtsOrthogonalFloor is < 0.25f or > 1f)
                 throw new ArgumentException($"{name}.TtsOrthogonalFloor must be finite and within [0.25, 1].", optionsParameterName);
             if (!float.IsFinite(scoring.TtsEchoDominanceMinScore) || scoring.TtsEchoDominanceMinScore is < 0f or > 1f)
@@ -255,12 +243,6 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException(
                     $"Speaker service window {windowMs}ms exceeds Speaker.MaxRealtimeWindowMs={speaker.MaxRealtimeWindowMs}; " +
                     "it cannot serve realtime Wakeup/BargeInCommand verification.",
-                    optionsParameterName);
-            }
-            if (speaker.PrefixHighConfidenceEnabled && speaker.PrefixHighConfidenceMs >= windowMs)
-            {
-                throw new ArgumentException(
-                    "Speaker.PrefixHighConfidenceMs must be smaller than the speaker service window when enabled.",
                     optionsParameterName);
             }
 

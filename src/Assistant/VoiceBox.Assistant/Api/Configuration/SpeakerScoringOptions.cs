@@ -1,29 +1,11 @@
 namespace VoiceBox.Assistant.Api.Configuration;
 
 /// <summary>
-/// 声纹评估机制（扩张紧凑窗、近端掩码）与打分后端（TTS 负类正交去回声、Cohort AS-Norm、QMF 质量校准）参数。
-/// 所有参数均提供保守可靠的默认值，不配置外部 Cohort 文件时仍自动启用紧凑扩张窗、TTS 负类与 QMF 校准。
+/// 声纹评估机制（扩张紧凑窗、近端掩码）与打分后端（TTS 负类正交去回声、QMF 质量校准）参数。
+/// 所有参数均提供保守可靠的默认值，默认启用紧凑扩张窗、TTS 负类与 QMF 校准。
 /// </summary>
 public sealed class SpeakerScoringOptions
 {
-    /// <summary>可选的背景说话人 Cohort 文件路径（speaker-cohort-v1 JSON），用于 AS-Norm 归一化。null/空字符串表示不启用 Cohort。</summary>
-    public string? CohortPath { get; set; }
-
-    /// <summary>AS-Norm 自适应选取的最相近背景冒充者数量 Top-K。默认 30。</summary>
-    public int CohortTopK { get; set; } = 30;
-
-    /// <summary>Cohort AS-Norm 调整量映射到校准得分的权重。默认 0.25。</summary>
-    public float AsNormWeight { get; set; } = 0.25f;
-
-    /// <summary>AS-Norm Z-score 的中立枢轴（高于该值表示显著优于最接近的冒充者）。默认 2.5。</summary>
-    public float AsNormTargetZ { get; set; } = 2.5f;
-
-    /// <summary>AS-Norm Z-score 缩放分母。默认 5.0。</summary>
-    public float AsNormScale { get; set; } = 5.0f;
-
-    /// <summary>Cohort AS-Norm 允许对得分施加的最大绝对修正幅度（防止异常 Cohort 强行拉穿阈值）。默认 0.20。</summary>
-    public float AsNormMaxAdjustment { get; set; } = 0.20f;
-
     /// <summary>TTS 负类子空间正交投影的正则化下限，防止高回声占比时放大噪声。默认 0.55。</summary>
     public float TtsOrthogonalFloor { get; set; } = 0.55f;
 
@@ -57,19 +39,8 @@ public sealed class SpeakerScoringOptions
     /// <summary>在线 TTS 负类原型库的滚动容量；0 表示禁用在线 TTS 负类学习。默认 4。</summary>
     public int MaxCompetitorPrototypes { get; set; } = 4;
 
-    internal string? ResolveCohortPath()
-        => string.IsNullOrWhiteSpace(CohortPath)
-            ? null
-            : Path.GetFullPath(Path.IsPathRooted(CohortPath) ? CohortPath : Path.Combine(AppContext.BaseDirectory, CohortPath));
-
     internal SpeakerScoringOptions Clone() => new()
     {
-        CohortPath = CohortPath,
-        CohortTopK = CohortTopK,
-        AsNormWeight = AsNormWeight,
-        AsNormTargetZ = AsNormTargetZ,
-        AsNormScale = AsNormScale,
-        AsNormMaxAdjustment = AsNormMaxAdjustment,
         TtsOrthogonalFloor = TtsOrthogonalFloor,
         TtsEchoDominanceMinScore = TtsEchoDominanceMinScore,
         TtsEchoDominanceMargin = TtsEchoDominanceMargin,

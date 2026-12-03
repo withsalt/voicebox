@@ -11,7 +11,6 @@ internal sealed record TurnSnapshot
     public long NextTurnOrdinal { get; init; } = 1;
     public long InterruptedTurnId { get; init; }
     public long ValidationTurnId { get; init; }
-    public bool InputGateOpen { get; init; } = true;
     public ResponseLifecycle ResponseLifecycle { get; init; }
 
     /// <summary>Identity authorization of the interruption candidate identified by <see cref="ValidationTurnId"/>.</summary>

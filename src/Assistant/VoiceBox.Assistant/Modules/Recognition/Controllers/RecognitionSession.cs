@@ -86,11 +86,6 @@ internal sealed class RecognitionSession
         get { lock (_lock) return _streamFailure; }
     }
 
-    internal RecognitionTranscriptSnapshot? LatestSnapshot
-    {
-        get { lock (_lock) return _latestSnapshot; }
-    }
-
     internal void MarkAudioFeedFailed(Exception failure)
     {
         lock (_lock)
@@ -270,12 +265,15 @@ internal sealed class RecognitionSession
         }
     }
 
-    internal void OpenAudioAdmission()
+    internal bool TryOpenAudioAdmission()
     {
         lock (_lock)
         {
-            if (!_finishing && !_terminal)
-                _audioAdmissionOpen = true;
+            if (_audioAdmissionOpen || _finishing || _terminal)
+                return false;
+
+            _audioAdmissionOpen = true;
+            return true;
         }
     }
 

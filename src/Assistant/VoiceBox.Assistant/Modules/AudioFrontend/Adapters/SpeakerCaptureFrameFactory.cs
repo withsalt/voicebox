@@ -7,12 +7,11 @@ namespace VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 /// Builds identity frames from the duplex callback without allocating per frame. The descriptor is
 /// frozen at Build time so the fingerprint string is shared by every frame.
 /// </summary>
-internal sealed class SpeakerCaptureFrameFactory
+public sealed class SpeakerCaptureFrameFactory
 {
     private readonly SpeakerCaptureDescriptor _descriptor;
 
-    public SpeakerCaptureFrameFactory(SpeakerCaptureDescriptor descriptor)
-        => _descriptor = descriptor ?? throw new ArgumentNullException(nameof(descriptor));
+    public SpeakerCaptureFrameFactory(SpeakerCaptureDescriptor descriptor) => _descriptor = descriptor ?? throw new ArgumentNullException(nameof(descriptor));
 
     /// <summary>
     /// Slices the after-processor signal of a duplex frame onto its own source timeline. Returns

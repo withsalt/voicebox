@@ -66,59 +66,36 @@ internal sealed class ResponseModule : IDisposable
     public async Task<ResponseTurnResult> RunRecognizedTextTurnAsync(
         long turnId,
         string userText,
-        string? rawText,
-        TimeSpan speechDuration,
         CancellationToken cancellationToken,
         long operationId,
+        ResponseTurnResources turnResources,
         bool canEndContinuousConversation = false,
-        bool recognitionAlreadyPublished = false,
         CancellationToken runtimeCancellationToken = default,
-        ResponseTurnResources? turnResources = null,
         ReadOnlyMemory<float> audio = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ArgumentNullException.ThrowIfNull(turnResources);
         if (operationId <= 0)
             throw new ArgumentOutOfRangeException(nameof(operationId));
 
-        ResponseOperation? operation = turnResources is null
-            ? null
-            : BeginOperation(turnId, operationId, cancellationToken, runtimeCancellationToken, turnResources);
+        ResponseOperation operation = BeginOperation(turnId, operationId, cancellationToken, runtimeCancellationToken, turnResources);
         try
         {
             if (string.IsNullOrEmpty(userText) || !AsrTextNormalizer.HasMeaningfulCharacters(userText))
             {
                 if (_logger.IsEnabled(LogLevel.Debug))
                     _logger.LogDebug("ASR returned unusable text; skipping response generation.");
-                if (operation is not null)
-                    EndOperation(operation, turnResources);
                 return new ResponseTurnResult(false);
-            }
-
-            if (!recognitionAlreadyPublished)
-            {
-                await _control.PublishRecognitionCompletedAsync(turnId, userText, speechDuration, cancellationToken).ConfigureAwait(false);
             }
 
             if (canEndContinuousConversation && AsrTextNormalizer.ContainsAnyPhrase(userText, _options.Conversation.EndConversationKeywords))
             {
                 _bargeInDecisionReset.ResetDecisionState();
                 _logger.LogInformation("Detected continuous-conversation termination phrase; returning to wake-word mode.");
-                if (operation is not null)
-                    EndOperation(operation, turnResources);
                 return new ResponseTurnResult(true);
             }
-        }
-        catch
-        {
-            if (operation is not null)
-                EndOperation(operation, turnResources);
-            throw;
-        }
 
-        operation ??= BeginOperation(turnId, operationId, cancellationToken, runtimeCancellationToken, turnResources);
-        CancellationToken ct = operation.Cancellation.Token;
-        try
-        {
+            CancellationToken ct = operation.Cancellation.Token;
             ResponseControlTransition thinking = await _control.StartResponseAsync(turnId, operation.OperationId, ct).ConfigureAwait(false);
             if (!thinking.Accepted)
                 throw new OperationCanceledException(ct);
@@ -354,7 +331,7 @@ internal sealed class ResponseModule : IDisposable
         CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, runtimeCancellationToken);
         if (turnResources is not null && !turnResources.TryAttachResponseContext(turnId, operationCancellation))
         {
-            turnResources.ReleaseResponseContext(turnId, operationCancellation);
+            operationCancellation.Dispose();
             throw new ResponseOperationAdmissionRejectedException();
         }
 

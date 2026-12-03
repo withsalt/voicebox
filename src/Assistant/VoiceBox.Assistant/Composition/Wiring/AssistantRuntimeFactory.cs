@@ -6,6 +6,7 @@ using VoiceBox.Assistant.Composition.Plans;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
+using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Runtime;
 using VoiceBox.Assistant.Composition.Wiring.Models;
@@ -40,7 +41,7 @@ internal static class AssistantRuntimeFactory
         // none, the facade replaces this placeholder before any event can be raised.
         var placeholderSender = new object();
         IPlaybackBargeInDetector? detector = null;
-        ISpeakerModule? speaker = null;
+        ISpeakerVerifier? speaker = null;
         IWakeupModule? wakeup = null;
         try
         {
@@ -55,17 +56,20 @@ internal static class AssistantRuntimeFactory
                 throw new InvalidOperationException("Barge-in is enabled but the composition provided no detector factory.");
             }
 
-            if (plan.Speaker is not null)
+            if (plan.Speaker is { } speakerConfig)
             {
                 // The identity tap descriptor is frozen by the frontend at Build; enrollment and
-                // online verification compare against the same fingerprint. A benchmark/test seam
-                // may substitute the module, never remove it: the plan still requires it.
+                // online verification compare against the same fingerprint.
                 SpeakerCaptureDescriptor identityTap = plan.Audio.SpeakerCapture
-                    ?? throw new InvalidOperationException(
-                        "Online speaker verification is planned but the audio frontend exposes no identity tap.");
-                speaker = overrides?.SpeakerModuleFactory is { } speakerModuleFactory
-                    ? speakerModuleFactory.Create(identityTap, audioFormat.AudioSampleRate, audioFormat.AudioChannels, resolvedLogger)
-                    : plan.Speaker.Create(identityTap, audioFormat.AudioSampleRate, audioFormat.AudioChannels, resolvedLogger);
+                    ?? throw new InvalidOperationException("Online speaker verification is planned but the audio frontend exposes no identity tap.");
+                speaker = SpeakerVerifier.Create(
+                    speakerConfig.Service,
+                    speakerConfig.Options,
+                    speakerConfig.EffectivePurposes,
+                    identityTap,
+                    audioFormat.AudioSampleRate,
+                    audioFormat.AudioChannels,
+                    resolvedLogger);
             }
 
             if (plan.Wakeup is not null)

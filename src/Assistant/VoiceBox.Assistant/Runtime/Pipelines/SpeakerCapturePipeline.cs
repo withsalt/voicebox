@@ -6,7 +6,7 @@ using VoiceBox.Assistant.Modules.Speaker.Contracts;
 namespace VoiceBox.Assistant.Runtime.Pipelines;
 
 /// <summary>Samples real playback ownership before identity prefetch, including TTS sentence gaps.</summary>
-internal sealed class SpeakerCapturePipeline(ISpeakerModule speaker, PlaybackInterruptionController playback) : ISpeakerCaptureFrameSink
+internal sealed class SpeakerCapturePipeline(ISpeakerVerifier speaker, PlaybackInterruptionController playback) : ISpeakerCaptureFrameSink
 {
     public void OnSpeakerCapture(in SpeakerCaptureFrame frame)
     {

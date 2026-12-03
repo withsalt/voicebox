@@ -10,5 +10,4 @@ internal readonly record struct SpeakerNearEndFrameQuality(
     long EndSampleExclusive,
     float NearEndProbability,
     bool IsNearEndSpeech,
-    bool IsEchoLike,
-    float PostAecRenderCorrelation);
+    bool IsEchoLike);

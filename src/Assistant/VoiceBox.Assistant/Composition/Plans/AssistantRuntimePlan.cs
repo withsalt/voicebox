@@ -4,7 +4,7 @@ using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.Playback.Contracts;
 using VoiceBox.Assistant.Modules.Recognition.Contracts;
-using VoiceBox.Assistant.Modules.Speaker.Contracts;
+using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 
@@ -19,7 +19,7 @@ internal sealed class AssistantRuntimePlan
         IConversationSession responseGeneration,
         ISpeechSynthesizer speechSynthesis,
         WakeupModuleFactory? wakeup,
-        ISpeakerModuleFactory? speaker,
+        SpeakerRuntimeConfig? speaker,
         AcousticProcessingDiagnosticsAdapter? acousticDiagnostics,
         IPlaybackBargeInDetectorFactory? playbackBargeInDetectorFactory)
     {
@@ -46,7 +46,7 @@ internal sealed class AssistantRuntimePlan
 
     public WakeupModuleFactory? Wakeup { get; }
 
-    public ISpeakerModuleFactory? Speaker { get; }
+    public SpeakerRuntimeConfig? Speaker { get; }
 
     public AcousticProcessingDiagnosticsAdapter? AcousticDiagnostics { get; }
 

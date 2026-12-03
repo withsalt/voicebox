@@ -21,7 +21,7 @@ internal sealed class WakeupModuleFactory
         _options = options ?? throw new ArgumentNullException(nameof(options));
     }
 
-    public IWakeupModule Create(ISpeakerEvidenceProvider? speakerEvidence, TimeProvider timeProvider, ILogger? logger = null)
+    public IWakeupModule Create(ISpeakerVerifier? speakerEvidence, TimeProvider timeProvider, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         return new WakeupModule(

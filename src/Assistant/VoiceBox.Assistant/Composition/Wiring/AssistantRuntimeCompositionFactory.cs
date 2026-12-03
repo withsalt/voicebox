@@ -77,7 +77,7 @@ internal static class AssistantRuntimeCompositionFactory
         IWakeupModule? wakeup = installed.Wakeup;
         // Non-null exactly when Speaker.Confirmation.Enable is on. Identity gates below are
         // pass-throughs when confirmation is off, including a KWS-only composition.
-        ISpeakerModule? speaker = installed.Speaker;
+        ISpeakerVerifier? speaker = installed.Speaker;
         IPlaybackBargeInDetector? detector = installed.BargeInDetector;
         bool bargeInInstalled = detector is not null;
         bool identityRequired = speaker is not null;
@@ -175,7 +175,6 @@ internal static class AssistantRuntimeCompositionFactory
 
         TurnCompletionCoordinator turnCompletion = new(observationRelease, startupGuard, controlSignals, wakeup, options.Conversation, turnContexts, logger);
         AssistantEffectRunner effectRunner = new(
-            inputGate,
             new RecognitionEffectHandler(recognition, turnContexts, controlSignals, tasks, operations, runScope),
             new ResponseEffectHandler(responses, turnContexts, responseResources, tasks, logger, options.Conversation.ContinuousConversationEnabled, wakeup),
             playbackInterruption,
@@ -209,7 +208,7 @@ internal static class AssistantRuntimeCompositionFactory
         // The VAD speaker gate locates every candidate chunk on the processed source timeline. With
         // barge-in installed the near-end module's timeline is that source; a KWS-enabled
         // composition that verifies single talk without barge-in retains its own processed reservoir.
-        bool singleTalkEffective = speaker is not null && speaker.Policy.Get(SpeakerVerificationPurpose.SingleTalk).Enabled;
+        bool singleTalkEffective = speaker is not null && speaker.Policy.IsEnabled(SpeakerVerificationPurpose.SingleTalk);
         ProcessedSpeechTimelineLocator? standaloneSpeechTimeline = detector is null && singleTalkEffective
             ? new ProcessedSpeechTimelineLocator(
                 audioFormat.SamplesFromMillisecondsToInt32(options.Speaker.AudioRetentionMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels))
@@ -217,7 +216,7 @@ internal static class AssistantRuntimeCompositionFactory
         ISpeechTimelineLocator? speechTimeline = (ISpeechTimelineLocator?)standaloneSpeechTimeline ?? nearEnd;
 
         VadSpeakerGateHost speakerGateHost = new(ingress, operations, tasks, runScope);
-        VadSpeakerGateCoordinator speakerGate = new(speaker, speakerGateHost, speechTimeline, logger);
+        VadSpeakerGate speakerGate = new(speaker, speakerGateHost, speechTimeline, logger, timeProvider);
         SpeechBoundaryIngress speechIngress = new(ingress, projection, snapshots, recognition, listeningOptions, nearEnd, speakerGate);
         turnWriter.AddCommittedObserver(speechIngress);
 
@@ -344,7 +343,6 @@ internal static class AssistantRuntimeCompositionFactory
                 aecMetrics,
                 startupGuard,
                 bargeInOptions,
-                timeProvider,
                 conversationView,
                 nearEnd!,
                 benchmarkProbe,

@@ -142,9 +142,14 @@ internal sealed class AssistantControlLoopRouter : IAssistantControlLoopHandler
                 case AssistantSignalKind.SpeechEnded:
                     if (!_speechIngress.IsCurrentAdmissionEpoch(signal.AdmissionEpoch))
                         break;
+                    if (signal.Flag)
+                    {
+                        _turnBoundary.HandleSpeechEnded(TimeSpan.FromTicks(signal.DurationTicks), endpointObservationApplied: true);
+                        break;
+                    }
                     DrainSpeechIngressAudio();
                     await _recognition.DrainAudioAsync();
-                    _turnBoundary.HandleSpeechEnded(TimeSpan.FromTicks(signal.DurationTicks), signal.Flag);
+                    _turnBoundary.HandleSpeechEnded(TimeSpan.FromTicks(signal.DurationTicks), endpointObservationApplied: false);
                     break;
 
                 case AssistantSignalKind.WakeupObserved:

@@ -23,7 +23,7 @@ internal sealed class SingleTalkAuthorizationHandler
     private readonly ITurnStateView _turnState;
     private readonly TurnCommitter _commit;
     private readonly ControlOperationRegistry _operations;
-    private readonly VadSpeakerGateCoordinator _speakerGate;
+    private readonly VadSpeakerGate _speakerGate;
     private readonly BargeInHandler _bargeIn;
     private readonly ILogger _logger;
     private TurnSignal? _parkedCompletion;
@@ -33,7 +33,7 @@ internal sealed class SingleTalkAuthorizationHandler
         ITurnStateView turnState,
         TurnCommitter commit,
         ControlOperationRegistry operations,
-        VadSpeakerGateCoordinator speakerGate,
+        VadSpeakerGate speakerGate,
         BargeInHandler bargeIn,
         ILogger logger)
     {

@@ -1,7 +1,5 @@
 using VoiceAssistantDemo.ConsoleUI;
-using VoiceBox.Assistant.Modules.Speaker.Contracts;
-using VoiceBox.Assistant.Modules.Speaker.Enrollment;
-using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.SpeakerEnrollment;
 
 namespace VoiceAssistantDemo.Presentation;
 
@@ -207,7 +205,6 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
         SpeakerEnrollmentReasonCode.TimelineGap => "采集时间轴中断",
         SpeakerEnrollmentReasonCode.SegmentTimeout => "超时未采到足够语音",
         SpeakerEnrollmentReasonCode.NoRenderDuringDoubleTalk => "双讲期间未检测到播放",
-        SpeakerEnrollmentReasonCode.InsufficientNearEndDuringDoubleTalk => "双讲期间近端语音证据不足",
         SpeakerEnrollmentReasonCode.LowWithinSegmentConsistency => "本段声纹前后不一致",
         SpeakerEnrollmentReasonCode.InvalidEmbedding => "声纹提取失败",
         _ => reason.ToString(),

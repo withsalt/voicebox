@@ -7,55 +7,20 @@ namespace VoiceBox.Assistant.Modules.Speaker.Models;
 /// </summary>
 internal readonly record struct SpeakerEvaluationDecision
 {
-    private SpeakerEvaluationDecision(
-        SpeakerEvaluationDecisionKind kind,
-        SpeakerVerificationStatus status,
-        SpeakerVerificationReason reason,
-        int requiredMatches,
-        bool highConfidenceMatch,
-        bool usedStrongUpstreamEvidence,
-        bool usedRecentOwnerPrior,
-        SpeakerSampleRange supportingRange,
-        long priorEvidenceEnd,
-        SpeakerWindowScore reportedScore,
-        bool hasReportedScore,
-        SpeakerSampleRange pendingWindow,
-        bool isExistingCandidateJob,
-        bool isPrefixJob,
-        SpeakerInferenceMode requestedMode)
-    {
-        Kind = kind;
-        Status = status;
-        Reason = reason;
-        RequiredMatches = requiredMatches;
-        HighConfidenceMatch = highConfidenceMatch;
-        UsedStrongUpstreamEvidence = usedStrongUpstreamEvidence;
-        UsedRecentOwnerPrior = usedRecentOwnerPrior;
-        SupportingRange = supportingRange;
-        PriorEvidenceEnd = priorEvidenceEnd;
-        ReportedScore = reportedScore;
-        HasReportedScore = hasReportedScore;
-        PendingWindow = pendingWindow;
-        IsExistingCandidateJob = isExistingCandidateJob;
-        IsPrefixJob = isPrefixJob;
-        RequestedMode = requestedMode;
-    }
-
-    public SpeakerEvaluationDecisionKind Kind { get; }
-    public SpeakerVerificationStatus Status { get; }
-    public SpeakerVerificationReason Reason { get; }
-    public int RequiredMatches { get; }
-    public bool HighConfidenceMatch { get; }
-    public bool UsedStrongUpstreamEvidence { get; }
-    public bool UsedRecentOwnerPrior { get; }
-    public SpeakerSampleRange SupportingRange { get; }
-    public long PriorEvidenceEnd { get; }
-    public SpeakerWindowScore ReportedScore { get; }
-    public bool HasReportedScore { get; }
-    public SpeakerSampleRange PendingWindow { get; }
-    public bool IsExistingCandidateJob { get; }
-    public bool IsPrefixJob { get; }
-    public SpeakerInferenceMode RequestedMode { get; }
+    public SpeakerEvaluationDecisionKind Kind { get; init; }
+    public SpeakerVerificationStatus Status { get; init; }
+    public SpeakerVerificationReason Reason { get; init; }
+    public int RequiredMatches { get; init; }
+    public bool HighConfidenceMatch { get; init; }
+    public bool UsedStrongUpstreamEvidence { get; init; }
+    public bool UsedRecentOwnerPrior { get; init; }
+    public SpeakerSampleRange SupportingRange { get; init; }
+    public long PriorEvidenceEnd { get; init; }
+    public SpeakerWindowScore ReportedScore { get; init; }
+    public bool HasReportedScore { get; init; }
+    public SpeakerSampleRange PendingWindow { get; init; }
+    public bool IsExistingCandidateJob { get; init; }
+    public SpeakerInferenceMode RequestedMode { get; init; }
 
     public float Score => HasReportedScore ? ReportedScore.Reported : 0f;
 
@@ -68,139 +33,96 @@ internal readonly record struct SpeakerEvaluationDecision
         bool highConfidence = false,
         bool usedStrongUpstream = false,
         bool usedRecentOwnerPrior = false)
-        => new(
-            SpeakerEvaluationDecisionKind.Final,
-            SpeakerVerificationStatus.Match,
-            reason,
-            requiredMatches,
-            highConfidence,
-            usedStrongUpstream,
-            usedRecentOwnerPrior,
-            supportingRange,
-            priorEvidenceEnd,
-            score,
-            hasReportedScore: true,
-            SpeakerSampleRange.Empty,
-            isExistingCandidateJob: false,
-            isPrefixJob: false,
-            SpeakerInferenceMode.RawWindow);
+        => new()
+        {
+            Kind = SpeakerEvaluationDecisionKind.Final,
+            Status = SpeakerVerificationStatus.Match,
+            Reason = reason,
+            RequiredMatches = requiredMatches,
+            HighConfidenceMatch = highConfidence,
+            UsedStrongUpstreamEvidence = usedStrongUpstream,
+            UsedRecentOwnerPrior = usedRecentOwnerPrior,
+            SupportingRange = supportingRange,
+            PriorEvidenceEnd = priorEvidenceEnd,
+            ReportedScore = score,
+            HasReportedScore = true,
+            PendingWindow = SpeakerSampleRange.Empty,
+        };
 
     public static SpeakerEvaluationDecision Mismatch(
         SpeakerVerificationReason reason,
         int requiredMatches,
         SpeakerSampleRange supportingRange,
         SpeakerWindowScore score)
-        => new(
-            SpeakerEvaluationDecisionKind.Final,
-            SpeakerVerificationStatus.Mismatch,
-            reason,
-            requiredMatches,
-            highConfidenceMatch: false,
-            usedStrongUpstreamEvidence: false,
-            usedRecentOwnerPrior: false,
-            supportingRange,
-            priorEvidenceEnd: 0,
-            score,
-            hasReportedScore: true,
-            SpeakerSampleRange.Empty,
-            isExistingCandidateJob: false,
-            isPrefixJob: false,
-            SpeakerInferenceMode.RawWindow);
+        => new()
+        {
+            Kind = SpeakerEvaluationDecisionKind.Final,
+            Status = SpeakerVerificationStatus.Mismatch,
+            Reason = reason,
+            RequiredMatches = requiredMatches,
+            SupportingRange = supportingRange,
+            ReportedScore = score,
+            HasReportedScore = true,
+            PendingWindow = SpeakerSampleRange.Empty,
+        };
 
     public static SpeakerEvaluationDecision InsufficientEvidence(
         SpeakerVerificationReason reason,
         int requiredMatches,
         bool hasReportedScore = false,
         SpeakerWindowScore score = default)
-        => new(
-            SpeakerEvaluationDecisionKind.Final,
-            SpeakerVerificationStatus.InsufficientEvidence,
-            reason,
-            requiredMatches,
-            highConfidenceMatch: false,
-            usedStrongUpstreamEvidence: false,
-            usedRecentOwnerPrior: false,
-            SpeakerSampleRange.Empty,
-            priorEvidenceEnd: 0,
-            score,
-            hasReportedScore: hasReportedScore,
-            SpeakerSampleRange.Empty,
-            isExistingCandidateJob: false,
-            isPrefixJob: false,
-            SpeakerInferenceMode.RawWindow);
+        => new()
+        {
+            Kind = SpeakerEvaluationDecisionKind.Final,
+            Status = SpeakerVerificationStatus.InsufficientEvidence,
+            Reason = reason,
+            RequiredMatches = requiredMatches,
+            SupportingRange = SpeakerSampleRange.Empty,
+            ReportedScore = score,
+            HasReportedScore = hasReportedScore,
+            PendingWindow = SpeakerSampleRange.Empty,
+        };
 
     public static SpeakerEvaluationDecision Unavailable(SpeakerVerificationReason reason, int requiredMatches)
-        => new(
-            SpeakerEvaluationDecisionKind.Final,
-            SpeakerVerificationStatus.Unavailable,
-            reason,
-            requiredMatches,
-            highConfidenceMatch: false,
-            usedStrongUpstreamEvidence: false,
-            usedRecentOwnerPrior: false,
-            SpeakerSampleRange.Empty,
-            priorEvidenceEnd: 0,
-            default,
-            hasReportedScore: false,
-            SpeakerSampleRange.Empty,
-            isExistingCandidateJob: false,
-            isPrefixJob: false,
-            SpeakerInferenceMode.RawWindow);
+        => new()
+        {
+            Kind = SpeakerEvaluationDecisionKind.Final,
+            Status = SpeakerVerificationStatus.Unavailable,
+            Reason = reason,
+            RequiredMatches = requiredMatches,
+            SupportingRange = SpeakerSampleRange.Empty,
+            PendingWindow = SpeakerSampleRange.Empty,
+        };
 
     public static SpeakerEvaluationDecision WaitForAudio(SpeakerVerificationReason reason)
-        => new(
-            SpeakerEvaluationDecisionKind.WaitForAudio,
-            SpeakerVerificationStatus.Pending,
-            reason,
-            requiredMatches: 0,
-            highConfidenceMatch: false,
-            usedStrongUpstreamEvidence: false,
-            usedRecentOwnerPrior: false,
-            SpeakerSampleRange.Empty,
-            priorEvidenceEnd: 0,
-            default,
-            hasReportedScore: false,
-            SpeakerSampleRange.Empty,
-            isExistingCandidateJob: false,
-            isPrefixJob: false,
-            SpeakerInferenceMode.RawWindow);
+        => new()
+        {
+            Kind = SpeakerEvaluationDecisionKind.WaitForAudio,
+            Status = SpeakerVerificationStatus.Pending,
+            Reason = reason,
+            SupportingRange = SpeakerSampleRange.Empty,
+            PendingWindow = SpeakerSampleRange.Empty,
+        };
 
     public static SpeakerEvaluationDecision WaitForExistingInference(SpeakerSampleRange pendingWindow)
-        => new(
-            SpeakerEvaluationDecisionKind.NeedsInference,
-            SpeakerVerificationStatus.Pending,
-            SpeakerVerificationReason.WaitingForInference,
-            requiredMatches: 0,
-            highConfidenceMatch: false,
-            usedStrongUpstreamEvidence: false,
-            usedRecentOwnerPrior: false,
-            SpeakerSampleRange.Empty,
-            priorEvidenceEnd: 0,
-            default,
-            hasReportedScore: false,
-            pendingWindow,
-            isExistingCandidateJob: true,
-            isPrefixJob: false,
-            SpeakerInferenceMode.RawWindow);
+        => new()
+        {
+            Kind = SpeakerEvaluationDecisionKind.NeedsInference,
+            Status = SpeakerVerificationStatus.Pending,
+            Reason = SpeakerVerificationReason.WaitingForInference,
+            SupportingRange = SpeakerSampleRange.Empty,
+            PendingWindow = pendingWindow,
+            IsExistingCandidateJob = true,
+        };
 
-    public static SpeakerEvaluationDecision ScheduleInference(
-        SpeakerSampleRange requestedWindow,
-        bool isPrefixJob,
-        SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
-        => new(
-            SpeakerEvaluationDecisionKind.NeedsInference,
-            SpeakerVerificationStatus.Pending,
-            SpeakerVerificationReason.WaitingForInference,
-            requiredMatches: 0,
-            highConfidenceMatch: false,
-            usedStrongUpstreamEvidence: false,
-            usedRecentOwnerPrior: false,
-            SpeakerSampleRange.Empty,
-            priorEvidenceEnd: 0,
-            default,
-            hasReportedScore: false,
-            requestedWindow,
-            isExistingCandidateJob: false,
-            isPrefixJob: isPrefixJob,
-            mode);
+    public static SpeakerEvaluationDecision ScheduleInference(SpeakerSampleRange requestedWindow, SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
+        => new()
+        {
+            Kind = SpeakerEvaluationDecisionKind.NeedsInference,
+            Status = SpeakerVerificationStatus.Pending,
+            Reason = SpeakerVerificationReason.WaitingForInference,
+            SupportingRange = SpeakerSampleRange.Empty,
+            PendingWindow = requestedWindow,
+            RequestedMode = mode,
+        };
 }

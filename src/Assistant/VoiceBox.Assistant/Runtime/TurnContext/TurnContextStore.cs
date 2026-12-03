@@ -257,6 +257,19 @@ internal sealed class TurnContextStore : IDisposable, IRecognitionAudioSnapshot
         }
     }
 
+    public bool TryRemoveResponseCts(long turnId, CancellationTokenSource expected)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        lock (_lock)
+        {
+            if (!_contexts.TryGetValue(turnId, out TurnContext? context) || !ReferenceEquals(context.Resources.ResponseCts, expected))
+                return false;
+
+            context.Resources.ResponseCts = null;
+            return true;
+        }
+    }
+
     public bool TryRemove(long turnId)
     {
         CancellationTokenSource? responseCts = null;

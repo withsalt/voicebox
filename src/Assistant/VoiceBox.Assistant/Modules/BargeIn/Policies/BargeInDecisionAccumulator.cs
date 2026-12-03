@@ -148,9 +148,9 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                     hasDiscontinuity |= frame.HasDiscontinuity;
                 }
 
-                bool accepted = frame.Accepted && !frame.ProvisionalPlaybackReferenceGap;
+                bool accepted = frame.Accepted;
                 double rejectDecay = frame.RejectDecay;
-                string frameReason = frame.ProvisionalPlaybackReferenceGap ? "transient-playback-reference-gap" : frame.Reason;
+                string frameReason = frame.Reason;
                 double effectiveMinRms = frame.RenderActive ? minRms * ModelEvidenceMinRmsFraction : minRms;
                 if (effectiveMinRms > 0 && accepted && frame.CaptureRms < effectiveMinRms)
                 {

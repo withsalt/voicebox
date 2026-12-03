@@ -2,7 +2,6 @@ namespace VoiceBox.Assistant.Kernel.Signals;
 
 internal enum TurnSignalKind
 {
-    InputGateChanged,
     WakeupDetected,
     SpeechStarted,
     SpeechEnded,

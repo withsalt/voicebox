@@ -1,7 +1,4 @@
-using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Events;
-using VoiceBox.Assistant.Composition.Plans;
-using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Core.Services.AudioService.Models;
 
@@ -13,8 +10,6 @@ namespace VoiceBox.Assistant.Modules.Wakeup.Contracts;
 /// </summary>
 internal interface IWakeupModule : IDisposable
 {
-    AssistantTimelineRequirement TimelineRequirement { get; }
-
     AssistantWakeMode Mode { get; }
 
     void Start();

@@ -20,7 +20,7 @@ internal sealed class NearEndEffectExecutor
     private readonly IPlaybackDuckingControl _playback;
     private readonly IActiveNearEndSignalSink _control;
     private readonly INearEndRecognitionAudioSink _recognitionAudio;
-    private readonly ISpeakerEvidenceProvider? _speakerEvidence;
+    private readonly ISpeakerVerifier? _speakerEvidence;
     private readonly object _playbackGate = new();
     private readonly PlaybackOwnerSequence[] _playbackSequences = new PlaybackOwnerSequence[MaxTrackedPlaybackOwners];
     private int _playbackSequenceCount;
@@ -31,7 +31,7 @@ internal sealed class NearEndEffectExecutor
         IPlaybackDuckingControl playback,
         IActiveNearEndSignalSink control,
         INearEndRecognitionAudioSink recognitionAudio,
-        ISpeakerEvidenceProvider? speakerEvidence)
+        ISpeakerVerifier? speakerEvidence)
     {
         _playback = playback ?? throw new ArgumentNullException(nameof(playback));
         _control = control ?? throw new ArgumentNullException(nameof(control));

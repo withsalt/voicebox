@@ -7,7 +7,6 @@ internal readonly record struct SpeakerCompactedAudioStats(
     int EchoMaskedSamples,
     float MeanNearEndProbability,
     float RenderActiveRatio,
-    float EchoMaskedRatio,
     SpeakerWindowQuality Quality)
 {
     public bool HasNearEndProbability => float.IsFinite(MeanNearEndProbability);

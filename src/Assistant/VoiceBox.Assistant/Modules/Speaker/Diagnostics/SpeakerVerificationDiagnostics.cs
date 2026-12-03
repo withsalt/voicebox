@@ -11,9 +11,13 @@ namespace VoiceBox.Assistant.Modules.Speaker.Diagnostics;
 /// </summary>
 internal sealed class SpeakerVerificationDiagnostics
 {
+    private const int MaxTrackedCandidates = 256;
+
     private readonly ILogger _logger;
     private readonly object _candidateLock = new();
     private readonly Dictionary<SpeakerCandidateId, CandidateObservation> _candidates = [];
+    private readonly HashSet<SpeakerCandidateId> _finalizedIds = [];
+    private readonly Queue<SpeakerCandidateId> _finalizedOrder = [];
     private long _lastSummary;
     private long _queueWaitTicks;
     private long _queueWaitCount;
@@ -46,6 +50,16 @@ internal sealed class SpeakerVerificationDiagnostics
 
     public void ObserveDecision(in SpeakerEvidenceQuery query, in SpeakerVerificationResult result)
     {
+        if (!_logger.IsEnabled(LogLevel.Debug))
+        {
+            if (result.IsFinal)
+            {
+                lock (_candidateLock)
+                    RecordFinalCandidateOnceLocked(query.CandidateId);
+            }
+            return;
+        }
+
         long now;
         CandidateObservation observation;
         bool changed;
@@ -54,27 +68,19 @@ internal sealed class SpeakerVerificationDiagnostics
             now = Stopwatch.GetTimestamp();
             bool exists = _candidates.TryGetValue(query.CandidateId, out CandidateObservation previous);
             if (exists && previous.Final)
-            {
-                // A caller may repeatedly read a final result. Count a candidate once.
                 return;
-            }
-            if (!exists && _candidates.Count >= 256)
-            {
+            if (!exists && _candidates.Count >= MaxTrackedCandidates)
                 _candidates.Remove(_candidates.MinBy(pair => pair.Value.Started).Key);
-            }
             changed = !exists || previous.Status != result.Status || previous.Reason != result.Reason ||
                 previous.PendingWindowStart != result.PendingWindowStartSample ||
                 previous.PendingWindowEnd != result.PendingWindowEndSampleExclusive;
             observation = (exists ? previous : new CandidateObservation(now)).Observe(in result, now);
             _candidates[query.CandidateId] = observation;
+            if (result.IsFinal)
+                RecordFinalCandidateOnceLocked(query.CandidateId);
         }
-        if (result.IsFinal)
-        {
-            Interlocked.Increment(ref _finalCandidates);
-        }
-        // Log transitions and new missing windows, never every pending audio frame. Phase times
-        // are wall-clock observations; inferenceWaitMs includes both queueing and provider work.
-        if (changed && _logger.IsEnabled(LogLevel.Debug))
+
+        if (changed)
         {
             _logger.LogDebug(
                 "Speaker candidate: purpose={Purpose}, candidate={CandidateId}, owner={OwnerTurnId}, epoch={Epoch}, " +
@@ -96,12 +102,26 @@ internal sealed class SpeakerVerificationDiagnostics
         long previousSummary = Volatile.Read(ref _lastSummary);
         if (Stopwatch.GetElapsedTime(previousSummary, now) >= TimeSpan.FromSeconds(1) &&
             Interlocked.CompareExchange(ref _lastSummary, now, previousSummary) == previousSummary)
+        {
             LogSummary();
+        }
     }
 
     public void Forget(SpeakerCandidateId id)
     {
-        lock (_candidateLock) _candidates.Remove(id);
+        lock (_candidateLock)
+            _candidates.Remove(id);
+    }
+
+    private void RecordFinalCandidateOnceLocked(SpeakerCandidateId candidateId)
+    {
+        if (!_finalizedIds.Add(candidateId))
+            return;
+
+        _finalizedOrder.Enqueue(candidateId);
+        if (_finalizedOrder.Count > MaxTrackedCandidates)
+            _finalizedIds.Remove(_finalizedOrder.Dequeue());
+        Interlocked.Increment(ref _finalCandidates);
     }
 
     public void LogSummary()

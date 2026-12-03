@@ -1,7 +1,5 @@
 ﻿using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using System.Security.Cryptography;
-using System.Text;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Exceptions;
 using VoiceBox.Assistant.Composition.Plans;
@@ -52,6 +50,7 @@ internal sealed class AssistantCapabilityGraph
     private readonly VoiceAssistantOptions _options;
     private readonly ILogger _detectorLogger;
     private readonly TimeProvider? _timeProvider;
+    private readonly SpeakerPurposeSet? _speakerPurposesOverride;
 
     public AssistantCapabilityGraph(
         AssistantCompositionProfile profile,
@@ -66,7 +65,8 @@ internal sealed class AssistantCapabilityGraph
         VoiceAssistantOptions options,
         ILogger? detectorLogger = null,
         TimeProvider? timeProvider = null,
-        IAcousticPathDelayEstimatorFactory? acousticPathDelayEstimatorFactory = null)
+        IAcousticPathDelayEstimatorFactory? acousticPathDelayEstimatorFactory = null,
+        SpeakerPurposeSet? speakerPurposesOverride = null)
     {
         _detectorLogger = detectorLogger ?? NullLogger.Instance;
         _timeProvider = timeProvider;
@@ -81,6 +81,7 @@ internal sealed class AssistantCapabilityGraph
         _acousticDiagnostics = acousticDiagnostics;
         _acousticPathDelayEstimatorFactory = acousticPathDelayEstimatorFactory;
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _speakerPurposesOverride = speakerPurposesOverride;
     }
 
     /// <summary>
@@ -90,7 +91,12 @@ internal sealed class AssistantCapabilityGraph
     /// </summary>
     internal SpeakerPurposeSet EffectiveSpeakerPurposes
         => _options.Speaker.Confirmation?.Enable == true
-            ? new SpeakerPurposeSet(Wakeup: _options.Wakeup.Enable, BargeInCommand: _options.BargeIn.Enable, SingleTalk: true)
+            ? _speakerPurposesOverride is { } @override
+                ? new SpeakerPurposeSet(
+                    Wakeup: @override.Wakeup && _options.Wakeup.Enable,
+                    BargeInCommand: @override.BargeInCommand && _options.BargeIn.Enable,
+                    SingleTalk: @override.SingleTalk)
+                : new SpeakerPurposeSet(Wakeup: _options.Wakeup.Enable, BargeInCommand: _options.BargeIn.Enable, SingleTalk: true)
             : SpeakerPurposeSet.None;
 
     private bool OnlineSpeakerInstalled => EffectiveSpeakerPurposes.Any;
@@ -117,7 +123,7 @@ internal sealed class AssistantCapabilityGraph
                 ? null
                 : new WakeupModuleFactory(_wakeup, audioFormat, _options),
             OnlineSpeakerInstalled
-                ? new SpeakerModuleFactory(_speaker!, _options.Speaker, EffectiveSpeakerPurposes)
+                ? new SpeakerRuntimeConfig(_speaker!, _options.Speaker, EffectiveSpeakerPurposes)
                 : null,
             _acousticDiagnostics is null
                 ? null
@@ -261,25 +267,10 @@ internal sealed class AssistantCapabilityGraph
             capabilities.Add(AssistantCapability.BargeIn);
 
         string[] diagnosticCapabilities = capabilities.Select(static capability => capability.ToString()).ToArray();
-        return new AssistantCompositionSnapshot(
-            _profile.ToString(),
-            Array.AsReadOnly(diagnosticCapabilities),
-            ComputeCapabilityGraphHash(diagnosticCapabilities))
+        return new AssistantCompositionSnapshot(_profile.ToString(), Array.AsReadOnly(diagnosticCapabilities))
         {
             Ownership = CreateOwnershipPlan(),
         };
-    }
-
-    internal static string ComputeCapabilityGraphHash(IEnumerable<string> capabilities)
-    {
-        string canonical = string.Join('\n', capabilities.Order(StringComparer.Ordinal));
-        return ComputeHex(canonical);
-    }
-
-    private static string ComputeHex(string value)
-    {
-        ArgumentNullException.ThrowIfNull(value);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
     }
 
     private IReadOnlyList<ModuleOwnership> CreateOwnershipPlan()

@@ -54,8 +54,6 @@ internal sealed class ResponseEffectHandler
 
     private async Task RunAsync(GenerateResponseEffect effect, CancellationToken cancellationToken)
     {
-        _turnContexts.TryGetRecognitionMetadata(effect.TurnId, out string? rawText, out TimeSpan speechDuration);
-
         bool endConversationRequested = false;
         bool operationAdmitted = true;
         try
@@ -63,15 +61,11 @@ internal sealed class ResponseEffectHandler
             ResponseTurnResult response = await _responses.RunRecognizedTextTurnAsync(
                 effect.TurnId,
                 effect.Text,
-                rawText ?? effect.Text,
-                speechDuration,
                 cancellationToken,
                 effect.OperationId,
-                _continuousConversationEnabled &&
-                    _wakeup?.Mode == AssistantWakeMode.ContinuousConversation,
-                recognitionAlreadyPublished: true,
+                _turnResources,
+                _continuousConversationEnabled && _wakeup?.Mode == AssistantWakeMode.ContinuousConversation,
                 runtimeCancellationToken: _turnResources.RunToken,
-                turnResources: _turnResources,
                 audio: _turnContexts.TakeRecognitionAudio(effect.TurnId)).ConfigureAwait(false);
             endConversationRequested = response.EndConversationRequested;
         }

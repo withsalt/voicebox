@@ -43,29 +43,33 @@ internal sealed class ResponseTurnResources
 
     public bool TryAttachResponseContext(long turnId, CancellationTokenSource responseCts)
     {
-        if (!_turnContexts.TrySetResponseCts(turnId, responseCts))
+        if (!_turnState.IsCurrentTurn(turnId) || !_turnContexts.TrySetResponseCts(turnId, responseCts))
             return false;
 
         if (!_turnState.IsCurrentTurn(turnId))
+        {
+            _turnContexts.TryRemoveResponseCts(turnId, responseCts);
             return false;
+        }
 
-        _turnContexts.GetOrCreate(turnId).ResponseCts = responseCts;
         return true;
     }
 
     public void ReleaseResponseContext(long turnId, CancellationTokenSource responseCts)
     {
         ArgumentNullException.ThrowIfNull(responseCts);
-        TurnResources slot = _turnContexts.GetOrCreate(turnId);
-        if (_turnState.IsCurrentTurn(turnId) && ReferenceEquals(slot.ResponseCts, responseCts))
-            slot.ResponseCts = null;
-
-        if (_turnContexts.TryTakeResponseCts(turnId, out CancellationTokenSource? owned))
-            owned!.Dispose();
-        else
+        try
+        {
+            _turnContexts.TryRemoveResponseCts(turnId, responseCts);
+            _turnContexts.Release(turnId);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
             responseCts.Dispose();
-
-        _turnContexts.Release(turnId);
+        }
     }
 
     public async ValueTask PublishTurnCompletedAsync(long turnId, bool endConversationRequested)
@@ -76,6 +80,4 @@ internal sealed class ResponseTurnResources
             AssistantSignalSource.Response,
             CancellationToken.None).ConfigureAwait(false);
     }
-
-    /// <summary>Cancels the active turn's response without disposing a source it does not own.</summary>
 }

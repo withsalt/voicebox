@@ -80,7 +80,6 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private long _expectedSourceSample;
     private int _hopFill;
     private bool _sourceTimelineInitialized;
-    private bool _hopContainsGap;
     private bool _disposed;
     private bool _faulted;
     private Exception? _faultException;
@@ -100,8 +99,6 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private bool _pushStateReset;
     private bool _pushDecisionEnabled;
     private bool _pushEchoLearningEnabled;
-    private bool _pushInferenceEnabled;
-    private bool _pushRenderValid;
     private bool _decisionDiscontinuityPending;
     private RenderSignalTimeline _lastRenderTimeline;
 
@@ -164,8 +161,6 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             {
                 _pushDecisionEnabled = decisionEnabled;
                 _pushEchoLearningEnabled = echoLearningEnabled;
-                _pushInferenceEnabled = true;
-                _pushRenderValid = false;
                 CaptureSignalTimeline microphoneTimeline = frame.CaptureBeforeAecTimeline;
                 ReadOnlyMemory<float> microphone = frame.CaptureBeforeAecValid;
                 if (!microphoneTimeline.IsValid || microphone.IsEmpty)
@@ -224,7 +219,6 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
 
                 checked
                 {
-                    _pushRenderValid = true;
                     try
                     {
                         AppendPostAecEvidence(in frame);
@@ -350,10 +344,9 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
 
     private void OnResampledPair(float microphone, float render)
     {
-        _renderBuffer.Append(render, _nextTargetSample, _pushRenderValid);
+        _renderBuffer.Append(render, _nextTargetSample);
         _microphoneHop[_hopFill] = microphone;
         _renderHop[_hopFill] = render;
-        _hopContainsGap |= !_pushInferenceEnabled;
         _hopFill++;
         _nextTargetSample++;
         if (_hopFill != 320)
@@ -362,11 +355,6 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _pushHopCount++;
         long hopStartSample = _nextTargetSample - 320;
         _hopFill = 0;
-        if (_hopContainsGap)
-        {
-            _hopContainsGap = false;
-            return;
-        }
 
         RenderDelayEstimate localEstimate = _delayEstimator?.Process(_renderHop, _microphoneHop) ?? default;
         if (localEstimate.HasEstimate && localEstimate.IsRefined)
@@ -385,12 +373,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             return;
 
         double startSample = (double)hopStartSample - _alignment.DelaySamples;
-        if (!_renderBuffer.TryRead(startSample, _renderHop, out bool intersectsRenderGap))
-        {
-            if (intersectsRenderGap)
-                ResetModelForPathChange();
+        if (!_renderBuffer.TryRead(startSample, _renderHop))
             return;
-        }
 
         RenderAwareDtdObservation? renderAwareDtdObservation = _dtd.Process(_microphoneHop, _renderHop, 1u, 16000u);
         if (!renderAwareDtdObservation.HasValue)
@@ -647,8 +631,6 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _expectedSourceSample = 0L;
         _hopFill = 0;
         _sourceTimelineInitialized = false;
-        _hopContainsGap = false;
-        _pushRenderValid = false;
         _hasObservation = false;
         _probability = 0f;
         _smoothedProbability = 0f;

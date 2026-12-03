@@ -73,8 +73,7 @@ internal sealed class RecognitionHandler
         _recognitionOutcome = recognitionOutcome;
     }
 
-    public Task StartAudioPump(CancellationToken cancellationToken)
-        => Track(_recognition.StartAudioPump(cancellationToken), "recognition.audio-feed-pump", ownerTurnId: null);
+    public Task StartAudioPump(CancellationToken cancellationToken) => _recognition.StartAudioPump(cancellationToken);
 
     public ValueTask DrainAudioAsync() => _recognition.DrainAudioAsync();
 

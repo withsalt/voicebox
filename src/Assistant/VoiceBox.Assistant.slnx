@@ -39,6 +39,7 @@
   </Folder>
   <Folder Name="/Test/">
     <Project Path="Test/VoiceBox.Assistant.AecChallenge.Benchmark/VoiceBox.Assistant.AecChallenge.Benchmark.csproj" />
+    <Project Path="Test/VoiceBox.Assistant.Tests/VoiceBox.Assistant.Tests.csproj" />
   </Folder>
   <Folder Name="/Solution Items/">
     <File Path="../Directory.Build.props" />
@@ -47,5 +48,6 @@
   <Project Path="VoiceBox.Assistant.Conversation.Abstractions/VoiceBox.Assistant.Conversation.Abstractions.csproj" />
   <Project Path="VoiceBox.Assistant.Conversation.Mcp/VoiceBox.Assistant.Conversation.Mcp.csproj" />
   <Project Path="VoiceBox.Assistant.Conversation/VoiceBox.Assistant.Conversation.csproj" />
+  <Project Path="VoiceBox.Assistant.SpeakerEnrollment/VoiceBox.Assistant.SpeakerEnrollment.csproj" />
   <Project Path="VoiceBox.Assistant/VoiceBox.Assistant.csproj" />
 </Solution>

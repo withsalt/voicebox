@@ -1,7 +1,9 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace VoiceBox.Assistant.Modules.Speaker.Models;
 
 /// <summary>One acoustic front-end variant of the owner.</summary>
-internal sealed record OwnerSpeakerProfileVariant(
+public sealed record OwnerSpeakerProfileVariant(
     string VariantId,
     string FrontendFingerprint,
     string TapId,
@@ -9,6 +11,5 @@ internal sealed record OwnerSpeakerProfileVariant(
     IReadOnlyDictionary<SpeakerPurposeBank, SpeakerPrototypeBank> Banks,
     OwnerSpeakerProfileQuality Quality)
 {
-    public bool TryGetBank(SpeakerPurposeBank bank, out SpeakerPrototypeBank value)
-        => Banks.TryGetValue(bank, out value!);
+    public bool TryGetBank(SpeakerPurposeBank bank, [MaybeNullWhen(false)] out SpeakerPrototypeBank value) => Banks.TryGetValue(bank, out value);
 }

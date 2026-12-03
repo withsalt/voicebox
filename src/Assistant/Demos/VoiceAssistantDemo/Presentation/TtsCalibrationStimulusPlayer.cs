@@ -1,4 +1,4 @@
-using VoiceBox.Assistant.Modules.Speaker.Contracts;
+using VoiceBox.Assistant.SpeakerEnrollment;
 using VoiceBox.Audio.Common.Resampling.Service;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.TTSService;
@@ -56,9 +56,12 @@ internal sealed class TtsCalibrationStimulusPlayer : ISpeakerEnrollmentStimulusP
         {
             await StopCoreAsync().ConfigureAwait(false);
             float[] pcm = await EnsurePreparedAsync(cancellationToken).ConfigureAwait(false);
+            int blockSamples = Math.Max(1, (int)(_audio.Options.SampleRate * _audio.Options.ChannelCount / 10));
+            int initialLength = Math.Min(blockSamples, pcm.Length);
+            int startPosition = _audio.TryEnqueue(pcm.AsSpan(0, initialLength), out _) ? initialLength % pcm.Length : 0;
             var loop = new CancellationTokenSource();
             _loop = loop;
-            _pump = Task.Run(() => PumpAsync(pcm, loop.Token), CancellationToken.None);
+            _pump = Task.Run(() => PumpAsync(pcm, blockSamples, startPosition, loop.Token), CancellationToken.None);
         }
         finally
         {
@@ -111,11 +114,18 @@ internal sealed class TtsCalibrationStimulusPlayer : ISpeakerEnrollmentStimulusP
     {
         TtsResult result = await _tts.GetAudioAsync(
             CalibrationText,
-            new TtsSynthesisOptions { Voice = _voice, Speed = _speed },
+            new TtsSynthesisOptions
+            {
+                Voice = _voice,
+                Speed = _speed,
+            },
             cancellationToken).ConfigureAwait(false);
+        if (result.Samples.Length == 0)
+            throw new InvalidOperationException("Calibration TTS returned empty audio.");
+        int sourceChannels = result.Channels > 0 ? result.Channels : _tts.OutputChannels;
         int targetRate = (int)_audio.Options.SampleRate;
         int targetChannels = (int)_audio.Options.ChannelCount;
-        if (result.SampleRate == targetRate && _tts.OutputChannels == targetChannels)
+        if (result.SampleRate == targetRate && sourceChannels == targetChannels)
             return result.Samples;
 
         using var resampler = new AudioResampleService(new AudioResampleOptions
@@ -123,7 +133,7 @@ internal sealed class TtsCalibrationStimulusPlayer : ISpeakerEnrollmentStimulusP
             TargetSampleRate = targetRate,
             TargetChannels = targetChannels,
         });
-        float[] converted = resampler.Convert(result.Samples, result.SampleRate, _tts.OutputChannels);
+        float[] converted = resampler.Convert(result.Samples, result.SampleRate, sourceChannels);
         float[] tail = resampler.Flush();
         if (tail.Length == 0)
             return converted;
@@ -134,10 +144,11 @@ internal sealed class TtsCalibrationStimulusPlayer : ISpeakerEnrollmentStimulusP
     }
 
     /// <summary>Feeds the device queue in small blocks so a stop takes effect within one block.</summary>
-    private async Task PumpAsync(float[] pcm, CancellationToken cancellationToken)
+    private async Task PumpAsync(float[] pcm, int blockSamples, int startPosition, CancellationToken cancellationToken)
     {
-        int blockSamples = Math.Max(1, (int)(_audio.Options.SampleRate * _audio.Options.ChannelCount / 10));
-        int position = 0;
+        if (pcm.Length == 0)
+            return;
+        int position = startPosition;
         while (!cancellationToken.IsCancellationRequested)
         {
             int length = Math.Min(blockSamples, pcm.Length - position);
@@ -158,7 +169,12 @@ internal sealed class TtsCalibrationStimulusPlayer : ISpeakerEnrollmentStimulusP
 
     public void Dispose()
     {
-        try { StopCoreAsync().GetAwaiter().GetResult(); }
+        try
+        {
+            _gate.Wait();
+            try { StopCoreAsync().GetAwaiter().GetResult(); }
+            finally { _gate.Release(); }
+        }
         catch { }
         _gate.Dispose();
     }

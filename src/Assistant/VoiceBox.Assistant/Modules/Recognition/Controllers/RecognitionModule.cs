@@ -702,7 +702,9 @@ internal sealed class RecognitionModule : IRecognitionAudioFeeder, IRecognitionC
 
     private void ActivateSessionAudio(RecognitionSession session)
     {
-        session.OpenAudioAdmission();
+        if (!session.TryOpenAudioAdmission())
+            return;
+
         StartStreamReaderIfUnclaimed(session);
         DrainSessionAudio(session);
     }

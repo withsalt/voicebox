@@ -12,7 +12,7 @@ namespace VoiceBox.Assistant.Modules.Speaker.Profiles;
 /// in particular the retired <c>processed-capture-v1</c> tap, is rejected so identity-tap audio is
 /// never compared against a profile enrolled on the final processed audio path.
 /// </summary>
-internal static class SpeakerProfileStore
+public static class SpeakerProfileStore
 {
     public const int CurrentFormatVersion = 6;
     public const string CurrentSchema = "owner-speaker-profile-v2";
@@ -39,12 +39,13 @@ internal static class SpeakerProfileStore
         ArgumentNullException.ThrowIfNull(profile);
         ValidateProfileForProvider(profile, service, path);
 
-        string? directory = Path.GetDirectoryName(path);
+        string fullPath = Path.GetFullPath(path);
+        string? directory = Path.GetDirectoryName(fullPath);
         if (string.IsNullOrEmpty(directory))
             throw new InvalidOperationException($"Cannot resolve speaker profile directory from '{path}'.");
 
         Directory.CreateDirectory(directory);
-        string tempPath = Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+        string tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
         ProfileDocument document = Encode(profile);
         try
         {
@@ -60,7 +61,7 @@ internal static class SpeakerProfileStore
                 await stream.FlushAsync(ct).ConfigureAwait(false);
             }
 
-            File.Move(tempPath, path, overwrite: true);
+            File.Move(tempPath, fullPath, overwrite: true);
         }
         finally
         {
@@ -81,6 +82,7 @@ internal static class SpeakerProfileStore
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(descriptor);
+        ArgumentNullException.ThrowIfNull(requiredBanks);
         OwnerSpeakerProfileVariant? variant = profile.FindVariant(descriptor.FrontendFingerprint);
         if (variant is null)
         {
@@ -98,7 +100,7 @@ internal static class SpeakerProfileStore
 
         foreach (SpeakerPurposeBank bank in requiredBanks)
         {
-            if (!variant.TryGetBank(bank, out SpeakerPrototypeBank value) || !value.IsUsable)
+            if (!variant.TryGetBank(bank, out SpeakerPrototypeBank? value) || !value.IsUsable)
             {
                 throw new InvalidOperationException(
                     $"Speaker profile '{source}' variant '{variant.VariantId}' has no usable '{bank}' bank. " +
@@ -110,7 +112,9 @@ internal static class SpeakerProfileStore
     }
 
     public static SpeakerProfileProvider DescribeProvider(ISpeakerService service)
-        => new(
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        return new SpeakerProfileProvider(
             ServiceId: service.GetType().Name,
             ServiceType: service.GetType().FullName ?? service.GetType().Name,
             ModelDigest: SpeakerCaptureDescriptor.Unknown,
@@ -118,13 +122,14 @@ internal static class SpeakerProfileStore
             EmbeddingSize: service.EmbeddingSize,
             WindowSamples: service.StreamingWindowSamples,
             HopSamples: service.StreamingHopSamples);
+    }
 
     private static void ValidateProfileForProvider(OwnerSpeakerProfile profile, ISpeakerService service, string path)
     {
         if (!string.Equals(profile.SpeakerId, OwnerSpeakerProfile.OwnerSpeakerId, StringComparison.Ordinal))
             throw new InvalidDataException($"Speaker profile '{path}' does not contain the owner profile.");
 
-        SpeakerProfileProvider provider = profile.Provider;
+        SpeakerProfileProvider provider = profile.Provider ?? throw new InvalidDataException($"Speaker profile '{path}' has no provider section.");
         string serviceType = service.GetType().FullName ?? service.GetType().Name;
         if (!string.Equals(provider.ServiceType, serviceType, StringComparison.Ordinal))
         {
@@ -143,7 +148,7 @@ internal static class SpeakerProfileStore
                 $"Speaker profile '{path}' was created for {provider.WindowSamples}/{provider.HopSamples} " +
                 $"window/hop samples; current service is {service.StreamingWindowSamples}/{service.StreamingHopSamples}.");
         }
-        if (profile.Variants.Count == 0)
+        if (profile.Variants is null || profile.Variants.Count == 0)
             throw new InvalidDataException($"Speaker profile '{path}' has no front-end variants.");
         if (profile.Variants.Count > OwnerSpeakerProfile.MaxVariants)
             throw new InvalidDataException($"Speaker profile '{path}' has more than {OwnerSpeakerProfile.MaxVariants} variants.");
@@ -151,6 +156,8 @@ internal static class SpeakerProfileStore
         var fingerprints = new HashSet<string>(StringComparer.Ordinal);
         foreach (OwnerSpeakerProfileVariant variant in profile.Variants)
         {
+            if (variant is null)
+                throw new InvalidDataException($"Speaker profile '{path}' contains a null variant entry.");
             if (string.IsNullOrWhiteSpace(variant.FrontendFingerprint) ||
                 string.IsNullOrWhiteSpace(variant.TapId) ||
                 string.IsNullOrWhiteSpace(variant.VariantId))
@@ -164,19 +171,24 @@ internal static class SpeakerProfileStore
             }
             if (!fingerprints.Add(variant.FrontendFingerprint))
                 throw new InvalidDataException($"Speaker profile '{path}' has duplicate variant '{variant.FrontendFingerprint}'.");
-            if (variant.Banks.Count == 0)
+            if (variant.Banks is null || variant.Banks.Count == 0)
                 throw new InvalidDataException($"Speaker profile '{path}' variant '{variant.VariantId}' has no banks.");
             foreach ((SpeakerPurposeBank bankKind, SpeakerPrototypeBank bank) in variant.Banks)
             {
+                if (bank is null || bank.Centroid is null || bank.Prototypes is null)
+                    throw new InvalidDataException($"Speaker profile '{path}' bank '{bankKind}' is incomplete.");
                 ValidateEmbedding(bank.Centroid, provider.EmbeddingSize, $"{path}:{variant.VariantId}:{bankKind}:centroid");
-                if (bank.Prototypes.Count < SpeakerPrototypeBank.MinPrototypes ||
-                    bank.Prototypes.Count > SpeakerPrototypeBank.MaxPrototypes)
+                if (bank.Prototypes.Count < SpeakerPrototypeBank.MinPrototypes || bank.Prototypes.Count > SpeakerPrototypeBank.MaxPrototypes)
                 {
                     throw new InvalidDataException(
                         $"Speaker profile '{path}' bank '{bankKind}' must hold {SpeakerPrototypeBank.MinPrototypes}..{SpeakerPrototypeBank.MaxPrototypes} prototypes.");
                 }
                 foreach (SpeakerPrototype prototype in bank.Prototypes)
+                {
+                    if (prototype is null || prototype.Embedding is null)
+                        throw new InvalidDataException($"Speaker profile '{path}' bank '{bankKind}' contains a null prototype.");
                     ValidateEmbedding(prototype.Embedding, provider.EmbeddingSize, $"{path}:{variant.VariantId}:{bankKind}:{prototype.Id}");
+                }
             }
         }
     }
@@ -231,17 +243,21 @@ internal static class SpeakerProfileStore
         var variants = new List<OwnerSpeakerProfileVariant>();
         foreach (VariantDocument variant in document.Variants ?? [])
         {
+            if (variant is null)
+                throw new InvalidDataException($"Speaker profile '{path}' contains a null variant entry.");
             var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>();
             if (variant.Banks is not null)
             {
                 foreach ((string name, BankDocument bank) in variant.Banks)
                 {
                     SpeakerPurposeBank kind = ParseBank(name, path);
-                    if (bank.Centroid is null)
+                    if (bank is null || bank.Centroid is null)
                         throw new InvalidDataException($"Speaker profile '{path}' bank '{name}' has no centroid.");
                     var prototypes = new List<SpeakerPrototype>();
                     foreach (PrototypeDocument prototype in bank.Prototypes ?? [])
                     {
+                        if (prototype is null)
+                            throw new InvalidDataException($"Speaker profile '{path}' bank '{name}' contains a null prototype.");
                         prototypes.Add(new SpeakerPrototype(
                             prototype.Id ?? string.Empty,
                             DecodeEmbedding(prototype.Embedding ?? string.Empty, provider.EmbeddingSize, $"{path}:{name}:{prototype.Id}"),
@@ -313,12 +329,12 @@ internal static class SpeakerProfileStore
                     StringComparer.Ordinal),
                 Quality = new QualityDocument
                 {
-                    SegmentCount = variant.Quality.SegmentCount,
-                    ConfirmationCount = variant.Quality.ConfirmationCount,
-                    PairwiseP10 = variant.Quality.PairwiseP10,
-                    PairwiseMedian = variant.Quality.PairwiseMedian,
-                    ConfirmationMinScore = variant.Quality.ConfirmationMinScore,
-                    WithinSpeakerSpread = variant.Quality.WithinSpeakerSpread,
+                    SegmentCount = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).SegmentCount,
+                    ConfirmationCount = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).ConfirmationCount,
+                    PairwiseP10 = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).PairwiseP10,
+                    PairwiseMedian = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).PairwiseMedian,
+                    ConfirmationMinScore = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).ConfirmationMinScore,
+                    WithinSpeakerSpread = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).WithinSpeakerSpread,
                 },
             }).ToList(),
         };
@@ -343,11 +359,7 @@ internal static class SpeakerProfileStore
     {
         var bytes = new byte[embedding.Length * sizeof(float)];
         for (int i = 0; i < embedding.Length; i++)
-        {
-            BinaryPrimitives.WriteInt32LittleEndian(
-                bytes.AsSpan(i * sizeof(float), sizeof(float)),
-                BitConverter.SingleToInt32Bits(embedding[i]));
-        }
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(i * sizeof(float), sizeof(float)), BitConverter.SingleToInt32Bits(embedding[i]));
         return Convert.ToBase64String(bytes);
     }
 

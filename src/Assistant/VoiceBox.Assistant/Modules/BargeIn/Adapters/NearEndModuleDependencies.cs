@@ -29,7 +29,7 @@ internal sealed class NearEndModuleDependencies
     public required INearEndRecognitionAudioSink RecognitionAudio { get; init; }
 
     /// <summary>Non-null exactly when online identity confirmation is enabled.</summary>
-    public ISpeakerEvidenceProvider? SpeakerEvidence { get; init; }
+    public ISpeakerVerifier? SpeakerEvidence { get; init; }
 
     public TimeProvider? TimeProvider { get; init; }
 

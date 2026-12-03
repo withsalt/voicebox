@@ -19,7 +19,6 @@ internal static class TurnKernel
 
         return signal.Kind switch
         {
-            TurnSignalKind.InputGateChanged => ReduceInputGate(current, signal),
             TurnSignalKind.WakeupDetected => ReduceWakeupDetected(current, signal),
             TurnSignalKind.SpeechStarted => ReduceSpeechStarted(current, signal),
             TurnSignalKind.RecognitionSessionReady => ReduceRecognitionReady(current, signal),
@@ -56,14 +55,6 @@ internal static class TurnKernel
         effects.Add(new StopPlaybackEffect(current.InterruptedTurnId, operationId));
         effects.Add(new CancelResponseEffect(current.InterruptedTurnId, operationId));
         return true;
-    }
-
-    private static TurnDecision ReduceInputGate(TurnSnapshot current, TurnSignal signal)
-    {
-        if (current.InputGateOpen == signal.Flag)
-            return Rejected(current);
-
-        return Accepted(current with { InputGateOpen = signal.Flag }, new SetInputGateEffect(current.TurnId, signal.Flag));
     }
 
     private static TurnDecision ReduceWakeupDetected(TurnSnapshot current, TurnSignal signal)
@@ -443,32 +434,24 @@ internal static class TurnKernel
         // Defensive: every accepted path has already issued its stop through the identity gate;
         // this only closes a gap for a NotRequired candidate whose request predates the gate.
         TryIssuePhysicalStop(current, signal.OperationId, accepted);
+        accepted.Add(new PublishBargeInValidationEffect(signal.TurnId, BargeInValidationKind.Accepted, signal.Text, signal.Reason, signal.OperationId));
         // The interrupted turn's playback can already have completed while this validation was
         // still outstanding, which leaves the snapshot in Idle with the validation turn intact.
         // The published transition therefore has to read the state being left instead of assuming
-        // Speaking. EO-13 publishes it only when Listening is a real change, matching the
-        // rejected branch above.
+        // Speaking. EO-13 publishes Accepted before StateChanged(->Listening), and only when
+        // Listening is a real change, matching the rejected branch above.
         if (current.ConversationState != AssistantState.Listening)
         {
-            accepted.Add(new PublishStateChangedEffect(
-                signal.TurnId,
-                current.ConversationState,
-                AssistantState.Listening,
-                signal.OperationId));
+            accepted.Add(new PublishStateChangedEffect(signal.TurnId, current.ConversationState, AssistantState.Listening, signal.OperationId));
         }
 
-        accepted.Add(new PublishBargeInValidationEffect(
-            signal.TurnId,
-            BargeInValidationKind.Accepted,
-            signal.Text,
-            signal.Reason,
-            signal.OperationId));
         return Accepted(
             current with
             {
                 ConversationState = AssistantState.Listening,
                 TurnId = signal.TurnId,
                 ValidationTurnId = 0,
+                InterruptedTurnId = 0,
                 ResponseLifecycle = ResponseLifecycle.None,
                 Authorization = TurnAuthorizationStatus.NotRequired,
                 CandidateId = 0,

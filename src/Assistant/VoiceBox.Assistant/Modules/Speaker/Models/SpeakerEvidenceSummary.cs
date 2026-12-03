@@ -2,8 +2,7 @@ namespace VoiceBox.Assistant.Modules.Speaker.Models;
 
 /// <summary>
 /// Mutually exclusive counts and supporting ranges over the selected standard windows plus the
-/// explicit prefix observation, compacted growing-window observation, and quality-weighted fused
-/// embedding / SPRT LLR evidence.
+/// compacted growing-window observation and quality-weighted fused embedding / SPRT LLR evidence.
 /// </summary>
 internal readonly record struct SpeakerEvidenceSummary(
     int MatchedWindows,
@@ -24,14 +23,12 @@ internal readonly record struct SpeakerEvidenceSummary(
     SpeakerSampleRange LatestRejectedRange,
     SpeakerSampleRange NextMissingWindow,
     SpeakerVerificationReason LatestFailureReason,
-    SpeakerPrefixObservation Prefix,
     long LatestEvaluatedWindowStartSample = -1,
     SpeakerCompactedObservation Compacted = default,
     bool HasFusedScore = false,
     SpeakerWindowScore FusedScore = default,
     bool FusedIsMatch = false,
     bool FusedIsHighConfidence = false,
-    bool FusedIsRejected = false,
     float CumulativeLlr = 0f,
     bool HasEchoDominatedEvidence = false)
 {

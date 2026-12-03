@@ -1,14 +1,12 @@
 namespace VoiceBox.Assistant.Modules.Speaker.Models;
 
 /// <summary>
-/// Cached outcome of one evaluated raw window or compacted segment on the identity timeline,
-/// retaining the normalized embedding and acoustic quality so live competitor/cohort re-scoring and
-/// multi-window embedding fusion never require re-running model inference.
+/// Cached outcome of one evaluated raw window or compacted segment on the identity timeline.
+/// Stores only the normalized embedding and acoustic quality; bank/competitor scoring is computed
+/// lazily on read in <see cref="Policies.SpeakerScoringBackend"/>.
 /// </summary>
 internal sealed class SpeakerWindowEvidence
 {
-    private readonly Dictionary<SpeakerPurposeBank, SpeakerWindowScore> _scores = new();
-
     public SpeakerWindowEvidence(
         long streamEpoch,
         long startSample,
@@ -18,8 +16,7 @@ internal sealed class SpeakerWindowEvidence
         SpeakerWindowQuality quality,
         SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow,
         float[]? embedding = null,
-        SpeakerCompactedAudioStats compactedStats = default,
-        long competitorGeneration = 0)
+        SpeakerCompactedAudioStats compactedStats = default)
     {
         StreamEpoch = streamEpoch;
         StartSample = startSample;
@@ -30,7 +27,6 @@ internal sealed class SpeakerWindowEvidence
         Mode = mode;
         Embedding = embedding;
         CompactedStats = compactedStats;
-        CompetitorGeneration = competitorGeneration;
     }
 
     public long StreamEpoch { get; }
@@ -42,11 +38,6 @@ internal sealed class SpeakerWindowEvidence
     public SpeakerInferenceMode Mode { get; }
     public float[]? Embedding { get; }
     public SpeakerCompactedAudioStats CompactedStats { get; }
-    public long CompetitorGeneration { get; }
 
     public int EffectiveSpeechSamples => CompactedStats.CompactedSamples > 0 ? CompactedStats.CompactedSamples : Quality.SpeechSamples;
-
-    public void SetScore(SpeakerPurposeBank bank, SpeakerWindowScore score) => _scores[bank] = score;
-
-    public bool TryGetScore(SpeakerPurposeBank bank, out SpeakerWindowScore score) => _scores.TryGetValue(bank, out score);
 }

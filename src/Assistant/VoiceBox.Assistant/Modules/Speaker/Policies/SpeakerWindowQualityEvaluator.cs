@@ -7,7 +7,7 @@ namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 /// window has to be finite, loud enough and mostly speech (by the energy mask) before the provider
 /// is asked for an embedding. Eligibility is not identity: it only decides whether inference runs.
 /// </summary>
-internal sealed class SpeakerWindowQualityEvaluator
+public sealed class SpeakerWindowQualityEvaluator
 {
     public const double DefaultMinSpeechRatio = 0.5;
     public const double DefaultMaxClippingRatio = 0.002;
@@ -31,6 +31,12 @@ internal sealed class SpeakerWindowQualityEvaluator
             throw new ArgumentOutOfRangeException(nameof(minFrameRms));
         if (sampleRate <= 0)
             throw new ArgumentOutOfRangeException(nameof(sampleRate));
+        if (!double.IsFinite(minSpeechRatio) || minSpeechRatio is < 0 or > 1)
+            throw new ArgumentOutOfRangeException(nameof(minSpeechRatio));
+        if (!double.IsFinite(maxClippingRatio) || maxClippingRatio is < 0 or > 1)
+            throw new ArgumentOutOfRangeException(nameof(maxClippingRatio));
+        if (!double.IsFinite(maxDcOffset) || maxDcOffset < 0)
+            throw new ArgumentOutOfRangeException(nameof(maxDcOffset));
         _minFrameRms = minFrameRms;
         _frameSamples = Math.Max(1, sampleRate / 100);
         _minSpeechRatio = minSpeechRatio;
@@ -39,6 +45,21 @@ internal sealed class SpeakerWindowQualityEvaluator
     }
 
     public SpeakerWindowQuality Evaluate(ReadOnlySpan<float> window)
+    {
+        SpeakerWindowQuality basic = EvaluateBasic(window);
+        if (!basic.AllFinite)
+            return SpeakerWindowQuality.Invalid;
+
+        int speechSamples = CountSpeechSamples(window);
+        return basic with
+        {
+            SpeechRatio = speechSamples / (double)window.Length,
+            SpeechSamples = speechSamples,
+        };
+    }
+
+    /// <summary>Computes finite, RMS, peak, clipping and DC offset statistics without energy gating.</summary>
+    internal static SpeakerWindowQuality EvaluateBasic(ReadOnlySpan<float> window)
     {
         if (window.IsEmpty)
             return SpeakerWindowQuality.Invalid;
@@ -61,15 +82,14 @@ internal sealed class SpeakerWindowQualityEvaluator
             sum += value;
         }
 
-        int speechSamples = CountSpeechSamples(window);
         return new SpeakerWindowQuality(
             AllFinite: true,
             Rms: Math.Sqrt(energy / window.Length),
             Peak: peak,
             ClippingRatio: clipped / (double)window.Length,
             DcOffset: Math.Abs(sum / window.Length),
-            SpeechRatio: speechSamples / (double)window.Length,
-            SpeechSamples: speechSamples,
+            SpeechRatio: 0,
+            SpeechSamples: 0,
             SampleCount: window.Length);
     }
 
@@ -95,7 +115,7 @@ internal sealed class SpeakerWindowQualityEvaluator
     }
 
     /// <summary>Returns the first quality-gate failure reason, or <see cref="SpeakerVerificationReason.None"/> when eligible.</summary>
-    public SpeakerVerificationReason ClassifyIneligibility(in SpeakerWindowQuality quality)
+    internal SpeakerVerificationReason ClassifyIneligibility(in SpeakerWindowQuality quality)
     {
         if (!quality.AllFinite || quality.SampleCount <= 0)
             return SpeakerVerificationReason.InvalidEmbedding;

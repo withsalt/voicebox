@@ -13,7 +13,7 @@ namespace VoiceBox.Assistant.Composition.Wiring.Models;
 internal sealed class AssistantInstalledModules
 {
     public AssistantInstalledModules(
-        ISpeakerModule? speaker,
+        ISpeakerVerifier? speaker,
         IWakeupModule? wakeup,
         IPlaybackBargeInDetector? bargeInDetector,
         IRecognitionProviderAdapter recognition,
@@ -26,7 +26,7 @@ internal sealed class AssistantInstalledModules
         Conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
     }
 
-    public ISpeakerModule? Speaker { get; }
+    public ISpeakerVerifier? Speaker { get; }
 
     public IWakeupModule? Wakeup { get; }
 

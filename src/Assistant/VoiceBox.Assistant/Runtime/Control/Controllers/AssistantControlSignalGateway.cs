@@ -127,19 +127,6 @@ internal sealed class AssistantControlSignalGateway : IRecognitionSignalPublishe
             _inputGate.Open();
     }
 
-    public async ValueTask PublishRecognitionCompletedAsync(
-        long turnId,
-        string text,
-        TimeSpan speechDuration,
-        CancellationToken cancellationToken)
-    {
-        long operationId = _operations.NextOperationId();
-        await EnqueueAsync(
-            AssistantSignal.RecognitionCompleted(turnId, operationId, text, speechDuration),
-            AssistantSignalSource.Recognition,
-            cancellationToken).ConfigureAwait(false);
-    }
-
     public async ValueTask<ResponseControlTransition> StartResponseAsync(long turnId, long operationId, CancellationToken cancellationToken)
     {
         AssistantControlSignalResult result = await EnqueueAsync(

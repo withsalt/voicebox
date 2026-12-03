@@ -7,7 +7,7 @@ using VoiceBox.Core.Services.AudioService.Models;
 namespace VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 
 /// <summary>Adapts one duplex provider to the typed capture/playback ports.</summary>
-internal sealed class DuplexAssistantAudioFrontend : IAssistantAudioFrontend, IRenderReferenceSource, IProcessedCaptureSource
+internal sealed class DuplexAssistantAudioFrontend : IAssistantAudioFrontend, IDuplexAudioFrameSource, IProcessedCaptureSource
 {
     private readonly IAudioDuplexService _audio;
     private readonly DuplexAudioInput _input;
@@ -27,8 +27,6 @@ internal sealed class DuplexAssistantAudioFrontend : IAssistantAudioFrontend, IR
     public IAssistantAudioOutput Output => _output;
 
     public IProcessedCaptureSource? ProcessedCapture => this;
-
-    public IRenderReferenceSource? RenderReference => this;
 
     public IDuplexAudioFrameSource? DuplexFrames => this;
 
