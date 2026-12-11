@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Models;
@@ -10,7 +9,6 @@ internal readonly record struct SpeakerVerificationDiagnosticsSnapshot(
     long Mismatches,
     long InsufficientEvidence,
     long Unavailable,
-    long Cancelled,
     long CacheHits,
     long CacheMisses,
     long InferenceScheduled,
@@ -30,9 +28,7 @@ internal readonly record struct SpeakerVerificationDiagnosticsSnapshot(
     long QualityRejected,
     long FinalCandidates)
 {
-    public double AverageInferenceMilliseconds
-        => InferenceCompleted == 0 ? 0 : InferenceLatencyTicks * 1000d / System.Diagnostics.Stopwatch.Frequency / InferenceCompleted;
+    public double AverageInferenceMilliseconds => InferenceCompleted == 0 ? 0 : InferenceLatencyTicks * 1000d / Stopwatch.Frequency / InferenceCompleted;
 
-    public double MaxInferenceMilliseconds
-        => InferenceLatencyMaxTicks <= 0 ? 0 : InferenceLatencyMaxTicks * 1000d / System.Diagnostics.Stopwatch.Frequency;
+    public double MaxInferenceMilliseconds => InferenceLatencyMaxTicks <= 0 ? 0 : InferenceLatencyMaxTicks * 1000d / Stopwatch.Frequency;
 }

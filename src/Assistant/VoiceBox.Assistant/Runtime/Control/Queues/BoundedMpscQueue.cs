@@ -18,6 +18,8 @@ internal sealed class BoundedMpscQueue<T> : IDisposable
         _slots = new SemaphoreSlim(capacity, capacity);
     }
 
+    public bool HasInFlightWrites => Volatile.Read(ref _claimedPosition) > Volatile.Read(ref _readPosition);
+
     public bool TryWrite(T item)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);

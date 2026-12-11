@@ -151,7 +151,7 @@ static async Task RunAssistantAsync(
 }
 ```
 
-服务的创建与配置见 [VoiceAssistantDemo](src/Assistant/Demos/VoiceAssistantDemo)。使用 .NET Host 时，可通过助手项目内的 `VoiceBox.Assistant.Hosting` 命名空间注册 DI 与托管生命周期；详细设计见 [助手架构文档](docs/voicebox-assistant-architecture.md)。
+服务的创建与配置见 [VoiceAssistantDemo](src/Assistant/Demos/VoiceAssistantDemo)；通过 `VoiceAssistant.CreateBuilder()` 直接显式装配并由宿主控制 `StartAsync` / `StopAsync` / `Dispose` 生命周期，详细设计见 [助手架构文档](docs/voicebox-assistant-architecture.md)。
 
 ## 环境要求
 

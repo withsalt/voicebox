@@ -3,9 +3,7 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Diagnostics.Metrics;
-using VoiceBox.Assistant.Diagnostics.Metrics.Models;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
-using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
@@ -15,6 +13,7 @@ using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Control.State;
+using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Runtime.Pipelines;
@@ -27,31 +26,34 @@ internal sealed class RenderReferencePipeline
 {
     private readonly IPlaybackBargeInDetector _detector;
     private readonly AecMetricsSampler _aecMetrics;
-    private readonly IPlaybackStartupGuardView _playbackStartupGuard;
+    private readonly PlaybackStartupGuard _playbackStartupGuard;
     private readonly VoiceAssistantBargeInOptions _bargeInOptions;
     private readonly ActiveNearEndConversationView _conversation;
-    private readonly NearEndDataPlane _nearEnd;
+    private readonly NearEndCoordinator _nearEnd;
     private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
     private readonly ILogger _logger;
     private readonly IRuntimeLivenessView _runtime;
-    private readonly PlaybackInterruptionController _playback;
+    private readonly SpeechPlaybackCoordinator _playback;
     private readonly BargeInDataPlaneController _faults;
     private readonly ISpeakerVerifier? _speaker;
-    private long _lastNearEndDiagnosticTicks;
+    private readonly TimeProvider _timeProvider;
+    private long _lastNearEndDiagnosticTimestamp;
+    private int _nearEndDiagnosticLogged;
 
     public RenderReferencePipeline(
         IPlaybackBargeInDetector detector,
         AecMetricsSampler aecMetrics,
-        IPlaybackStartupGuardView playbackStartupGuard,
+        PlaybackStartupGuard playbackStartupGuard,
         VoiceAssistantBargeInOptions bargeInOptions,
         ActiveNearEndConversationView conversation,
-        NearEndDataPlane nearEnd,
+        NearEndCoordinator nearEnd,
         VoiceAssistantBenchmarkProbe? benchmarkProbe,
         ILogger logger,
         IRuntimeLivenessView runtime,
-        PlaybackInterruptionController playback,
+        SpeechPlaybackCoordinator playback,
         BargeInDataPlaneController faults,
-        ISpeakerVerifier? speaker = null)
+        ISpeakerVerifier? speaker = null,
+        TimeProvider? timeProvider = null)
     {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _aecMetrics = aecMetrics ?? throw new ArgumentNullException(nameof(aecMetrics));
@@ -65,6 +67,7 @@ internal sealed class RenderReferencePipeline
         _playback = playback ?? throw new ArgumentNullException(nameof(playback));
         _faults = faults ?? throw new ArgumentNullException(nameof(faults));
         _speaker = speaker;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public void OnRenderReference(in DuplexAudioFrame frame)
@@ -86,7 +89,7 @@ internal sealed class RenderReferencePipeline
             _aecMetrics.SampleIfDue(frame.TimestampTicks);
 
             RenderDelayHint? delayHint = null;
-            if (_aecMetrics.TryGetLatest(out AcousticProcessingMetricsSnapshot metrics) && metrics.TimestampTicks > 0)
+            if (_aecMetrics.TryGetLatest(out AcousticProcessingMetrics metrics) && metrics.TimestampTicks > 0)
             {
                 if (metrics.HasDelayMedianMs && metrics.DelayMedianMs >= 0)
                     delayHint = new RenderDelayHint(metrics.DelayMedianMs, metrics.TimestampTicks, IsStable: true);
@@ -223,11 +226,21 @@ internal sealed class RenderReferencePipeline
             return;
         }
 
-        long now = Environment.TickCount64;
-        long last = Volatile.Read(ref _lastNearEndDiagnosticTicks);
-        if (now - last < 1000 || Interlocked.CompareExchange(ref _lastNearEndDiagnosticTicks, now, last) != last)
+        long now = _timeProvider.GetTimestamp();
+        if (Volatile.Read(ref _nearEndDiagnosticLogged) == 0)
         {
-            return;
+            if (Interlocked.CompareExchange(ref _nearEndDiagnosticLogged, 1, 0) != 0)
+                return;
+            Volatile.Write(ref _lastNearEndDiagnosticTimestamp, now);
+        }
+        else
+        {
+            long last = Volatile.Read(ref _lastNearEndDiagnosticTimestamp);
+            if (_timeProvider.GetElapsedTime(last, now) < TimeSpan.FromSeconds(1) ||
+                Interlocked.CompareExchange(ref _lastNearEndDiagnosticTimestamp, now, last) != last)
+            {
+                return;
+            }
         }
 
         _logger.LogDebug(

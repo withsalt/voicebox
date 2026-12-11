@@ -1,8 +1,7 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Composition.Graph;
-using VoiceBox.Assistant.Composition.Plans;
 using VoiceBox.Assistant.Composition.Wiring.Models;
+using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
@@ -41,7 +40,7 @@ public sealed class VoiceAssistantBuilder
     private VoiceAssistantOptions _options = new();
     private bool _optionsSpecified;
     private bool _bargeInSpecified;
-    private bool _acousticMetricsSourceSpecified;
+    private bool _configuring;
 
     internal VoiceAssistantBuilder()
     {
@@ -142,25 +141,33 @@ public sealed class VoiceAssistantBuilder
     public VoiceAssistantBuilder AddAcousticMetricsSource(IAcousticProcessingMetricsSource metricsSource)
     {
         _acousticMetricsSource = SetOnce(_acousticMetricsSource, metricsSource, "AcousticMetricsSource");
-        _acousticMetricsSourceSpecified = true;
         return this;
     }
 
     /// <summary>
     /// Installs playback barge-in with the builder's current settings and applies any overrides before taking a snapshot.
     /// </summary>
-    public VoiceAssistantBuilder AddBargeIn(
-        IAcousticPathDelayEstimatorFactory delayEstimatorFactory,
-        Action<VoiceAssistantBargeInOptions>? configure = null)
+    public VoiceAssistantBuilder AddBargeIn(IAcousticPathDelayEstimatorFactory delayEstimatorFactory, Action<VoiceAssistantBargeInOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(delayEstimatorFactory);
+        EnsureNotConfiguring();
         EnsureBargeInUnset();
 
-        VoiceAssistantBargeInOptions options = _options.BargeIn;
-        ArgumentNullException.ThrowIfNull(options);
+        if (_options.BargeIn is null)
+            throw new ArgumentException("VoiceAssistantOptions.BargeIn cannot be null.", nameof(_options));
+
+        VoiceAssistantBargeInOptions options = _options.BargeIn.Clone();
         if (configure is not null)
         {
-            configure(options);
+            _configuring = true;
+            try
+            {
+                configure(options);
+            }
+            finally
+            {
+                _configuring = false;
+            }
             EnsureBargeInUnset();
             options = options.Clone();
         }
@@ -173,27 +180,32 @@ public sealed class VoiceAssistantBuilder
     }
 
     /// <summary>
-    /// Configures the assistant defaults before registering optional modules and takes a snapshot when the callback returns.
+    /// Configures the assistant options regardless of optional-module registration order and takes an immutable snapshot when the callback returns.
     /// </summary>
     public VoiceAssistantBuilder UseOptions(Action<VoiceAssistantOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
+        EnsureNotConfiguring();
         EnsureOptionsUnset();
 
-        var options = new VoiceAssistantOptions();
-        configure(options);
+        VoiceAssistantOptions options = _options.Clone();
+        _configuring = true;
+        try
+        {
+            configure(options);
+        }
+        finally
+        {
+            _configuring = false;
+        }
         EnsureOptionsUnset();
-        _options = CloneOptions(options);
+        _options = options.Clone();
         _optionsSpecified = true;
         return this;
     }
 
     public VoiceAssistant Build()
-    {
-        ILogger<VoiceAssistant>? logger = _loggerFactory?.CreateLogger<VoiceAssistant>();
-        AssistantComposition composition = BuildComposition(out VoiceAssistantOptions options);
-        return new VoiceAssistant(composition, options, logger);
-    }
+        => new(BuildContext());
 
     /// <summary>
     /// Builds an assistant with deterministic clock and benchmark hooks while retaining the same
@@ -209,72 +221,58 @@ public sealed class VoiceAssistantBuilder
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(benchmarkProbe);
-        logger ??= _loggerFactory?.CreateLogger<VoiceAssistant>();
-        AssistantComposition composition = BuildComposition(out VoiceAssistantOptions options, speakerPurposesOverride, timeProvider);
-        var overrides = new AssistantRuntimeOverrides(timeProvider, benchmarkProbe, playbackBargeInDetectorFactory);
-        return new VoiceAssistant(composition, options, logger, overrides);
+        return new VoiceAssistant(BuildContext(timeProvider, benchmarkProbe, logger, playbackBargeInDetectorFactory, speakerPurposesOverride));
     }
 
     /// <summary>Validates an options object with the same oracle used by every composition path.</summary>
     public static void ValidateOptions(VoiceAssistantOptions options)
         => VoiceAssistantOptionsValidator.Validate(options, nameof(options));
 
-    internal AssistantComposition BuildComposition()
-        => BuildComposition(out _);
-
-    private AssistantComposition BuildComposition(
-        out VoiceAssistantOptions options,
-        Modules.Speaker.Models.SpeakerPurposeSet? speakerPurposesOverride = null,
-        TimeProvider? timeProvider = null)
+    private VoiceAssistantBuildContext BuildContext(
+        TimeProvider? timeProvider = null,
+        VoiceAssistantBenchmarkProbe? benchmarkProbe = null,
+        ILogger<VoiceAssistant>? logger = null,
+        IPlaybackBargeInDetectorFactory? playbackBargeInDetectorFactory = null,
+        Modules.Speaker.Models.SpeakerPurposeSet? speakerPurposesOverride = null)
     {
+        EnsureNotConfiguring();
         IAssistantAudioFrontend audio = CreateAudioFrontend();
         try
         {
-            return BuildComposition(audio, out options, speakerPurposesOverride, timeProvider);
+            IVoiceActivityDetectService turnBoundary = Require(_turnBoundary, "VBX-COMP-001", "TurnBoundary");
+            IStreamASRService recognition = Require(_recognition, "VBX-COMP-001", "SpeechRecognition");
+            IConversationSession conversation = Require(_conversation, "VBX-COMP-001", "Conversation");
+            IStreamTTSService synthesis = Require(_speechSynthesis, "VBX-COMP-001", "SpeechSynthesis");
+            VoiceAssistantOptions options = CloneOptions(_options);
+            if (options.Wakeup is not null)
+                options.Wakeup.Enable = _wakeup is not null;
+            if (options.BargeIn is not null)
+                options.BargeIn.Enable = _bargeInSpecified;
+            return new VoiceAssistantBuildContext
+            {
+                Audio = audio,
+                TurnBoundary = turnBoundary,
+                Recognition = recognition,
+                Conversation = conversation,
+                SpeechSynthesis = synthesis,
+                Wakeup = _wakeup,
+                Speaker = _speaker,
+                AcousticDiagnostics = _acousticMetricsSource,
+                Options = options,
+                Logger = logger ?? _loggerFactory?.CreateLogger<VoiceAssistant>() ?? NullLogger<VoiceAssistant>.Instance,
+                DetectorLogger = _bargeInSpecified ? _loggerFactory?.CreateLogger<RenderAwarePlaybackBargeInDetector>() : null,
+                TimeProvider = timeProvider ?? TimeProvider.System,
+                AcousticPathDelayEstimatorFactory = _acousticPathDelayEstimatorFactory,
+                PlaybackBargeInDetectorFactory = playbackBargeInDetectorFactory,
+                SpeakerPurposesOverride = speakerPurposesOverride,
+                BenchmarkProbe = benchmarkProbe,
+            };
         }
         catch
         {
-            // The split adapter subscribes to a borrowed recorder in its constructor. A
-            // rejected composition must detach it because no Assistant will own its disposal.
             (audio as SplitAssistantAudioFrontend)?.Dispose();
             throw;
         }
-    }
-
-    private AssistantComposition BuildComposition(
-        IAssistantAudioFrontend audio,
-        out VoiceAssistantOptions options,
-        Modules.Speaker.Models.SpeakerPurposeSet? speakerPurposesOverride = null,
-        TimeProvider? timeProvider = null)
-    {
-        IVoiceActivityDetectService turnBoundary = Require(_turnBoundary, "VBX-COMP-001", "TurnBoundary");
-        IStreamASRService recognition = Require(_recognition, "VBX-COMP-001", "SpeechRecognition");
-        IConversationSession conversation = Require(_conversation, "VBX-COMP-001", "Conversation");
-        IStreamTTSService synthesis = Require(_speechSynthesis, "VBX-COMP-001", "SpeechSynthesis");
-
-        options = CloneOptions(_options);
-        options.Wakeup.Enable = _wakeup is not null;
-        options.BargeIn.Enable = _bargeInSpecified;
-
-        AssistantCompositionProfile profile = audio is DuplexAssistantAudioFrontend
-            ? AssistantCompositionProfile.BasicDuplexQa
-            : AssistantCompositionProfile.BasicSplitAudioQa;
-        var graph = new AssistantCapabilityGraph(
-            profile,
-            audio,
-            turnBoundary,
-            recognition,
-            conversation,
-            synthesis,
-            _wakeup,
-            _speaker,
-            _acousticMetricsSource,
-            options,
-            detectorLogger: _bargeInSpecified ? _loggerFactory?.CreateLogger<RenderAwarePlaybackBargeInDetector>() : null,
-            timeProvider: timeProvider,
-            acousticPathDelayEstimatorFactory: _acousticPathDelayEstimatorFactory,
-            speakerPurposesOverride: speakerPurposesOverride);
-        return graph.ValidateAndCreateComposition();
     }
 
     private IAssistantAudioFrontend CreateAudioFrontend()
@@ -297,12 +295,16 @@ public sealed class VoiceAssistantBuilder
         }
     }
 
+    private void EnsureNotConfiguring()
+    {
+        if (_configuring)
+            throw new AssistantCompositionException("VBX-COMP-002", "VoiceAssistantBuilder cannot be re-entered while an options callback is executing.");
+    }
+
     private void EnsureOptionsUnset()
     {
-        if (_optionsSpecified || _wakeup is not null || _speaker is not null || _bargeInSpecified || _acousticMetricsSourceSpecified)
-        {
+        if (_optionsSpecified)
             throw new AssistantCompositionException("VBX-COMP-002", "VoiceAssistantOptions has already been registered for this builder.");
-        }
     }
 
     private void EnsureBargeInUnset()

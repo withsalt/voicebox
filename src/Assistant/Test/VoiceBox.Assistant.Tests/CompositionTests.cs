@@ -1,7 +1,13 @@
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Builder;
 using VoiceBox.Assistant.Composition.Exceptions;
+using VoiceBox.Assistant.Diagnostics.Benchmarking;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Assistant.Tests.Fakes;
+using VoiceBox.Core.Services.AcousticProcessing;
+using VoiceBox.Core.Services.AudioService.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
@@ -82,5 +88,102 @@ public sealed class CompositionTests
 
         using VoiceAssistant assistant = builder.Build();
         Assert.NotNull(assistant);
+    }
+
+    [Fact]
+    public void UseOptions_AfterOptionalRegistrations_SucceedsAndComposesWithAddBargeIn()
+    {
+        VoiceAssistantBuilder wakeupBuilder = VoiceAssistant.CreateBuilder()
+            .UseAudio(new FakeAudioDuplexService())
+            .UseVad(new FakeVadService())
+            .UseAsr(new FakeAsrService())
+            .UseConversation(new FakeConversationSession())
+            .UseTts(new FakeTtsService())
+            .AddWakeup(new FakeWakeupService())
+            .AddSpeakerVerification(new FakeSpeakerService())
+            .UseOptions(options => options.Listening.MinDurationMs = 220);
+
+        using VoiceAssistant wakeupAssistant = wakeupBuilder.Build();
+        Assert.NotNull(wakeupAssistant);
+
+        VoiceAssistantBuilder bargeInBuilder = VoiceAssistant.CreateBuilder()
+            .UseAudio(new FakeAudioDuplexService())
+            .UseVad(new FakeVadService())
+            .UseAsr(new FakeAsrService())
+            .UseConversation(new FakeConversationSession())
+            .UseTts(new FakeTtsService())
+            .AddWakeup(new FakeWakeupService())
+            .AddSpeakerVerification(new FakeSpeakerService())
+            .AddBargeIn(new FakeDelayEstimatorFactory(), b => b.MinDurationMs = 350)
+            .UseOptions(options =>
+            {
+                Assert.Equal(350, options.BargeIn.MinDurationMs);
+                options.Listening.MinDurationMs = 220;
+            });
+
+        using VoiceAssistant bargeInAssistant = bargeInBuilder.BuildForBenchmark(
+            TimeProvider.System,
+            new VoiceAssistantBenchmarkProbe(),
+            playbackBargeInDetectorFactory: new StubBargeInDetectorFactory());
+        Assert.NotNull(bargeInAssistant);
+
+        AssistantCompositionException duplicate = Assert.Throws<AssistantCompositionException>(() => bargeInBuilder.UseOptions(_ => { }));
+        Assert.Equal("VBX-COMP-002", duplicate.Code);
+    }
+
+    [Fact]
+    public void Build_ValidationFailureOnSplitAudio_DisposesFrontendAndUnsubscribesRecordEvents()
+    {
+        var record = new FakeAudioRecordService();
+        var play = new FakeAudioPlayService();
+        VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
+            .UseAudio(record, play)
+            .UseVad(new FakeVadService())
+            .UseAsr(new FakeAsrService())
+            .UseConversation(new FakeConversationSession())
+            .UseTts(new FakeTtsService())
+            .AddBargeIn(new FakeDelayEstimatorFactory());
+
+        AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
+        Assert.Equal("VBX-COMP-008", ex.Code);
+        Assert.False(record.HasDataAvailableSubscribers);
+    }
+
+    [Fact]
+    public void Builder_ReentrancyAndNullSubOptions_FailPredictablyWithoutNre()
+    {
+        VoiceAssistantBuilder reentrant = VoiceAssistant.CreateBuilder();
+        AssistantCompositionException reentrantEx = Assert.Throws<AssistantCompositionException>(() =>
+            reentrant.UseOptions(_ => reentrant.AddBargeIn(new FakeDelayEstimatorFactory())));
+        Assert.Equal("VBX-COMP-002", reentrantEx.Code);
+
+        VoiceAssistantBuilder nullOptionsBuilder = VoiceAssistant.CreateBuilder()
+            .UseAudio(new FakeAudioRecordService(), new FakeAudioPlayService())
+            .UseVad(new FakeVadService())
+            .UseAsr(new FakeAsrService())
+            .UseConversation(new FakeConversationSession())
+            .UseTts(new FakeTtsService())
+            .UseOptions(options =>
+            {
+                options.Wakeup = null!;
+                options.BargeIn = null!;
+            });
+
+        Assert.Throws<ArgumentException>(() => nullOptionsBuilder.Build());
+    }
+
+    private sealed class StubBargeInDetectorFactory : IPlaybackBargeInDetectorFactory
+    {
+        public IPlaybackBargeInDetector Create() => new StubBargeInDetector();
+    }
+
+    private sealed class StubBargeInDetector : IPlaybackBargeInDetector
+    {
+        public DtdProcessBatch Push(in DuplexAudioFrame frame, RenderDelayHint? primaryAecDelay, bool decisionEnabled, bool echoLearningEnabled) => default;
+        public RenderAwareBargeInSnapshot GetSnapshot() => default;
+        public BargeInDecision GetRecentDecision(TimeSpan window, int minDurationMs, float minRms) => default;
+        public void ResetDecisionState() { }
+        public void ResetStream() { }
+        public void Dispose() { }
     }
 }

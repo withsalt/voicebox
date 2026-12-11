@@ -3,24 +3,21 @@ using VoiceBox.Assistant.Modules.Speaker.Models;
 namespace VoiceBox.Assistant.Modules.BargeIn.Models;
 
 /// <summary>
-/// One confirmation transaction. The lease carries every identity the data plane needs to accept
-/// or discard a late commit: operation id, candidate, owner turn and the closed capture-start
-/// descriptor (ready pre-roll snapshot or pending plan).
+/// One confirmation transaction lease carrying operation id, candidate, owner turn, capture plan,
+/// pre-roll selection, and initial audio snapshot.
 /// </summary>
 internal readonly record struct NearEndConfirmationLease(
     long OperationId,
     SpeakerCandidateId CandidateId,
     long OwnerTurnId,
-    NearEndCaptureStart CaptureStart,
+    NearEndCapturePlan CapturePlan,
+    ActiveNearEndPreRollSelection Selection,
+    IReadOnlyList<float[]> InitialAudio,
     BargeInDecision Decision,
     bool EndpointVadCandidate,
     bool IdentityRequired,
     bool IdentityAuthorized,
     SpeakerVerificationResult SpeakerResult)
 {
-    public ActiveNearEndPreRollSelection Selection => CaptureStart.Selection;
-
-    public IReadOnlyList<float[]> InitialAudio => CaptureStart.InitialAudio;
-
-    public NearEndCapturePlan CapturePlan => CaptureStart.Plan;
+    public bool IsReady => CapturePlan.Ready;
 }

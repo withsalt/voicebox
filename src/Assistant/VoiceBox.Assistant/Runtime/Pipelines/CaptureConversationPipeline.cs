@@ -1,18 +1,16 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
-using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
+using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
-using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Core.Services.AudioService.Models;
+using VoiceBox.Core.Services.VadService;
 
 namespace VoiceBox.Assistant.Runtime.Pipelines;
 
@@ -23,35 +21,32 @@ namespace VoiceBox.Assistant.Runtime.Pipelines;
 /// </summary>
 internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
 {
-    private readonly IWakeupModule? _wakeup;
+    private readonly WakeupSessionGate? _wakeup;
     private readonly InputGate _gate;
-    private readonly ITurnBoundarySource _turnBoundary;
-    private readonly AecMetricsSampler _aecMetrics;
+    private readonly IVoiceActivityDetectService _vad;
     private readonly ActiveNearEndConversationView _conversation;
     private readonly IRuntimeLivenessView _runtime;
-    private readonly IPlaybackStartupGuardView _playbackStartupGuard;
+    private readonly PlaybackStartupGuard _playbackStartupGuard;
     private readonly WakeupObservationQueue _wakeupDecisions;
     private readonly SpeechBoundaryIngress _wakeupReplayAuthorization;
-    private readonly NearEndDataPlane? _nearEnd;
+    private readonly NearEndCoordinator? _nearEnd;
     private readonly ILogger _logger;
 
     public CaptureConversationPipeline(
-        IWakeupModule? wakeup,
+        WakeupSessionGate? wakeup,
         InputGate gate,
-        ITurnBoundarySource turnBoundary,
-        AecMetricsSampler aecMetrics,
+        IVoiceActivityDetectService vad,
         ActiveNearEndConversationView conversation,
         IRuntimeLivenessView runtime,
-        IPlaybackStartupGuardView playbackStartupGuard,
+        PlaybackStartupGuard playbackStartupGuard,
         WakeupObservationQueue wakeupDecisions,
         SpeechBoundaryIngress wakeupReplayAuthorization,
-        NearEndDataPlane? nearEnd,
+        NearEndCoordinator? nearEnd,
         ILogger logger)
     {
         _wakeup = wakeup;
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
-        _turnBoundary = turnBoundary ?? throw new ArgumentNullException(nameof(turnBoundary));
-        _aecMetrics = aecMetrics ?? throw new ArgumentNullException(nameof(aecMetrics));
+        _vad = vad ?? throw new ArgumentNullException(nameof(vad));
         _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _playbackStartupGuard = playbackStartupGuard ?? throw new ArgumentNullException(nameof(playbackStartupGuard));
@@ -69,7 +64,6 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
 
         try
         {
-            _aecMetrics.SampleIfDue();
             if (_wakeup is not null)
             {
                 // 超时只在"真正空闲" (Idle 且无语音候选) 时判定: 回合进行中或候选累积期间
@@ -107,13 +101,13 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
 
                 if (decision.TriggerKind == WakeupTriggerKind.InitialWakeup)
                 {
-                    _turnBoundary.Reset();
+                    _vad.Reset();
                     if (decision.ReplayAudio is { Length: > 0 } replay)
                     {
                         _wakeupReplayAuthorization.BeginWakeupReplay();
                         try
                         {
-                            _turnBoundary.Observe(replay);
+                            _vad.Predict(replay);
                         }
                         finally
                         {
@@ -139,7 +133,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
 
             if (_nearEnd is null)
             {
-                _turnBoundary.Observe(raw);
+                _vad.Predict(raw);
                 return;
             }
 
@@ -153,7 +147,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                 try
                 {
                     // DTD still owns authorization; VAD contributes onset/endpoint timing.
-                    _turnBoundary.Observe(raw);
+                    _vad.Predict(raw);
                 }
                 finally
                 {

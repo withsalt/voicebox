@@ -38,4 +38,26 @@ internal readonly record struct SpeakerEvidenceSummary(
     public int InvalidWindows => IneligibleWindows + FailedWindows;
 
     public float BestScore => HasBestScore ? BestWindowScore.Reported : 0f;
+
+    public static SpeakerEvidenceSummary Empty => new(
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        false,
+        default,
+        false,
+        false,
+        false,
+        SpeakerSampleRange.Empty,
+        SpeakerSampleRange.Empty,
+        SpeakerSampleRange.Empty,
+        SpeakerSampleRange.Empty,
+        SpeakerSampleRange.Empty,
+        SpeakerSampleRange.Empty,
+        SpeakerVerificationReason.None,
+        LatestEvaluatedWindowStartSample: -1,
+        Compacted: SpeakerCompactedObservation.NotApplicable);
 }

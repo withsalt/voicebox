@@ -8,7 +8,7 @@ using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Policies;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.State;
-using VoiceBox.Assistant.Realtime.Timeline;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Timeline;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.DTD.RenderAware;
 using VoiceBox.DTD.RenderAware.Models;

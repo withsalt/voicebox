@@ -15,13 +15,13 @@ internal sealed class ConversationBackgroundBridge(
     IConversationBackgroundOutput output,
     ConversationResponseAdapter conversation,
     BackgroundResponsePlayback playback,
-    OrderedPublicationBoundary textStream,
+    AssistantEventPublisher textStream,
     ILogger logger)
 {
     private readonly IConversationBackgroundOutput _output = output ?? throw new ArgumentNullException(nameof(output));
     private readonly ConversationResponseAdapter _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
     private readonly BackgroundResponsePlayback _playback = playback ?? throw new ArgumentNullException(nameof(playback));
-    private readonly OrderedPublicationBoundary _textStream = textStream ?? throw new ArgumentNullException(nameof(textStream));
+    private readonly AssistantEventPublisher _textStream = textStream ?? throw new ArgumentNullException(nameof(textStream));
     private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -49,7 +49,7 @@ internal sealed class ConversationBackgroundBridge(
                     await _conversation.WaitForForegroundBoundaryAsync(
                         message.OriginatingRequestId,
                         cancellationToken).ConfigureAwait(false);
-                    _textStream.RaiseAssistantText(new AssistantTextEventArgs
+                    _textStream.PublishAssistantText(new AssistantTextEventArgs
                     {
                         Delta = message.Text,
                         IsThinking = false,

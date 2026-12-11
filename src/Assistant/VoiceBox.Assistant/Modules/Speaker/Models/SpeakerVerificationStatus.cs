@@ -16,7 +16,4 @@ internal enum SpeakerVerificationStatus
 
     /// <summary>A system, timeline, model or capacity problem prevented a trustworthy verdict.</summary>
     Unavailable,
-
-    /// <summary>The candidate was superseded by a new turn, stop or dispose.</summary>
-    Cancelled,
 }

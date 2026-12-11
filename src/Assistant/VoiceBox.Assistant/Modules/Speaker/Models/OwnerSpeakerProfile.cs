@@ -39,8 +39,11 @@ public sealed record OwnerSpeakerProfile(
         {
             if (string.Equals(existing.FrontendFingerprint, variant.FrontendFingerprint, StringComparison.Ordinal))
             {
-                variants.Add(variant);
-                replaced = true;
+                if (!replaced)
+                {
+                    variants.Add(variant);
+                    replaced = true;
+                }
             }
             else
             {

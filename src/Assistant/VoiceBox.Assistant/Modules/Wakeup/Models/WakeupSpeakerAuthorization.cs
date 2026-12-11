@@ -17,7 +17,7 @@ internal sealed class WakeupSpeakerAuthorization
     private readonly TimeProvider _timeProvider;
     private readonly int _strongScoreMargin;
     private readonly int _postTriggerEvidenceSamples;
-    private long _pendingReadyTimestamp = -1;
+    private BoundedInferenceDeadline _inferenceDeadline;
     private SpeakerCandidateId _candidateId;
     private SpeakerVerificationResult _lastResult;
 
@@ -42,7 +42,7 @@ internal sealed class WakeupSpeakerAuthorization
 
     public void Reset()
     {
-        _pendingReadyTimestamp = -1;
+        _inferenceDeadline.Reset();
         if (!_candidateId.IsNone)
             _speakerEvidence.Cancel(_candidateId);
         _candidateId = default;
@@ -56,22 +56,15 @@ internal sealed class WakeupSpeakerAuthorization
         long timestampTicks)
     {
         long wakeStartSample;
+        long wakeEndSample;
+        long requiredEnd;
         try
         {
             wakeStartSample = timeline.ComputeWakeStartCaptureSample(wakeup);
-        }
-        catch (OverflowException)
-        {
-            return WakeupAuthorizationOutcome.Unavailable;
-        }
-
-        if (wakeStartSample < timeline.PreRollStartCaptureSample)
-            return WakeupAuthorizationOutcome.Unavailable;
-
-        long wakeEndSample;
-        try
-        {
+            if (wakeStartSample < timeline.WakeDetectorStartCaptureSample)
+                return WakeupAuthorizationOutcome.Unavailable;
             wakeEndSample = timeline.ComputeWakeEndCaptureSample(wakeStartSample, wakeup);
+            requiredEnd = checked(wakeEndSample + _postTriggerEvidenceSamples);
         }
         catch (OverflowException)
         {
@@ -81,7 +74,6 @@ internal sealed class WakeupSpeakerAuthorization
         if (_candidateId.IsNone)
             _candidateId = _speakerEvidence.NewCandidateId();
 
-        long requiredEnd = checked(wakeEndSample + _postTriggerEvidenceSamples);
         // A detector that reports no keyword extent, with no post-trigger context configured, still
         // has to yield a candidate: the audio available now is its evidence.
         if (requiredEnd <= wakeStartSample)
@@ -102,7 +94,7 @@ internal sealed class WakeupSpeakerAuthorization
             StrongUpstreamEvidence: IsStrongWakeupEvidence(wakeup),
             CandidateId: _candidateId);
         if (query.CandidateEndSampleExclusive <= query.CandidateStartSample)
-            return WakeupAuthorizationOutcome.Waiting;
+            return WakeupAuthorizationOutcome.Unavailable;
 
         SpeakerVerificationResult verification = _speakerEvidence.Evaluate(in query);
         _lastResult = verification;
@@ -115,28 +107,31 @@ internal sealed class WakeupSpeakerAuthorization
             case SpeakerVerificationStatus.InsufficientEvidence:
                 return WakeupAuthorizationOutcome.InsufficientEvidence;
             case SpeakerVerificationStatus.Unavailable:
-            case SpeakerVerificationStatus.Cancelled:
                 return WakeupAuthorizationOutcome.Unavailable;
         }
 
-        // Pending: wait for the first complete window; once it exists, the worker gets the bounded
-        // inference timeout. The timeout never means "wait for three windows".
+        // Pending: wait for the first complete window; once it exists, the worker gets a bounded
+        // per-window inference timeout via BoundedInferenceDeadline.
+        TimeSpan timeout = _speakerEvidence.GetInferenceTimeout(SpeakerVerificationPurpose.Wakeup);
         if (verification.Reason != SpeakerVerificationReason.WaitingForInference)
         {
             long evidenceReadyEnd = verification.RequiredEvidenceEndSampleExclusive > 0
                 ? Math.Min(verification.RequiredEvidenceEndSampleExclusive, query.CandidateEndSampleExclusive)
                 : wakeEndSample;
             if (captureEndSample < evidenceReadyEnd || !inputComplete)
+            {
+                _inferenceDeadline.Reset();
                 return WakeupAuthorizationOutcome.Waiting;
-        }
+            }
 
-        long now = _timeProvider.GetTimestamp();
-        if (_pendingReadyTimestamp < 0)
-            _pendingReadyTimestamp = now;
-        return _timeProvider.GetElapsedTime(_pendingReadyTimestamp, now) <
-            _speakerEvidence.GetInferenceTimeout(SpeakerVerificationPurpose.Wakeup)
+            return _inferenceDeadline.IsWithinBudget(_timeProvider, timeout)
                 ? WakeupAuthorizationOutcome.Waiting
                 : WakeupAuthorizationOutcome.Unavailable;
+        }
+
+        return _inferenceDeadline.ObservePendingWindow(in verification, _timeProvider, timeout, out _)
+            ? WakeupAuthorizationOutcome.Unavailable
+            : WakeupAuthorizationOutcome.Waiting;
     }
 
     private bool IsStrongWakeupEvidence(WakeupEventArgs wakeup)

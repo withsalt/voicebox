@@ -150,7 +150,7 @@ static async Task RunAssistantAsync(
 }
 ```
 
-See [VoiceAssistantDemo](src/Assistant/Demos/VoiceAssistantDemo) for service creation and configuration. When using .NET Host, use the `VoiceBox.Assistant.Hosting` namespace in the assistant project to register dependency injection and hosted lifecycle management. See the [assistant architecture document](docs/voicebox-assistant-architecture.md) for the detailed design.
+See [VoiceAssistantDemo](src/Assistant/Demos/VoiceAssistantDemo) for service creation and configuration. Assemble the runtime explicitly through `VoiceAssistant.CreateBuilder()` and drive `StartAsync` / `StopAsync` / `Dispose` from your host. See the [assistant architecture document](docs/voicebox-assistant-architecture.md) for the detailed design.
 
 ## Requirements
 

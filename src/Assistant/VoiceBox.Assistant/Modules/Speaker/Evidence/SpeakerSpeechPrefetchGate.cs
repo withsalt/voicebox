@@ -6,10 +6,9 @@ using VoiceBox.Assistant.Modules.Speaker.Policies;
 namespace VoiceBox.Assistant.Modules.Speaker.Evidence;
 
 /// <summary>
-/// Speech-gated prefetch: silence schedules nothing; as soon as identity-tap energy opens the gate,
+/// Speech-gated prefetch: silence schedules nothing; once identity-tap energy opens the gate,
 /// every newly completed hop-aligned window is queued for inference so a later KWS hit or
-/// playback-time candidate mostly finds its first window already scored. It never waits for a DTD
-/// interrupt, a keyword or a formal query, and it never runs the model itself.
+/// playback-time candidate finds its first window already scored.
 /// </summary>
 internal sealed class SpeakerSpeechPrefetchGate
 {
@@ -24,9 +23,6 @@ internal sealed class SpeakerSpeechPrefetchGate
     private long _lastScheduledEnd = long.MinValue;
     private long _lastEpoch;
     private int _lastGapGeneration = int.MinValue;
-    private long _scheduledCount;
-    private long _rejectedCount;
-    private bool _enabled = true;
     private int _prefetchPriority;
 
     public SpeakerSpeechPrefetchGate(
@@ -47,35 +43,12 @@ internal sealed class SpeakerSpeechPrefetchGate
         _hangoverSamples = Math.Max(0, hangoverSamples);
     }
 
-    public long ScheduledCount => Volatile.Read(ref _scheduledCount);
-
-    public long RejectedCount => Volatile.Read(ref _rejectedCount);
-
-    /// <summary>Whether the speech gate is currently open at the latest observed sample.</summary>
-    public bool IsSpeechActive
-    {
-        get
-        {
-            lock (_lock)
-                return _timeline.TryGetBounds(out _, out _, out _, out long end) && end <= _speechActiveUntil;
-        }
-    }
-
-    /// <summary>Composition disables the gate entirely when no realtime purpose is effective.</summary>
-    public void SetEnabled(bool enabled)
-    {
-        lock (_lock)
-            _enabled = enabled;
-    }
-
-    /// <summary>Priority used for prefetch jobs; the playback owner raises it while speaking.</summary>
     public SpeakerInferencePriority PrefetchPriority
     {
         get => (SpeakerInferencePriority)Volatile.Read(ref _prefetchPriority);
         set => Volatile.Write(ref _prefetchPriority, (int)value);
     }
 
-    /// <summary>Called after the frame has been appended to the ring. Allocation-free.</summary>
     public void Observe(in SpeakerCaptureFrame frame)
     {
         if (!frame.IsValid)
@@ -89,9 +62,6 @@ internal sealed class SpeakerSpeechPrefetchGate
         SpeakerInferencePriority priority;
         lock (_lock)
         {
-            if (!_enabled)
-                return;
-
             int gapGeneration = _timeline.GapGeneration;
             if (frame.SourceRange.StreamEpoch != _lastEpoch || gapGeneration != _lastGapGeneration)
             {
@@ -109,11 +79,7 @@ internal sealed class SpeakerSpeechPrefetchGate
             if (!_timeline.TryGetBounds(out epoch, out long segmentStart, out _, out long retainedEnd))
                 return;
 
-            count = _windows.EnumerateCompleteWindowEnds(
-                segmentStart,
-                _lastScheduledEnd,
-                retainedEnd,
-                ends.Slice(0, Math.Min(ends.Length, _maxWindows)));
+            count = _windows.EnumerateCompleteWindowEnds(segmentStart, _lastScheduledEnd, retainedEnd, ends.Slice(0, Math.Min(ends.Length, _maxWindows)));
             if (count == 0)
                 return;
             _lastScheduledEnd = ends[count - 1];
@@ -124,15 +90,7 @@ internal sealed class SpeakerSpeechPrefetchGate
         {
             long end = ends[i];
             var job = new SpeakerInferenceJob(epoch, end - _windows.WindowSamples, end, priority, default, IsPrefetch: true);
-            switch (_scheduler.TrySchedule(in job).Result)
-            {
-                case SpeakerScheduleResult.Queued:
-                    Interlocked.Increment(ref _scheduledCount);
-                    break;
-                case SpeakerScheduleResult.PrefetchRejected:
-                    Interlocked.Increment(ref _rejectedCount);
-                    break;
-            }
+            _ = _scheduler.TrySchedule(in job);
         }
     }
 

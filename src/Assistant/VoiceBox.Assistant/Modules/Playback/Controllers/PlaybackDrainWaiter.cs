@@ -1,15 +1,15 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.Assistant.Modules.Playback.Contracts;
+using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 
 namespace VoiceBox.Assistant.Modules.Playback.Controllers;
 
 internal sealed class PlaybackDrainWaiter
 {
-    private readonly IBoundedPlaybackQueue _playback;
+    private readonly IAssistantAudioOutput _playback;
     private readonly ILogger _logger;
     private readonly int _tailBufferMs;
 
-    public PlaybackDrainWaiter(IBoundedPlaybackQueue playback, ILogger logger, int tailBufferMs)
+    public PlaybackDrainWaiter(IAssistantAudioOutput playback, ILogger logger, int tailBufferMs)
     {
         _playback = playback ?? throw new ArgumentNullException(nameof(playback));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));

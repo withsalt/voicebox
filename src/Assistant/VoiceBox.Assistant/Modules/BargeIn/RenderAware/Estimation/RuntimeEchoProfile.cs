@@ -23,7 +23,6 @@ internal sealed class RuntimeEchoProfile
     private readonly DecayingHistogram _captureDbPrior = new(180, -100, 0);
     private readonly DecayingHistogram _postAecDbPrior = new(180, -100, 0);
     private readonly DecayingHistogram _residualRatioDbPrior = new(160, -60, 20);
-    private readonly DecayingHistogram _probability = new(100, 0, 1);
     private readonly DecayingHistogram _smoothedProbability = new(100, 0, 1);
 
     private double _trustedEchoDurationMs;
@@ -38,7 +37,6 @@ internal sealed class RuntimeEchoProfile
         _captureDbPrior.Decay(retention);
         _postAecDbPrior.Decay(retention);
         _residualRatioDbPrior.Decay(retention);
-        _probability.Decay(retention);
         _smoothedProbability.Decay(retention);
         for (int i = 0; i < RenderBucketCount; i++)
         {
@@ -84,7 +82,6 @@ internal sealed class RuntimeEchoProfile
         _captureDbPrior.Add(captureDb, weight * 0.20);
         _postAecDbPrior.Add(postAecDb, weight * 0.20);
         _residualRatioDbPrior.Add(residualRatioDb, weight * 0.20);
-        _probability.Add(Math.Clamp(probability, 0, 1), weight);
         _smoothedProbability.Add(Math.Clamp(smoothedProbability, 0, 1), weight);
     }
 
@@ -122,7 +119,6 @@ internal sealed class RuntimeEchoProfile
             DbToRatio(captureDb),
             DbToRatio(postAecDb),
             DbToRatio(residualRatioDb),
-            (float)Math.Clamp(_probability.Quantile(UpperQuantile), 0, 1),
             (float)Math.Clamp(_smoothedProbability.Quantile(UpperQuantile), 0, 1));
     }
 
@@ -132,7 +128,6 @@ internal sealed class RuntimeEchoProfile
         _captureDbPrior.Reset();
         _postAecDbPrior.Reset();
         _residualRatioDbPrior.Reset();
-        _probability.Reset();
         _smoothedProbability.Reset();
         for (int i = 0; i < RenderBucketCount; i++)
         {

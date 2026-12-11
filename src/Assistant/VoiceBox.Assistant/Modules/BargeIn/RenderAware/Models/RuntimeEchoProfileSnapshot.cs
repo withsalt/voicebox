@@ -7,7 +7,6 @@ internal readonly record struct RuntimeEchoProfileSnapshot(
     double PredictedCaptureRms,
     double PredictedPostAecRms,
     double PredictedResidualRatio,
-    float PureEchoProbabilityUpper,
     float PureEchoSmoothedProbabilityUpper)
 {
     public bool IsReliable => Reliability >= 0.75;

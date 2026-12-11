@@ -17,8 +17,7 @@ namespace VoiceBox.Assistant.Modules.Speaker.Controllers;
 /// <summary>
 /// Online owner-speaker verifier imperative shell. Owns lifecycle, identity-tap frame ingress,
 /// online TTS competitor tracking, waiter coordination, and fixed-stage query orchestration
-/// (read evidence -> pure decision policy -> bounded schedule/re-read -> prior update &amp; diagnostics).
-/// Never blocks on model execution.
+/// (single-pass evidence read -> static lossless <see cref="SpeakerDecisionPolicy"/> -> bounded schedule -> prior &amp; diagnostics).
 /// </summary>
 internal sealed class SpeakerVerifier : ISpeakerVerifier
 {
@@ -36,7 +35,6 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     private readonly SpeakerCompetitorBank _competitors;
     private readonly SpeakerCompetitorTracker _competitorTracker;
     private readonly SpeakerEvidenceReader _reader;
-    private readonly SpeakerDecisionPolicy _decisionPolicy;
     private long _nextCandidateId;
     private long _lastTrimStart = long.MinValue;
     private long _lastTrimEpoch;
@@ -64,16 +62,12 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         var quality = new SpeakerWindowQualityEvaluator(policy.MinFrameRms, policy.SampleRate);
         var windows = new SpeakerEvidenceWindowSelector(policy);
         _competitors = new SpeakerCompetitorBank(policy.Scoring.MaxCompetitorPrototypes);
-        _competitorTracker = new SpeakerCompetitorTracker(
-            policy.SampleRate,
-            policy.WindowSamples,
-            policy.Scoring.RenderActiveRms,
-            policy.Scoring.MaxCompetitorPrototypes);
-        _scheduler = new SpeakerInferenceScheduler(speaker, _timeline, _cache, quality, policy, _competitors, policy.InferenceQueueCapacity, logger, _diagnostics);
+        _competitorTracker = new SpeakerCompetitorTracker(policy.SampleRate, policy.WindowSamples, policy.Scoring.RenderActiveRms, policy.Scoring.MaxCompetitorPrototypes);
+        var executor = new SpeakerInferenceExecutor(speaker, _timeline, _cache, quality, policy, _competitors, logger, _diagnostics);
+        _scheduler = new SpeakerInferenceScheduler(executor, _cache, Math.Max(_timeline.Capacity, policy.Scoring.MaxEvaluationWindowSamples), policy.InferenceQueueCapacity, _diagnostics);
         _prefetch = new SpeakerSpeechPrefetchGate(_timeline, windows, quality, _scheduler, policy.PrefetchMaxWindows, hangoverSamples: policy.HopSamples * 2);
         _recentOwnerMatch = new RecentOwnerMatchState();
         _reader = new SpeakerEvidenceReader(policy, banks, _timeline, _cache, windows, _scheduler, _recentOwnerMatch, _competitors, _diagnostics);
-        _decisionPolicy = new SpeakerDecisionPolicy();
     }
 
     public static SpeakerVerifier Create(
@@ -94,10 +88,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
 
         SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(speaker, options, audioSampleRate, audioChannels, effectivePurposes);
         if (policy.SampleRate != descriptor.SampleRate || descriptor.Channels != 1)
-        {
-            throw new InvalidOperationException(
-                $"Identity tap format {descriptor.SampleRate}Hz/{descriptor.Channels}ch does not match the speaker service {policy.SampleRate}Hz/1ch.");
-        }
+            throw new InvalidOperationException($"Identity tap format {descriptor.SampleRate}Hz/{descriptor.Channels}ch does not match the speaker service {policy.SampleRate}Hz/1ch.");
 
         string profilePath = options.ResolveProfilePath();
         OwnerSpeakerProfile profile = SpeakerProfileStore.Load(speaker, profilePath);
@@ -112,10 +103,6 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     public SpeakerVerificationPolicy Policy => _policy;
 
     public SpeakerEvidenceCache Cache => _cache;
-
-    public SpeakerInferenceScheduler Scheduler => _scheduler;
-
-    public SpeakerSpeechPrefetchGate Prefetch => _prefetch;
 
     public SpeakerVerificationDiagnostics Diagnostics => _diagnostics;
 
@@ -149,7 +136,6 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         _competitorTracker.Reset();
     }
 
-    /// <summary>Identity frame from the duplex dispatch thread: copy, track render competitor, trim, run energy gate.</summary>
     public void OnSpeakerCapture(in SpeakerCaptureFrame frame)
     {
         if (Volatile.Read(ref _disposed) != 0 || !_scheduler.IsStarted)
@@ -177,7 +163,6 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         _cache.NotifyAudioAvailable();
     }
 
-    /// <summary>Records per-hop DTD near-end/echo quality onto the identity timeline without allocating.</summary>
     public void ObserveNearEndQuality(in SpeakerNearEndFrameQuality quality)
     {
         if (Volatile.Read(ref _disposed) != 0 || !_scheduler.IsStarted)
@@ -212,10 +197,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         return result;
     }
 
-    public async Task<SpeakerVerificationResult> WaitForDecisionAsync(
-        SpeakerEvidenceQuery query,
-        TimeSpan timeout,
-        CancellationToken cancellationToken = default)
+    public async Task<SpeakerVerificationResult> WaitForDecisionAsync(SpeakerEvidenceQuery query, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
         if (timeout < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout));
@@ -232,14 +214,8 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             if (remaining <= TimeSpan.Zero)
                 return ObserveInferenceTimeout(in query, in result);
 
-            try
-            {
-                await update.WaitAsync(remaining, cancellationToken).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                return ObserveInferenceTimeout(in query, in result);
-            }
+            try { await update.WaitAsync(remaining, cancellationToken).ConfigureAwait(false); }
+            catch (TimeoutException) { return ObserveInferenceTimeout(in query, in result); }
         }
     }
 
@@ -264,7 +240,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             read = _reader.Read(in query, recordCacheDiagnostics: attempt == 0);
             SpeakerCandidateProgress progress = read.Progress;
             SpeakerEvidenceSummary summary = read.Summary;
-            decision = _decisionPolicy.Decide(in progress, in summary, read.PurposePolicy, read.CompletionMode, read.FailureReason);
+            decision = SpeakerDecisionPolicy.Decide(in progress, in summary, read.PurposePolicy, read.CompletionMode, read.FailureReason);
             if (decision.Kind != SpeakerEvaluationDecisionKind.NeedsInference || decision.IsExistingCandidateJob)
                 break;
 
@@ -280,165 +256,45 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             if (receipt.Result == SpeakerScheduleResult.AlreadyKnown && !receipt.HasPendingWindow && attempt + 1 < MaxAlreadyKnownRereadAttempts)
                 continue;
 
-            decision = _decisionPolicy.ResolveScheduleReceipt(in progress, in summary, read.PurposePolicy, read.CompletionMode, in receipt);
+            decision = SpeakerDecisionPolicy.ResolveScheduleReceipt(in progress, in summary, read.PurposePolicy, read.CompletionMode, in receipt);
             break;
         }
 
-        return AssembleResult(in query, in read, in decision);
-    }
-
-    private SpeakerVerificationResult AssembleResult(in SpeakerEvidenceQuery query, in SpeakerEvidenceReadSnapshot read, in SpeakerEvaluationDecision decision)
-    {
-        SpeakerPurposePolicy policy = read.PurposePolicy;
-        SpeakerCandidateProgress progress = read.Progress;
-        SpeakerEvidenceSummary summary = read.Summary;
-
-        if (decision.Kind != SpeakerEvaluationDecisionKind.Final)
+        SpeakerVerificationResult result = SpeakerDecisionPolicy.BuildResult(in query, in read, in decision, out long priorEvidenceEnd);
+        if (result.Status == SpeakerVerificationStatus.Match)
         {
-            return SpeakerVerificationResult.Pending(
-                policy.Threshold,
-                in query,
-                decision.Reason,
-                summary.ObservedWindows,
-                summary.MatchedWindows,
-                policy.RequiredMatches,
-                summary.AmbiguousWindows,
-                summary.RejectedWindows,
-                summary.InvalidWindows,
-                progress.RequiredEvidenceEnd,
-                summary.MissingWindows,
-                summary.LatestEvaluatedWindowStartSample) with
-            {
-                Score = summary.BestScore,
-                CentroidScore = summary.BestWindowScore.CentroidScore,
-                BestPrototypeScore = summary.BestWindowScore.BestPrototypeScore,
-                Top2MeanScore = summary.BestWindowScore.Top2MeanScore,
-                PendingWindowStartSample = decision.PendingWindow.StartSample,
-                PendingWindowEndSampleExclusive = decision.PendingWindow.EndSampleExclusive,
-                LogLikelihoodRatio = summary.CumulativeLlr,
-                CompetitorScore = summary.HasBestScore ? summary.BestWindowScore.CompetitorScore : float.NaN,
-                OrthogonalOwnerScore = summary.HasBestScore ? summary.BestWindowScore.OrthogonalOwnerScore : float.NaN,
-            };
-        }
-
-        switch (decision.Status)
-        {
-            case SpeakerVerificationStatus.Match:
-                return AssembleScoredResult(in query, in read, in decision, isMatch: true);
-
-            case SpeakerVerificationStatus.Mismatch:
-                return AssembleScoredResult(in query, in read, in decision, isMatch: false);
-
-            case SpeakerVerificationStatus.InsufficientEvidence:
-                return SpeakerVerificationResult.InsufficientEvidence(
-                    policy.Threshold,
-                    in query,
-                    decision.Reason,
-                    summary.ObservedWindows,
-                    summary.MatchedWindows,
-                    decision.RequiredMatches,
-                    summary.AmbiguousWindows,
-                    summary.RejectedWindows,
-                    summary.InvalidWindows,
-                    progress.RequiredEvidenceEnd,
-                    summary.MissingWindows,
-                    decision.Score,
-                    decision.ReportedScore.CentroidScore,
-                    decision.ReportedScore.BestPrototypeScore,
-                    decision.ReportedScore.Top2MeanScore,
-                    summary.LatestEvaluatedWindowStartSample) with
-                {
-                    LogLikelihoodRatio = summary.CumulativeLlr,
-                    CompetitorScore = decision.HasReportedScore ? decision.ReportedScore.CompetitorScore : float.NaN,
-                    OrthogonalOwnerScore = decision.HasReportedScore ? decision.ReportedScore.OrthogonalOwnerScore : float.NaN,
-                };
-
-            default:
-                return SpeakerVerificationResult.Unavailable(
-                    policy.Threshold,
-                    in query,
-                    decision.Reason,
-                    decision.RequiredMatches,
-                    summary.InvalidWindows,
-                    summary.MissingWindows,
-                    progress.RequiredEvidenceEnd,
-                    summary.LatestEvaluatedWindowStartSample);
-        }
-    }
-
-    private SpeakerVerificationResult AssembleScoredResult(
-        in SpeakerEvidenceQuery query,
-        in SpeakerEvidenceReadSnapshot read,
-        in SpeakerEvaluationDecision decision,
-        bool isMatch)
-    {
-        SpeakerPurposePolicy policy = read.PurposePolicy;
-        SpeakerCandidateProgress progress = read.Progress;
-        SpeakerEvidenceSummary summary = read.Summary;
-        long evidenceStart = decision.SupportingRange.IsValid ? decision.SupportingRange.StartSample : query.CandidateStartSample;
-        long evidenceEnd = decision.SupportingRange.IsValid ? decision.SupportingRange.EndSampleExclusive : query.CandidateEndSampleExclusive;
-
-        if (isMatch)
-        {
-            long priorEnd = decision.PriorEvidenceEnd > 0 ? decision.PriorEvidenceEnd : evidenceEnd;
-            _recentOwnerMatch.TryRecordMatch(read.PriorRunGeneration, query.StreamEpoch, priorEnd);
+            _recentOwnerMatch.TryRecordMatch(read.PriorRunGeneration, query.StreamEpoch, priorEvidenceEnd);
             if (_logger.IsEnabled(LogLevel.Trace))
             {
                 _logger.LogTrace(
-                    "本人说话人验证通过: purpose={Purpose}, candidate={CandidateId}, reason={Reason}, score={Score:F4} " +
-                    "(centroid={Centroid:F4}, best={Best:F4}, top2={Top2:F4}, llr={Llr:F2}, tts={Tts:F3}, ortho={Ortho:F3}), " +
-                    "observed={Observed}, matched={Matched}/{Required}, ambiguous={Ambiguous}, rejected={Rejected}, invalid={Invalid}, missing={Missing}, " +
-                    "epoch={Epoch}, evidence=[{Start},{End}).",
+                    "本人说话人验证通过: purpose={Purpose}, candidate={CandidateId}, reason={Reason}, score={Score:F4} "
+                    + "(centroid={Centroid:F4}, best={Best:F4}, top2={Top2:F4}, llr={Llr:F2}, tts={Tts:F3}, ortho={Ortho:F3}), "
+                    + "observed={Observed}, matched={Matched}/{Required}, ambiguous={Ambiguous}, rejected={Rejected}, invalid={Invalid}, missing={Missing}, "
+                    + "epoch={Epoch}, evidence=[{Start},{End}).",
                     query.Purpose,
                     query.CandidateId,
-                    decision.Reason,
-                    decision.Score,
-                    decision.ReportedScore.CentroidScore,
-                    decision.ReportedScore.BestPrototypeScore,
-                    decision.ReportedScore.Top2MeanScore,
-                    decision.ReportedScore.LogLikelihoodRatio,
-                    decision.ReportedScore.CompetitorScore,
-                    decision.ReportedScore.OrthogonalOwnerScore,
-                    summary.ObservedWindows,
-                    summary.MatchedWindows,
-                    decision.RequiredMatches,
-                    summary.AmbiguousWindows,
-                    summary.RejectedWindows,
-                    summary.InvalidWindows,
-                    summary.MissingWindows,
+                    result.Reason,
+                    result.Score,
+                    result.CentroidScore,
+                    result.BestPrototypeScore,
+                    result.Top2MeanScore,
+                    result.LogLikelihoodRatio,
+                    result.CompetitorScore,
+                    result.OrthogonalOwnerScore,
+                    result.ObservedWindows,
+                    result.MatchedWindows,
+                    result.RequiredMatches,
+                    result.AmbiguousWindows,
+                    result.RejectedWindows,
+                    result.InvalidWindows,
+                    result.MissingWindows,
                     query.StreamEpoch,
-                    evidenceStart,
-                    evidenceEnd);
+                    result.EvidenceStartSample,
+                    result.EvidenceEndSampleExclusive);
             }
         }
 
-        return new SpeakerVerificationResult(
-            isMatch ? SpeakerVerificationStatus.Match : SpeakerVerificationStatus.Mismatch,
-            decision.Score,
-            policy.Threshold,
-            query.StreamEpoch,
-            evidenceStart,
-            evidenceEnd,
-            decision.Reason,
-            summary.ObservedWindows,
-            summary.MatchedWindows,
-            decision.RequiredMatches,
-            isMatch && decision.HighConfidenceMatch,
-            summary.AmbiguousWindows,
-            summary.RejectedWindows,
-            summary.InvalidWindows,
-            isMatch && decision.UsedStrongUpstreamEvidence,
-            isMatch && decision.UsedRecentOwnerPrior,
-            progress.RequiredEvidenceEnd,
-            decision.ReportedScore.CentroidScore,
-            decision.ReportedScore.BestPrototypeScore,
-            decision.ReportedScore.Top2MeanScore,
-            query.CandidateId,
-            MissingWindows: summary.MissingWindows,
-            LatestEvaluatedWindowStartSample: summary.LatestEvaluatedWindowStartSample,
-            LogLikelihoodRatio: decision.ReportedScore.LogLikelihoodRatio,
-            CompetitorScore: decision.ReportedScore.CompetitorScore,
-            OrthogonalOwnerScore: decision.ReportedScore.OrthogonalOwnerScore);
+        return result;
     }
 
     private SpeakerVerificationResult ObserveInferenceTimeout(in SpeakerEvidenceQuery query, in SpeakerVerificationResult pending)

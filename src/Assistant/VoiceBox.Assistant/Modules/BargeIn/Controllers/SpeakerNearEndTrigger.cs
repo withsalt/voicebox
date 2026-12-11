@@ -3,7 +3,7 @@ using System.Diagnostics;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
-using VoiceBox.Assistant.Modules.BargeIn.State;
+using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -11,17 +11,15 @@ using VoiceBox.Core.Services.AudioService.Models;
 namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 
 /// <summary>
-/// Identity-confirmed trigger strategy (online speaker confirmation enabled). Owns the private
-/// speaker evaluation gate (<c>_speakerEvaluationGate</c>), opens candidates from DTD or located
-/// endpoint-VAD evidence, runs synchronous cache/inference polls plus a single supervised async
-/// wake-up wait per candidate, and never lowers playback gain.
+/// Identity-confirmed trigger strategy (online speaker confirmation enabled). Owns
+/// <see cref="_speakerEvaluationGate"/>, opens candidates from DTD or located endpoint-VAD
+/// evidence, runs synchronous cache polls plus a single supervised async wake-up wait per candidate,
+/// and never lowers playback gain.
 /// </summary>
 internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
 {
-    private readonly NearEndState _state;
-    private readonly NearEndConfirmationCoordinator _confirmation;
-    private readonly IActiveNearEndConversationView _conversation;
-    private readonly NearEndEffectExecutor _effects;
+    private readonly NearEndCoordinator _coordinator;
+    private readonly ISpeakerVerifier _speaker;
     private readonly TimeProvider _timeProvider;
     private readonly IRuntimeTaskTracker? _taskTracker;
     private readonly ILogger _logger;
@@ -30,18 +28,14 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
     private long _commandDeniedCount;
 
     public SpeakerNearEndTrigger(
-        NearEndState state,
-        NearEndConfirmationCoordinator confirmation,
-        IActiveNearEndConversationView conversation,
-        NearEndEffectExecutor effects,
+        NearEndCoordinator coordinator,
+        ISpeakerVerifier speaker,
         TimeProvider timeProvider,
         ILogger logger,
         IRuntimeTaskTracker? taskTracker = null)
     {
-        _state = state ?? throw new ArgumentNullException(nameof(state));
-        _confirmation = confirmation ?? throw new ArgumentNullException(nameof(confirmation));
-        _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
-        _effects = effects ?? throw new ArgumentNullException(nameof(effects));
+        _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
+        _speaker = speaker ?? throw new ArgumentNullException(nameof(speaker));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _taskTracker = taskTracker;
@@ -53,17 +47,15 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
 
     public void ProcessDuplexFrame(in DuplexAudioFrame frame, in BargeInDecision decision)
     {
-        // Identity enabled: either DTD evidence or located endpoint-VAD speech can open the
-        // candidate. Only the current candidate's speaker Match authorizes interruption.
         bool strongNearEnd = NearEndDecisionRules.IsStrongNearEndDecision(in decision);
-        _state.ObserveSpeakerCandidateDecision(in decision, strongNearEnd, out bool candidateActive, out bool candidateAuthorized, out long generation);
+        _coordinator.ObserveSpeakerCandidateDecision(in decision, strongNearEnd, out bool candidateActive, out bool candidateAuthorized, out long generation);
 
         if (!candidateActive && !TryBeginSpeakerCandidate(in decision, in frame, strongNearEnd, out generation))
             return;
 
         if (!candidateAuthorized)
         {
-            _state.ExtendSpeakerCandidateFrame(generation, in frame, out bool isCurrent, out bool invalidFrame);
+            _coordinator.ExtendSpeakerCandidateFrame(generation, in frame, out bool isCurrent, out bool invalidFrame);
             if (!isCurrent)
                 return;
 
@@ -75,7 +67,7 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
                 return;
             }
 
-            Task? update = _effects.SpeakerEvidenceChanged;
+            Task? update = _speaker.EvidenceChanged;
             if (!TryEvaluateCurrentSpeaker(generation, out SpeakerVerificationResult result, out TimeSpan remaining))
                 return;
             if (result.IsFinal)
@@ -85,27 +77,14 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
             return;
         }
 
-        _confirmation.QueueSpeakerConfirmation(generation);
+        _coordinator.QueueSpeakerConfirmation(generation);
     }
 
-    public void OnTriggerSuspended()
-    {
-        // Identity mode never ducks playback; suspension requires no side effect.
-    }
+    public void OnTriggerSuspended() { }
 
-    public void OnConversationLeftSpeaking() => ClearCandidateInactive("cleared:not-speaking");
+    public void OnConversationLeftSpeaking() => _coordinator.ClearCandidateOnTriggerInactive("cleared:not-speaking");
 
-    public void OnPlaybackInactive() => ClearCandidateInactive("cleared:playback-inactive");
-
-    private void ClearCandidateInactive(string outcome)
-    {
-        NearEndCleanupIntents cleanup = _state.ClearCandidateOnTriggerInactive(outcome);
-        if (cleanup.IsEmpty)
-            return;
-
-        Debug.Assert(!_state.IsLockHeld);
-        _effects.ExecuteCleanup(in cleanup);
-    }
+    public void OnPlaybackInactive() => _coordinator.ClearCandidateOnTriggerInactive("cleared:playback-inactive");
 
     private bool TryBeginSpeakerCandidate(in BargeInDecision decision, in DuplexAudioFrame frame, bool strongNearEnd, out long generation)
     {
@@ -120,14 +99,12 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
             return false;
         }
 
-        // Check admission before allocating an external candidate ID outside the state lock;
-        // recheck inside TryBeginSpeakerCandidate because capture callbacks can retire VAD state.
-        if (!_state.CanOpenSpeakerCandidate(in decision, frame.EndSampleExclusive))
+        if (!_coordinator.CanOpenSpeakerCandidate(in decision, frame.EndSampleExclusive))
             return false;
 
-        SpeakerCandidateId candidateId = _effects.NewSpeakerCandidateId();
-        long ownerTurnId = _conversation.CurrentTurnId;
-        if (!_state.TryBeginSpeakerCandidate(
+        SpeakerCandidateId candidateId = _speaker.NewCandidateId();
+        long ownerTurnId = _coordinator.CurrentConversationTurnId;
+        if (!_coordinator.TryBeginSpeakerCandidate(
             in decision,
             in frame,
             candidateId,
@@ -149,30 +126,23 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
 
     private bool TryEvaluateCurrentSpeaker(long generation, out SpeakerVerificationResult result, out TimeSpan remaining)
     {
-        Debug.Assert(!_state.IsLockHeld);
+        Debug.Assert(!_coordinator.IsStateLockHeld);
         result = default;
         remaining = Timeout.InfiniteTimeSpan;
-        // Serialize cache reads and deadline updates so an older poll cannot reinstall a completed job.
         lock (_speakerEvaluationGate)
         {
-            if (!_state.TryReadSpeakerQueryOrFinal(
-                generation,
-                out SpeakerEvidenceQuery query,
-                out SpeakerVerificationResult cachedFinal,
-                out bool hasCachedFinal))
-            {
+            if (!_coordinator.TryReadSpeakerQueryOrFinal(generation, out SpeakerEvidenceQuery query, out SpeakerVerificationResult cachedFinal, out bool hasCachedFinal))
                 return false;
-            }
             if (hasCachedFinal)
             {
                 result = cachedFinal;
                 return true;
             }
 
-            result = _effects.EvaluateSpeaker(in query);
-            TimeSpan budget = _effects.GetInferenceTimeout(SpeakerVerificationPurpose.BargeInCommand);
+            result = _speaker.Evaluate(in query);
+            TimeSpan budget = _speaker.GetInferenceTimeout(SpeakerVerificationPurpose.BargeInCommand);
             long now = _timeProvider.GetTimestamp();
-            return _state.TryRecordSpeakerEvaluation(generation, ref result, budget, now, _timeProvider, out remaining);
+            return _coordinator.TryRecordSpeakerEvaluation(generation, ref result, budget, now, out remaining);
         }
     }
 
@@ -184,12 +154,12 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
             return;
         }
 
-        if (!_state.TryAuthorizeSpeakerCandidate(generation, out BargeInDecision decision, out long ownerTurnId, out long streamEpoch))
+        if (!_coordinator.TryAuthorizeSpeakerCandidate(generation, out BargeInDecision decision, out long ownerTurnId, out long streamEpoch))
             return;
 
         Interlocked.Increment(ref _commandAuthorizedCount);
         NearEndDiagnosticsLog.LogCommandAuthorized(_logger, ownerTurnId, streamEpoch, in result, in decision);
-        _confirmation.QueueSpeakerConfirmation(generation);
+        _coordinator.QueueSpeakerConfirmation(generation);
     }
 
     private void DenyCandidate(long generation, in SpeakerVerificationResult verdict)
@@ -200,41 +170,31 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
             SpeakerVerificationStatus.InsufficientEvidence => "command-denied-insufficient-evidence",
             _ => $"command-denied-speaker-unavailable:{verdict.Reason}",
         };
-        if (!_state.TryDenySpeakerCandidate(
-            generation,
-            in verdict,
-            outcome,
-            out long ownerTurnId,
-            out long candidateId,
-            out BargeInDecision decision,
-            out NearEndCleanupIntents cleanup))
-        {
+        if (!_coordinator.TryDenySpeakerCandidate(generation, in verdict, outcome, out long ownerTurnId, out long candidateId, out BargeInDecision decision, out NearEndCleanupIntents cleanup))
             return;
-        }
 
         Interlocked.Increment(ref _commandDeniedCount);
         NearEndDiagnosticsLog.LogCommandDenied(_logger, outcome, candidateId, ownerTurnId, in verdict, in decision);
-        if (!cleanup.IsEmpty)
-        {
-            Debug.Assert(!_state.IsLockHeld);
-            _effects.ExecuteCleanup(in cleanup);
-        }
-        // A later window of the same utterance may still authorize; keep its timeline onset intact.
-        _state.StartCooldown();
+        _coordinator.ExecuteCleanup(in cleanup);
+        _coordinator.StartCooldown();
     }
 
-    /// <summary>
-    /// Starts one non-blocking supervised wait per candidate. It is the active wake-up path for a
-    /// verdict that becomes final while no further duplex frame arrives.
-    /// </summary>
     private void EnsureSpeakerWait(long generation, Task update, TimeSpan remaining)
     {
-        if (!_state.TryArmSpeakerWait(generation, out long ownerTurnId, out CancellationTokenSource cancellation, out CancellationTokenSource? staleToCancel))
+        bool hasFiniteTimeout = remaining != Timeout.InfiniteTimeSpan;
+        if (!_coordinator.TryArmSpeakerWait(
+            generation,
+            hasFiniteTimeout,
+            out long ownerTurnId,
+            out CancellationTokenSource cancellation,
+            out CancellationTokenSource? staleToCancel))
+        {
             return;
+        }
 
         if (staleToCancel is not null)
         {
-            Debug.Assert(!_state.IsLockHeld);
+            Debug.Assert(!_coordinator.IsStateLockHeld);
             try { staleToCancel.Cancel(); }
             catch (ObjectDisposedException) { }
         }
@@ -249,18 +209,10 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
         {
             while (!cancellation.IsCancellationRequested)
             {
-                try
-                {
-                    await update.WaitAsync(remaining, _timeProvider, cancellation.Token).ConfigureAwait(false);
-                }
-                catch (TimeoutException)
-                {
-                    // Recheck the actual job: completion or a new window may have raced the timer.
-                }
+                try { await update.WaitAsync(remaining, _timeProvider, cancellation.Token).ConfigureAwait(false); }
+                catch (TimeoutException) { }
 
-                // Read the next change signal BEFORE evaluating cache state so an update completing
-                // concurrently with evaluation cannot be missed on the next await.
-                Task? nextUpdate = _effects.SpeakerEvidenceChanged;
+                Task? nextUpdate = _speaker.EvidenceChanged;
                 if (!TryEvaluateCurrentSpeaker(generation, out SpeakerVerificationResult result, out remaining))
                     return;
                 if (result.IsFinal)
@@ -275,7 +227,6 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            // Cancellation exit must remain strictly inert: no effects, logging or business state mutation.
         }
         catch (Exception ex)
         {
@@ -283,7 +234,7 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
         }
         finally
         {
-            _state.ReleaseSpeakerWait(cancellation);
+            _coordinator.ReleaseSpeakerWait(cancellation);
             cancellation.Dispose();
         }
     }

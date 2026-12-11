@@ -16,6 +16,8 @@ internal sealed class NearEndConfirmationJournal
     private long _resumedSpeechEpoch;
     private long _resumedSpeechEndSample;
 
+    public string LastCandidateOutcome { get; set; } = "none";
+
     // Endpoint VAD can locate a queued plan's first chunk before its end event retires the VAD candidate.
     public (long Generation, long StartSample)? LocatedVadStart { get; private set; }
 

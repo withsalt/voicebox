@@ -11,20 +11,25 @@ internal sealed class FakeAudioRecordService : IAudioRecordService
     public int StartCount { get; private set; }
     public int StopCount { get; private set; }
     public bool Disposed { get; private set; }
+    public TaskCompletionSource<bool>? StartEntered { get; set; }
+    public TaskCompletionSource<bool>? StartGate { get; set; }
 
     public event Action<ReadOnlySpan<float>>? OnDataAvailable;
+    public bool HasDataAvailableSubscribers => OnDataAvailable is not null;
     public event EventHandler<AudioErrorEventArgs>? OnError { add { } remove { } }
     public event EventHandler<AudioXrunEventArgs>? OnXrun { add { } remove { } }
 
     public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false) => [];
     public int GetDefaultInputDevice() => 0;
 
-    public Task StartRecordingAsync(int deviceIndex = -1, CancellationToken cancellationToken = default)
+    public async Task StartRecordingAsync(int deviceIndex = -1, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        StartEntered?.TrySetResult(true);
+        if (StartGate is { } gate)
+            await gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         IsRecording = true;
         StartCount++;
-        return Task.CompletedTask;
     }
 
     public Task StopRecordingAsync(CancellationToken cancellationToken = default)

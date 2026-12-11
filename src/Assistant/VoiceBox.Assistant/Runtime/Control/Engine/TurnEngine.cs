@@ -1,0 +1,226 @@
+using Microsoft.Extensions.Logging;
+using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Kernel;
+using VoiceBox.Assistant.Kernel.Models;
+using VoiceBox.Assistant.Kernel.Signals;
+using VoiceBox.Assistant.Modules.Wakeup.Models;
+using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Control.Models;
+using VoiceBox.Assistant.Runtime.Telemetry;
+using VoiceBox.Core.Services.WakeupService.Models;
+
+namespace VoiceBox.Assistant.Runtime.Control.Engine;
+
+/// <summary>
+/// Single-consumer control-plane engine. Dispatches unified <see cref="ControlMessage"/> values
+/// through pure <see cref="TurnStateMachine"/> transitions, atomic <see cref="TurnStateStore"/>
+/// publication, dual-slot <see cref="TurnSlots"/> ownership, and FIFO event emission.
+/// </summary>
+internal sealed class TurnEngine : IControlMailboxHandler
+{
+    private readonly TurnEngineDependencies _deps;
+    private readonly BargeInTurnFlow _bargeIn;
+    private readonly ListeningTurnFlow _listening;
+    private readonly ResponseTurnFlow _response;
+
+    public TurnEngine(TurnEngineDependencies deps)
+    {
+        _deps = deps ?? throw new ArgumentNullException(nameof(deps));
+        _response = new ResponseTurnFlow(deps, this);
+        _bargeIn = new BargeInTurnFlow(deps, this);
+        _listening = new ListeningTurnFlow(deps, this, _bargeIn, _response);
+    }
+
+    internal TurnState CurrentState => _deps.StateStore.Snapshot;
+
+    internal bool IsIdleWithoutCandidate => CurrentState.ConversationState == AssistantState.Idle && !_deps.Candidates.IsCandidateActive;
+
+    internal bool IsSpeakingWithoutPendingCandidate => CurrentState.ConversationState == AssistantState.Speaking && !_deps.Candidates.IsCandidateActive;
+
+    public ValueTask<ControlVerdict> HandleMessageAsync(ControlMessage message, CancellationToken cancellationToken)
+    {
+        _deps.Mailbox.BeginMutation("turn-engine");
+        try
+        {
+            ControlVerdict verdict = message.Kind switch
+            {
+                ControlMessageKind.WakeModeChanged => HandleWakeModeChanged(message.FromWakeMode, message.ToWakeMode),
+                ControlMessageKind.WakeupObserved => HandleWakeupObserved(message.OperationId),
+                ControlMessageKind.BargeInConfirmed => _bargeIn.HandleNearEndConfirmation(message.OperationId),
+                ControlMessageKind.PlaybackTransportStarted => _bargeIn.HandlePlaybackTransportStarted(message.TurnId),
+                ControlMessageKind.SpeechStarted => _listening.HandleSpeechStarted(message.Flag, message.Value, message.Flag2),
+                ControlMessageKind.SpeechAudioAvailable => _listening.HandleSpeechAudioAvailable(),
+                ControlMessageKind.SpeechEnded => _listening.HandleSpeechEnded(TimeSpan.FromTicks(message.DurationTicks), message.Flag, message.Value),
+                ControlMessageKind.NearEndSpeechEnded => _listening.HandleNearEndSpeechEnded(message.TurnId, TimeSpan.FromTicks(message.DurationTicks)),
+                ControlMessageKind.SpeakerGateResolved => _listening.HandleSpeakerGateResolved(message.OperationId),
+                ControlMessageKind.RecognitionStarted => _listening.HandleRecognitionStarted(message.TurnId, message.Text ?? string.Empty),
+                ControlMessageKind.RecognitionCompleted => _listening.HandleRecognitionCompleted(message.TurnId, message.Text ?? string.Empty, TimeSpan.FromTicks(message.DurationTicks)),
+                ControlMessageKind.RecognitionFailed => _listening.HandleRecognitionFailed(message.TurnId),
+                ControlMessageKind.BackgroundResponseStarted => _response.HandleBackgroundResponseStarted(message.TurnId),
+                ControlMessageKind.ResponseSpeakableStarted => _response.HandleResponseSpeakableStarted(message.TurnId),
+                ControlMessageKind.ResponseGenerated => _response.HandleResponseGenerated(message.TurnId, message.Text ?? string.Empty),
+                ControlMessageKind.PlaybackCompleted => _response.HandlePlaybackCompleted(message.TurnId, message.Text ?? string.Empty, TimeSpan.FromTicks(message.DurationTicks)),
+                ControlMessageKind.ResponseTerminated => _response.HandleResponseTerminated(message.TurnId, message.Flag),
+                ControlMessageKind.TurnCompleted => _response.HandleTurnCompleted(message.TurnId, message.Flag),
+                _ => ControlVerdict.Rejected,
+            };
+            return ValueTask.FromResult(verdict);
+        }
+        finally
+        {
+            _deps.Mailbox.EndMutation();
+        }
+    }
+
+    public void HandleTerminalFault(AssistantFailure failure)
+    {
+        _deps.Mailbox.BeginMutation("terminal-fault");
+        try
+        {
+            _deps.Mailbox.MarkTerminated();
+            PublishFaultedOnce(failure);
+            _deps.Lifecycle.ConvergeFault(failure);
+        }
+        finally
+        {
+            _deps.Mailbox.EndMutation();
+        }
+    }
+
+    internal void ResetSessionTracking() => _listening.ResetSessionTracking();
+
+    internal string? TakeAbandonedAsrSession() => _deps.Recognition.TakeAbandonedCaptureSession(CurrentState.TurnId);
+
+    internal Task CleanupAbandonedAsrSessionAsync(string sessionId) => _deps.Recognition.CancelSessionAsync(sessionId);
+
+    internal long CommitStateAndPublish(TurnState next, bool notifyWakeupActivity = false)
+    {
+        TurnState previous = CurrentState;
+        if (notifyWakeupActivity && _deps.Options.Conversation.ContinuousConversationEnabled)
+            _deps.Wakeup?.MarkUserActivity();
+
+        _deps.Lifecycle.RecordCommittedState(next.ConversationState);
+        _deps.StateStore.Publish(next);
+
+        if (previous.ConversationState != next.ConversationState)
+            return _deps.Events.PublishStateChanged(previous.ConversationState, next.ConversationState);
+        return 0;
+    }
+
+    internal void CommitStateOnly(TurnState next, bool notifyWakeupActivity = false)
+    {
+        if (notifyWakeupActivity && _deps.Options.Conversation.ContinuousConversationEnabled)
+            _deps.Wakeup?.MarkUserActivity();
+
+        _deps.Lifecycle.RecordCommittedState(next.ConversationState);
+        _deps.StateStore.Publish(next);
+    }
+
+    internal void CompleteTurn(long turnId, bool endConversationRequested, bool wasActiveTurn, bool suppressWakeWordReturn = false)
+    {
+        bool isCurrentTurn = CurrentState.TurnId == turnId;
+        if (wasActiveTurn)
+            _deps.StartupGuard.Clear();
+
+        bool responseCancelled = _deps.Slots.IsResponseCancelled(turnId);
+        _deps.Slots.RetireTurn(turnId);
+
+        if (!suppressWakeWordReturn && _deps.Wakeup is not null && CurrentState.ConversationState == AssistantState.Idle)
+        {
+            WakeupTimeoutDecision wakeDecision = default;
+            if (endConversationRequested && isCurrentTurn && _deps.Options.Conversation.ContinuousConversationEnabled)
+                wakeDecision = _deps.Wakeup.ReturnToWakeWord();
+            else if (wasActiveTurn && !_deps.Options.Conversation.ContinuousConversationEnabled)
+                wakeDecision = _deps.Wakeup.ReturnToWakeWord();
+
+            if (wakeDecision.ModeChanged)
+                ApplyWakeModeChanged(wakeDecision.OldMode, wakeDecision.NewMode);
+        }
+
+        if (wasActiveTurn && _deps.Logger.IsEnabled(LogLevel.Debug))
+            _deps.Logger.LogDebug(AssistantRuntimeEventIds.TurnCompleted, "Turn {TurnId} completed.", turnId);
+
+        if (wasActiveTurn && !responseCancelled && _deps.Lifecycle.CanOpenInput && IsIdleWithoutCandidate)
+            _deps.Gate.Open();
+    }
+
+    internal void ApplyWakeModeChanged(AssistantWakeMode fromMode, AssistantWakeMode toMode)
+    {
+        if (TurnStateMachine.TryWakeModeChanged(CurrentState, toMode, out TurnState next))
+        {
+            CommitStateOnly(next);
+            _deps.Events.PublishWakeModeChanged(fromMode, toMode);
+        }
+    }
+
+    internal void PrepareRecognitionTurn(long turnId)
+    {
+        _deps.Recognition.PrepareCaptureTurn(turnId);
+        long operationId = _deps.Mailbox.NextOperationId();
+        CancellationToken runToken = _deps.Lifecycle.Token;
+        _deps.Tasks.Schedule("recognition.start", turnId, () => _deps.Recognition.PrepareAsync(turnId, operationId, runToken));
+    }
+
+    private ControlVerdict HandleWakeModeChanged(AssistantWakeMode fromMode, AssistantWakeMode toMode)
+    {
+        TurnState current = CurrentState;
+        if (!TurnStateMachine.TryWakeModeChanged(current, fromMode, toMode, out TurnState next))
+            return ControlVerdict.Rejected;
+
+        CommitStateOnly(next);
+        long pubSeq = _deps.Events.PublishWakeModeChanged(fromMode, toMode);
+        return new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: pubSeq);
+    }
+
+    private ControlVerdict HandleWakeupObserved(long operationId)
+    {
+        if (!_deps.WakeupObservations.TryTake(operationId, out WakeupAudioDecision decision))
+            return ControlVerdict.Rejected;
+
+        TurnState current = CurrentState;
+        bool modeChanged = decision.OldMode != decision.NewMode;
+        if (modeChanged && TurnStateMachine.TryWakeModeChanged(current, decision.NewMode, out TurnState nextMode))
+        {
+            CommitStateOnly(nextMode);
+            _deps.Events.PublishWakeModeChanged(decision.OldMode, decision.NewMode);
+        }
+
+        if (decision.Wakeup is { } wakeup)
+        {
+            _deps.Events.PublishWakeupDetected(new AssistantWakeupDetectedEventArgs
+            {
+                Wakeup = new WakeupEventArgs(wakeup.Keyword, wakeup.Score, wakeup.Threshold, wakeup.DurationMs, wakeup.StartTimeMs),
+            });
+        }
+
+        if (decision.TriggerKind == WakeupTriggerKind.InSessionWakeup && decision.Wakeup is not null)
+            _bargeIn.HandleInSessionWakeupInterrupt(decision);
+
+        return new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: 0);
+    }
+
+    private void PublishFaultedOnce(AssistantFailure failure)
+    {
+        if (_deps.Events.IsFaulted)
+            return;
+        if (!_deps.BargeInDataPlane.TryClaim(out Exception? fatalException))
+            return;
+
+        Exception exception = fatalException ?? new InvalidOperationException($"{failure.Code}:{failure.Component}:{failure.MessageKey}");
+        try
+        {
+            _deps.Events.PublishFaulted(new AssistantFaultedEventArgs
+            {
+                Component = failure.Component,
+                Exception = exception,
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+}

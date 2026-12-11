@@ -171,4 +171,81 @@ public sealed class SpeakerEnrollmentTests
         Assert.False(assembler.EvaluateMultiPrototypeWindow(bank, FakeSpeakerService.Normalize([0f, 0f, 0f, 1f]), 0.65f, out float impostorScore));
         Assert.True(impostorScore < 0.1f);
     }
+
+    [Fact]
+    public async Task SpeakerEnrollmentProfileAssembler_SaveProfileAsync_PreservesOtherVariantsAndUpdatesMatchingVariantInPlace()
+    {
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+        SpeakerCaptureDescriptor descriptorA = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, true, "FrontendA");
+        SpeakerCaptureDescriptor descriptorB = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, true, true, "FrontendB");
+
+        var options = new SpeakerEnrollmentOptions
+        {
+            MinPrototypesPerBank = 2,
+            MaxPrototypesPerBank = 4,
+        };
+        var builder = new SpeakerProfileBuilder(service, options);
+        var quality = new SpeakerEnrollmentSegmentQuality(TimeSpan.FromSeconds(2), 0.2, 0.6, 0, 0, 0.9, 0, 3, 0.95);
+
+        SpeakerBankBuildResult BuildClean(float[] e0, float[] e1, float[] e2)
+        {
+            SpeakerEnrollmentSegmentEmbedding[] segments =
+            [
+                new(SpeakerEnrollmentCondition.Clean, 0, FakeSpeakerService.Normalize(e0), [], quality),
+                new(SpeakerEnrollmentCondition.Clean, 1, FakeSpeakerService.Normalize(e1), [], quality),
+                new(SpeakerEnrollmentCondition.Clean, 2, FakeSpeakerService.Normalize(e2), [], quality),
+            ];
+            return builder.TryBuildBank(segments, minRetained: 2) ?? throw new InvalidOperationException("Failed to build test bank.");
+        }
+
+        SpeakerBankBuildResult bankA1 = BuildClean([1.00f, 0.00f, 0.00f, 0.00f], [0.99f, 0.14f, 0.00f, 0.00f], [0.99f, -0.14f, 0.00f, 0.00f]);
+        SpeakerBankBuildResult bankB = BuildClean([0.00f, 1.00f, 0.00f, 0.00f], [0.14f, 0.99f, 0.00f, 0.00f], [-0.14f, 0.99f, 0.00f, 0.00f]);
+        SpeakerBankBuildResult bankBDt = BuildClean([0.00f, 0.98f, 0.20f, 0.00f], [0.12f, 0.98f, 0.16f, 0.00f], [-0.12f, 0.98f, 0.16f, 0.00f]);
+        SpeakerBankBuildResult bankA2 = BuildClean([0.00f, 0.00f, 1.00f, 0.00f], [0.00f, 0.14f, 0.99f, 0.00f], [0.00f, -0.14f, 0.99f, 0.00f]);
+
+        var assemblerA = new SpeakerEnrollmentProfileAssembler(service, descriptorA, options, builder, 0.65f, NullLogger.Instance);
+        var assemblerB = new SpeakerEnrollmentProfileAssembler(service, descriptorB, options, builder, 0.65f, NullLogger.Instance);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-variants-{Guid.NewGuid():N}");
+        string profilePath = Path.Combine(tempDir, "owner-profile.json");
+        try
+        {
+            // Step 1: Enroll FrontendA.
+            SpeakerEnrollmentResult resA1 = await assemblerA.SaveProfileAsync(profilePath, bankA1, null, 0.90, 0, 0, CancellationToken.None);
+
+            // Step 2: Enroll FrontendB to the SAME profile path — must preserve FrontendA.
+            SpeakerEnrollmentResult resB = await assemblerB.SaveProfileAsync(profilePath, bankB, bankBDt, 0.88, 0.82, 0, CancellationToken.None);
+
+            OwnerSpeakerProfile afterTwo = SpeakerProfileStore.Load(service, profilePath);
+            Assert.Equal(2, afterTwo.Variants.Count);
+            OwnerSpeakerProfileVariant loadedA1 = SpeakerProfileStore.RequireVariant(afterTwo, descriptorA, [SpeakerPurposeBank.CleanNearEnd], profilePath);
+            OwnerSpeakerProfileVariant loadedB1 = SpeakerProfileStore.RequireVariant(
+                afterTwo,
+                descriptorB,
+                [SpeakerPurposeBank.CleanNearEnd, SpeakerPurposeBank.DoubleTalkNearEnd],
+                profilePath);
+            Assert.Equal(resA1.VariantId, loadedA1.VariantId);
+            Assert.Equal(resB.VariantId, loadedB1.VariantId);
+
+            // Step 3: Re-enroll FrontendA — must update FrontendA in-place and leave FrontendB untouched.
+            SpeakerEnrollmentResult resA2 = await assemblerA.SaveProfileAsync(profilePath, bankA2, null, 0.92, 0, 0, CancellationToken.None);
+            Assert.NotEqual(resA1.VariantId, resA2.VariantId);
+
+            OwnerSpeakerProfile afterReenroll = SpeakerProfileStore.Load(service, profilePath);
+            Assert.Equal(2, afterReenroll.Variants.Count);
+            OwnerSpeakerProfileVariant loadedA2 = SpeakerProfileStore.RequireVariant(afterReenroll, descriptorA, [SpeakerPurposeBank.CleanNearEnd], profilePath);
+            OwnerSpeakerProfileVariant loadedB2 = SpeakerProfileStore.RequireVariant(
+                afterReenroll,
+                descriptorB,
+                [SpeakerPurposeBank.CleanNearEnd, SpeakerPurposeBank.DoubleTalkNearEnd],
+                profilePath);
+            Assert.Equal(resA2.VariantId, loadedA2.VariantId);
+            Assert.Equal(resB.VariantId, loadedB2.VariantId);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

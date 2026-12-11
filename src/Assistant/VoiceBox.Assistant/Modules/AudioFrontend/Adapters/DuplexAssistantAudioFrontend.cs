@@ -7,28 +7,24 @@ using VoiceBox.Core.Services.AudioService.Models;
 namespace VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 
 /// <summary>Adapts one duplex provider to the typed capture/playback ports.</summary>
-internal sealed class DuplexAssistantAudioFrontend : IAssistantAudioFrontend, IDuplexAudioFrameSource, IProcessedCaptureSource
+internal sealed class DuplexAssistantAudioFrontend : IAssistantAudioFrontend
 {
     private readonly IAudioDuplexService _audio;
-    private readonly DuplexAudioInput _input;
-    private readonly DuplexAudioOutput _output;
+    private readonly AudioRecordInputAdapter _input;
+    private readonly AudioPlayOutputAdapter _output;
     private readonly SpeakerCaptureDescriptor _speakerCapture;
 
     public DuplexAssistantAudioFrontend(IAudioDuplexService audio, IAcousticProcessingMetricsSource? acousticDiagnostics = null)
     {
         _audio = audio ?? throw new ArgumentNullException(nameof(audio));
-        _input = new DuplexAudioInput(_audio);
-        _output = new DuplexAudioOutput(_audio);
+        _input = new AudioRecordInputAdapter(_audio);
+        _output = new AudioPlayOutputAdapter(_audio);
         _speakerCapture = SpeakerCaptureDescriptor.FromDuplexService(_audio, acousticDiagnostics);
     }
 
     public IAssistantAudioInput Input => _input;
 
     public IAssistantAudioOutput Output => _output;
-
-    public IProcessedCaptureSource? ProcessedCapture => this;
-
-    public IDuplexAudioFrameSource? DuplexFrames => this;
 
     public SpeakerCaptureDescriptor? SpeakerCapture => _speakerCapture;
 
@@ -40,44 +36,9 @@ internal sealed class DuplexAssistantAudioFrontend : IAssistantAudioFrontend, ID
 
     public bool SupportsSpeakerCaptureTimeline => true;
 
-    private sealed class DuplexAudioInput(IAudioDuplexService audio) : IAssistantAudioInput
-    {
-        public uint SampleRate => audio.Options.SampleRate;
+    public Task StartAsync(CancellationToken cancellationToken = default) => _audio.StartAsync(cancellationToken: cancellationToken);
 
-        public uint ChannelCount => audio.Options.ChannelCount;
-
-        public SampleFormat SampleFormat => audio.Options.SampleFormat;
-
-        public bool IsCapturing => audio.IsRecording;
-    }
-
-    private sealed class DuplexAudioOutput(IAudioDuplexService audio) : IAssistantAudioOutput
-    {
-        public uint SampleRate => audio.Options.SampleRate;
-
-        public uint ChannelCount => audio.Options.ChannelCount;
-
-        public SampleFormat SampleFormat => audio.Options.SampleFormat;
-
-        public bool IsPlaying => audio.IsPlaying;
-
-        public int CurrentQueueSize => audio.CurrentQueueSize;
-
-        public AudioServiceState State => ((IAudioPlayService)audio).State;
-
-        public bool TryEnqueue(ReadOnlySpan<float> samples, out int droppedSamples)
-            => audio.TryEnqueue(samples, out droppedSamples);
-
-        public void ClearQueue() => audio.ClearQueue();
-
-        public void SetGain(float gain) => audio.SetPlaybackGain(gain);
-    }
-
-    public Task StartAsync(CancellationToken cancellationToken = default)
-        => _audio.StartAsync(cancellationToken: cancellationToken);
-
-    public Task StopAsync(CancellationToken cancellationToken = default)
-        => _audio.StopAsync(cancellationToken);
+    public Task StopAsync(CancellationToken cancellationToken = default) => _audio.StopAsync(cancellationToken);
 
     public event DuplexAudioFrameHandler? OnDuplexAudioFrame
     {

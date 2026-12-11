@@ -1,43 +1,56 @@
 using System.Buffers;
+using System.Threading.Channels;
 using VoiceBox.Assistant.Api.Events;
-using VoiceBox.Assistant.Modules.Recognition.Contracts;
 using VoiceBox.Assistant.Modules.Recognition.Formatting;
 using VoiceBox.Assistant.Modules.Recognition.Models;
+using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Core.Services.ASRService;
+using VoiceBox.Core.Services.ASRService.Models;
 
 namespace VoiceBox.Assistant.Modules.Recognition.Controllers;
 
+/// <summary>
+/// Owns one streaming ASR session's pooled single-channel audio pipeline, streaming preview gate
+/// (<see cref="_previewLock"/> enforcing EO-20 / EO-21), and atomic writer-quiescence teardown.
+/// </summary>
 internal sealed class RecognitionSession
 {
-    private readonly object _lock = new();
-    private readonly Queue<float[]> _bootstrapAudio = new();
-    private readonly Queue<float[]> _pendingAudio = new();
+    public const int ChannelCapacity = 256;
+
+    private readonly object _stateLock = new();
+    private readonly object _previewLock = new();
+    private readonly Channel<PooledAudioChunk> _channel = Channel.CreateBounded<PooledAudioChunk>(new BoundedChannelOptions(ChannelCapacity)
+    {
+        SingleReader = false,
+        SingleWriter = false,
+        FullMode = BoundedChannelFullMode.Wait,
+    });
+    private readonly Queue<PooledAudioChunk> _preActivation = new();
+    private readonly List<float[]> _bootstrapAudio = [];
+    private readonly TaskCompletionSource _writersIdle = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private ArrayBufferWriter<float>? _capturedAudio;
     private string? _providerSessionId;
-    private bool _finishing;
-    private bool _terminal;
-    private bool _audioAdmissionOpen;
-    private bool _previewOpen;
+    private Task _feedTask = Task.CompletedTask;
     private Exception? _audioFeedFailure;
     private Exception? _streamFailure;
-    private RecognitionTranscriptSnapshot? _latestSnapshot;
-    private PublishedPreviewKey? _lastPublishedPreview;
+    private PreviewSnapshot? _latestPreview;
+    private PreviewSnapshot? _lastPublishedPreview;
     private CancellationTokenSource? _streamReadCts;
+    private TaskCompletionSource? _streamReaderCompleted;
     private bool _streamReadCancelRequested;
     private int _activeCancelCalls;
     private bool _streamReaderClaimed;
     private bool _streamReaderExited;
-    private TaskCompletionSource? _streamReaderCompleted;
-    private TaskCompletionSource? _feedIdleWaiter;
-    private volatile int _hasFeedIdleWaiter;
-    private int _drainActive;
-    private int _directFeedActive;
+    private int _activated;
+    private int _admissionClosed;
+    private int _cancelRequested;
+    private int _inFlightWriters;
+    private volatile bool _finishing;
+    private volatile bool _terminal;
+    private bool _previewOpen;
 
-    public RecognitionSession(
-        long turnId,
-        long operationId,
-        bool captureAudio = false,
-        CancellationToken runToken = default,
-        CancellationToken prepareToken = default)
+    public RecognitionSession(long turnId, long operationId, bool captureAudio = false, CancellationToken runToken = default, CancellationToken prepareToken = default)
     {
         if (turnId <= 0)
             throw new ArgumentOutOfRangeException(nameof(turnId));
@@ -56,98 +69,30 @@ internal sealed class RecognitionSession
 
     public string? ProviderSessionId
     {
-        get { lock (_lock) return _providerSessionId; }
-    }
-
-    public bool HasPendingAudio
-    {
-        get { lock (_lock) return _bootstrapAudio.Count != 0 || _pendingAudio.Count != 0; }
+        get { lock (_stateLock) return _providerSessionId; }
     }
 
     internal bool IsTerminal
     {
-        get { lock (_lock) return _terminal; }
+        get { lock (_stateLock) return _terminal; }
     }
 
-    internal bool IsClosing
-    {
-        get { lock (_lock) return _finishing || _terminal; }
-    }
-
-    internal bool IsFeedActive => Volatile.Read(ref _drainActive) != 0 || Volatile.Read(ref _directFeedActive) != 0;
+    internal bool IsClosing => Volatile.Read(ref _admissionClosed) != 0 || IsTerminal;
 
     internal Exception? AudioFeedFailure
     {
-        get { lock (_lock) return _audioFeedFailure; }
+        get { lock (_stateLock) return _audioFeedFailure; }
     }
 
     internal Exception? StreamFailure
     {
-        get { lock (_lock) return _streamFailure; }
-    }
-
-    internal void MarkAudioFeedFailed(Exception failure)
-    {
-        lock (_lock)
-        {
-            _audioFeedFailure ??= failure;
-            _capturedAudio = null;
-            _finishing = true;
-            _previewOpen = false;
-            _bootstrapAudio.Clear();
-            _pendingAudio.Clear();
-        }
-    }
-
-    internal void MarkStreamFailed(Exception failure)
-    {
-        CancellationTokenSource? ctsToCancel = null;
-        lock (_lock)
-        {
-            _streamFailure ??= failure;
-            _capturedAudio = null;
-            _finishing = true;
-            _previewOpen = false;
-            _bootstrapAudio.Clear();
-            _pendingAudio.Clear();
-            ctsToCancel = ClaimStreamReadCancelLocked();
-        }
-
-        ExecuteStreamReadCancel(ctsToCancel);
-    }
-
-    internal void OpenPreview(IRecognitionPreviewSink? previewSink)
-    {
-        lock (_lock)
-        {
-            if (_finishing || _terminal || _previewOpen)
-                return;
-
-            _previewOpen = true;
-            if (_latestSnapshot is { } pending)
-                TryPublishPreviewLocked(in pending, previewSink);
-        }
-    }
-
-    internal void ClosePreview()
-    {
-        lock (_lock)
-            _previewOpen = false;
-    }
-
-    internal void TryPublishPreview(in RecognitionTranscriptSnapshot raw, IRecognitionPreviewSink? previewSink)
-    {
-        lock (_lock)
-        {
-            _latestSnapshot = raw;
-            TryPublishPreviewLocked(in raw, previewSink);
-        }
+        get { lock (_stateLock) return _streamFailure; }
     }
 
     public bool TryAttach(string providerSessionId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerSessionId);
-        lock (_lock)
+        lock (_stateLock)
         {
             if (_finishing || _terminal || _providerSessionId is not null)
                 return false;
@@ -157,9 +102,275 @@ internal sealed class RecognitionSession
         }
     }
 
+    internal bool TrySetBootstrapAudio(IReadOnlyList<float[]> audio, out bool capacityOverflow)
+    {
+        ArgumentNullException.ThrowIfNull(audio);
+        capacityOverflow = false;
+        lock (_stateLock)
+        {
+            if (_finishing || _terminal || Volatile.Read(ref _activated) != 0 || Volatile.Read(ref _cancelRequested) != 0)
+                return false;
+
+            int nonEmpty = 0;
+            for (int i = 0; i < audio.Count; i++)
+            {
+                if (audio[i].Length != 0)
+                    nonEmpty++;
+            }
+
+            if (_bootstrapAudio.Count + _preActivation.Count + nonEmpty > ChannelCapacity)
+            {
+                capacityOverflow = true;
+                return false;
+            }
+
+            for (int i = 0; i < audio.Count; i++)
+            {
+                if (audio[i].Length != 0)
+                    _bootstrapAudio.Add(audio[i]);
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Non-blocking, pool-backed audio enqueue. Audio callbacks allocate 0 GC heap bytes;
+    /// returns true when admitted or session is already closing, false on genuine capacity overflow (VBX-CTRL-020).
+    /// </summary>
+    public bool TryFeedAudio(ReadOnlySpan<float> audio)
+    {
+        if (audio.IsEmpty)
+            return true;
+
+        Interlocked.Increment(ref _inFlightWriters);
+        try
+        {
+            if (Volatile.Read(ref _admissionClosed) != 0)
+                return true;
+
+            PooledAudioChunk chunk = PooledAudioChunk.RentCopy(audio);
+            return TryWriteChunk(chunk);
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref _inFlightWriters) == 0 && Volatile.Read(ref _admissionClosed) != 0)
+                _writersIdle.TrySetResult();
+        }
+    }
+
+    public bool TryFeedOwnedAudio(float[] audio)
+    {
+        if (audio.Length == 0)
+            return true;
+
+        Interlocked.Increment(ref _inFlightWriters);
+        try
+        {
+            if (Volatile.Read(ref _admissionClosed) != 0)
+                return true;
+
+            return TryWriteChunk(PooledAudioChunk.WrapOwned(audio));
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref _inFlightWriters) == 0 && Volatile.Read(ref _admissionClosed) != 0)
+                _writersIdle.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// Moves bootstrap + pre-activation chunks into the single bounded channel in exact FIFO order
+    /// and starts the dedicated single-reader feed task. Idempotent if BeginFinish already activated.
+    /// </summary>
+    internal bool TryActivate(IStreamASRService provider, Action<RecognitionSession> onFeedFault)
+    {
+        lock (_stateLock)
+        {
+            if (Volatile.Read(ref _activated) != 0 ||
+                Volatile.Read(ref _cancelRequested) != 0 ||
+                Volatile.Read(ref _admissionClosed) != 0 ||
+                _terminal ||
+                _providerSessionId is null)
+            {
+                return false;
+            }
+
+            string sessionId = _providerSessionId;
+            for (int i = 0; i < _bootstrapAudio.Count; i++)
+                _channel.Writer.TryWrite(PooledAudioChunk.WrapOwned(_bootstrapAudio[i]));
+            _bootstrapAudio.Clear();
+
+            while (_preActivation.TryDequeue(out PooledAudioChunk pre))
+            {
+                if (!_channel.Writer.TryWrite(pre))
+                    pre.Release();
+            }
+
+            _feedTask = Task.Run(() => RunFeedLoopAsync(provider, sessionId, onFeedFault));
+            Volatile.Write(ref _activated, 1);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Closes streaming preview under <see cref="_previewLock"/> (strict EO-20), closes audio admission,
+    /// waits for in-flight writers to quiesce, completes the channel, and awaits complete PCM drain.
+    /// </summary>
+    internal async Task BeginFinishAndDrainAsync(IStreamASRService provider, Action<RecognitionSession> onFeedFault, TimeSpan quiescenceTimeout, CancellationToken cancellationToken)
+    {
+        lock (_previewLock)
+        {
+            _previewOpen = false;
+            _finishing = true;
+        }
+
+        // Ensure activation occurred even when FinishAsync raced ahead of PrepareAsync's post-ack activation.
+        _ = TryActivate(provider, onFeedFault);
+
+        await CloseAdmissionAndQuiesceWritersAsync(quiescenceTimeout).ConfigureAwait(false);
+        _channel.Writer.TryComplete();
+
+        Task feedTask;
+        lock (_stateLock)
+            feedTask = _feedTask;
+
+        if (!feedTask.IsCompleted)
+            await feedTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task BeginCancelAndDrainAsync(TimeSpan quiescenceTimeout)
+    {
+        CancellationTokenSource? ctsToCancel;
+        lock (_previewLock)
+        {
+            _previewOpen = false;
+            _finishing = true;
+        }
+
+        Volatile.Write(ref _cancelRequested, 1);
+        Task quiesceTask = CloseAdmissionAndQuiesceWritersAsync(quiescenceTimeout);
+        lock (_stateLock)
+        {
+            _capturedAudio = null;
+            _bootstrapAudio.Clear();
+            ReleasePreActivationLocked();
+            ctsToCancel = ClaimStreamReadCancelLocked();
+        }
+
+        ExecuteStreamReadCancel(ctsToCancel);
+        await quiesceTask.ConfigureAwait(false);
+        lock (_stateLock)
+            ReleasePreActivationLocked();
+        _channel.Writer.TryComplete();
+
+        Task feedTask;
+        lock (_stateLock)
+            feedTask = _feedTask;
+
+        if (!feedTask.IsCompleted)
+        {
+            try { await feedTask.WaitAsync(quiescenceTimeout).ConfigureAwait(false); }
+            catch (TimeoutException) { }
+        }
+
+        DrainAndReleaseChannel();
+    }
+
+    internal void OpenPreview(AssistantEventPublisher? events)
+    {
+        lock (_previewLock)
+        {
+            if (_finishing || _terminal || _previewOpen)
+                return;
+
+            _previewOpen = true;
+            if (_latestPreview is { } pending)
+                TryPublishPreviewLocked(in pending, events);
+        }
+    }
+
+    internal void ClosePreview()
+    {
+        lock (_previewLock)
+            _previewOpen = false;
+    }
+
+    internal void TryPublishPreview(AsrResult raw, AssistantEventPublisher? events)
+    {
+        var snapshot = new PreviewSnapshot(raw.Text ?? string.Empty, raw.CommittedText, raw.UncommittedText, raw.Language ?? string.Empty);
+        lock (_previewLock)
+        {
+            _latestPreview = snapshot;
+            TryPublishPreviewLocked(in snapshot, events);
+        }
+    }
+
+    internal void MarkStreamFailed(Exception failure)
+    {
+        CancellationTokenSource? ctsToCancel;
+        lock (_previewLock)
+        {
+            _previewOpen = false;
+            _finishing = true;
+        }
+
+        Volatile.Write(ref _cancelRequested, 1);
+        Volatile.Write(ref _admissionClosed, 1);
+        lock (_stateLock)
+        {
+            _streamFailure ??= failure;
+            _capturedAudio = null;
+            _bootstrapAudio.Clear();
+            ReleasePreActivationLocked();
+            ctsToCancel = ClaimStreamReadCancelLocked();
+        }
+
+        ExecuteStreamReadCancel(ctsToCancel);
+    }
+
+    internal void MarkAudioFeedFailed(Exception failure)
+    {
+        lock (_previewLock)
+        {
+            _previewOpen = false;
+            _finishing = true;
+        }
+
+        Volatile.Write(ref _cancelRequested, 1);
+        Volatile.Write(ref _admissionClosed, 1);
+        lock (_stateLock)
+        {
+            _audioFeedFailure ??= failure;
+            _capturedAudio = null;
+            _bootstrapAudio.Clear();
+            ReleasePreActivationLocked();
+        }
+    }
+
+    internal void ClearPendingAudio()
+    {
+        lock (_stateLock)
+        {
+            _bootstrapAudio.Clear();
+            ReleasePreActivationLocked();
+        }
+        DrainAndReleaseChannel();
+    }
+
+    internal ReadOnlyMemory<float> TakeAudioSnapshot()
+    {
+        lock (_stateLock)
+        {
+            ReadOnlyMemory<float> samples = _capturedAudio?.WrittenMemory ?? default;
+            _capturedAudio = null;
+            return samples;
+        }
+    }
+
     internal bool TryClaimStreamReader(out string providerSessionId, out CancellationToken streamToken)
     {
-        lock (_lock)
+        lock (_stateLock)
         {
             if (_streamReaderClaimed || _finishing || _terminal || _providerSessionId is null || _streamReadCts is null)
             {
@@ -180,7 +391,7 @@ internal sealed class RecognitionSession
     {
         CancellationTokenSource? ctsToDispose;
         TaskCompletionSource? completed;
-        lock (_lock)
+        lock (_stateLock)
         {
             _streamReaderExited = true;
             ctsToDispose = TryTakeStreamReadCtsForDisposalLocked();
@@ -195,7 +406,7 @@ internal sealed class RecognitionSession
     internal void CancelStreamReader()
     {
         CancellationTokenSource? ctsToCancel;
-        lock (_lock)
+        lock (_stateLock)
             ctsToCancel = ClaimStreamReadCancelLocked();
 
         ExecuteStreamReadCancel(ctsToCancel);
@@ -204,7 +415,7 @@ internal sealed class RecognitionSession
     internal Task WaitForStreamReaderExitAsync(TimeSpan timeout)
     {
         Task? waitTask;
-        lock (_lock)
+        lock (_stateLock)
         {
             if (!_streamReaderClaimed || _streamReaderExited || _streamReaderCompleted is null)
                 return Task.CompletedTask;
@@ -215,256 +426,32 @@ internal sealed class RecognitionSession
         return waitTask.WaitAsync(timeout);
     }
 
-    public bool TryEnqueue(ReadOnlySpan<float> audio, int? capacity = null)
-    {
-        if (audio.IsEmpty)
-            return true;
-
-        lock (_lock)
-        {
-            if (_finishing || _terminal)
-                return false;
-            if (capacity is { } limit && _bootstrapAudio.Count + _pendingAudio.Count >= limit)
-                return false;
-
-            _pendingAudio.Enqueue(audio.ToArray());
-            return true;
-        }
-    }
-
-    /// <summary>
-    /// Takes ownership of an already materialized bootstrap batch. The caller must not retain or
-    /// mutate the arrays after this method succeeds.
-    /// </summary>
-    internal bool TryEnqueueOwnedBootstrap(IReadOnlyList<float[]> audio, int capacity)
-    {
-        ArgumentNullException.ThrowIfNull(audio);
-        if (capacity <= 0)
-            throw new ArgumentOutOfRangeException(nameof(capacity));
-        lock (_lock)
-        {
-            if (_finishing || _terminal)
-                return false;
-
-            int admitted = 0;
-            foreach (float[] chunk in audio)
-            {
-                if (chunk.Length != 0)
-                    admitted++;
-            }
-            if (_bootstrapAudio.Count + _pendingAudio.Count + admitted > capacity)
-                return false;
-
-            foreach (float[] chunk in audio)
-            {
-                if (chunk.Length != 0)
-                    _bootstrapAudio.Enqueue(chunk);
-            }
-
-            return true;
-        }
-    }
-
-    internal bool TryOpenAudioAdmission()
-    {
-        lock (_lock)
-        {
-            if (_audioAdmissionOpen || _finishing || _terminal)
-                return false;
-
-            _audioAdmissionOpen = true;
-            return true;
-        }
-    }
-
-    internal void BeginTerminalDrain()
-    {
-        lock (_lock)
-        {
-            if (_terminal)
-                return;
-
-            // Closing admission, closing preview, and enabling the final drain are one session-local
-            // transition. Because TryPublishPreview runs under this same lock, no UserSpeaking can
-            // ever enqueue after BeginTerminalDrain() returns (strict EO-20).
-            _finishing = true;
-            _previewOpen = false;
-            _audioAdmissionOpen = true;
-        }
-    }
-
-    internal void BeginCancel()
-    {
-        CancellationTokenSource? ctsToCancel;
-        lock (_lock)
-        {
-            _finishing = true;
-            _previewOpen = false;
-            _capturedAudio = null;
-            _bootstrapAudio.Clear();
-            _pendingAudio.Clear();
-            ctsToCancel = ClaimStreamReadCancelLocked();
-        }
-
-        ExecuteStreamReadCancel(ctsToCancel);
-    }
-
-    internal bool TryBeginDirectFeed(out string sessionId)
-    {
-        sessionId = string.Empty;
-        if (Interlocked.CompareExchange(ref _directFeedActive, 1, 0) != 0)
-            return false;
-
-        TaskCompletionSource? idleToComplete = null;
-        lock (_lock)
-        {
-            if (_finishing ||
-                _terminal ||
-                _providerSessionId is null ||
-                !_audioAdmissionOpen ||
-                _bootstrapAudio.Count != 0 ||
-                _pendingAudio.Count != 0 ||
-                Volatile.Read(ref _drainActive) != 0)
-            {
-                Volatile.Write(ref _directFeedActive, 0);
-                idleToComplete = TryTakeFeedIdleWaiterLockedIfQuiet();
-            }
-            else
-            {
-                sessionId = _providerSessionId;
-                return true;
-            }
-        }
-
-        idleToComplete?.TrySetResult();
-        return false;
-    }
-
-    internal void CaptureForwardedAudio(ReadOnlySpan<float> audio)
-    {
-        lock (_lock)
-            _capturedAudio?.Write(audio);
-    }
-
-    internal ReadOnlyMemory<float> TakeAudioSnapshot()
-    {
-        lock (_lock)
-        {
-            ReadOnlyMemory<float> samples = _capturedAudio?.WrittenMemory ?? default;
-            _capturedAudio = null;
-            return samples;
-        }
-    }
-
-    internal void EndDirectFeed()
-    {
-        Volatile.Write(ref _directFeedActive, 0);
-        Interlocked.MemoryBarrier();
-        if (_hasFeedIdleWaiter != 0)
-            NotifyFeedIdleIfQuiet();
-    }
-
-    internal bool TryBeginDrain(out string sessionId)
-    {
-        sessionId = string.Empty;
-        if (Interlocked.CompareExchange(ref _drainActive, 1, 0) != 0)
-            return false;
-
-        TaskCompletionSource? idleToComplete = null;
-        lock (_lock)
-        {
-            if (_terminal || _providerSessionId is null || !_audioAdmissionOpen || Volatile.Read(ref _directFeedActive) != 0)
-            {
-                Volatile.Write(ref _drainActive, 0);
-                idleToComplete = TryTakeFeedIdleWaiterLockedIfQuiet();
-            }
-            else
-            {
-                sessionId = _providerSessionId;
-                return true;
-            }
-        }
-
-        idleToComplete?.TrySetResult();
-        return false;
-    }
-
-    internal bool TryDequeue(out float[] audio)
-    {
-        lock (_lock)
-        {
-            if (_bootstrapAudio.Count > 0)
-            {
-                audio = _bootstrapAudio.Dequeue();
-                return true;
-            }
-            if (_pendingAudio.Count > 0)
-            {
-                audio = _pendingAudio.Dequeue();
-                return true;
-            }
-        }
-
-        audio = [];
-        return false;
-    }
-
-    internal void EndDrain()
-    {
-        Volatile.Write(ref _drainActive, 0);
-        Interlocked.MemoryBarrier();
-        if (_hasFeedIdleWaiter != 0)
-            NotifyFeedIdleIfQuiet();
-    }
-
-    internal Task WaitForFeedIdleAsync(CancellationToken cancellationToken)
-    {
-        if (!IsFeedActive)
-            return Task.CompletedTask;
-
-        TaskCompletionSource? immediateComplete = null;
-        Task waiterTask;
-        lock (_lock)
-        {
-            if (!IsFeedActive)
-                return Task.CompletedTask;
-
-            _feedIdleWaiter ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _hasFeedIdleWaiter = 1;
-            Interlocked.MemoryBarrier();
-            if (!IsFeedActive)
-            {
-                immediateComplete = _feedIdleWaiter;
-                _feedIdleWaiter = null;
-                _hasFeedIdleWaiter = 0;
-                waiterTask = Task.CompletedTask;
-            }
-            else
-            {
-                waiterTask = _feedIdleWaiter.Task;
-            }
-        }
-
-        immediateComplete?.TrySetResult();
-        return cancellationToken.CanBeCanceled && !waiterTask.IsCompleted ? waiterTask.WaitAsync(cancellationToken) : waiterTask;
-    }
-
     internal void MarkTerminal()
     {
         CancellationTokenSource? ctsToCancel;
         CancellationTokenSource? ctsToDispose = null;
-        lock (_lock)
+        lock (_previewLock)
+        {
+            _previewOpen = false;
+            _finishing = true;
+        }
+
+        Volatile.Write(ref _admissionClosed, 1);
+        Volatile.Write(ref _cancelRequested, 1);
+        _channel.Writer.TryComplete();
+
+        lock (_stateLock)
         {
             _terminal = true;
             _capturedAudio = null;
-            _finishing = true;
-            _previewOpen = false;
             _bootstrapAudio.Clear();
-            _pendingAudio.Clear();
+            ReleasePreActivationLocked();
             ctsToCancel = ClaimStreamReadCancelLocked();
             if (ctsToCancel is null)
                 ctsToDispose = TryTakeStreamReadCtsForDisposalLocked();
         }
+
+        DrainAndReleaseChannel();
 
         if (ctsToCancel is not null)
             ExecuteStreamReadCancel(ctsToCancel);
@@ -472,13 +459,132 @@ internal sealed class RecognitionSession
             ctsToDispose?.Dispose();
     }
 
-    internal void ClearPendingAudio()
+    private bool TryWriteChunk(PooledAudioChunk chunk)
     {
-        lock (_lock)
+        if (Volatile.Read(ref _activated) == 0)
         {
-            _bootstrapAudio.Clear();
-            _pendingAudio.Clear();
+            lock (_stateLock)
+            {
+                if (Volatile.Read(ref _admissionClosed) != 0)
+                {
+                    chunk.Release();
+                    return true;
+                }
+
+                if (Volatile.Read(ref _activated) == 0)
+                {
+                    if (_bootstrapAudio.Count + _preActivation.Count >= ChannelCapacity)
+                    {
+                        chunk.Release();
+                        return false;
+                    }
+
+                    _preActivation.Enqueue(chunk);
+                    return true;
+                }
+            }
         }
+
+        if (_channel.Writer.TryWrite(chunk))
+            return true;
+
+        chunk.Release();
+        return Volatile.Read(ref _admissionClosed) != 0;
+    }
+
+    private async Task RunFeedLoopAsync(IStreamASRService provider, string sessionId, Action<RecognitionSession> onFeedFault)
+    {
+        ChannelReader<PooledAudioChunk> reader = _channel.Reader;
+        try
+        {
+            while (await reader.WaitToReadAsync().ConfigureAwait(false))
+            {
+                while (reader.TryRead(out PooledAudioChunk chunk))
+                {
+                    try
+                    {
+                        if (Volatile.Read(ref _cancelRequested) != 0)
+                            continue;
+
+                        provider.FeedAudio(sessionId, chunk.Span);
+                        lock (_stateLock)
+                            _capturedAudio?.Write(chunk.Span);
+                    }
+                    finally
+                    {
+                        chunk.Release();
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            MarkAudioFeedFailed(ex);
+            DrainAndReleaseChannel();
+            onFeedFault(this);
+        }
+        finally
+        {
+            DrainAndReleaseChannel();
+        }
+    }
+
+    private async Task CloseAdmissionAndQuiesceWritersAsync(TimeSpan timeout)
+    {
+        Volatile.Write(ref _admissionClosed, 1);
+        Interlocked.MemoryBarrier();
+        if (Volatile.Read(ref _inFlightWriters) == 0)
+        {
+            _writersIdle.TrySetResult();
+            return;
+        }
+
+        try { await _writersIdle.Task.WaitAsync(timeout).ConfigureAwait(false); }
+        catch (TimeoutException) { }
+    }
+
+    private void ReleasePreActivationLocked()
+    {
+        while (_preActivation.TryDequeue(out PooledAudioChunk chunk))
+            chunk.Release();
+    }
+
+    private void DrainAndReleaseChannel()
+    {
+        while (_channel.Reader.TryRead(out PooledAudioChunk chunk))
+            chunk.Release();
+    }
+
+    private void TryPublishPreviewLocked(in PreviewSnapshot raw, AssistantEventPublisher? events)
+    {
+        if (!_previewOpen || _finishing || _terminal || events is null)
+            return;
+
+        string text = AsrTextNormalizer.Sanitize(raw.Text);
+        if (string.IsNullOrEmpty(text) || !events.AllowsPublish(TurnId))
+            return;
+
+        string? committed = raw.CommittedText is null ? null : AsrTextNormalizer.Sanitize(raw.CommittedText);
+        string? uncommitted = raw.UncommittedText is null ? null : AsrTextNormalizer.Sanitize(raw.UncommittedText);
+        var key = new PreviewSnapshot(text, committed, uncommitted, raw.Language);
+        if (_lastPublishedPreview == key)
+            return;
+
+        _lastPublishedPreview = key;
+        try
+        {
+            // Strict EO-20: non-blocking enqueue onto AssistantEventPublisher._queueLock (Level 4)
+            // while holding RecognitionSession._previewLock (Level 3).
+            _ = events.PublishUserSpeaking(new UserSpeakingEventArgs
+            {
+                Text = text,
+                CommittedText = committed,
+                UncommittedText = uncommitted,
+                Language = raw.Language,
+            });
+        }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
     }
 
     private CancellationTokenSource? ClaimStreamReadCancelLocked()
@@ -497,16 +603,11 @@ internal sealed class RecognitionSession
             return;
 
         CancellationTokenSource? ctsToDispose = null;
-        try
-        {
-            ctsToCancel.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+        try { ctsToCancel.Cancel(); }
+        catch (ObjectDisposedException) { }
         finally
         {
-            lock (_lock)
+            lock (_stateLock)
             {
                 _activeCancelCalls--;
                 ctsToDispose = TryTakeStreamReadCtsForDisposalLocked();
@@ -526,74 +627,16 @@ internal sealed class RecognitionSession
         return cts;
     }
 
-    private void NotifyFeedIdleIfQuiet()
-    {
-        TaskCompletionSource? toComplete;
-        lock (_lock)
-            toComplete = TryTakeFeedIdleWaiterLockedIfQuiet();
-
-        toComplete?.TrySetResult();
-    }
-
-    private TaskCompletionSource? TryTakeFeedIdleWaiterLockedIfQuiet()
-    {
-        if (IsFeedActive || _feedIdleWaiter is null)
-            return null;
-
-        TaskCompletionSource waiter = _feedIdleWaiter;
-        _feedIdleWaiter = null;
-        _hasFeedIdleWaiter = 0;
-        return waiter;
-    }
-
-    private void TryPublishPreviewLocked(in RecognitionTranscriptSnapshot raw, IRecognitionPreviewSink? previewSink)
-    {
-        if (!_previewOpen || _finishing || _terminal || previewSink is null)
-            return;
-
-        string text = AsrTextNormalizer.Sanitize(raw.Text);
-        if (string.IsNullOrEmpty(text))
-            return;
-
-        if (!previewSink.AllowsPublish(TurnId))
-            return;
-
-        string? committed = raw.CommittedText is null ? null : AsrTextNormalizer.Sanitize(raw.CommittedText);
-        string? uncommitted = raw.UncommittedText is null ? null : AsrTextNormalizer.Sanitize(raw.UncommittedText);
-        string language = raw.Language ?? string.Empty;
-        var key = new PublishedPreviewKey(text, committed, uncommitted, language);
-        if (_lastPublishedPreview == key)
-            return;
-
-        _lastPublishedPreview = key;
-        // Strict EO-20: enqueue onto OrderedPublicationBoundary (Level 5 leaf lock, non-blocking,
-        // zero user callbacks) while holding Session._lock (Level 4b) so BeginTerminalDrain()
-        // strictly precedes UserSpoke even when a custom provider ignores stream join.
-        previewSink.Publish(new UserSpeakingEventArgs
-        {
-            Text = text,
-            CommittedText = committed,
-            UncommittedText = uncommitted,
-            Language = language,
-        });
-    }
-
     private static CancellationTokenSource CreateLinkedStreamCts(CancellationToken runToken, CancellationToken prepareToken)
     {
         if (runToken.CanBeCanceled && prepareToken.CanBeCanceled)
-        {
-            return runToken == prepareToken
-                ? CancellationTokenSource.CreateLinkedTokenSource(runToken)
-                : CancellationTokenSource.CreateLinkedTokenSource(runToken, prepareToken);
-        }
-
+            return runToken == prepareToken ? CancellationTokenSource.CreateLinkedTokenSource(runToken) : CancellationTokenSource.CreateLinkedTokenSource(runToken, prepareToken);
         if (runToken.CanBeCanceled)
             return CancellationTokenSource.CreateLinkedTokenSource(runToken);
         if (prepareToken.CanBeCanceled)
             return CancellationTokenSource.CreateLinkedTokenSource(prepareToken);
-
         return new CancellationTokenSource();
     }
 
-    private readonly record struct PublishedPreviewKey(string Text, string? CommittedText, string? UncommittedText, string Language);
+    private readonly record struct PreviewSnapshot(string Text, string? CommittedText, string? UncommittedText, string Language);
 }

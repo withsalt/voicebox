@@ -1,44 +1,42 @@
-using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Core.Services.WakeupService;
 using VoiceBox.Core.Services.WakeupService.Models;
 
 namespace VoiceBox.Assistant.Modules.Wakeup.Adapters;
 
 /// <summary>
-/// Wake detector service adapter. Lifecycle intent is recorded under a small state lock, while
-/// every provider operation runs outside that lock and is serialized by a provider gate. A stale
-/// transition is discarded when a newer lifecycle request wins a race with it.
+/// Wake detector service adapter. Owns its own gate-active latch (decoupled from
+/// <c>WakeupSessionGate._lock</c> to prevent lock-order inversion), records lifecycle intent under
+/// <see cref="_stateLock"/>, and serializes provider calls outside that lock via <see cref="_providerGate"/>.
 /// </summary>
 internal sealed class WakeupDetectorAdapter
 {
     private readonly IWakeupService _wakeup;
-    private readonly WakeupSessionGate _activation;
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _providerGate = new(1, 1);
 
     private long _transitionVersion;
     private bool _requestedActive;
     private bool _disposed;
-
-    // Provider callbacks are synchronous for the current service contract. Allow a callback to
-    // request a nested Stop/Start without waiting on the semaphore held by its own provider call.
+    private int _gateActive;
     private int _providerThreadId;
 
-    public WakeupDetectorAdapter(IWakeupService wakeup, WakeupSessionGate activation)
-    {
-        _wakeup = wakeup ?? throw new ArgumentNullException(nameof(wakeup));
-        _activation = activation ?? throw new ArgumentNullException(nameof(activation));
-    }
+    public WakeupDetectorAdapter(IWakeupService wakeup)
+        => _wakeup = wakeup ?? throw new ArgumentNullException(nameof(wakeup));
+
+    private bool IsGateActive => Volatile.Read(ref _gateActive) != 0;
 
     public void Subscribe(EventHandler<WakeupEventArgs> handler) => _wakeup.OnWakeup += handler;
 
     public void Unsubscribe(EventHandler<WakeupEventArgs> handler) => _wakeup.OnWakeup -= handler;
 
-    /// <summary>Unconditional start used by the gate's own <c>Start</c> transition.</summary>
-    public void StartUnconditional() => RunTransition(active: true, conditional: false);
+    /// <summary>Updates the lock-free gate-active latch without acquiring <see cref="_stateLock"/>.</summary>
+    public void SetGateActive(bool active) => Volatile.Write(ref _gateActive, active ? 1 : 0);
 
-    /// <summary>Unconditional stop used by the gate's own <c>Stop</c> transition.</summary>
-    public void StopUnconditional() => RunTransition(active: false, conditional: false);
+    public void StartIfActive() => RunTransition(active: true, requireGateState: true);
+
+    public void StopIfInactive() => RunTransition(active: false, requireGateState: false);
+
+    public void StopIfActive() => RunTransition(active: false, requireGateState: true);
 
     public void FeedIfActive(ReadOnlySpan<float> audio)
     {
@@ -47,11 +45,11 @@ internal sealed class WakeupDetectorAdapter
         {
             lock (_stateLock)
             {
-                if (_disposed || !_requestedActive || !_activation.IsActive)
+                if (_disposed || !_requestedActive || !IsGateActive)
                     return;
             }
 
-            InvokeProviderFeed(audio);
+            _wakeup.FeedAudio(audio);
         }
         finally
         {
@@ -59,16 +57,12 @@ internal sealed class WakeupDetectorAdapter
         }
     }
 
-    public void StartIfActive() => RunTransition(active: true, conditional: true);
-
-    public void StopIfActive() => RunTransition(active: false, conditional: true);
-
     public void RestartIfActive()
     {
         long version;
         lock (_stateLock)
         {
-            if (_disposed || !_activation.IsActive)
+            if (_disposed || !IsGateActive)
                 return;
 
             _requestedActive = true;
@@ -78,15 +72,13 @@ internal sealed class WakeupDetectorAdapter
         bool enteredGate = EnterProviderGate();
         try
         {
-            if (!IsCurrentTransition(version, active: true, conditional: true))
+            if (!IsCurrentTransition(version, active: true, requireGateState: true))
                 return;
 
-            InvokeProviderStop();
+            _wakeup.Stop();
 
-            // Stop/Dispose may win while provider Stop is running. Never resurrect the detector
-            // after such a terminal transition.
-            if (IsCurrentTransition(version, active: true, conditional: true))
-                InvokeProviderStart();
+            if (IsCurrentTransition(version, active: true, requireGateState: true))
+                _wakeup.Start();
         }
         finally
         {
@@ -96,6 +88,7 @@ internal sealed class WakeupDetectorAdapter
 
     public void Dispose()
     {
+        Volatile.Write(ref _gateActive, 0);
         lock (_stateLock)
         {
             if (_disposed)
@@ -106,20 +99,17 @@ internal sealed class WakeupDetectorAdapter
             ++_transitionVersion;
         }
 
-        // Do not dispose the semaphore: another thread may already be waiting on it. Marking the
-        // adapter terminal above prevents new provider work; draining the current operation keeps
-        // Dispose's postcondition that no provider call remains in flight. Reentrant disposal is
-        // handled by EnterProviderGate without waiting on the current provider callback.
         bool enteredGate = EnterProviderGate();
         ExitProviderGate(enteredGate);
+        _providerGate.Dispose();
     }
 
-    private void RunTransition(bool active, bool conditional)
+    private void RunTransition(bool active, bool requireGateState)
     {
         long version;
         lock (_stateLock)
         {
-            if (_disposed || (conditional && !_activation.IsActive))
+            if (_disposed || IsGateActive != requireGateState)
                 return;
 
             _requestedActive = active;
@@ -129,13 +119,13 @@ internal sealed class WakeupDetectorAdapter
         bool enteredGate = EnterProviderGate();
         try
         {
-            if (!IsCurrentTransition(version, active, conditional))
+            if (!IsCurrentTransition(version, active, requireGateState))
                 return;
 
             if (active)
-                InvokeProviderStart();
+                _wakeup.Start();
             else
-                InvokeProviderStop();
+                _wakeup.Stop();
         }
         finally
         {
@@ -143,12 +133,10 @@ internal sealed class WakeupDetectorAdapter
         }
     }
 
-    private bool IsCurrentTransition(long version, bool active, bool conditional)
+    private bool IsCurrentTransition(long version, bool active, bool requireGateState)
     {
         lock (_stateLock)
-        {
-            return !_disposed && _transitionVersion == version && _requestedActive == active && (!conditional || _activation.IsActive);
-        }
+            return !_disposed && _transitionVersion == version && _requestedActive == active && IsGateActive == requireGateState;
     }
 
     private bool EnterProviderGate()
@@ -169,10 +157,4 @@ internal sealed class WakeupDetectorAdapter
         Volatile.Write(ref _providerThreadId, 0);
         _providerGate.Release();
     }
-
-    private void InvokeProviderStart() => _wakeup.Start();
-
-    private void InvokeProviderStop() => _wakeup.Stop();
-
-    private void InvokeProviderFeed(ReadOnlySpan<float> audio) => _wakeup.FeedAudio(audio);
 }

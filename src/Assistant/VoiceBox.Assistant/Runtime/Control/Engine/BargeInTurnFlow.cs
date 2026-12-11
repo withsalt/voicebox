@@ -1,0 +1,251 @@
+using Microsoft.Extensions.Logging;
+using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Kernel;
+using VoiceBox.Assistant.Kernel.Models;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
+using VoiceBox.Assistant.Modules.TurnBoundary.Models;
+using VoiceBox.Assistant.Modules.Wakeup.Models;
+using VoiceBox.Assistant.Runtime.Control.Models;
+
+namespace VoiceBox.Assistant.Runtime.Control.Engine;
+
+/// <summary>
+/// Owns playback barge-in (7-step atomic P0-5 flow), Thinking-state VAD interruption,
+/// in-session wakeup interruption, and playback-transport startup guard resets.
+/// </summary>
+internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine engine)
+{
+    private const string SpeakerMatchReason = "speaker-match";
+    private const string AudioConfirmedReason = "audio-confirmed";
+
+    public ControlVerdict HandlePlaybackTransportStarted(long turnId)
+    {
+        if (!deps.StateStore.IsCurrentTurn(turnId))
+            return ControlVerdict.Rejected;
+
+        deps.BargeInDataPlane.ResetDecisionState();
+        deps.TurnBoundary.Reset();
+        deps.NearEnd?.ClearAudioReservoirs(turnId);
+        if (deps.Options.BargeIn.PlaybackStartupGuardMs > 0)
+            deps.StartupGuard.Start(deps.Options.BargeIn.PlaybackStartupGuardMs);
+        return new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: 0);
+    }
+
+    /// <summary>
+    /// Exact 7-step atomic playback barge-in flow (P0-5 / EO-12 / EO-13 / EO-15 / EO-20 / EO-21):
+    /// 1) Acquire & validate against Speaking + ownerTurnId + identity;
+    /// 2) Publish Heard while state is still Speaking (EO-15);
+    /// 3) StopOwnedPlayback then CancelResponse (unique physical stop);
+    /// 4) Publish Accepted (EO-12 / EO-13);
+    /// 5) Publish TurnState(Listening, IsPlaybackBargeIn=true) + StateChanged(Speaking -> Listening);
+    /// 6) Commit NearEndCapture & clear candidates (Bug #8);
+    /// 7) Prepare ASR (preview opens only on RecognitionStarted, strictly after Accepted -> EO-21).
+    /// </summary>
+    public ControlVerdict HandleNearEndConfirmation(long operationId)
+    {
+        deps.BenchmarkProbe?.ObserveControlTrace("near-end.confirmation.reduce.begin", operationId: operationId);
+        if (deps.NearEnd is null || !deps.NearEnd.TryAcquire(operationId, out NearEndConfirmationLease lease))
+        {
+            ObserveBenchmarkProgress();
+            return ControlVerdict.Rejected;
+        }
+
+        TurnState current = engine.CurrentState;
+        bool identityPermits = !lease.IdentityRequired || lease.IdentityAuthorized;
+        bool acousticallyConfirmed = lease.Decision.Action == BargeInAction.Interrupt;
+        bool authorized = identityPermits && (acousticallyConfirmed || (lease.IdentityRequired && lease.IdentityAuthorized));
+        long newTurnId = current.NextTurnOrdinal;
+
+        if (!authorized ||
+            deps.Candidates.IsCandidateActive ||
+            !TurnStateMachine.TryAcceptPlaybackBargeIn(current, lease.OwnerTurnId, newTurnId, out TurnState nextListening))
+        {
+            deps.NearEnd.Abort(in lease);
+            ObserveBenchmarkProgress();
+            return ControlVerdict.Rejected;
+        }
+
+        long ownerTurnId = lease.OwnerTurnId;
+        BargeInDecisionDiagnostics diagnostics = DiagnosticsFromNearEndWindow(lease.Decision);
+
+        deps.BenchmarkProbe?.ObserveControlTrace("near-end.confirmation.reduced", newTurnId, operationId);
+        deps.Journal.RecordConfirmed(newTurnId, in diagnostics, BargeInTriggerSource.NearEndWindow);
+
+        // Step 2 (EO-15): Publish Heard while TurnState is still Speaking (no StateChanged yet).
+        PublishBargeInValidation(BargeInValidationKind.Heard, reason: null, BargeInTriggerSource.NearEndWindow, diagnostics);
+
+        // Step 3: Unique physical stop — StopOwnedPlayback BEFORE CancelResponse.
+        deps.BenchmarkProbe?.ObserveControlTrace("effect.stop-playback", ownerTurnId, operationId);
+        deps.Playback.StopOwnedPlayback(ownerTurnId);
+        deps.BenchmarkProbe?.ObserveControlTrace("effect.cancel-response", ownerTurnId, operationId);
+        deps.Responses.Cancel(ownerTurnId);
+
+        // Step 4 (EO-12 / EO-13): Publish Accepted strictly BEFORE StateChanged(Speaking -> Listening).
+        string reason = deps.IdentityRequired ? SpeakerMatchReason : AudioConfirmedReason;
+        PublishBargeInValidation(BargeInValidationKind.Accepted, reason, BargeInTriggerSource.NearEndWindow, diagnostics);
+
+        // Step 5 (EO-13): Commit new TurnState(Listening) and publish StateChanged(Speaking -> Listening).
+        deps.Slots.BeginTurn(newTurnId, isPlaybackBargeIn: true, initialPreRoll: lease.InitialAudio);
+        long pubSeq = engine.CommitStateAndPublish(nextListening, notifyWakeupActivity: true);
+        // Close any cancel-before-register race if the interrupted response attached right before BeginTurn.
+        deps.Responses.Cancel(ownerTurnId);
+
+        // Step 6 (P0-5 & Bug #8): Commit NearEndCapture AFTER TurnStateStore reflects Listening/newTurnId, clear candidates.
+        if (!deps.NearEnd.TryCommit(in lease, newTurnId, ownerTurnId))
+        {
+            deps.NearEnd.Abort(in lease);
+            deps.Logger.LogWarning("Near-end capture commit rejected after barge-in state transition: turnId={TurnId}.", newTurnId);
+        }
+        deps.Candidates.Clear();
+
+        // Step 7 (EO-21): Start ASR preparation; preview opens inside RecognitionSession._previewLock upon session ready.
+        engine.PrepareRecognitionTurn(newTurnId);
+        ObserveBenchmarkProgress();
+
+        long preRollSamples = 0;
+        for (int i = 0; i < lease.InitialAudio.Count; i++)
+            preRollSamples += lease.InitialAudio[i].Length;
+        deps.Logger.LogDebug(
+            "播放期 barge-in 单步接受: turnId={TurnId}, interruptedTurnId={InterruptedTurnId}, reason={Reason}, samples={Samples}.",
+            newTurnId,
+            ownerTurnId,
+            reason,
+            preRollSamples);
+        return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: pubSeq);
+    }
+
+    public void HandleThinkingBargeIn(SpeakingDecision decision, BargeInTriggerSource source)
+    {
+        TurnState current = engine.CurrentState;
+        if (!TurnStateMachine.TryInterruptThinking(current, decision.InterruptedTurnId, decision.TurnId, out TurnState nextListening))
+            return;
+
+        BargeInDecisionDiagnostics thinkingDiagnostics = decision.ConfirmedBargeInDiagnostics;
+        deps.Journal.RecordConfirmed(decision.TurnId, in thinkingDiagnostics, source);
+        deps.Playback.StopOwnedPlayback(decision.InterruptedTurnId);
+        deps.Responses.Cancel(decision.InterruptedTurnId);
+
+        deps.Slots.BeginTurn(decision.TurnId, isPlaybackBargeIn: false);
+        _ = engine.CommitStateAndPublish(nextListening, notifyWakeupActivity: true);
+        deps.Responses.Cancel(decision.InterruptedTurnId);
+        deps.Candidates.TryMarkConfirmed(SpeechCandidateKind.BargeIn);
+        engine.PrepareRecognitionTurn(decision.TurnId);
+    }
+
+    public void HandleInSessionWakeupInterrupt(WakeupAudioDecision decision)
+    {
+        TurnState current = engine.CurrentState;
+        if (current.ConversationState == AssistantState.Idle)
+        {
+            deps.SpeechIngress.ResetAfterWakeupInterrupt();
+            deps.Candidates.Clear();
+            deps.SpeakerGate.Reset();
+            deps.TurnBoundary.Reset();
+            deps.BargeInDataPlane.ResetAll();
+            deps.NearEnd?.Reset();
+            deps.Wakeup?.MarkUserActivity();
+            ReplayWakeupAudio(decision.ReplayAudio);
+            if (deps.Lifecycle.CanOpenInput)
+                deps.Gate.Open();
+            return;
+        }
+
+        long nextTurnId = current.NextTurnOrdinal;
+        if (!TurnStateMachine.TryWakeupInterrupt(current, current.TurnId, nextTurnId, out TurnState idle, out bool hadActivePlayback))
+            return;
+
+        long interruptedTurnId = current.TurnId;
+        deps.Logger.LogDebug(
+            "会话内唤醒词命中, 打断当前回合: keyword={Keyword}, oldState={OldState}, interruptedTurnId={InterruptedTurnId}.",
+            decision.Wakeup?.Keyword,
+            current.ConversationState,
+            interruptedTurnId);
+
+        // Reset ingress admission epoch BEFORE playback/cancel effects become visible.
+        deps.SpeechIngress.ResetAfterWakeupInterrupt();
+
+        if (hadActivePlayback)
+            deps.Playback.StopOwnedPlayback(interruptedTurnId);
+        deps.Responses.Cancel(interruptedTurnId);
+
+        string? abandonedAsr = deps.Recognition.TakeAbandonedCaptureSession(interruptedTurnId);
+        deps.Recognition.ReleaseCaptureTurn(interruptedTurnId);
+        deps.Candidates.Clear();
+        deps.SpeakerGate.Reset();
+        deps.TurnBoundary.Reset();
+        deps.BargeInDataPlane.ResetAll();
+        deps.NearEnd?.Reset();
+        deps.Wakeup?.MarkUserActivity();
+
+        _ = engine.CommitStateAndPublish(idle);
+        deps.Responses.Cancel(interruptedTurnId);
+        // Do NOT return to wake word in single-turn mode: the user just issued an in-session wake word and replay follows immediately.
+        engine.CompleteTurn(interruptedTurnId, endConversationRequested: false, wasActiveTurn: true, suppressWakeWordReturn: true);
+
+        if (abandonedAsr is not null)
+            _ = deps.Tasks.Track(deps.Recognition.CancelSessionAsync(abandonedAsr), "recognition.cleanup-abandoned-session", interruptedTurnId);
+
+        ReplayWakeupAudio(decision.ReplayAudio);
+
+        if (deps.Lifecycle.CanOpenInput)
+            deps.Gate.Open();
+    }
+
+    private void ReplayWakeupAudio(float[]? replay)
+    {
+        if (replay is not { Length: > 0 })
+            return;
+
+        deps.SpeechIngress.BeginWakeupReplay();
+        try
+        {
+            deps.TurnBoundary.Predict(replay);
+        }
+        finally
+        {
+            deps.SpeechIngress.EndWakeupReplay();
+        }
+    }
+
+    private void PublishBargeInValidation(BargeInValidationKind kind, string? reason, BargeInTriggerSource source, in BargeInDecisionDiagnostics diagnostics)
+    {
+        deps.Events.PublishBargeInValidation(new BargeInValidationEventArgs
+        {
+            Kind = kind,
+            Text = null,
+            Reason = reason,
+            Source = source,
+            AudioFrameCount = diagnostics.FrameCount,
+            AudioAcceptedFrameCount = diagnostics.AcceptedFrameCount,
+            AudioEchoLikeFrameCount = diagnostics.EchoLikeFrameCount,
+            AudioAcceptedDurationMs = diagnostics.AcceptedDurationMs,
+            AudioScoreDurationMs = diagnostics.ScoreDurationMs,
+            AudioPeakScoreDurationMs = diagnostics.PeakScoreDurationMs,
+        });
+    }
+
+    private void ObserveBenchmarkProgress()
+    {
+        deps.BenchmarkProbe?.ObserveControlPlaneProgress(
+            deps.NearEnd?.GetDiagnosticSnapshot() ?? default,
+            engine.CurrentState.ConversationState,
+            engine.IsSpeakingWithoutPendingCandidate);
+    }
+
+    private static BargeInDecisionDiagnostics DiagnosticsFromNearEndWindow(BargeInDecision decision)
+        => new(
+            decision.FrameCount,
+            decision.AcceptedFrameCount,
+            decision.RejectedFrameCount,
+            decision.EchoLikeFrameCount,
+            decision.AcceptedDurationMs,
+            decision.RequiredDurationMs,
+            decision.ScoreDurationMs,
+            decision.PeakScoreDurationMs,
+            decision.LastFrameRms,
+            decision.LastRequiredRms,
+            decision.MinRequiredRms,
+            decision.MaxRequiredRms,
+            decision.Reason);
+}

@@ -1,13 +1,16 @@
-using Microsoft.Extensions.Logging;
-using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Composition.Builder;
-using VoiceBox.Assistant.Composition.Graph;
 using VoiceBox.Assistant.Composition.Wiring;
 using VoiceBox.Assistant.Composition.Wiring.Models;
-using VoiceBox.Assistant.Runtime;
+using VoiceBox.Assistant.Modules.Playback.Controllers;
+using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
+using VoiceBox.Assistant.Modules.Wakeup.Controllers;
+using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Lifecycle;
+using VoiceBox.Assistant.Runtime.Lifecycle.Models;
+using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 
 namespace VoiceBox.Assistant
 {
@@ -18,28 +21,50 @@ namespace VoiceBox.Assistant
     /// </summary>
     public sealed class VoiceAssistant : IDisposable
     {
-        private readonly AssistantRuntime _runtime;
+        private readonly AssistantLifecycle _lifecycle;
+        private readonly AssistantEventPublisher _events;
+        private readonly ITurnStateView _turnState;
+        private readonly SpeechBoundaryIngress _speechIngress;
+        private readonly WakeupSessionGate? _wakeup;
+        private readonly SpeechPlaybackCoordinator _speechPlayback;
 
-        internal VoiceAssistant(AssistantComposition composition, VoiceAssistantOptions options, ILogger<VoiceAssistant>? logger = null, AssistantRuntimeOverrides? overrides = null)
+        internal VoiceAssistant(VoiceAssistantBuildContext context)
         {
-            ArgumentNullException.ThrowIfNull(composition);
-            _runtime = AssistantRuntimeFactory.Create(composition, options, logger, eventSender: this, overrides);
+            ArgumentNullException.ThrowIfNull(context);
+            VoiceAssistantCompositionServices services = AssistantRuntimeFactory.Create(context, this);
+            _lifecycle = services.Lifecycle;
+            _events = services.Events;
+            _turnState = services.TurnState;
+            _speechIngress = services.SpeechBoundary;
+            _wakeup = services.Wakeup;
+            _speechPlayback = services.SpeechPlayback;
         }
 
         /// <summary>Create a typed, immutable assistant composition.</summary>
         public static VoiceAssistantBuilder CreateBuilder() => new();
 
-        public AssistantState State => _runtime.State;
+        public AssistantState State
+            => _lifecycle.State is AssistantRuntimeLifecycleState.Stopped or AssistantRuntimeLifecycleState.Disposed
+                ? AssistantState.Stopped
+                : _turnState.ConversationState == AssistantState.Idle && _speechIngress.HasPendingListeningProjection
+                    ? AssistantState.Listening
+                    : _turnState.ConversationState;
 
-        public AssistantWakeMode WakeMode => _runtime.WakeMode;
+        public AssistantWakeMode WakeMode => _wakeup?.Mode ?? AssistantWakeMode.Disabled;
 
         /// <summary>
         /// Enqueues text for speech using the assistant's global TTS configuration. The returned
         /// completion task finishes after the request has been fully played or cancelled. Queue
         /// placement affects only requests that are waiting and never interrupts current playback.
         /// </summary>
-        public ValueTask<SpeechEnqueueResult> EnqueueSpeechAsync(string text, SpeechPlaybackQueuePosition queuePosition = SpeechPlaybackQueuePosition.Tail, CancellationToken cancellationToken = default)
-            => _runtime.EnqueueSpeechAsync(text, queuePosition, cancellationToken);
+        public ValueTask<SpeechEnqueueResult> EnqueueSpeechAsync(
+            string text,
+            SpeechPlaybackQueuePosition queuePosition = SpeechPlaybackQueuePosition.Tail,
+            CancellationToken cancellationToken = default)
+        {
+            _lifecycle.ThrowIfDisposed();
+            return _speechPlayback.EnqueueSpeechAsync(text, queuePosition, cancellationToken);
+        }
 
         /// <summary>Compatibility overload that appends to the queue.</summary>
         public ValueTask<SpeechEnqueueResult> EnqueueSpeechAsync(string text, CancellationToken cancellationToken)
@@ -50,24 +75,27 @@ namespace VoiceBox.Assistant
         /// playback continues with the next request. Does nothing when no request is active.
         /// </summary>
         public void StopCurrentSpeechPlayback()
-            => _runtime.StopCurrentSpeechPlayback();
+        {
+            _lifecycle.ThrowIfDisposed();
+            _speechPlayback.StopCurrentSpeechPlayback();
+        }
 
         public event EventHandler<AssistantStateChangedEventArgs>? StateChanged
         {
-            add => _runtime.StateChanged += value;
-            remove => _runtime.StateChanged -= value;
+            add => _events.StateChanged += value;
+            remove => _events.StateChanged -= value;
         }
 
         public event EventHandler<AssistantWakeModeChangedEventArgs>? WakeModeChanged
         {
-            add => _runtime.WakeModeChanged += value;
-            remove => _runtime.WakeModeChanged -= value;
+            add => _events.WakeModeChanged += value;
+            remove => _events.WakeModeChanged -= value;
         }
 
         public event EventHandler<AssistantWakeupDetectedEventArgs>? WakeupDetected
         {
-            add => _runtime.WakeupDetected += value;
-            remove => _runtime.WakeupDetected -= value;
+            add => _events.WakeupDetected += value;
+            remove => _events.WakeupDetected -= value;
         }
 
         /// <summary>
@@ -76,54 +104,50 @@ namespace VoiceBox.Assistant
         /// </summary>
         public event EventHandler<UserSpeakingEventArgs>? UserSpeaking
         {
-            add => _runtime.UserSpeaking += value;
-            remove => _runtime.UserSpeaking -= value;
+            add => _events.UserSpeaking += value;
+            remove => _events.UserSpeaking -= value;
         }
 
         public event EventHandler<UserSpokeEventArgs>? UserSpoke
         {
-            add => _runtime.UserSpoke += value;
-            remove => _runtime.UserSpoke -= value;
+            add => _events.UserSpoke += value;
+            remove => _events.UserSpoke -= value;
         }
 
         public event EventHandler<BargeInValidationEventArgs>? BargeInValidation
         {
-            add => _runtime.BargeInValidation += value;
-            remove => _runtime.BargeInValidation -= value;
+            add => _events.BargeInValidation += value;
+            remove => _events.BargeInValidation -= value;
         }
 
         public event EventHandler<AssistantFaultedEventArgs>? Faulted
         {
-            add => _runtime.Faulted += value;
-            remove => _runtime.Faulted -= value;
+            add => _events.Faulted += value;
+            remove => _events.Faulted -= value;
         }
 
         public event EventHandler<AssistantTextEventArgs>? AssistantText
         {
-            add => _runtime.AssistantText += value;
-            remove => _runtime.AssistantText -= value;
+            add => _events.AssistantText += value;
+            remove => _events.AssistantText -= value;
         }
 
         public event EventHandler<AssistantResponseGeneratedEventArgs>? AssistantResponseGenerated
         {
-            add => _runtime.AssistantResponseGenerated += value;
-            remove => _runtime.AssistantResponseGenerated -= value;
+            add => _events.AssistantResponseGenerated += value;
+            remove => _events.AssistantResponseGenerated -= value;
         }
 
         public event EventHandler<AssistantReplyEventArgs>? AssistantReplied
         {
-            add => _runtime.AssistantReplied += value;
-            remove => _runtime.AssistantReplied -= value;
+            add => _events.AssistantReplied += value;
+            remove => _events.AssistantReplied -= value;
         }
 
-        public Task StartAsync(CancellationToken ct = default)
-            => _runtime.StartAsync(ct);
+        public Task StartAsync(CancellationToken ct = default) => _lifecycle.StartAsync(ct);
 
-        public Task StopAsync()
-            => _runtime.StopAsync();
+        public Task StopAsync() => _lifecycle.StopAsync();
 
-        public void Dispose()
-            => _runtime.Dispose();
-
+        public void Dispose() => _lifecycle.Dispose();
     }
 }

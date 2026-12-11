@@ -27,22 +27,21 @@ public sealed class RenderAwareDtdService : IRenderAwareDtdService
     private bool _disposed;
 
     public RenderAwareDtdService(IOptions<RenderAwareDtdOptions> options)
+        : this((options ?? throw new ArgumentNullException(nameof(options))).Value ?? throw new ArgumentException("Render-aware DTD options value cannot be null.", nameof(options)))
+    {
+    }
+
+    public RenderAwareDtdService(RenderAwareDtdOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        RenderAwareDtdOptions configured = options.Value
-            ?? throw new ArgumentException("Render-aware DTD options value cannot be null.", nameof(options));
-        configured.Validate();
+        options.Validate();
 
-        _decisionThreshold = configured.Threshold;
+        _decisionThreshold = options.Threshold;
         _microphoneWindow = new StreamingOverlapBuffer(HopLengthSamples);
         _renderWindow = new StreamingOverlapBuffer(HopLengthSamples);
         _smoothingRing = new float[SmoothingWindowSize];
         // The rolling windows are the ORT input storage, avoiding a second full-window copy.
-        _runner = new RenderAwareDtdOnnxRunner(
-            configured.ResolveModelPath(),
-            configured,
-            _microphoneWindow.WindowBuffer,
-            _renderWindow.WindowBuffer);
+        _runner = new RenderAwareDtdOnnxRunner(options.ResolveModelPath(), options, _microphoneWindow.WindowBuffer, _renderWindow.WindowBuffer);
     }
 
     public int HopLength => HopLengthSamples;

@@ -6,12 +6,14 @@ using VoiceBox.Assistant.Modules.Speaker.Policies;
 namespace VoiceBox.Assistant.Modules.Speaker.Evidence;
 
 /// <summary>
-/// Shared hop-aligned window geometry and selection on the speaker identity timeline. Both
-/// verification readers and speech-gated prefetch use this single geometry formula so every caller
-/// names identical cache keys.
+/// Shared hop-aligned window geometry and single-pass selection + cache lookup on the speaker
+/// identity timeline. Returns already-fetched cache hits alongside window ranges so callers never
+/// perform a second cache lock acquisition per window.
 /// </summary>
 internal sealed class SpeakerEvidenceWindowSelector
 {
+    public readonly record struct SelectedWindow(SpeakerSampleRange Range, bool HasCachedEvidence, SpeakerWindowEvidence? CachedEvidence);
+
     private const int StackCandidateLimit = 64;
 
     private readonly SpeakerVerificationPolicy _policy;
@@ -22,12 +24,7 @@ internal sealed class SpeakerEvidenceWindowSelector
 
     public int HopSamples => _policy.HopSamples;
 
-    public SpeakerWindowGeometry ComputeGeometry(
-        in SpeakerEvidenceQuery query,
-        int windowCount,
-        long segmentOrigin,
-        long retainedEnd,
-        bool useFocusForRequiredEvidenceEnd)
+    public SpeakerWindowGeometry ComputeGeometry(in SpeakerEvidenceQuery query, int windowCount, long segmentOrigin, long retainedEnd, bool useFocusForRequiredEvidenceEnd)
     {
         long earliestWindowStart = AlignUp(query.CandidateStartSample, segmentOrigin, _policy.HopSamples);
         long availableEnd = Math.Min(query.CandidateEndSampleExclusive, retainedEnd);
@@ -50,12 +47,12 @@ internal sealed class SpeakerEvidenceWindowSelector
         return checked(alignedStart + coverage);
     }
 
-    /// <summary>All complete hop-aligned windows whose end lies in <c>(afterEnd, retainedEnd]</c>, newest last.</summary>
     public int EnumerateCompleteWindowEnds(long segmentOrigin, long afterEnd, long retainedEnd, Span<long> destination)
     {
         long firstEnd = checked(segmentOrigin + _policy.WindowSamples);
         if (retainedEnd < firstEnd)
             return 0;
+
         long lastEnd = firstEnd + (retainedEnd - firstEnd) / _policy.HopSamples * _policy.HopSamples;
         int count = 0;
         for (long end = lastEnd; end > afterEnd && end >= firstEnd && count < destination.Length; end -= _policy.HopSamples)
@@ -65,8 +62,9 @@ internal sealed class SpeakerEvidenceWindowSelector
     }
 
     /// <summary>
-    /// Selects candidate windows in chronological order: wakeup candidates rank by speech coverage
-    /// (breaking ties by focus midpoint); recent candidates pick the newest non-ineligible windows.
+    /// Single-pass selection + cache lookup: populates <paramref name="destination"/> in chronological
+    /// order with both the window range and any cached <see cref="SpeakerWindowEvidence"/> fetched
+    /// during selection.
     /// </summary>
     public int SelectWindows(
         in SpeakerEvidenceQuery query,
@@ -74,7 +72,7 @@ internal sealed class SpeakerEvidenceWindowSelector
         in SpeakerWindowGeometry geometry,
         SpeakerAudioTimelineBuffer timeline,
         SpeakerEvidenceCache cache,
-        Span<SpeakerSampleRange> destination,
+        Span<SelectedWindow> destination,
         out int skippedIneligible,
         out long latestEvaluatedWindowStart)
     {
@@ -86,24 +84,29 @@ internal sealed class SpeakerEvidenceWindowSelector
             return 0;
 
         bool isWakeup = query.Purpose == SpeakerVerificationPurpose.Wakeup;
-        WindowCandidate[]? rented = null;
-        Span<WindowCandidate> candidates = totalComplete <= StackCandidateLimit
-            ? stackalloc WindowCandidate[totalComplete]
-            : (rented = ArrayPool<WindowCandidate>.Shared.Rent(totalComplete)).AsSpan(0, totalComplete);
+        WindowCandidate[]? rentedCandidates = null;
+        SpeakerWindowEvidence?[]? rentedEvidence = null;
         try
         {
-            PopulateCandidates(in query, in geometry, isWakeup, timeline, cache, candidates, out latestEvaluatedWindowStart);
+            Span<WindowCandidate> candidates = totalComplete <= StackCandidateLimit
+                ? stackalloc WindowCandidate[totalComplete]
+                : (rentedCandidates = ArrayPool<WindowCandidate>.Shared.Rent(totalComplete)).AsSpan(0, totalComplete);
+            rentedEvidence = ArrayPool<SpeakerWindowEvidence?>.Shared.Rent(totalComplete);
+            Span<SpeakerWindowEvidence?> cachedEvidence = rentedEvidence.AsSpan(0, totalComplete);
+            PopulateCandidates(in query, in geometry, isWakeup, timeline, cache, candidates, cachedEvidence, out latestEvaluatedWindowStart);
             if (isWakeup)
-                return SelectWakeupWindows(in query, maxPick, candidates, destination);
+                return SelectWakeupWindows(in query, maxPick, candidates, cachedEvidence, destination);
 
-            int selectedCount = SelectRecentWindows(maxPick, candidates, destination);
+            int selectedCount = SelectRecentWindows(maxPick, candidates, cachedEvidence, destination);
             skippedIneligible = CountSkippedRecentIneligible(candidates, destination.Slice(0, selectedCount), targetWindowCount);
             return selectedCount;
         }
         finally
         {
-            if (rented is not null)
-                ArrayPool<WindowCandidate>.Shared.Return(rented);
+            if (rentedEvidence is not null)
+                ArrayPool<SpeakerWindowEvidence?>.Shared.Return(rentedEvidence, clearArray: true);
+            if (rentedCandidates is not null)
+                ArrayPool<WindowCandidate>.Shared.Return(rentedCandidates);
         }
     }
 
@@ -114,6 +117,7 @@ internal sealed class SpeakerEvidenceWindowSelector
         SpeakerAudioTimelineBuffer timeline,
         SpeakerEvidenceCache cache,
         Span<WindowCandidate> candidates,
+        Span<SpeakerWindowEvidence?> cachedEvidence,
         out long latestEvaluatedWindowStart)
     {
         latestEvaluatedWindowStart = -1;
@@ -124,25 +128,26 @@ internal sealed class SpeakerEvidenceWindowSelector
             long start = checked(geometry.EarliestWindowStart + (long)i * hopSamples);
             long end = checked(start + windowSamples);
             bool cachedHit = cache.TryGet(query.StreamEpoch, start, end, out SpeakerWindowEvidence cached);
+            cachedEvidence[i] = cachedHit ? cached : null;
             if (cachedHit)
                 latestEvaluatedWindowStart = start;
             bool knownIneligible = cachedHit && cached.Kind == SpeakerWindowEvidenceKind.Ineligible;
             if (!computeSpeechCoverage)
             {
-                candidates[i] = new WindowCandidate(start, end, 0, knownIneligible, false);
+                candidates[i] = new WindowCandidate(i, start, end, 0, knownIneligible, false);
                 continue;
             }
 
             if (cachedHit)
             {
-                candidates[i] = new WindowCandidate(start, end, cached.Quality.SpeechRatio, knownIneligible, true);
+                candidates[i] = new WindowCandidate(i, start, end, cached.Quality.SpeechRatio, knownIneligible, true);
                 continue;
             }
 
             if (timeline.TryCountSpeechSamples(query.StreamEpoch, start, end, _policy.MinFrameRms, out int windowSpeech, out _))
-                candidates[i] = new WindowCandidate(start, end, windowSpeech / (double)(end - start), false, true);
+                candidates[i] = new WindowCandidate(i, start, end, windowSpeech / (double)(end - start), false, true);
             else
-                candidates[i] = new WindowCandidate(start, end, -1, false, false);
+                candidates[i] = new WindowCandidate(i, start, end, -1, false, false);
         }
     }
 
@@ -150,7 +155,8 @@ internal sealed class SpeakerEvidenceWindowSelector
         in SpeakerEvidenceQuery query,
         int maxPick,
         ReadOnlySpan<WindowCandidate> candidates,
-        Span<SpeakerSampleRange> destination)
+        ReadOnlySpan<SpeakerWindowEvidence?> cachedEvidence,
+        Span<SelectedWindow> destination)
     {
         long focusCenter = query.HasFocusInterval
             ? checked(query.FocusStartSample + (query.FocusEndSampleExclusive - query.FocusStartSample) / 2)
@@ -164,10 +170,7 @@ internal sealed class SpeakerEvidenceWindowSelector
             if (!descriptor.IsSpeechRatioKnown || descriptor.SpeechRatio < 0)
                 continue;
 
-            var candidate = new RankedCandidate(
-                new SpeakerSampleRange(descriptor.StartSample, descriptor.EndSampleExclusive),
-                descriptor.SpeechRatio,
-                Math.Abs(descriptor.EndSampleExclusive - focusCenter));
+            var candidate = new RankedCandidate(descriptor.Index, new SpeakerSampleRange(descriptor.StartSample, descriptor.EndSampleExclusive), descriptor.SpeechRatio, Math.Abs(descriptor.EndSampleExclusive - focusCenter));
             int insert = 0;
             while (insert < bestCount && IsBetter(in best[insert], in candidate))
                 insert++;
@@ -183,23 +186,28 @@ internal sealed class SpeakerEvidenceWindowSelector
         }
 
         for (int i = 0; i < bestCount; i++)
-            destination[i] = best[i].Range;
+        {
+            SpeakerWindowEvidence? ev = cachedEvidence[best[i].Index];
+            destination[i] = new SelectedWindow(best[i].Range, ev is not null, ev);
+        }
+
         for (int i = 1; i < bestCount; i++)
         {
-            SpeakerSampleRange value = destination[i];
+            SelectedWindow value = destination[i];
             int j = i - 1;
-            while (j >= 0 && destination[j].EndSampleExclusive > value.EndSampleExclusive)
+            while (j >= 0 && destination[j].Range.EndSampleExclusive > value.Range.EndSampleExclusive)
             {
                 destination[j + 1] = destination[j];
                 j--;
             }
+
             destination[j + 1] = value;
         }
 
         return bestCount;
     }
 
-    private static int SelectRecentWindows(int maxPick, ReadOnlySpan<WindowCandidate> candidates, Span<SpeakerSampleRange> destination)
+    private static int SelectRecentWindows(int maxPick, ReadOnlySpan<WindowCandidate> candidates, ReadOnlySpan<SpeakerWindowEvidence?> cachedEvidence, Span<SelectedWindow> destination)
     {
         int picked = 0;
         for (int i = candidates.Length - 1; i >= 0 && picked < maxPick; i--)
@@ -207,17 +215,18 @@ internal sealed class SpeakerEvidenceWindowSelector
             ref readonly WindowCandidate descriptor = ref candidates[i];
             if (descriptor.IsKnownIneligible)
                 continue;
-            destination[picked++] = new SpeakerSampleRange(descriptor.StartSample, descriptor.EndSampleExclusive);
+            SpeakerWindowEvidence? ev = cachedEvidence[descriptor.Index];
+            destination[picked++] = new SelectedWindow(new SpeakerSampleRange(descriptor.StartSample, descriptor.EndSampleExclusive), ev is not null, ev);
         }
 
         destination.Slice(0, picked).Reverse();
         return picked;
     }
 
-    private static int CountSkippedRecentIneligible(ReadOnlySpan<WindowCandidate> candidates, ReadOnlySpan<SpeakerSampleRange> selected, int targetWindowCount)
+    private static int CountSkippedRecentIneligible(ReadOnlySpan<WindowCandidate> candidates, ReadOnlySpan<SelectedWindow> selected, int targetWindowCount)
     {
         bool scannedAll = selected.Length < targetWindowCount || selected.IsEmpty;
-        long oldestSelectedStart = scannedAll ? long.MinValue : selected[0].StartSample;
+        long oldestSelectedStart = scannedAll ? long.MinValue : selected[0].Range.StartSample;
         int skipped = 0;
         for (int i = candidates.Length - 1; i >= 0; i--)
         {
@@ -253,7 +262,7 @@ internal sealed class SpeakerEvidenceWindowSelector
     private static bool IsBetter(in RankedCandidate left, in RankedCandidate right)
         => left.SpeechRatio > right.SpeechRatio || (left.SpeechRatio == right.SpeechRatio && left.FocusDistance <= right.FocusDistance);
 
-    private readonly record struct WindowCandidate(long StartSample, long EndSampleExclusive, double SpeechRatio, bool IsKnownIneligible, bool IsSpeechRatioKnown);
+    private readonly record struct WindowCandidate(int Index, long StartSample, long EndSampleExclusive, double SpeechRatio, bool IsKnownIneligible, bool IsSpeechRatioKnown);
 
-    private readonly record struct RankedCandidate(SpeakerSampleRange Range, double SpeechRatio, long FocusDistance);
+    private readonly record struct RankedCandidate(int Index, SpeakerSampleRange Range, double SpeechRatio, long FocusDistance);
 }

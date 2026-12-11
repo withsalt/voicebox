@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
@@ -60,8 +59,7 @@ internal sealed class RenderAwarePlaybackBargeInDetectorFactory : IPlaybackBarge
         }
     }
 
-    private IRenderAwareDtdService CreateDtd()
-        => new RenderAwareDtdService(Options.Create(_options.Dtd.Model));
+    private IRenderAwareDtdService CreateDtd() => new RenderAwareDtdService(_options.Dtd.Model);
 
     private IRenderDelayEstimator CreateDelayEstimator()
         => new CompositeRenderDelayEstimator(

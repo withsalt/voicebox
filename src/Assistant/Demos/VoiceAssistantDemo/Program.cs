@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using VoiceAssistantDemo.Configuration;
 using VoiceAssistantDemo.ConsoleUI;
+using VoiceAssistantDemo.Diagnostics;
 using VoiceAssistantDemo.Logging;
 using VoiceAssistantDemo.Presentation;
 using VoiceAssistantDemo.Tools;
@@ -9,7 +10,6 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Builder;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Assistant.Diagnostics.Recording;
 using VoiceBox.Assistant.SpeakerEnrollment;
 using VoiceBox.APM.WebRtc;
 

@@ -3,13 +3,14 @@ using VoiceBox.Assistant.Modules.Speaker.Models;
 namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 
 /// <summary>
-/// Pure functional core for speaker verification decisions, combining compacted growing-window
-/// evaluation, quality-weighted multi-window embedding fusion, echo-dominance rejection, and
-/// continuous SPRT LLR acceptance/rejection. Holds zero runtime infrastructure or mutable state.
+/// Pure static functional core for speaker verification decisions and lossless
+/// <see cref="SpeakerVerificationResult"/> assembly. Combines compacted growing-window evaluation,
+/// quality-weighted multi-window embedding fusion, echo-dominance rejection, and continuous SPRT LLR
+/// acceptance/rejection with zero mutable state or runtime dependencies.
 /// </summary>
-internal sealed class SpeakerDecisionPolicy
+internal static class SpeakerDecisionPolicy
 {
-    public SpeakerEvaluationDecision Decide(
+    public static SpeakerEvaluationDecision Decide(
         in SpeakerCandidateProgress progress,
         in SpeakerEvidenceSummary summary,
         SpeakerPurposePolicy policy,
@@ -18,7 +19,6 @@ internal sealed class SpeakerDecisionPolicy
     {
         ArgumentNullException.ThrowIfNull(policy);
 
-        // 1. Basic unavailability or timeline/range failure.
         if (readFailure != SpeakerVerificationReason.None)
             return SpeakerEvaluationDecision.Unavailable(readFailure, policy.RequiredMatches);
 
@@ -26,14 +26,12 @@ internal sealed class SpeakerDecisionPolicy
         bool hasCompactedScored = summary.Compacted.State == SpeakerCompactedObservationState.Scored;
         int fullCoverageSpeech = progress.FullCoverageSpeechSamples > 0 ? progress.FullCoverageSpeechSamples : policy.MinimumSpeechSamples;
 
-        // 2. High-confidence fast acceptance (SPRT upper fast boundary) with zero rejected votes and no echo dominance.
         if (summary.RejectedWindows == 0 && !summary.HasEchoDominatedEvidence && speechSufficientOrFocus &&
             TrySelectPositiveSource(in summary, hasCompactedScored, requireHighConfidence: true, out SpeakerSampleRange hcRange, out long hcPriorEnd, out SpeakerWindowScore hcScore))
         {
             return SpeakerEvaluationDecision.Match(SpeakerVerificationReason.HighConfidenceMatch, requiredMatches: 1, hcRange, hcPriorEnd, hcScore, highConfidence: true);
         }
 
-        // 3. Strong upstream evidence or recent owner prior + positive current match.
         bool strongUpstream = policy.AllowStrongUpstreamOneVote && progress.StrongUpstreamEvidence;
         bool recentOwnerPrior = progress.HasRecentOwnerPrior;
         if (summary.RejectedWindows == 0 && !summary.HasEchoDominatedEvidence && (strongUpstream || recentOwnerPrior) && speechSufficientOrFocus &&
@@ -49,7 +47,6 @@ internal sealed class SpeakerDecisionPolicy
                 usedRecentOwnerPrior: !strongUpstream && recentOwnerPrior);
         }
 
-        // 4. Multi-window majority, compacted growing/short utterance match, or quality-weighted fused SPRT match.
         if (summary.MatchedWindows >= policy.RequiredMatches && progress.SpeechSufficient && !summary.HasEchoDominatedEvidence)
         {
             SpeakerSampleRange supporting = CombineRange(summary.FirstMatchedRange, summary.LatestMatchedRange, summary.LatestScoredRange);
@@ -64,14 +61,7 @@ internal sealed class SpeakerDecisionPolicy
                 || summary.MatchedWindows >= policy.RequiredMatches
                 || summary.Compacted.Score.LogLikelihoodRatio >= 1.5f;
             if (sufficientCompactedEvidence)
-            {
-                return SpeakerEvaluationDecision.Match(
-                    SpeakerVerificationReason.CompactedUtteranceMatch,
-                    requiredMatches: 1,
-                    summary.Compacted.Range,
-                    summary.Compacted.Range.EndSampleExclusive,
-                    summary.Compacted.Score);
-            }
+                return SpeakerEvaluationDecision.Match(SpeakerVerificationReason.CompactedUtteranceMatch, requiredMatches: 1, summary.Compacted.Range, summary.Compacted.Range.EndSampleExclusive, summary.Compacted.Score);
         }
 
         if (summary.HasFusedScore
@@ -83,25 +73,13 @@ internal sealed class SpeakerDecisionPolicy
             && summary.CumulativeLlr >= 0f)
         {
             SpeakerSampleRange supporting = CombineRange(summary.FirstMatchedRange, summary.LatestMatchedRange, summary.LatestScoredRange);
-            return SpeakerEvaluationDecision.Match(
-                SpeakerVerificationReason.AggregatedMatch,
-                policy.RequiredMatches,
-                supporting,
-                supporting.EndSampleExclusive,
-                summary.FusedScore);
+            return SpeakerEvaluationDecision.Match(SpeakerVerificationReason.AggregatedMatch, policy.RequiredMatches, supporting, supporting.EndSampleExclusive, summary.FusedScore);
         }
 
-        // 5. Early rejection: echo-dominated mismatch, compacted mismatch, or majority mismatch.
         if (CanRejectBeforeExhausted(completionMode) || progress.CandidateExhausted)
         {
             if (hasCompactedScored && summary.Compacted.Score.IsEchoDominated && summary.MatchedWindows == 0)
-            {
-                return SpeakerEvaluationDecision.Mismatch(
-                    SpeakerVerificationReason.EchoDominatedMismatch,
-                    requiredMatches: 1,
-                    summary.Compacted.Range,
-                    summary.Compacted.Score);
-            }
+                return SpeakerEvaluationDecision.Mismatch(SpeakerVerificationReason.EchoDominatedMismatch, requiredMatches: 1, summary.Compacted.Range, summary.Compacted.Score);
 
             if (summary.RejectedWindows >= policy.RequiredMatches
                 && summary.MatchedWindows == 0
@@ -131,8 +109,6 @@ internal sealed class SpeakerDecisionPolicy
             }
         }
 
-        // 6. Inference need: keep existing in-flight candidate job, else echo-masked CompactedNearEnd,
-        // else earliest missing standard window, else clean Compacted.
         if (progress.ActiveCandidateJob.IsValid)
             return SpeakerEvaluationDecision.WaitForExistingInference(progress.ActiveCandidateJob);
 
@@ -145,7 +121,6 @@ internal sealed class SpeakerDecisionPolicy
         if (summary.Compacted.State == SpeakerCompactedObservationState.Missing && summary.Compacted.Range.IsValid)
             return SpeakerEvaluationDecision.ScheduleInference(summary.Compacted.Range, summary.Compacted.Mode);
 
-        // 7. Continue collecting / waiting for audio according to purpose completion semantics.
         if (!progress.GeometryComplete && !progress.CandidateExhausted)
             return SpeakerEvaluationDecision.WaitForAudio(progress.SpeechSufficient ? SpeakerVerificationReason.WaitingForEvidence : SpeakerVerificationReason.CollectingCandidate);
 
@@ -155,12 +130,9 @@ internal sealed class SpeakerDecisionPolicy
         if (progress.GeometryComplete && !progress.CandidateExhausted && KeepsSlidingWhileOpen(completionMode))
             return SpeakerEvaluationDecision.WaitForAudio(SpeakerVerificationReason.WaitingForEvidence);
 
-        // 8. Terminal without match.
         if (summary.ObservedWindows == 0 && !hasCompactedScored && (summary.FailedWindows > 0 || summary.Compacted.State == SpeakerCompactedObservationState.Failed))
         {
-            SpeakerVerificationReason failure = summary.Compacted.State == SpeakerCompactedObservationState.Failed
-                ? summary.Compacted.FailureReason
-                : summary.LatestFailureReason;
+            SpeakerVerificationReason failure = summary.Compacted.State == SpeakerCompactedObservationState.Failed ? summary.Compacted.FailureReason : summary.LatestFailureReason;
             return SpeakerEvaluationDecision.Unavailable(failure == SpeakerVerificationReason.None ? SpeakerVerificationReason.ProviderError : failure, policy.RequiredMatches);
         }
 
@@ -193,7 +165,144 @@ internal sealed class SpeakerDecisionPolicy
             summary.BestWindowScore);
     }
 
-    /// <summary>Decides whether compacted speech evaluation is warranted for the current evidence state.</summary>
+    public static SpeakerEvaluationDecision ResolveScheduleReceipt(
+        in SpeakerCandidateProgress progress,
+        in SpeakerEvidenceSummary summary,
+        SpeakerPurposePolicy policy,
+        SpeakerPurposeCompletionMode completionMode,
+        in SpeakerScheduleReceipt receipt)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+
+        return receipt.Result switch
+        {
+            SpeakerScheduleResult.Queued => SpeakerEvaluationDecision.WaitForExistingInference(receipt.PendingWindow),
+            SpeakerScheduleResult.AlreadyKnown when receipt.HasPendingWindow => SpeakerEvaluationDecision.WaitForExistingInference(receipt.PendingWindow),
+            SpeakerScheduleResult.CandidateBusy => SpeakerEvaluationDecision.WaitForExistingInference(receipt.PendingWindow),
+            SpeakerScheduleResult.Stopped => SpeakerEvaluationDecision.Unavailable(SpeakerVerificationReason.RuntimeStopping, policy.RequiredMatches),
+            SpeakerScheduleResult.Overloaded => MapOverload(in progress, in summary, policy, completionMode),
+            _ => SpeakerEvaluationDecision.WaitForExistingInference(SpeakerSampleRange.Empty),
+        };
+    }
+
+    /// <summary>
+    /// Lossless assembly from a decision + read snapshot into the final <see cref="SpeakerVerificationResult"/>,
+    /// preserving all diagnostic, pending-window, confidence, prior, LLR, competitor, and orthogonal fields.
+    /// </summary>
+    public static SpeakerVerificationResult BuildResult(
+        in SpeakerEvidenceQuery query,
+        in SpeakerEvidenceReadSnapshot read,
+        in SpeakerEvaluationDecision decision,
+        out long priorEvidenceEnd)
+    {
+        priorEvidenceEnd = 0;
+        SpeakerPurposePolicy policy = read.PurposePolicy;
+        SpeakerCandidateProgress progress = read.Progress;
+        SpeakerEvidenceSummary summary = read.Summary;
+
+        if (decision.Kind != SpeakerEvaluationDecisionKind.Final)
+        {
+            return SpeakerVerificationResult.Pending(
+                policy.Threshold,
+                in query,
+                decision.Reason,
+                summary.ObservedWindows,
+                summary.MatchedWindows,
+                policy.RequiredMatches,
+                summary.AmbiguousWindows,
+                summary.RejectedWindows,
+                summary.InvalidWindows,
+                progress.RequiredEvidenceEnd,
+                summary.MissingWindows,
+                summary.LatestEvaluatedWindowStartSample) with
+            {
+                Score = summary.BestScore,
+                CentroidScore = summary.BestWindowScore.CentroidScore,
+                BestPrototypeScore = summary.BestWindowScore.BestPrototypeScore,
+                Top2MeanScore = summary.BestWindowScore.Top2MeanScore,
+                PendingWindowStartSample = decision.PendingWindow.StartSample,
+                PendingWindowEndSampleExclusive = decision.PendingWindow.EndSampleExclusive,
+                LogLikelihoodRatio = summary.CumulativeLlr,
+                CompetitorScore = summary.HasBestScore ? summary.BestWindowScore.CompetitorScore : float.NaN,
+                OrthogonalOwnerScore = summary.HasBestScore ? summary.BestWindowScore.OrthogonalOwnerScore : float.NaN,
+            };
+        }
+
+        switch (decision.Status)
+        {
+            case SpeakerVerificationStatus.Match:
+            case SpeakerVerificationStatus.Mismatch:
+                bool isMatch = decision.Status == SpeakerVerificationStatus.Match;
+                long evidenceStart = decision.SupportingRange.IsValid ? decision.SupportingRange.StartSample : query.CandidateStartSample;
+                long evidenceEnd = decision.SupportingRange.IsValid ? decision.SupportingRange.EndSampleExclusive : query.CandidateEndSampleExclusive;
+                if (isMatch)
+                    priorEvidenceEnd = decision.PriorEvidenceEnd > 0 ? decision.PriorEvidenceEnd : evidenceEnd;
+
+                return new SpeakerVerificationResult(
+                    decision.Status,
+                    decision.Score,
+                    policy.Threshold,
+                    query.StreamEpoch,
+                    evidenceStart,
+                    evidenceEnd,
+                    decision.Reason,
+                    summary.ObservedWindows,
+                    summary.MatchedWindows,
+                    decision.RequiredMatches,
+                    isMatch && decision.HighConfidenceMatch,
+                    summary.AmbiguousWindows,
+                    summary.RejectedWindows,
+                    summary.InvalidWindows,
+                    isMatch && decision.UsedStrongUpstreamEvidence,
+                    isMatch && decision.UsedRecentOwnerPrior,
+                    progress.RequiredEvidenceEnd,
+                    decision.ReportedScore.CentroidScore,
+                    decision.ReportedScore.BestPrototypeScore,
+                    decision.ReportedScore.Top2MeanScore,
+                    query.CandidateId,
+                    MissingWindows: summary.MissingWindows,
+                    LatestEvaluatedWindowStartSample: summary.LatestEvaluatedWindowStartSample,
+                    LogLikelihoodRatio: decision.ReportedScore.LogLikelihoodRatio,
+                    CompetitorScore: decision.ReportedScore.CompetitorScore,
+                    OrthogonalOwnerScore: decision.ReportedScore.OrthogonalOwnerScore);
+
+            case SpeakerVerificationStatus.InsufficientEvidence:
+                return SpeakerVerificationResult.InsufficientEvidence(
+                    policy.Threshold,
+                    in query,
+                    decision.Reason,
+                    summary.ObservedWindows,
+                    summary.MatchedWindows,
+                    decision.RequiredMatches,
+                    summary.AmbiguousWindows,
+                    summary.RejectedWindows,
+                    summary.InvalidWindows,
+                    progress.RequiredEvidenceEnd,
+                    summary.MissingWindows,
+                    decision.Score,
+                    decision.ReportedScore.CentroidScore,
+                    decision.ReportedScore.BestPrototypeScore,
+                    decision.ReportedScore.Top2MeanScore,
+                    summary.LatestEvaluatedWindowStartSample) with
+                {
+                    LogLikelihoodRatio = summary.CumulativeLlr,
+                    CompetitorScore = decision.HasReportedScore ? decision.ReportedScore.CompetitorScore : float.NaN,
+                    OrthogonalOwnerScore = decision.HasReportedScore ? decision.ReportedScore.OrthogonalOwnerScore : float.NaN,
+                };
+
+            default:
+                return SpeakerVerificationResult.Unavailable(
+                    policy.Threshold,
+                    in query,
+                    decision.Reason,
+                    decision.RequiredMatches,
+                    summary.InvalidWindows,
+                    summary.MissingWindows,
+                    progress.RequiredEvidenceEnd,
+                    summary.LatestEvaluatedWindowStartSample);
+        }
+    }
+
     public static bool ShouldRequestCompactedObservation(
         SpeakerPurposePolicy policy,
         SpeakerPurposeCompletionMode completionMode,
@@ -233,27 +342,6 @@ internal sealed class SpeakerDecisionPolicy
             return false;
 
         return isShortUtterance || hasEchoMasking || hasSilenceDilution || isGrowingUtterance;
-    }
-
-    /// <summary>Pure mapping of a scheduler receipt after requesting a new inference job.</summary>
-    public SpeakerEvaluationDecision ResolveScheduleReceipt(
-        in SpeakerCandidateProgress progress,
-        in SpeakerEvidenceSummary summary,
-        SpeakerPurposePolicy policy,
-        SpeakerPurposeCompletionMode completionMode,
-        in SpeakerScheduleReceipt receipt)
-    {
-        ArgumentNullException.ThrowIfNull(policy);
-
-        return receipt.Result switch
-        {
-            SpeakerScheduleResult.Queued => SpeakerEvaluationDecision.WaitForExistingInference(receipt.PendingWindow),
-            SpeakerScheduleResult.AlreadyKnown when receipt.HasPendingWindow => SpeakerEvaluationDecision.WaitForExistingInference(receipt.PendingWindow),
-            SpeakerScheduleResult.CandidateBusy => SpeakerEvaluationDecision.WaitForExistingInference(receipt.PendingWindow),
-            SpeakerScheduleResult.Stopped => SpeakerEvaluationDecision.Unavailable(SpeakerVerificationReason.RuntimeStopping, policy.RequiredMatches),
-            SpeakerScheduleResult.Overloaded => MapOverload(in progress, in summary, policy, completionMode),
-            _ => SpeakerEvaluationDecision.WaitForExistingInference(SpeakerSampleRange.Empty),
-        };
     }
 
     private static bool TrySelectPositiveSource(

@@ -1,3 +1,4 @@
+using System.Buffers;
 using VoiceBox.Assistant.Modules.Speaker.Buffering;
 using VoiceBox.Assistant.Modules.Speaker.Diagnostics;
 using VoiceBox.Assistant.Modules.Speaker.Models;
@@ -98,33 +99,44 @@ internal sealed class SpeakerEvidenceReader
             segmentStart,
             retainedEnd,
             useFocusForRequiredEvidenceEnd: query.Purpose == SpeakerVerificationPurpose.Wakeup);
-        Span<SpeakerSampleRange> selectedWindows = stackalloc SpeakerSampleRange[Math.Max(1, confirmation.WindowCount)];
-        int selectedCount = _windows.SelectWindows(
-            in query,
-            confirmation.WindowCount,
-            in geometry,
-            _timeline,
-            _cache,
-            selectedWindows,
-            out int skippedIneligible,
-            out long latestEvaluatedWindowStart);
+        int slotCapacity = Math.Max(1, confirmation.WindowCount);
+        SpeakerEvidenceWindowSelector.SelectedWindow[] rentedSelected = ArrayPool<SpeakerEvidenceWindowSelector.SelectedWindow>.Shared.Rent(slotCapacity);
+        SpeakerEvidenceSummary summary;
+        int selectedCount;
+        try
+        {
+            Span<SpeakerEvidenceWindowSelector.SelectedWindow> selectedWindows = rentedSelected.AsSpan(0, slotCapacity);
+            selectedCount = _windows.SelectWindows(
+                in query,
+                confirmation.WindowCount,
+                in geometry,
+                _timeline,
+                _cache,
+                selectedWindows,
+                out int skippedIneligible,
+                out long latestEvaluatedWindowStart);
 
-        SpeakerCompetitorSnapshot competitors = _competitors.Snapshot;
-        SpeakerEvidenceSummary summary = SummarizeEvidence(
-            in query,
-            confirmation,
-            bankKind,
-            bank,
-            competitors,
-            completionMode,
-            selectedWindows.Slice(0, selectedCount),
-            skippedIneligible,
-            latestEvaluatedWindowStart,
-            availableEnd,
-            candidateExhausted,
-            useNearEndMask,
-            in speechMetrics,
-            recordCacheDiagnostics);
+            SpeakerCompetitorSnapshot competitors = _competitors.Snapshot;
+            summary = SummarizeEvidence(
+                in query,
+                confirmation,
+                bankKind,
+                bank,
+                competitors,
+                completionMode,
+                selectedWindows.Slice(0, selectedCount),
+                skippedIneligible,
+                latestEvaluatedWindowStart,
+                availableEnd,
+                candidateExhausted,
+                useNearEndMask,
+                in speechMetrics,
+                recordCacheDiagnostics);
+        }
+        finally
+        {
+            ArrayPool<SpeakerEvidenceWindowSelector.SelectedWindow>.Shared.Return(rentedSelected, clearArray: true);
+        }
         _scheduler.TryGetPendingWindow(query.CandidateId, out SpeakerSampleRange activeCandidateJob);
 
         int fullCoverageSpeech = checked((int)Math.Min(
@@ -162,7 +174,7 @@ internal sealed class SpeakerEvidenceReader
         SpeakerPrototypeBank bank,
         SpeakerCompetitorSnapshot competitors,
         SpeakerPurposeCompletionMode completionMode,
-        ReadOnlySpan<SpeakerSampleRange> selectedWindows,
+        ReadOnlySpan<SpeakerEvidenceWindowSelector.SelectedWindow> selectedWindows,
         int skippedIneligible,
         long latestEvaluatedWindowStart,
         long availableEnd,
@@ -200,8 +212,9 @@ internal sealed class SpeakerEvidenceReader
 
         for (int i = 0; i < selectedWindows.Length; i++)
         {
-            SpeakerSampleRange range = selectedWindows[i];
-            if (!_cache.TryGet(query.StreamEpoch, range.StartSample, range.EndSampleExclusive, out SpeakerWindowEvidence evidence))
+            SpeakerEvidenceWindowSelector.SelectedWindow selected = selectedWindows[i];
+            SpeakerSampleRange range = selected.Range;
+            if (!selected.HasCachedEvidence || selected.CachedEvidence is not { } evidence)
             {
                 if (recordCacheDiagnostics)
                     _diagnostics.RecordCacheMiss();
@@ -557,5 +570,5 @@ internal sealed class SpeakerEvidenceReader
     }
 
     private static SpeakerEvidenceReadSnapshot Failed(SpeakerPurposePolicy policy, SpeakerPurposeCompletionMode completionMode, SpeakerVerificationReason reason)
-        => new(policy, completionMode, reason, 0, default, default);
+        => new(policy, completionMode, reason, 0, default, SpeakerEvidenceSummary.Empty);
 }

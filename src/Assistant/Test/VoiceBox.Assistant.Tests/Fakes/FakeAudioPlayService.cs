@@ -17,6 +17,7 @@ internal sealed class FakeAudioPlayService : IAudioPlayService
     public int ClearQueueCount { get; private set; }
     public int EnqueuedSamples => Volatile.Read(ref _enqueuedSamples);
     public bool AutoCompletePlayback { get; set; } = true;
+    public float Gain { get; private set; } = 1.0f;
     public bool Disposed { get; private set; }
 
     public event EventHandler? OnPlaybackCompleted;
@@ -74,6 +75,8 @@ internal sealed class FakeAudioPlayService : IAudioPlayService
         IsPlaying = false;
         OnPlaybackCompleted?.Invoke(this, EventArgs.Empty);
     }
+
+    public void SetPlaybackGain(float gain) => Gain = gain;
 
     public void Dispose() => Disposed = true;
 }

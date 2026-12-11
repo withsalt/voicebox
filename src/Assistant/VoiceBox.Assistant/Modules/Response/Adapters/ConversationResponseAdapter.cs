@@ -2,19 +2,9 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using VoiceBox.Assistant.Conversation.Abstractions;
+using VoiceBox.Assistant.Modules.Response.Models;
 
 namespace VoiceBox.Assistant.Modules.Response.Adapters;
-
-/// <summary>Protocol-validated update consumed by the response module.</summary>
-internal abstract record ConversationTurnEvent;
-
-internal sealed record ConversationTurnThinking(string Text) : ConversationTurnEvent;
-
-internal sealed record ConversationTurnText(string Text, bool EndsTextSegment) : ConversationTurnEvent;
-
-internal sealed record ConversationTurnCompleted(Guid RequestId) : ConversationTurnEvent;
-
-internal sealed class ConversationProtocolException(string message) : Exception(message);
 
 /// <summary>
 /// Associates each Assistant-driven request with its own id, validates the conversation protocol
@@ -82,10 +72,9 @@ internal sealed class ConversationResponseAdapter
                         {
                             throw new ConversationProtocolException("The conversation completed update does not match its visible text.");
                         }
-                        yield return new ConversationTurnCompleted(requestId);
                         break;
                     default:
-                        throw new ConversationProtocolException($"Unsupported conversation update '{update.GetType().Name}'.");
+                        throw new ConversationProtocolException($"Unsupported conversation update '{update?.GetType().Name ?? "null"}'.");
                 }
             }
 
@@ -93,6 +82,8 @@ internal sealed class ConversationResponseAdapter
             {
                 throw new ConversationProtocolException("The conversation ended without a completed update.");
             }
+
+            yield return new ConversationTurnCompleted(requestId);
         }
         finally
         {

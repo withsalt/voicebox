@@ -1,27 +1,37 @@
-using VoiceBox.Assistant.Api.Playback;
+using Microsoft.Extensions.Logging;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Playback;
+using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
+using VoiceBox.Assistant.Modules.Playback.Buffering;
 using VoiceBox.Assistant.Modules.Playback.Models;
-using VoiceBox.Assistant.Modules.Playback.Contracts;
+using VoiceBox.Audio.Common.Resampling.Service;
+using VoiceBox.Core.Services.TTSService;
+using VoiceBox.Core.Services.TTSService.Models;
 
 namespace VoiceBox.Assistant.Modules.Playback.Controllers;
 
 /// <summary>
-/// Serializes all logical text-to-speech requests before they reach the device PCM queue.
-/// The coordinator deliberately owns no TTS or audio provider; <see cref="PlaybackModule"/>
-/// supplies the request executor so the existing pump remains the single synthesis boundary.
+/// Owns active speech playback execution, owner-scoped stop/duck/restore, and the direct device
+/// PCM boundary, delegating bounded request queueing to <see cref="BoundedPlaybackQueue"/>.
+/// Has zero reverse dependencies on Runtime or BargeIn.
 /// </summary>
 internal sealed class SpeechPlaybackCoordinator : IDisposable
 {
     private const int QueueCapacity = 32;
 
     private readonly object _gate = new();
-    private readonly LinkedList<SpeechPlaybackRequest> _requests = [];
-    private readonly SemaphoreSlim _availableItems = new(0);
-    private readonly SemaphoreSlim _availableSlots = new(QueueCapacity, QueueCapacity);
-    private readonly ISpeechPlaybackRequestExecutor _executor;
-    private readonly IPlaybackDeviceControl _deviceQueue;
-    private readonly HashSet<long> _admittedTurnIds = [];
-    private long _nextRequestId;
+    private readonly BoundedPlaybackQueue _queue = new(QueueCapacity);
+    private readonly IStreamTTSService _tts;
+    private readonly TtsSynthesisOptions? _ttsOptions;
+    private readonly IAssistantAudioOutput _audioOutput;
+    private readonly PlaybackStartupGuard _startupGuard;
+    private readonly ILogger _logger;
+    private readonly VoiceAssistantOptions _options;
+    private readonly AudioResampleService _resampler;
+    private readonly Action<long>? _onPlaybackStarted;
+    private readonly Action<long, string>? _onSpeechScheduled;
     private CancellationTokenSource? _runCancellation;
     private Task? _worker;
     private SpeechPlaybackRequest? _active;
@@ -31,10 +41,49 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
     private bool _stopping;
     private bool _disposed;
 
-    public SpeechPlaybackCoordinator(ISpeechPlaybackRequestExecutor executor, IPlaybackDeviceControl deviceQueue)
+    public SpeechPlaybackCoordinator(
+        IStreamTTSService tts,
+        IAssistantAudioOutput audioOutput,
+        PlaybackStartupGuard startupGuard,
+        ILogger logger,
+        VoiceAssistantOptions options,
+        int targetSampleRate,
+        int targetChannels,
+        Action<long>? onPlaybackStarted = null,
+        Action<long, string>? onSpeechScheduled = null)
     {
-        _executor = executor ?? throw new ArgumentNullException(nameof(executor));
-        _deviceQueue = deviceQueue ?? throw new ArgumentNullException(nameof(deviceQueue));
+        _tts = tts ?? throw new ArgumentNullException(nameof(tts));
+        _audioOutput = audioOutput ?? throw new ArgumentNullException(nameof(audioOutput));
+        _startupGuard = startupGuard ?? throw new ArgumentNullException(nameof(startupGuard));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        if (targetSampleRate <= 0)
+            throw new ArgumentOutOfRangeException(nameof(targetSampleRate), "Target sample rate must be > 0.");
+        if (targetChannels <= 0)
+            throw new ArgumentOutOfRangeException(nameof(targetChannels), "Target channels must be > 0.");
+
+        _ttsOptions = options.TtsVoice is null && options.TtsSpeed is null
+            ? null
+            : new TtsSynthesisOptions
+            {
+                Voice = options.TtsVoice,
+                Speed = options.TtsSpeed,
+            };
+        _resampler = new AudioResampleService(new AudioResampleOptions
+        {
+            TargetSampleRate = targetSampleRate,
+            TargetChannels = targetChannels,
+        });
+        _onPlaybackStarted = onPlaybackStarted;
+        _onSpeechScheduled = onSpeechScheduled;
+    }
+
+    public bool IsPlaybackActive => _audioOutput.IsPlaying || _audioOutput.CurrentQueueSize > 0;
+
+    /// <summary>The turn owning the active request, or null when none (or the active request is host speech).</summary>
+    public long? ActiveOwnerTurnId
+    {
+        get { lock (_gate) return _active?.OwnerTurnId; }
     }
 
     public Task Start(CancellationToken runCancellation)
@@ -48,10 +97,36 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
 
             _started = true;
             _stopping = false;
+            _queue.Open();
             _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellation);
             _worker = RunAsync(_runCancellation.Token);
             return _worker;
         }
+    }
+
+    public async Task<string> PlayAsync(long turnId, IAsyncEnumerable<SpeakableTextDelta> text, CancellationToken cancellationToken)
+    {
+        if (turnId <= 0)
+            throw new ArgumentOutOfRangeException(nameof(turnId));
+        ArgumentNullException.ThrowIfNull(text);
+
+        SpeechEnqueueResult submission = await EnqueueAsync(turnId, text, cancellationToken).ConfigureAwait(false);
+        Task<string> completion = (Task<string>)submission.Completion;
+        try
+        {
+            return await completion.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException exception) when (completion.IsCanceled)
+        {
+            throw new ResponsePlaybackCanceledException(exception);
+        }
+    }
+
+    public async ValueTask<SpeechEnqueueResult> EnqueueSpeechAsync(string text, SpeechPlaybackQueuePosition queuePosition, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        cancellationToken.ThrowIfCancellationRequested();
+        return await EnqueueAsync(ownerTurnId: null, ToTextStream(text, cancellationToken), cancellationToken, queuePosition).ConfigureAwait(false);
     }
 
     public async ValueTask<SpeechEnqueueResult> EnqueueAsync(
@@ -61,123 +136,87 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         SpeechPlaybackQueuePosition queuePosition = SpeechPlaybackQueuePosition.Tail)
     {
         ArgumentNullException.ThrowIfNull(text);
-        if (queuePosition is not SpeechPlaybackQueuePosition.Head and
-            not SpeechPlaybackQueuePosition.Tail)
-        {
+        if (queuePosition is not SpeechPlaybackQueuePosition.Head and not SpeechPlaybackQueuePosition.Tail)
             throw new ArgumentOutOfRangeException(nameof(queuePosition), queuePosition, null);
-        }
 
-        SpeechPlaybackRequest request;
+        CancellationToken runToken;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_started || _stopping || _runCancellation is null)
                 throw new InvalidOperationException("Speech playback coordinator is not running.");
-
-            if (ownerTurnId is > 0 && !_admittedTurnIds.Add(ownerTurnId.Value))
-            {
-                throw new InvalidOperationException($"Playback operation for turn '{ownerTurnId.Value}' is already queued or active.");
-            }
-
-            request = new SpeechPlaybackRequest(
-                Interlocked.Increment(ref _nextRequestId),
-                ownerTurnId,
-                text,
-                cancellationToken,
-                _runCancellation.Token);
+            runToken = _runCancellation.Token;
         }
 
-        bool slotReserved = false;
+        SpeechPlaybackRequest request = await _queue.EnqueueAsync(ownerTurnId, text, cancellationToken, runToken, queuePosition).ConfigureAwait(false);
+        return new SpeechEnqueueResult(request.RequestId, request.CompletionSource.Task);
+    }
+
+    public void StopCurrentSpeechPlayback()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        if (TryStopActivePlayback(expectedOwnerTurnId: null) == PlaybackStopOutcome.Stopped)
+            _startupGuard.Clear();
+    }
+
+    public bool StopOwnedPlayback(long expectedOwnerTurnId)
+    {
+        if (expectedOwnerTurnId <= 0)
+            return false;
+
+        PlaybackStopOutcome outcome;
         try
         {
-            await _availableSlots.WaitAsync(request.Cancellation.Token).ConfigureAwait(false);
-            slotReserved = true;
-
-            lock (_gate)
-            {
-                if (!_started || _stopping || _runCancellation is null)
-                    throw new InvalidOperationException("Speech playback coordinator is not running.");
-
-                if (queuePosition == SpeechPlaybackQueuePosition.Head)
-                    _requests.AddFirst(request);
-                else
-                    _requests.AddLast(request);
-            }
-
-            _availableItems.Release();
-            slotReserved = false;
-            return new SpeechEnqueueResult(request.RequestId, request.CompletionSource.Task);
+            outcome = TryStopActivePlayback(expectedOwnerTurnId);
         }
-        catch
+        catch (Exception exception)
         {
-            if (slotReserved)
-                _availableSlots.Release();
-            RemoveAdmittedTurn(request);
-            request.TrySetCanceled();
-            request.Dispose();
-            throw;
+            _logger.LogWarning(exception, "停止回合 {TurnId} 的播放失败。", expectedOwnerTurnId);
+            return false;
         }
+
+        if (outcome == PlaybackStopOutcome.Stopped)
+            _startupGuard.Clear();
+
+        return outcome is PlaybackStopOutcome.Stopped or PlaybackStopOutcome.AlreadyStopped;
     }
 
-    /// <summary>
-    /// Cancels and removes device audio for the active request without touching pending requests.
-    /// An explicit completion barrier prevents the worker from starting the next request until
-    /// the previous request's device audio has been removed. Cancellation callbacks and the
-    /// device provider both run after the coordinator gate has been released.
-    /// </summary>
-    public bool TryStopActivePlayback()
-        => TryStopActivePlayback(expectedOwnerTurnId: null) is PlaybackStopOutcome.Stopped or PlaybackStopOutcome.AlreadyStopped;
-
-    /// <summary>The turn owning the active request, or null when none (or the active request is host speech).</summary>
-    public long? ActiveOwnerTurnId
-    {
-        get
-        {
-            lock (_gate)
-                return _active?.OwnerTurnId;
-        }
-    }
-
-    public bool TryDuckActivePlayback(long expectedOwnerTurnId, float gain, float originalGain)
+    public bool TryDuckPlayback(long ownerTurnId, float gain, float originalGain)
     {
         lock (_gate)
         {
-            if (expectedOwnerTurnId <= 0 || _stopping || _active is not { StopIssued: false } active ||
-                active.OwnerTurnId != expectedOwnerTurnId || active.Cancellation.IsCancellationRequested)
+            if (ownerTurnId <= 0 || _stopping || _active is not { StopIssued: false } active ||
+                active.OwnerTurnId != ownerTurnId || active.Cancellation.IsCancellationRequested)
                 return false;
             if (active.RestoreGain.HasValue)
                 return true;
             if (!float.IsFinite(gain) || !float.IsFinite(originalGain) || gain < 0 || originalGain > 1 || gain >= originalGain)
                 return false;
 
-            // Gain setters only update the device's target. Serialize that update with owner changes
-            // so a late candidate cannot change the next reply's volume.
+            _audioOutput.SetGain(gain);
             active.RestoreGain = originalGain;
-            _deviceQueue.SetGain(gain);
             return true;
         }
     }
 
-    public bool TryRestoreActivePlayback(long expectedOwnerTurnId)
+    public bool TryRestorePlayback(long ownerTurnId)
     {
         lock (_gate)
         {
-            if (expectedOwnerTurnId <= 0 || _active is not { StopIssued: false } active ||
-                active.OwnerTurnId != expectedOwnerTurnId || active.Cancellation.IsCancellationRequested ||
+            if (ownerTurnId <= 0 || _active is not { StopIssued: false } active ||
+                active.OwnerTurnId != ownerTurnId || active.Cancellation.IsCancellationRequested ||
                 active.RestoreGain is not { } gain)
                 return false;
 
-            _deviceQueue.SetGain(gain);
+            _audioOutput.SetGain(gain);
             active.RestoreGain = null;
             return true;
         }
     }
 
     /// <summary>
-    /// Owner-scoped stop: the owner check and the stop reservation happen under the same gate, so a
-    /// newer request that became active after the decision was taken can never be cleared by it,
-    /// and a request that was already stopped is never cleared twice. A null owner is the
-    /// host-speech control path and stops whatever is active.
+    /// Owner-scoped stop: checks owner and reserves stop under the same gate so a newer turn
+    /// or host speech (ownerTurnId == null) is never killed by a stale turn stop.
     /// </summary>
     public PlaybackStopOutcome TryStopActivePlayback(long? expectedOwnerTurnId)
     {
@@ -188,12 +227,11 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             active = _active!;
             if (active is null || (expectedOwnerTurnId is { } owner && active.OwnerTurnId != owner))
             {
-                // The owner's request may already have finished stopped (owner stop or cancellation
-                // clear); a repeated stop for that owner is then a no-op, not a foreign owner.
                 return expectedOwnerTurnId is { } stoppedOwner && stoppedOwner == _lastStoppedOwnerTurnId
                     ? PlaybackStopOutcome.AlreadyStopped
                     : PlaybackStopOutcome.NotOwned;
             }
+
             if (active.StopIssued)
                 return PlaybackStopOutcome.AlreadyStopped;
 
@@ -207,9 +245,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         catch (ObjectDisposedException) { }
         catch (Exception exception) { cancellationFailure = exception; }
 
-        // Provider cancellation callbacks may throw; removing the old PCM is still required.
-        // Keep the barrier until ClearActive consumes it, even if this stop finishes first.
-        try { _deviceQueue.ClearQueue(); }
+        try { _audioOutput.ClearQueue(); }
         catch (Exception exception)
         {
             Exception failure = cancellationFailure is null ? exception : new AggregateException(cancellationFailure, exception);
@@ -249,14 +285,13 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             else
             {
                 _stopping = true;
+                _queue.Close();
                 runToCancel = _runCancellation;
                 worker = _worker;
             }
         }
 
         Exception? cancellationFailure = null;
-        // Cancellation invokes arbitrary provider callbacks synchronously. Run them outside
-        // the gate, and always join/clean up the worker even when a callback throws.
         try { runToCancel?.Cancel(); }
         catch (ObjectDisposedException) { }
         catch (Exception exception) { cancellationFailure = exception; }
@@ -280,7 +315,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         }
         finally
         {
-            CancelPendingRequests();
+            _queue.CancelPendingRequests();
             lock (_gate)
             {
                 _started = false;
@@ -302,8 +337,34 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
 
         try { StopAsync().GetAwaiter().GetResult(); }
         catch { }
-        _availableItems.Dispose();
-        _availableSlots.Dispose();
+        _resampler.Dispose();
+        _queue.Dispose();
+    }
+
+    private async Task<string> ExecuteAsync(SpeechPlaybackRequest request, CancellationToken cancellationToken)
+    {
+        _resampler.Reset();
+        var pump = new TtsPlaybackPump(
+            _tts,
+            _ttsOptions,
+            _audioOutput,
+            _logger,
+            _options.MinSentenceChars,
+            _options.PlaybackTailBufferMs,
+            _options.PlaybackPrerollMs,
+            _resampler,
+            request.OwnerTurnId,
+            _onPlaybackStarted,
+            _onSpeechScheduled);
+        return await pump.RunAsync(request.Text, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async IAsyncEnumerable<SpeakableTextDelta> ToTextStream(string text, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!string.IsNullOrEmpty(text))
+            yield return new SpeakableTextDelta(text);
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     private async Task RunAsync(CancellationToken cancellationToken)
@@ -312,19 +373,12 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         {
             while (true)
             {
-                await _availableItems.WaitAsync(cancellationToken).ConfigureAwait(false);
+                SpeechPlaybackRequest? request = await _queue.DequeueAsync(cancellationToken).ConfigureAwait(false);
+                if (request is null)
+                    continue;
 
-                SpeechPlaybackRequest request;
                 lock (_gate)
-                {
-                    LinkedListNode<SpeechPlaybackRequest>? first = _requests.First;
-                    if (first is null)
-                        continue;
-                    request = first.Value;
-                    _requests.RemoveFirst();
                     _active = request;
-                }
-                _availableSlots.Release();
 
                 string? result = null;
                 Exception? failure = null;
@@ -337,8 +391,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
                     }
                     else
                     {
-                        result = await _executor.ExecuteAsync(request, request.Cancellation.Token)
-                            .ConfigureAwait(false);
+                        result = await ExecuteAsync(request, request.Cancellation.Token).ConfigureAwait(false);
                         request.Cancellation.Token.ThrowIfCancellationRequested();
                     }
                 }
@@ -362,20 +415,16 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
                             }
                             finally
                             {
-                                // Clear/stop must finish before restoring gain; the next request cannot
-                                // start until this cleanup completes, including on shutdown or failure.
                                 if (request.RestoreGain is { } gain)
                                 {
-                                    _deviceQueue.SetGain(gain);
+                                    _audioOutput.SetGain(gain);
                                     request.RestoreGain = null;
                                 }
                             }
                         }
                         finally
                         {
-                            // Release admission before publishing Completion, including when
-                            // device cleanup fails, and always detach the linked cancellation.
-                            RemoveAdmittedTurn(request);
+                            _queue.ReleaseTurn(request.OwnerTurnId);
                             request.Dispose();
                         }
                     }
@@ -403,12 +452,12 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             lock (_gate)
             {
                 _stopping = true;
+                _queue.Close();
                 run = _runCancellation;
             }
-            // A terminated worker cannot accept more requests. Wake slot waiters as well as
-            // cancelling queued requests; cancellation callbacks must not replace its fault.
+
             try { run?.Cancel(); } catch { }
-            CancelPendingRequests();
+            _queue.CancelPendingRequests();
         }
     }
 
@@ -422,10 +471,6 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
                 _active = null;
             barrier = _activeStopCompletion?.Task ?? Task.CompletedTask;
             _activeStopCompletion = null;
-            // A request cancelled through its own token (the Kernel's CancelResponse for this owner,
-            // or shutdown) may leave already-queued device audio behind. Remove it here, exactly
-            // once, unless the owner-scoped stop already did; it still belongs to this request
-            // because no later request has been started yet.
             clearDevice = cancelled && !request.StopIssued;
             if (clearDevice)
                 request.StopIssued = true;
@@ -434,36 +479,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         }
 
         if (clearDevice)
-            _deviceQueue.ClearQueue();
+            _audioOutput.ClearQueue();
         return barrier;
-    }
-
-    private void RemoveAdmittedTurn(SpeechPlaybackRequest request)
-    {
-        if (request.OwnerTurnId is not > 0)
-            return;
-
-        lock (_gate)
-            _admittedTurnIds.Remove(request.OwnerTurnId.Value);
-    }
-
-    private void CancelPendingRequests()
-    {
-        SpeechPlaybackRequest[] pending;
-        lock (_gate)
-        {
-            pending = _requests.ToArray();
-            _requests.Clear();
-            for (int i = 0; i < pending.Length; i++)
-                _availableItems.Wait(0);
-        }
-
-        foreach (SpeechPlaybackRequest request in pending)
-        {
-            _availableSlots.Release();
-            RemoveAdmittedTurn(request);
-            request.TrySetCanceled();
-            request.Dispose();
-        }
     }
 }

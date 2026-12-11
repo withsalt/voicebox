@@ -1,0 +1,402 @@
+using Microsoft.Extensions.Logging;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Text;
+using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Kernel.Signals;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
+using VoiceBox.Assistant.Modules.BargeIn.Policies;
+using VoiceBox.Assistant.Modules.Playback.Controllers;
+using VoiceBox.Assistant.Modules.Playback.Models;
+using VoiceBox.Assistant.Modules.Recognition.Formatting;
+using VoiceBox.Assistant.Modules.Response.Adapters;
+using VoiceBox.Assistant.Modules.Response.Models;
+using VoiceBox.Assistant.Runtime.Control;
+using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Control.Models;
+using VoiceBox.Assistant.Runtime.Gates;
+using VoiceBox.Assistant.Runtime.Lifecycle;
+using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+
+namespace VoiceBox.Assistant.Modules.Response.Controllers;
+
+/// <summary>
+/// Owns one semantic response operation and coordinates the conversation stream with playback.
+/// Uses <see cref="TurnSlots"/> dual-slot ownership directly and emits unified <see cref="ControlMessage"/>
+/// notifications to <see cref="ControlMailbox"/>.
+/// </summary>
+internal sealed class ResponseCoordinator : IDisposable
+{
+    private readonly VoiceAssistantOptions _options;
+    private readonly bool _bargeInInstalled;
+    private readonly ConversationResponseAdapter _conversation;
+    private readonly SpeechPlaybackCoordinator _playbackSessions;
+    private readonly ControlMailbox _mailbox;
+    private readonly ITurnStateView _turnState;
+    private readonly TurnSlots _slots;
+    private readonly InputGate _inputGate;
+    private readonly AssistantLifecycle _lifecycle;
+    private readonly AssistantEventPublisher _textStream;
+    private readonly PlaybackStartupGuard _playbackStartupGuard;
+    private readonly ILogger _logger;
+    private readonly BargeInDataPlaneController _bargeInDecisionReset;
+    private readonly PlaybackTextEchoGuard _playbackTextEchoGuard;
+    private readonly object _operationLock = new();
+    private ResponseOperation? _currentOperation;
+    private int _disposed;
+
+    public ResponseCoordinator(
+        VoiceAssistantOptions options,
+        bool bargeInInstalled,
+        ConversationResponseAdapter conversation,
+        SpeechPlaybackCoordinator playbackSessions,
+        ControlMailbox mailbox,
+        ITurnStateView turnState,
+        TurnSlots slots,
+        InputGate inputGate,
+        AssistantLifecycle lifecycle,
+        AssistantEventPublisher textStream,
+        PlaybackStartupGuard playbackStartupGuard,
+        ILogger logger,
+        BargeInDataPlaneController bargeInDecisionReset,
+        PlaybackTextEchoGuard playbackTextEchoGuard)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _bargeInInstalled = bargeInInstalled;
+        _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
+        _playbackSessions = playbackSessions ?? throw new ArgumentNullException(nameof(playbackSessions));
+        _mailbox = mailbox ?? throw new ArgumentNullException(nameof(mailbox));
+        _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
+        _slots = slots ?? throw new ArgumentNullException(nameof(slots));
+        _inputGate = inputGate ?? throw new ArgumentNullException(nameof(inputGate));
+        _lifecycle = lifecycle ?? throw new ArgumentNullException(nameof(lifecycle));
+        _textStream = textStream ?? throw new ArgumentNullException(nameof(textStream));
+        _playbackStartupGuard = playbackStartupGuard ?? throw new ArgumentNullException(nameof(playbackStartupGuard));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _bargeInDecisionReset = bargeInDecisionReset ?? throw new ArgumentNullException(nameof(bargeInDecisionReset));
+        _playbackTextEchoGuard = playbackTextEchoGuard ?? throw new ArgumentNullException(nameof(playbackTextEchoGuard));
+    }
+
+    public async Task<ResponseTurnResult> RunRecognizedTextTurnAsync(
+        long turnId,
+        string userText,
+        CancellationToken cancellationToken,
+        long operationId,
+        bool canEndContinuousConversation = false,
+        CancellationToken runtimeCancellationToken = default,
+        ReadOnlyMemory<float> audio = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (operationId <= 0)
+            throw new ArgumentOutOfRangeException(nameof(operationId));
+
+        ResponseOperation operation = BeginOperation(turnId, operationId, cancellationToken, runtimeCancellationToken);
+        try
+        {
+            if (string.IsNullOrEmpty(userText) || !AsrTextNormalizer.HasMeaningfulCharacters(userText))
+            {
+                if (_logger.IsEnabled(LogLevel.Debug))
+                    _logger.LogDebug("ASR returned unusable text; skipping response generation.");
+                return new ResponseTurnResult(false);
+            }
+
+            if (canEndContinuousConversation && AsrTextNormalizer.ContainsAnyPhrase(userText, _options.Conversation.EndConversationKeywords))
+            {
+                _bargeInDecisionReset.ResetDecisionState();
+                _logger.LogInformation("Detected continuous-conversation termination phrase; returning to wake-word mode.");
+                return new ResponseTurnResult(true);
+            }
+
+            CancellationToken ct = operation.Cancellation.Token;
+            if (!IsCurrentOperation(operation))
+                throw new OperationCanceledException(ct);
+
+            await PlayAndPublishCompletionAsync(operation, ReadRecognizedSpeakableTextAsync(operation, userText, audio, ct), ct).ConfigureAwait(false);
+            return new ResponseTurnResult(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await TryPublishTerminalOutcomeAsync(operation, isFailure: false, failure: null).ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            await TryPublishTerminalOutcomeAsync(operation, isFailure: true, failure: exception.GetType().Name).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            EndOperation(operation);
+        }
+    }
+
+    internal async Task RunBackgroundTextTurnAsync(long turnId, long operationId, string text, CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ResponseOperation operation = BeginOperation(turnId, operationId, cancellationToken, _lifecycle.Token);
+        CancellationToken ct = operation.Cancellation.Token;
+        try
+        {
+            if (!IsCurrentOperation(operation))
+                throw new OperationCanceledException(ct);
+            await PlayAndPublishCompletionAsync(operation, ReadBackgroundSpeakableTextAsync(operation, text, ct), ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException exception)
+        {
+            bool interrupted = (ct.IsCancellationRequested || exception is ResponsePlaybackCanceledException) &&
+                !cancellationToken.IsCancellationRequested &&
+                !_lifecycle.Token.IsCancellationRequested;
+            await TryPublishTerminalOutcomeAsync(operation, isFailure: false, failure: null).ConfigureAwait(false);
+            if (interrupted)
+                _logger.LogDebug("Background response interrupted: turnId={TurnId}.", turnId);
+            else
+                throw;
+        }
+        catch (Exception exception)
+        {
+            await TryPublishTerminalOutcomeAsync(operation, isFailure: true, failure: exception.GetType().Name).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            EndOperation(operation);
+        }
+    }
+
+    public bool Cancel(long turnId, long operationId = 0)
+    {
+        ResponseOperation? operation;
+        lock (_operationLock)
+        {
+            operation = _currentOperation;
+            if (operation is null || operation.TurnId != turnId || (operationId > 0 && operation.OperationId != operationId))
+                return false;
+        }
+
+        try { operation.Cancellation.Cancel(); }
+        catch (ObjectDisposedException) { return false; }
+        return true;
+    }
+
+    public void CancelActiveResponse()
+    {
+        ResponseOperation? operation;
+        lock (_operationLock)
+            operation = _currentOperation;
+
+        if (operation is not null)
+            Cancel(operation.TurnId, operation.OperationId);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        ResponseOperation? operation;
+        lock (_operationLock)
+        {
+            operation = _currentOperation;
+            _currentOperation = null;
+        }
+
+        // Cancel only; EndOperation's finally releases/disposes the CTS once the active task exits.
+        if (operation is not null)
+        {
+            try { operation.Cancellation.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    private async Task PlayAndPublishCompletionAsync(ResponseOperation operation, IAsyncEnumerable<SpeakableTextDelta> speakableText, CancellationToken ct)
+    {
+        _playbackTextEchoGuard.BeginResponse(operation.TurnId);
+        _playbackStartupGuard.Clear();
+        OpenInputForBargeInIfEnabled(operation.TurnId);
+
+        var roundSw = Stopwatch.StartNew();
+        string spokenText = await _playbackSessions.PlayAsync(operation.TurnId, speakableText, ct).ConfigureAwait(false);
+
+        if (!ct.IsCancellationRequested && IsCurrentOperation(operation))
+        {
+            _bargeInDecisionReset.ResetDecisionState();
+            _ = await _mailbox.EnqueueAsync(
+                ControlMessage.PlaybackCompleted(operation.TurnId, operation.OperationId, spokenText, roundSw.Elapsed),
+                ct).ConfigureAwait(false);
+        }
+    }
+
+    private async IAsyncEnumerable<SpeakableTextDelta> ReadRecognizedSpeakableTextAsync(
+        ResponseOperation operation,
+        string userText,
+        ReadOnlyMemory<float> audio,
+        [EnumeratorCancellation] CancellationToken streamCancellation = default)
+    {
+        var visible = new StringBuilder();
+        bool transitionedToSpeaking = false;
+        bool responseGenerated = false;
+
+        await foreach (ConversationTurnEvent update in _conversation
+            .StreamAsync(userText, audio, streamCancellation)
+            .WithCancellation(streamCancellation)
+            .ConfigureAwait(false))
+        {
+            switch (update)
+            {
+                case ConversationTurnThinking thinkingDelta when !string.IsNullOrEmpty(thinkingDelta.Text):
+                    if (!IsCurrentOperation(operation))
+                        throw new OperationCanceledException(streamCancellation);
+                    _textStream.PublishAssistantText(new AssistantTextEventArgs
+                    {
+                        Delta = thinkingDelta.Text,
+                        IsThinking = true,
+                    });
+                    break;
+                case ConversationTurnText textDelta when !string.IsNullOrEmpty(textDelta.Text):
+                    if (!transitionedToSpeaking)
+                    {
+                        transitionedToSpeaking = true;
+                        if (!await TryTransitionToSpeakingAsync(operation, streamCancellation).ConfigureAwait(false))
+                            throw new OperationCanceledException(streamCancellation);
+                    }
+
+                    visible.Append(textDelta.Text);
+                    _textStream.PublishAssistantText(new AssistantTextEventArgs
+                    {
+                        Delta = textDelta.Text,
+                        IsThinking = false,
+                    });
+                    yield return new SpeakableTextDelta(
+                        textDelta.Text,
+                        textDelta.EndsTextSegment,
+                        textDelta.EndsTextSegment ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null);
+                    break;
+                case ConversationTurnCompleted completion:
+                    if (!responseGenerated)
+                    {
+                        responseGenerated = true;
+                        string generated = visible.ToString();
+                        if (IsCurrentOperation(operation))
+                        {
+                            _ = await _mailbox.EnqueueAsync(
+                                ControlMessage.ResponseGenerated(operation.TurnId, operation.OperationId, generated),
+                                streamCancellation).ConfigureAwait(false);
+                        }
+                    }
+
+                    _conversation.ReleaseForegroundBoundary(completion.RequestId);
+                    break;
+            }
+        }
+    }
+
+    private async IAsyncEnumerable<SpeakableTextDelta> ReadBackgroundSpeakableTextAsync(
+        ResponseOperation operation,
+        string text,
+        [EnumeratorCancellation] CancellationToken streamCancellation = default)
+    {
+        if (!await TryTransitionToSpeakingAsync(operation, streamCancellation).ConfigureAwait(false))
+            throw new OperationCanceledException(streamCancellation);
+        yield return new SpeakableTextDelta(text);
+    }
+
+    private ResponseOperation BeginOperation(
+        long turnId,
+        long requestedOperationId,
+        CancellationToken cancellationToken,
+        CancellationToken runtimeCancellationToken)
+    {
+        CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, runtimeCancellationToken);
+        var operation = new ResponseOperation(turnId, requestedOperationId, operationCancellation);
+        lock (_operationLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || !_slots.TryAttachResponseCts(turnId, operationCancellation, _turnState))
+            {
+                operationCancellation.Dispose();
+                throw new ResponseOperationAdmissionRejectedException();
+            }
+
+            _currentOperation = operation;
+        }
+
+        return operation;
+    }
+
+    private void EndOperation(ResponseOperation operation)
+    {
+        lock (_operationLock)
+        {
+            if (ReferenceEquals(_currentOperation, operation))
+                _currentOperation = null;
+        }
+
+        _slots.ReleaseResponseCts(operation.TurnId, operation.Cancellation);
+    }
+
+    private bool IsCurrentOperation(ResponseOperation operation)
+    {
+        lock (_operationLock)
+            return ReferenceEquals(_currentOperation, operation) && _turnState.IsCurrentTurn(operation.TurnId);
+    }
+
+    private async ValueTask<bool> TryTransitionToSpeakingAsync(ResponseOperation operation, CancellationToken cancellationToken)
+    {
+        if (!IsCurrentOperation(operation))
+            return false;
+
+        ControlVerdict verdict = await _mailbox.EnqueueAsync(
+            ControlMessage.ResponseSpeakableStarted(operation.TurnId, operation.OperationId),
+            cancellationToken).ConfigureAwait(false);
+        if (!verdict.Accepted)
+            return false;
+
+        // EO-08 (R7): fence first visible AssistantText until StateChanged(Thinking -> Speaking) is delivered.
+        if (verdict.StateChanged && verdict.PublicationSequence > 0)
+            await _textStream.WaitUntilDeliveredAsync(verdict.PublicationSequence, cancellationToken).ConfigureAwait(false);
+
+        return true;
+    }
+
+    private void OpenInputForBargeInIfEnabled(long turnId)
+    {
+        if (!_bargeInInstalled)
+            return;
+
+        if (_turnState.IsCurrentTurn(turnId) && _lifecycle.CanOpenInput)
+            _inputGate.Open();
+    }
+
+    private async ValueTask TryPublishTerminalOutcomeAsync(ResponseOperation operation, bool isFailure, string? failure)
+    {
+        if (!IsCurrentOperation(operation))
+            return;
+
+        try
+        {
+            AssistantFailure assistantFailure = isFailure
+                ? new AssistantFailure("VBX-RESP-001", "response", "ResponseCoordinator", failure ?? "response-failed")
+                : default;
+            _ = await _mailbox.EnqueueAsync(
+                ControlMessage.ResponseTerminated(operation.TurnId, operation.OperationId, isFailure, assistantFailure),
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private sealed class ResponseOperation(long turnId, long operationId, CancellationTokenSource cancellation)
+    {
+        public long TurnId { get; } = turnId;
+        public long OperationId { get; } = operationId;
+        public CancellationTokenSource Cancellation { get; } = cancellation;
+    }
+
+    internal sealed class ResponseOperationAdmissionRejectedException : Exception
+    {
+    }
+}

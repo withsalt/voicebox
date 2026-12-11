@@ -1,10 +1,11 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Adapters;
-using VoiceBox.Assistant.Modules.Wakeup.Contracts;
 using VoiceBox.Assistant.Modules.Wakeup.Extensions;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -81,8 +82,38 @@ internal sealed class WakeupSessionGate : IDisposable
         _authorization = speakerEvidence is null
             ? null
             : new WakeupSpeakerAuthorization(speakerEvidence, clock, wakeupStrongScoreMargin, postTriggerEvidenceSamples);
-        _detector = new WakeupDetectorAdapter(wakeup, this);
+        _detector = new WakeupDetectorAdapter(wakeup);
         _detector.Subscribe(OnWakeup);
+    }
+
+    public static WakeupSessionGate Create(
+        IWakeupService wakeup,
+        AssistantAudioFormat audioFormat,
+        VoiceAssistantOptions options,
+        ISpeakerVerifier? speakerEvidence,
+        TimeProvider timeProvider,
+        ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(wakeup);
+        ArgumentNullException.ThrowIfNull(audioFormat);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(logger);
+        int preRollSamples = options.Wakeup.PreRollMs <= 0
+            ? 0
+            : audioFormat.SamplesFromMillisecondsToInt32(options.Wakeup.PreRollMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels);
+        return new WakeupSessionGate(
+            wakeup,
+            preRollSamples,
+            options.Conversation.ContinuousConversationIdleTimeout,
+            audioFormat.WakeupSampleRate,
+            audioFormat.WakeupChannels,
+            options.Wakeup.ReplayLeadInMs,
+            speakerEvidence,
+            timeProvider,
+            options.Speaker.WakeupStrongScoreMargin,
+            audioFormat.SamplesFromMillisecondsToInt32(options.Speaker.WakeupPostTriggerEvidenceMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels),
+            logger);
     }
 
     public AssistantWakeMode Mode
@@ -109,9 +140,10 @@ internal sealed class WakeupSessionGate : IDisposable
             _modeState.ResetToWaitingForWakeWord();
             _pendingWakeup = null;
             _authorization?.Reset();
-            _timeline.ClearForStart();
+            _timeline.ResetOrigin();
+            _detector.SetGateActive(true);
         }
-        _detector.StartUnconditional();
+        _detector.StartIfActive();
     }
 
     public void Stop()
@@ -121,9 +153,10 @@ internal sealed class WakeupSessionGate : IDisposable
             _started = false;
             _pendingWakeup = null;
             _authorization?.Reset();
-            _timeline.ClearForStop();
+            _timeline.ResetOrigin();
+            _detector.SetGateActive(false);
         }
-        _detector.StopUnconditional();
+        _detector.StopIfInactive();
     }
 
     public WakeupAudioDecision OnAudio(in ProcessedCaptureFrame frame)
@@ -161,8 +194,6 @@ internal sealed class WakeupSessionGate : IDisposable
                 _timeline.ClearForDiscontinuity(in sourceRange);
                 restartForDiscontinuity = true;
             }
-
-            _timeline.AdvanceSamplesSeen(audio.Length);
 
             // A wake event raised by the previous KWS feed is evaluated before the
             // current block enters the bounded pre-roll. This preserves the entire
@@ -302,7 +333,9 @@ internal sealed class WakeupSessionGate : IDisposable
             Interlocked.Increment(ref _deniedWakeups);
             SpeakerVerificationResult evidence = _authorization?.LastResult ?? default;
             _logger.LogDebug(
-                "唤醒词命中但未通过声纹门控: keyword={Keyword}, score={Score}, threshold={Threshold}, authorization={Authorization}, speakerStatus={SpeakerStatus}, speakerReason={SpeakerReason}, observed={Observed}, matched={Matched}/{Required}, invalid={Invalid}, missing={Missing}, mode={Mode}.",
+                "唤醒词命中但未通过声纹门控: keyword={Keyword}, score={Score}, threshold={Threshold}, authorization={Authorization}, "
+                + "speakerStatus={SpeakerStatus}, speakerReason={SpeakerReason}, observed={Observed}, matched={Matched}/{Required}, "
+                + "invalid={Invalid}, missing={Missing}, mode={Mode}.",
                 wakeup.Keyword,
                 wakeup.Score,
                 wakeup.Threshold,
@@ -368,7 +401,7 @@ internal sealed class WakeupSessionGate : IDisposable
     {
         _pendingWakeup = null;
         _authorization?.Reset();
-        _timeline.ClearForRestart();
+        _timeline.ResetOrigin();
     }
 
     private WakeupAudioDecision TouchAcceptedWakeupLocked(WakeupAudioDecision decision)
@@ -381,19 +414,13 @@ internal sealed class WakeupSessionGate : IDisposable
     private WakeupAudioDecision CreateStoppedDecisionLocked()
         => new(WakeupAudioRoute.WakeDetectorOnly, null, null, WakeupTriggerKind.None, _modeState.Mode, _modeState.Mode, false);
 
-    private bool IsDetectorActive()
-    {
-        lock (_lock)
-            return _started && !_disposed;
-    }
-
     private void OnWakeup(object? sender, WakeupEventArgs e)
     {
         bool stopWakeup;
         AssistantWakeMode mode;
         lock (_lock)
         {
-            if (_disposed || !_started || !_modeState.IsListeningForWakeWordOrInSession || _pendingWakeup != null)
+            if (_disposed || !_started || _timeline.OriginPending || !_modeState.IsListeningForWakeWordOrInSession || _pendingWakeup != null)
             {
                 return;
             }
@@ -404,7 +431,8 @@ internal sealed class WakeupSessionGate : IDisposable
             mode = _modeState.Mode;
         }
         _logger.LogDebug(
-            "唤醒词命中: keyword={Keyword}, score={Score}, threshold={Threshold}, durationMs={DurationMs}, startTimeMs={StartTimeMs}, mode={Mode}, speakerVerification={SpeakerVerification}.",
+            "唤醒词命中: keyword={Keyword}, score={Score}, threshold={Threshold}, durationMs={DurationMs}, startTimeMs={StartTimeMs}, "
+            + "mode={Mode}, speakerVerification={SpeakerVerification}.",
             e.Keyword,
             e.Score,
             e.Threshold,
@@ -418,18 +446,21 @@ internal sealed class WakeupSessionGate : IDisposable
 
     public void Dispose()
     {
+        bool wasStarted;
         lock (_lock)
         {
             if (_disposed)
                 return;
+            wasStarted = _started;
             _disposed = true;
             _started = false;
             _pendingWakeup = null;
             _authorization?.Reset();
+            _detector.SetGateActive(false);
         }
         _detector.Unsubscribe(OnWakeup);
+        if (wasStarted)
+            _detector.StopIfInactive();
         _detector.Dispose();
     }
-
-    internal bool IsActive => IsDetectorActive();
 }

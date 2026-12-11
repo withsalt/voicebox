@@ -2,15 +2,13 @@ using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
-using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
-using VoiceBox.Assistant.Runtime.Control.Controllers;
-using VoiceBox.Assistant.Runtime.Control.State;
+using VoiceBox.Assistant.Runtime.Control;
+using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
-using VoiceBox.Assistant.Runtime.Lifecycle.Models;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService.Models;
 using Xunit;
@@ -22,12 +20,11 @@ public sealed class VadSpeakerGateConcurrencyTests
     [Fact]
     public async Task ConcurrentEvaluateCompleteAndReset_MaintainsConsistentStateWithoutExceptions()
     {
-        using var ingress = new AssistantControlIngress();
-        var operations = new ControlOperationRegistry();
+        using var mailbox = new ControlMailbox();
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
-        var runScope = new RuntimeRunScope();
-        using CancellationTokenSource runCts = runScope.Begin();
-        var host = new VadSpeakerGateHost(ingress, operations, tasks, runScope);
+        using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
+        using CancellationTokenSource runCts = lifecycle.BeginStandaloneRunForTest();
+        var host = new VadSpeakerGateHost(mailbox, tasks, lifecycle);
 
         using var verifier = new StubSpeakerVerifier(SpeakerVerificationStatus.Pending);
         var locator = new FixedTimelineLocator();
@@ -69,12 +66,11 @@ public sealed class VadSpeakerGateConcurrencyTests
     [Fact]
     public async Task CompleteInput_ResetCancelsWaitForDecisionToken_AndDropsStaleVerdict()
     {
-        using var ingress = new AssistantControlIngress();
-        var operations = new ControlOperationRegistry();
+        using var mailbox = new ControlMailbox();
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
-        var runScope = new RuntimeRunScope();
-        using CancellationTokenSource runCts = runScope.Begin();
-        var host = new VadSpeakerGateHost(ingress, operations, tasks, runScope);
+        using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
+        using CancellationTokenSource runCts = lifecycle.BeginStandaloneRunForTest();
+        var host = new VadSpeakerGateHost(mailbox, tasks, lifecycle);
 
         var waitEntered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var verifier = new StubSpeakerVerifier(SpeakerVerificationStatus.Pending, waitEntered: waitEntered);
@@ -99,12 +95,11 @@ public sealed class VadSpeakerGateConcurrencyTests
     [Fact]
     public async Task Evaluate_AfterCompleteInput_PreservesInputCompleteFlag()
     {
-        using var ingress = new AssistantControlIngress();
-        var operations = new ControlOperationRegistry();
+        using var mailbox = new ControlMailbox();
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
-        var runScope = new RuntimeRunScope();
-        using CancellationTokenSource runCts = runScope.Begin();
-        var host = new VadSpeakerGateHost(ingress, operations, tasks, runScope);
+        using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
+        using CancellationTokenSource runCts = lifecycle.BeginStandaloneRunForTest();
+        var host = new VadSpeakerGateHost(mailbox, tasks, lifecycle);
 
         using var verifier = new StubSpeakerVerifier(SpeakerVerificationStatus.Pending);
         var locator = new FixedTimelineLocator();

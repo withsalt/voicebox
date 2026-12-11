@@ -1,12 +1,13 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
+using VoiceBox.Assistant.Modules.BargeIn.State;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 
 /// <summary>
-/// Stateless structured debug logging helpers for <see cref="NearEndDataPlane"/>.
+/// Stateless structured debug logging helpers for <see cref="NearEndCoordinator"/>.
 /// Always called outside data-plane locks with pre-snapshotted values.
 /// </summary>
 internal static class NearEndDiagnosticsLog
@@ -222,7 +223,7 @@ internal static class NearEndDiagnosticsLog
         string preRollSource,
         int preRollSamples,
         long directFeedSamples,
-        ActiveEndDrainOutcome drainOutcome)
+        NearEndCaptureState.DrainOutcome drainOutcome)
     {
         if (!logger.IsEnabled(LogLevel.Debug))
             return;

@@ -154,7 +154,11 @@ internal sealed class SpeakerEnrollmentProfileAssembler
                 confirmationMin,
                 maxSpread));
 
-        var profile = new OwnerSpeakerProfile(OwnerSpeakerProfile.OwnerSpeakerId, DateTimeOffset.UtcNow, SpeakerProfileStore.DescribeProvider(_speaker), [variant]);
+        // Bug #10 fix: preserve other enrolled acoustic front-end variants when updating an existing profile for the same provider.
+        OwnerSpeakerProfile? existing = TryLoadCompatibleProfile(profilePath);
+        OwnerSpeakerProfile profile = existing is not null
+            ? existing.WithVariant(variant)
+            : new OwnerSpeakerProfile(OwnerSpeakerProfile.OwnerSpeakerId, DateTimeOffset.UtcNow, SpeakerProfileStore.DescribeProvider(_speaker), [variant]);
         await SpeakerProfileStore.SaveAsync(_speaker, profilePath, profile, ct).ConfigureAwait(false);
 
         _logger.LogInformation(
@@ -209,5 +213,21 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         float top2 = (best + second) / 2f;
         reported = Math.Max(top2, centroid);
         return float.IsFinite(centroid) && float.IsFinite(best) && float.IsFinite(top2) && (top2 >= threshold || (centroid >= threshold && best >= threshold));
+    }
+
+    private OwnerSpeakerProfile? TryLoadCompatibleProfile(string profilePath)
+    {
+        if (!File.Exists(profilePath))
+            return null;
+
+        try
+        {
+            return SpeakerProfileStore.Load(_speaker, profilePath);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or InvalidDataException or InvalidOperationException)
+        {
+            _logger.LogDebug(ex, "Existing speaker profile at '{Path}' cannot be merged; writing fresh profile.", profilePath);
+            return null;
+        }
     }
 }

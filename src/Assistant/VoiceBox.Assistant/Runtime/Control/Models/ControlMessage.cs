@@ -1,0 +1,103 @@
+using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Kernel.Signals;
+
+namespace VoiceBox.Assistant.Runtime.Control.Models;
+
+/// <summary>
+/// Single unified, allocation-free control message carried by <see cref="ControlMailbox"/>.
+/// Replaces the legacy 4-layer AssistantSignal -> TurnSignal -> TurnAction -> PublicationEvent chain.
+/// </summary>
+internal readonly record struct ControlMessage
+{
+    private ControlMessage(
+        ControlMessageKind kind,
+        long turnId = 0,
+        long operationId = 0,
+        long durationTicks = 0,
+        long value = 0,
+        bool flag = false,
+        bool flag2 = false,
+        string? text = null,
+        AssistantFailure failure = default,
+        AssistantWakeMode fromWakeMode = AssistantWakeMode.Disabled,
+        AssistantWakeMode toWakeMode = AssistantWakeMode.Disabled)
+    {
+        Kind = kind;
+        TurnId = turnId;
+        OperationId = operationId;
+        DurationTicks = durationTicks;
+        Value = value;
+        Flag = flag;
+        Flag2 = flag2;
+        Text = text;
+        Failure = failure;
+        FromWakeMode = fromWakeMode;
+        ToWakeMode = toWakeMode;
+    }
+
+    public ControlMessageKind Kind { get; }
+    public long TurnId { get; }
+    public long OperationId { get; }
+    public long DurationTicks { get; }
+    public long Value { get; }
+    public bool Flag { get; }
+    public bool Flag2 { get; }
+    public string? Text { get; }
+    public AssistantFailure Failure { get; }
+    public AssistantWakeMode FromWakeMode { get; }
+    public AssistantWakeMode ToWakeMode { get; }
+
+    public static ControlMessage SpeechStarted(bool endpointObservationApplied, long admissionEpoch, bool wakeupReplayAuthorized)
+        => new(ControlMessageKind.SpeechStarted, value: admissionEpoch, flag: endpointObservationApplied, flag2: wakeupReplayAuthorized);
+
+    public static ControlMessage SpeechAudioAvailable()
+        => new(ControlMessageKind.SpeechAudioAvailable);
+
+    public static ControlMessage SpeechEnded(TimeSpan duration, bool endpointObservationApplied, long admissionEpoch)
+        => new(ControlMessageKind.SpeechEnded, durationTicks: duration.Ticks, value: admissionEpoch, flag: endpointObservationApplied);
+
+    public static ControlMessage WakeupObserved(long operationId)
+        => new(ControlMessageKind.WakeupObserved, operationId: operationId);
+
+    public static ControlMessage WakeModeChanged(AssistantWakeMode fromMode, AssistantWakeMode toMode)
+        => new(ControlMessageKind.WakeModeChanged, fromWakeMode: fromMode, toWakeMode: toMode);
+
+    public static ControlMessage BargeInConfirmed(long operationId)
+        => new(ControlMessageKind.BargeInConfirmed, operationId: operationId);
+
+    public static ControlMessage NearEndSpeechEnded(long turnId, TimeSpan duration)
+        => new(ControlMessageKind.NearEndSpeechEnded, turnId: turnId, durationTicks: duration.Ticks);
+
+    public static ControlMessage PlaybackTransportStarted(long turnId)
+        => new(ControlMessageKind.PlaybackTransportStarted, turnId: turnId);
+
+    public static ControlMessage SpeakerGateResolved(long operationId)
+        => new(ControlMessageKind.SpeakerGateResolved, operationId: operationId);
+
+    public static ControlMessage RecognitionStarted(long turnId, long operationId, string sessionId)
+        => new(ControlMessageKind.RecognitionStarted, turnId: turnId, operationId: operationId, text: sessionId);
+
+    public static ControlMessage RecognitionCompleted(long turnId, long operationId, string text, TimeSpan speechDuration)
+        => new(ControlMessageKind.RecognitionCompleted, turnId: turnId, operationId: operationId, durationTicks: speechDuration.Ticks, text: text);
+
+    public static ControlMessage RecognitionFailed(long turnId, long operationId, AssistantFailure failure)
+        => new(ControlMessageKind.RecognitionFailed, turnId: turnId, operationId: operationId, failure: failure);
+
+    public static ControlMessage BackgroundResponseStarted(long turnId, long operationId)
+        => new(ControlMessageKind.BackgroundResponseStarted, turnId: turnId, operationId: operationId);
+
+    public static ControlMessage ResponseSpeakableStarted(long turnId, long operationId)
+        => new(ControlMessageKind.ResponseSpeakableStarted, turnId: turnId, operationId: operationId);
+
+    public static ControlMessage ResponseGenerated(long turnId, long operationId, string text)
+        => new(ControlMessageKind.ResponseGenerated, turnId: turnId, operationId: operationId, text: text);
+
+    public static ControlMessage PlaybackCompleted(long turnId, long operationId, string text, TimeSpan elapsed)
+        => new(ControlMessageKind.PlaybackCompleted, turnId: turnId, operationId: operationId, durationTicks: elapsed.Ticks, text: text);
+
+    public static ControlMessage ResponseTerminated(long turnId, long operationId, bool isFailure, AssistantFailure failure = default)
+        => new(ControlMessageKind.ResponseTerminated, turnId: turnId, operationId: operationId, flag: isFailure, failure: failure);
+
+    public static ControlMessage TurnCompleted(long turnId, bool endConversationRequested)
+        => new(ControlMessageKind.TurnCompleted, turnId: turnId, flag: endConversationRequested);
+}

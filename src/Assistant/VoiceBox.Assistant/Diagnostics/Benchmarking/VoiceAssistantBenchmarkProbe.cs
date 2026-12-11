@@ -1,8 +1,6 @@
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Diagnostics.Benchmarking.Contracts;
 using VoiceBox.Assistant.Diagnostics.Benchmarking.Models;
-using VoiceBox.Assistant.Kernel.Models;
-using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -17,7 +15,6 @@ internal sealed class VoiceAssistantBenchmarkProbe
 {
     private readonly object _lock = new();
     private IInterruptionAdmissionProgressView? _interruptionAdmissions;
-    private readonly List<KernelDecisionObservation> _kernelDecisions = [];
     private readonly List<ControlTraceEntry> _controlTrace = [];
     private ICapturePositionView? _capturePosition;
     private long _controlTraceSequence;
@@ -67,25 +64,6 @@ internal sealed class VoiceAssistantBenchmarkProbe
     {
         lock (_lock)
             return _controlTrace.ToArray();
-    }
-
-    public void ObserveKernelDecision(TurnSignal signal, TurnSnapshot previous, TurnDecision decision)
-    {
-        lock (_lock)
-        {
-            _kernelDecisions.Add(new KernelDecisionObservation(
-                signal,
-                previous,
-                decision.Next,
-                decision.Effects.ToArray(),
-                decision.Accepted));
-        }
-    }
-
-    public KernelDecisionObservation[] GetKernelDecisions()
-    {
-        lock (_lock)
-            return _kernelDecisions.ToArray();
     }
 
     public void Observe(

@@ -51,7 +51,8 @@ internal sealed class PlaybackDuckingPolicy
             first = Restore();
         }
 
-        if (frame.HasDiscontinuity ||
+        if (ownerTurnId <= 0 ||
+            frame.HasDiscontinuity ||
             !NearEndDecisionRules.HasUsableTimeline(in decision) ||
             decision.StreamEpoch != frame.StreamEpoch ||
             duckGain >= 1)

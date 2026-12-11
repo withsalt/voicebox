@@ -1,78 +1,82 @@
+using Microsoft.Extensions.Logging;
+using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Models;
+using VoiceBox.Assistant.Modules.AudioFrontend.Models;
+using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 
-namespace VoiceBox.Assistant.Modules.BargeIn.Controllers
+namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
+
+/// <summary>
+/// Stateless barge-in decision diagnostic logger.
+/// </summary>
+internal sealed class BargeInDecisionJournal
 {
-    /// <summary>
-    /// Keeps per-turn barge-in metadata until ASR validation completes.
-    /// ASR outcomes are deliberately not fed back into the acoustic decision model.
-    /// </summary>
-    internal sealed class BargeInDecisionJournal
+    private readonly VoiceAssistantListeningOptions _listeningOptions;
+    private readonly AssistantAudioFormat _audioFormat;
+    private readonly ILogger _logger;
+
+    public BargeInDecisionJournal(VoiceAssistantListeningOptions listeningOptions, AssistantAudioFormat audioFormat, ILogger logger)
     {
-        private readonly object _triggerSourceLock = new();
-        private readonly Dictionary<long, BargeInTriggerSource> _triggerSources = new();
-        private readonly object _decisionLock = new();
-        private readonly Dictionary<long, BargeInDecisionDiagnostics> _decisionContexts = new();
+        _listeningOptions = listeningOptions ?? throw new ArgumentNullException(nameof(listeningOptions));
+        _audioFormat = audioFormat ?? throw new ArgumentNullException(nameof(audioFormat));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    }
 
-        public void RememberTriggerSource(long turnId, BargeInTriggerSource source)
-        {
-            if (turnId == 0)
-                return;
+    public void RecordConfirmed(long turnId, in BargeInDecisionDiagnostics diagnostics, BargeInTriggerSource source)
+    {
+        if (!_logger.IsEnabled(LogLevel.Debug))
+            return;
 
-            lock (_triggerSourceLock)
-                _triggerSources[turnId] = source;
-        }
+        _logger.LogDebug(
+            "Barge-in acoustic authorization: source={Source}, turnId={TurnId}, frames={Frames}, accepted={AcceptedFrames}, echoLike={EchoLikeFrames}, "
+            + "acceptedMs={AcceptedMs:F0}, scoreMs={ScoreMs:F0}, peakScoreMs={PeakScoreMs:F0}, reason={Reason}.",
+            source,
+            turnId,
+            diagnostics.FrameCount,
+            diagnostics.AcceptedFrameCount,
+            diagnostics.EchoLikeFrameCount,
+            diagnostics.AcceptedDurationMs,
+            diagnostics.ScoreDurationMs,
+            diagnostics.PeakScoreDurationMs,
+            diagnostics.LastRejectReason ?? "none");
+    }
 
-        public BargeInTriggerSource GetTriggerSource(long turnId)
-        {
-            lock (_triggerSourceLock)
-                return _triggerSources.TryGetValue(turnId, out BargeInTriggerSource source) ? source : BargeInTriggerSource.Vad;
-        }
+    public void LogDiscardedListeningCandidate(SpeechEndedDecision decision)
+    {
+        if (!_logger.IsEnabled(LogLevel.Debug))
+            return;
 
-        public void ForgetTriggerSource(long turnId)
-        {
-            lock (_triggerSourceLock)
-                _triggerSources.Remove(turnId);
-        }
+        _logger.LogDebug(
+            "Discarded listening candidate: turnId={TurnId}, total={Samples} samples ({DurationMs:F0}ms), rms={Rms:F4}; "
+            + "confirmation={ConfirmSamples} samples ({ConfirmDurationMs:F0}ms), rms={ConfirmRms:F4}; threshold={MinDurationMs}ms/{MinRms:F4}.",
+            decision.TurnId,
+            decision.DiscardedCandidateSamples,
+            _audioFormat.SamplesToMilliseconds(decision.DiscardedCandidateSamples),
+            decision.DiscardedCandidateRms,
+            decision.DiscardedConfirmationSamples,
+            _audioFormat.SamplesToMilliseconds(decision.DiscardedConfirmationSamples),
+            decision.DiscardedConfirmationRms,
+            _listeningOptions.MinDurationMs,
+            _listeningOptions.MinRms);
+    }
 
-        public void RememberContext(long turnId, BargeInDecisionDiagnostics diagnostics)
-        {
-            if (turnId == 0)
-                return;
+    public void RecordDiscardedPlaybackCandidate(SpeechEndedDecision decision, AssistantState currentState)
+    {
+        if (!_logger.IsEnabled(LogLevel.Debug))
+            return;
 
-            lock (_decisionLock)
-                _decisionContexts[turnId] = diagnostics;
-        }
-
-        public bool TryGetDiagnostics(long turnId, out BargeInDecisionDiagnostics diagnostics)
-        {
-            lock (_decisionLock)
-            {
-                if (_decisionContexts.TryGetValue(turnId, out diagnostics))
-                {
-                    return true;
-                }
-            }
-
-            diagnostics = default;
-            return false;
-        }
-
-        public bool CompleteContext(long turnId)
-            => TryTakeContext(turnId);
-
-        public void Clear()
-        {
-            lock (_triggerSourceLock)
-                _triggerSources.Clear();
-            lock (_decisionLock)
-                _decisionContexts.Clear();
-        }
-
-        private bool TryTakeContext(long turnId)
-        {
-            lock (_decisionLock)
-                return _decisionContexts.Remove(turnId);
-        }
+        BargeInDecisionDiagnostics diagnostics = decision.DiscardedBargeInDiagnostics;
+        _logger.LogDebug(
+            "Discarded playback candidate: state={State}, turnId={TurnId}, frames={Frames}, "
+            + "acceptedMs={AcceptedMs:F0}, scoreMs={ScoreMs:F0}, peakScoreMs={PeakScoreMs:F0}, reason={Reason}.",
+            currentState,
+            decision.TurnId,
+            diagnostics.FrameCount,
+            diagnostics.AcceptedDurationMs,
+            diagnostics.ScoreDurationMs,
+            diagnostics.PeakScoreDurationMs,
+            diagnostics.LastRejectReason ?? "none");
     }
 }

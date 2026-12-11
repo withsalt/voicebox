@@ -1,36 +1,26 @@
-using System.Diagnostics;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
-using VoiceBox.Assistant.Runtime.Control.Controllers;
-using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
-using VoiceBox.Assistant.Runtime.Control.Models;
+using VoiceBox.Assistant.Runtime.Contracts;
+using VoiceBox.Assistant.Runtime.Control;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 
 /// <summary>
-/// Owns the barge-in data plane's reset and fault convergence: the playback detector's decision
-/// state, the near-end module's buffers and the decision journal. A detector fault converges
-/// exactly once as a terminal control-ingress fault instead of mutating any turn.
+/// Owns the barge-in data plane's reset and fault convergence.
 /// </summary>
 internal sealed class BargeInDataPlaneController
 {
     private readonly IPlaybackBargeInDetector? _detector;
-    private readonly BargeInDecisionJournal _journal;
-    private readonly AssistantControlIngress _ingress;
-    private readonly RuntimeRunScope _runScope;
+    private readonly ControlMailbox _mailbox;
+    private readonly IRuntimeLivenessView _liveness;
     private Exception? _fatalFault;
     private int _faultEventPublished;
 
-    public BargeInDataPlaneController(
-        IPlaybackBargeInDetector? detector,
-        BargeInDecisionJournal journal,
-        AssistantControlIngress ingress,
-        RuntimeRunScope runScope)
+    public BargeInDataPlaneController(IPlaybackBargeInDetector? detector, ControlMailbox mailbox, IRuntimeLivenessView liveness)
     {
         _detector = detector;
-        _journal = journal ?? throw new ArgumentNullException(nameof(journal));
-        _ingress = ingress ?? throw new ArgumentNullException(nameof(ingress));
-        _runScope = runScope ?? throw new ArgumentNullException(nameof(runScope));
+        _mailbox = mailbox ?? throw new ArgumentNullException(nameof(mailbox));
+        _liveness = liveness ?? throw new ArgumentNullException(nameof(liveness));
     }
 
     public bool TryClaim(out Exception? fatalException)
@@ -41,11 +31,7 @@ internal sealed class BargeInDataPlaneController
 
     public Exception? FatalFault => Volatile.Read(ref _fatalFault);
 
-    public void ResetAll()
-    {
-        ResetDecisionState();
-        _journal.Clear();
-    }
+    public void ResetAll() => ResetDecisionState();
 
     public void ResetDecisionState()
     {
@@ -56,7 +42,7 @@ internal sealed class BargeInDataPlaneController
         {
             _detector.ResetDecisionState();
         }
-        catch (ObjectDisposedException) when (_runScope.IsStopping)
+        catch (ObjectDisposedException) when (_liveness.IsStopping)
         {
         }
         catch (Exception ex)
@@ -71,6 +57,6 @@ internal sealed class BargeInDataPlaneController
         if (Interlocked.CompareExchange(ref _fatalFault, exception, null) is not null)
             return;
 
-        _ingress.TryTerminate(new AssistantFailure("VBX-CTRL-006", "runtime", "render-aware-dtd", "playback-detector-fault"), Stopwatch.GetTimestamp(), out _);
+        _mailbox.TryTerminate(new AssistantFailure("VBX-CTRL-006", "runtime", "render-aware-dtd", "playback-detector-fault"));
     }
 }

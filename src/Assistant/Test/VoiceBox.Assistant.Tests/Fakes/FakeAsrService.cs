@@ -6,25 +6,46 @@ namespace VoiceBox.Assistant.Tests.Fakes;
 
 internal sealed class FakeAsrService : IStreamASRService
 {
+    private readonly object _audioLock = new();
+    private readonly List<float[]> _fedChunks = [];
     private long _sessionSequence;
 
     public string ResultText { get; set; } = "你好世界";
     public IReadOnlyList<string> PreviewSnapshots { get; set; } = [];
     public TaskCompletionSource<bool>? StreamPreviewEmitted { get; set; }
+    public TaskCompletionSource<bool>? StartSessionEntered { get; set; }
+    public TaskCompletionSource<bool>? StartSessionGate { get; set; }
     public int StartCount { get; private set; }
     public int FinishCount { get; private set; }
     public int CancelCount { get; private set; }
     public bool Disposed { get; private set; }
 
-    public Task<SessionInfo> StartSessionAsync(CancellationToken ct = default)
+    public IReadOnlyList<float[]> FedChunks
+    {
+        get
+        {
+            lock (_audioLock)
+                return _fedChunks.ToArray();
+        }
+    }
+
+    public async Task<SessionInfo> StartSessionAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        StartSessionEntered?.TrySetResult(true);
+        if (StartSessionGate is { } gate)
+            await gate.Task.WaitAsync(ct).ConfigureAwait(false);
         StartCount++;
-        return Task.FromResult(new SessionInfo($"asr-{Interlocked.Increment(ref _sessionSequence)}"));
+        return new SessionInfo($"asr-{Interlocked.Increment(ref _sessionSequence)}");
     }
 
     public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
     {
+        if (audioData.IsEmpty)
+            return;
+
+        lock (_audioLock)
+            _fedChunks.Add(audioData.ToArray());
     }
 
     public async IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, [EnumeratorCancellation] CancellationToken ct = default)

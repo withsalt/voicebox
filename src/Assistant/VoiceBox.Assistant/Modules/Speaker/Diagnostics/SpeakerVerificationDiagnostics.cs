@@ -30,7 +30,6 @@ internal sealed class SpeakerVerificationDiagnostics
     private long _mismatches;
     private long _insufficientEvidence;
     private long _unavailable;
-    private long _cancelled;
     private long _cacheHits;
     private long _cacheMisses;
     private long _inferenceScheduled;
@@ -159,9 +158,6 @@ internal sealed class SpeakerVerificationDiagnostics
             case SpeakerVerificationStatus.Unavailable:
                 Interlocked.Increment(ref _unavailable);
                 break;
-            case SpeakerVerificationStatus.Cancelled:
-                Interlocked.Increment(ref _cancelled);
-                break;
         }
 
         switch (reason)
@@ -244,7 +240,6 @@ internal sealed class SpeakerVerificationDiagnostics
             Mismatches: Volatile.Read(ref _mismatches),
             InsufficientEvidence: Volatile.Read(ref _insufficientEvidence),
             Unavailable: Volatile.Read(ref _unavailable),
-            Cancelled: Volatile.Read(ref _cancelled),
             CacheHits: Volatile.Read(ref _cacheHits),
             CacheMisses: Volatile.Read(ref _cacheMisses),
             InferenceScheduled: Volatile.Read(ref _inferenceScheduled),

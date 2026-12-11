@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Core.Services.AudioService;
@@ -8,16 +9,15 @@ using VoiceBox.Core.Services.AudioService.Models;
 namespace VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 
 /// <summary>
-/// Adapts an independent record/play pair. It establishes a monotonic capture sequence for the
-/// processed timeline but never claims render reference or simultaneous capture/playback, because
-/// it cannot prove a cross-device clock relationship. Both providers remain borrowed.
+/// Adapts an independent record/play pair. Establishes a monotonic capture sequence for the
+/// processed timeline without claiming render reference or simultaneous capture/playback.
 /// </summary>
-internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IProcessedCaptureSource, IDisposable
+internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IDisposable
 {
     private readonly IAudioRecordService _record;
     private readonly IAudioPlayService _play;
-    private readonly RecordAudioInput _input;
-    private readonly PlayAudioOutput _output;
+    private readonly AudioRecordInputAdapter _input;
+    private readonly AudioPlayOutputAdapter _output;
     private long _captureSequence;
     private long _captureSample;
     private int _disposed;
@@ -26,8 +26,8 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IPr
     {
         _record = record ?? throw new ArgumentNullException(nameof(record));
         _play = play ?? throw new ArgumentNullException(nameof(play));
-        _input = new RecordAudioInput(_record);
-        _output = new PlayAudioOutput(_play);
+        _input = new AudioRecordInputAdapter(_record);
+        _output = new AudioPlayOutputAdapter(_play);
         _record.OnDataAvailable += OnRecordDataAvailable;
     }
 
@@ -35,15 +35,6 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IPr
 
     public IAssistantAudioOutput Output => _output;
 
-    public IProcessedCaptureSource? ProcessedCapture => this;
-
-    public IDuplexAudioFrameSource? DuplexFrames => null;
-
-    /// <summary>
-    /// A record/play pair exposes no post-processor identity tap with a proven source timeline, so
-    /// it must never be used for realtime speaker purposes; composition fails instead of falling
-    /// back to the final processed audio.
-    /// </summary>
     public SpeakerCaptureDescriptor? SpeakerCapture => null;
 
     public bool SupportsSimultaneousCapturePlayback => false;
@@ -56,43 +47,12 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IPr
 
     public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
 
-    private sealed class RecordAudioInput(IAudioRecordService record) : IAssistantAudioInput
+    public event DuplexAudioFrameHandler? OnDuplexAudioFrame
     {
-        public uint SampleRate => record.Options.SampleRate;
-
-        public uint ChannelCount => record.Options.ChannelCount;
-
-        public SampleFormat SampleFormat => record.Options.SampleFormat;
-
-        public bool IsCapturing => record.IsRecording;
+        add { }
+        remove { }
     }
 
-    private sealed class PlayAudioOutput(IAudioPlayService play) : IAssistantAudioOutput
-    {
-        public uint SampleRate => play.Options.SampleRate;
-
-        public uint ChannelCount => play.Options.ChannelCount;
-
-        public SampleFormat SampleFormat => play.Options.SampleFormat;
-
-        public bool IsPlaying => play.IsPlaying;
-
-        public int CurrentQueueSize => play.CurrentQueueSize;
-
-        public AudioServiceState State => play.State;
-
-        public bool TryEnqueue(ReadOnlySpan<float> samples, out int droppedSamples)
-            => play.TryEnqueue(samples, out droppedSamples);
-
-        public void ClearQueue() => play.ClearQueue();
-
-        public void SetGain(float gain) => play.SetPlaybackGain(gain);
-    }
-
-    /// <summary>
-    /// Playback starts before capture so the first captured frame can never precede an active
-    /// output; a capture failure rolls the started playback back.
-    /// </summary>
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
         await _play.StartPlayingAsync(-1, cancellationToken).ConfigureAwait(false);
@@ -107,7 +67,6 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IPr
         }
     }
 
-    /// <summary>Capture stops first, then playback follows the existing drain/stop policy.</summary>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         Exception? captureFailure = null;
@@ -118,7 +77,7 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IPr
         catch when (captureFailure is not null) { }
 
         if (captureFailure is not null)
-            throw captureFailure;
+            ExceptionDispatchInfo.Throw(captureFailure);
     }
 
     public void Dispose()
@@ -144,8 +103,6 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IPr
             StartSample: startSample,
             EndSampleExclusive: endSample,
             TimestampTicks: Stopwatch.GetTimestamp());
-        // ProcessedCaptureFrame lends its PCM only for the synchronous event callback.
-        // Each invocation takes its own lease, including concurrent or reentrant callbacks.
         float[] buffer = ArrayPool<float>.Shared.Rent(audio.Length);
         try
         {

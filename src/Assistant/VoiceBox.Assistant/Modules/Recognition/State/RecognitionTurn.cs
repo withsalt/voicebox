@@ -3,7 +3,7 @@ using VoiceBox.Assistant.Modules.Recognition.Controllers;
 namespace VoiceBox.Assistant.Modules.Recognition.State;
 
 /// <summary>
-/// Per-turn aggregate owned by <see cref="RecognitionModule"/> and guarded solely by its module lock.
+/// Per-turn aggregate owned by <see cref="RecognitionPipeline"/> and guarded solely by its module lock.
 /// Consolidates pre-session feeder audio, capture-phase state, and the active provider session.
 /// </summary>
 internal sealed class RecognitionTurn

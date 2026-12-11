@@ -8,7 +8,7 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
     /// <summary>
     /// Benchmark-only replacement for a hardware duplex service. It accepts dataset microphone
     /// and render frames, runs the configured production capture processor, then publishes the
-    /// same frame contracts consumed by <see cref="VoiceBox.Assistant.Runtime.AssistantRuntime"/>.
+    /// same frame contracts consumed by <see cref="VoiceBox.Assistant.VoiceAssistant"/>.
     /// </summary>
     internal sealed class BenchmarkDuplexAudioIngress : IAudioDuplexService, ICapturePositionView
     {
