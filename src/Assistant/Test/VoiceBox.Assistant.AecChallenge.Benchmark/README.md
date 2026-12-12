@@ -184,39 +184,60 @@ session/utterance cluster bootstrap，并以 Wilson 区间作为小样本和完�
 
 ## 基线与候选严格对比
 
-完整基线运行及环境、模型哈希、manifest、源码差异证据可通过以下入口一起保存：
+当前基线为 [2026-12-12 的完整评测](../../../../docs/benchmarks/render-aware-dtd-baseline-20261212.md)
+（`d555e8e`）。本机报告和运行证据保存在 `artifacts/baseline-20261212-current-model/`，
+由 Git 忽略。[2026-10-12 记录](../../../../docs/benchmarks/render-aware-dtd-baseline-20261012.md)保留作历史参考。
+
+从仓库根目录复测时，为每个候选创建新目录。先完成 Release 构建和自检，
+再串行运行声学全量集（1,349 条，callback 256）和中文端到端全量集（164 条，callback 160/256/480）。
+需要严格对比时，本机证据目录内的 `replay.ps1` 可同时保存候选报告和运行证据。
 
 ```powershell
-.\scripts\evaluate-assistant-baseline.ps1 `
-  -OutputRoot E:\Projects\voicebox\artifacts\baseline-20261012-current-model `
-  -Provider cuda
+$baseline = "artifacts\baseline-20261212-current-model"
+$candidate = "artifacts\candidate-$(Get-Date -Format yyyyMMdd-HHmmss)"
+$dll = "$candidate\bin\VoiceBox.Assistant.AecChallenge.Benchmark.dll"
+& "$baseline\replay.ps1" -OutputRoot $candidate
 ```
 
-该入口先构建并执行评测器自检，再串行执行 `prepared-phase1` 全量集
-（callback 256）和 `nightly-e2e` 全部 164 个 case（manifest 内 callback 160/256/480）。
-输出目录中已有正式报告时拒绝覆盖；重跑必须指定新目录。门禁失败仍保存完整报告，
-分别在 `acoustic.status.json` / `e2e.status.json` 中记录退出码，并校验模型和 manifest
-在运行前后未发生变化。具体基线结论见
-[2026-10-12 基线记录](../../../../docs/benchmarks/render-aware-dtd-baseline-20261012.md)。
+仅复测分数时，保留上面的路径变量，将最后一行替换为以下命令。两种方式均需查看
+`gates` 和 `overall.errorCount`，分别确认性能和执行完整性。
+
+```powershell
+$project = "src/Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark"
+$dataset = "E:\ML\Audio\benchmark\VoiceBox-Assistant-Evaluation-v2"
+$models = "E:\ML\Audio\voicebox_models\v1"
+New-Item -ItemType Directory -Path $candidate -ErrorAction Stop | Out-Null
+
+dotnet build $project -c Release -o "$candidate\bin"
+if ($LASTEXITCODE) { throw "构建失败" }
+dotnet $dll --self-test
+if ($LASTEXITCODE) { throw "评测器自检失败" }
+dotnet $dll --dataset $dataset --suite prepared-phase1 --callback-samples 256 --output "$candidate\acoustic.json"
+dotnet $dll --mode e2e --dataset $dataset --suite nightly-e2e `
+  --asr-model "$models\asr\qwen3\qwen3-asr-1.7B-onnx-fp16" `
+  --tts-model "$models\tts\voxcpm\voxcpm-0.5b-onnx-int8" `
+  --provider cuda --output "$candidate\e2e.json"
+```
+
+手动归档时，在运行前后校验 manifest 和模型，并在候选目录保存本次命令、后端、运行环境和模型哈希。
+文件清单见[基线记录](../../../../docs/benchmarks/render-aware-dtd-baseline-20261212.md#复核与原始证据)。
 
 当前 E2E 报告使用 schema `3.0`：延迟从合法近端触发时刻计算，分位数仅统计有观测的
 事件，同时保留漏检/删失数；提前误触发不进入延迟分位数。Phase 1 仍使用 schema
 `2.1` 的右删失延迟协议。比较时必须保持各自协议及共享模型、数据、执行后端一致。
 
-声学和端到端候选评测完成后，使用同一入口对冻结基线做逐 case、逐 slice 和门禁对比：
+两份候选报告及运行证据齐全后，使用同一入口对比逐条结果、分组指标和门禁。
 
 ```powershell
-dotnet run -c Release --no-build `
-  --project src/Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark -- `
-  --mode compare `
-  --baseline-acoustic src/TestResults/baseline/acoustic.json `
-  --candidate-acoustic src/TestResults/candidate/acoustic.json `
-  --baseline-e2e src/TestResults/baseline/e2e.json `
-  --candidate-e2e src/TestResults/candidate/e2e.json `
-  --baseline-evidence src/TestResults/baseline `
-  --candidate-evidence src/TestResults/candidate `
-  --output src/TestResults/candidate/comparison.json `
-  --csv src/TestResults/candidate/comparison.csv `
+dotnet $dll --mode compare `
+  --baseline-acoustic "$baseline\acoustic.json" `
+  --candidate-acoustic "$candidate\acoustic.json" `
+  --baseline-e2e "$baseline\e2e.json" `
+  --candidate-e2e "$candidate\e2e.json" `
+  --baseline-evidence $baseline `
+  --candidate-evidence $candidate `
+  --output "$candidate\comparison.json" `
+  --csv "$candidate\comparison.csv" `
   --enforce-comparison
 ```
 
