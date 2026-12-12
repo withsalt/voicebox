@@ -6,4 +6,5 @@ internal readonly record struct RenderAwareDtdEvidenceDecision(
     bool PreservedNearEnd,
     bool TrustedEcho,
     bool AcousticPathChange,
-    string Reason);
+    string Reason,
+    double EvidenceWeight = 1.0);

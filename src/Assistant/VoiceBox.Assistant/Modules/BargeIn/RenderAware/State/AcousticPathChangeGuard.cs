@@ -13,7 +13,7 @@ internal sealed class AcousticPathChangeGuard
     private readonly long _guardSamples;
 
     private bool _hasPlaybackGain;
-    private float _lastPlaybackGain = 1f;
+    private float _highestObservedGain = 1f;
     private long _guardUntilSample;
     private bool _latched;
     private int _clearFrames;
@@ -46,22 +46,24 @@ internal sealed class AcousticPathChangeGuard
         if (!_hasPlaybackGain)
         {
             _hasPlaybackGain = true;
-            _lastPlaybackGain = current;
+            _highestObservedGain = current;
             return false;
         }
 
-        float previous = _lastPlaybackGain;
-        _lastPlaybackGain = current;
-        // Attenuation is the first stage of an acoustic-only interruption. Its render reference
-        // already includes the lower gain; keep the near-end evidence that caused the duck.
-        // Restoring/increasing gain can expose a stronger echo and still needs the guard below.
-        if (current <= previous)
+        // Duck attenuation and subsequent restore back to a previously observed operating gain
+        // do not alter the linear echo path h[n] (RenderReference already reflects PlaybackGain)
+        // and cannot newly excite speaker saturation beyond the already-observed peak drive.
+        // Only guard genuine upward excursions above the highest previously observed gain.
+        if (current <= _highestObservedGain)
             return false;
 
-        bool crossedSilenceBoundary = (previous <= 1e-4f || current <= 1e-4f) && Math.Abs(current - previous) >= 0.05f;
-        double changeDb = previous > 1e-4f && current > 1e-4f ? Math.Abs(20.0 * Math.Log10(current / previous)) : 0;
-        if (crossedSilenceBoundary || changeDb >= SignificantPlaybackGainChangeDb)
+        bool unmutedFromSilence = _highestObservedGain <= 1e-4f && current >= 0.05f;
+        double changeAbovePeakDb = _highestObservedGain > 1e-4f ? 20.0 * Math.Log10(current / _highestObservedGain) : 0;
+        if (unmutedFromSilence || changeAbovePeakDb >= SignificantPlaybackGainChangeDb)
+        {
+            _highestObservedGain = current;
             return TryStartGuard(currentSample, "playback-gain-change");
+        }
 
         return false;
     }
@@ -97,7 +99,7 @@ internal sealed class AcousticPathChangeGuard
     public void Reset()
     {
         _hasPlaybackGain = false;
-        _lastPlaybackGain = 1f;
+        _highestObservedGain = 1f;
         _guardUntilSample = 0;
         _latched = false;
         _clearFrames = 0;

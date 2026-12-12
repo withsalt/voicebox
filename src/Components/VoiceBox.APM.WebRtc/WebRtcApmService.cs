@@ -236,13 +236,28 @@ namespace VoiceBox.APM.WebRtc
                 return false;
             }
 
+            // WebRTC AEC3 reports a hardcoded 12 ms default delay before echo-path lock
+            // (accompanied by ERL=-30 dB sentinel and ~0.2 dB ERLE), and subtracts one 4 ms
+            // headroom block once locked. Only expose DelayMs after convergence, compensated
+            // back to the true acoustic render->capture path delay.
+            const double UninitializedErlSentinelDb = -29.0;
+            const double MinimumConvergedErleDb = 1.5;
+            const int Aec3DelayHeadroomMs = 4;
+
+            bool hasConvergenceMetrics = stats.HasEchoReturnLoss || stats.HasEchoReturnLossEnhancement;
+            bool erlValid = !stats.HasEchoReturnLoss || stats.EchoReturnLoss > UninitializedErlSentinelDb;
+            bool erleConverged = !stats.HasEchoReturnLossEnhancement || stats.EchoReturnLossEnhancement >= MinimumConvergedErleDb;
+            bool echoPathConverged = erlValid && erleConverged;
+            bool hasConvergedDelay = stats.HasDelayMs && (!hasConvergenceMetrics || echoPathConverged);
+            int acousticDelayMs = hasConvergedDelay ? checked(stats.DelayMs + Aec3DelayHeadroomMs) : 0;
+
             metrics = new AcousticProcessingMetrics(
                 stats.HasEchoReturnLoss,
                 stats.EchoReturnLoss,
                 stats.HasEchoReturnLossEnhancement,
                 stats.EchoReturnLossEnhancement,
-                stats.HasDelayMs,
-                stats.DelayMs,
+                hasConvergedDelay,
+                acousticDelayMs,
                 stats.HasDelayMedianMs,
                 stats.DelayMedianMs,
                 stats.HasResidualEchoLikelihood,

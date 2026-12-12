@@ -11,6 +11,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
         private const double ConfirmationTailMs = 80;
         private const double ConfirmationTailMinAcceptedFraction = 0.50;
         private const double ModelEvidenceMinRmsFraction = 0.50;
+        private const double PostAecAbsoluteMinRmsFraction = 0.20;
 
         private readonly NearEndFrameDecision[] _frames;
         private int _writeIndex;
@@ -93,6 +94,9 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
             double totalMs = 0;
             double acceptedMs = 0;
             double echoMs = 0;
+            double candidateTotalMs = 0;
+            double candidateEchoMs = 0;
+            bool candidateActive = false;
             double scoreMs = 0;
             double peakScoreMs = 0;
             double lastRms = 0;
@@ -151,12 +155,32 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                 bool accepted = frame.Accepted;
                 double rejectDecay = frame.RejectDecay;
                 string frameReason = frame.Reason;
-                double effectiveMinRms = frame.RenderActive ? minRms * ModelEvidenceMinRmsFraction : minRms;
-                if (effectiveMinRms > 0 && accepted && frame.CaptureRms < effectiveMinRms)
+                if (minRms > 0 && accepted)
                 {
-                    accepted = false;
-                    rejectDecay = Math.Max(rejectDecay, 0.22);
-                    frameReason = frame.RenderActive ? "below-model-backed-min-rms" : "below-min-rms";
+                    if (frame.RenderActive && double.IsFinite(frame.PostAecRms) && frame.PostAecRms >= 0)
+                    {
+                        // Gate on post-AEC residual energy relative to the adaptive noise floor
+                        // (bounded between 20% and 100% of minRms) so quiet high-SNR speakers pass
+                        // while near-silent cancelled-echo residuals are rejected.
+                        double adaptiveFloor = double.IsFinite(frame.RequiredRms) && frame.RequiredRms > 0 ? frame.RequiredRms : 0;
+                        double effectivePostAecMin = Math.Clamp(adaptiveFloor, minRms * PostAecAbsoluteMinRmsFraction, minRms);
+                        if (frame.PostAecRms < effectivePostAecMin)
+                        {
+                            accepted = false;
+                            rejectDecay = Math.Max(rejectDecay, 0.22);
+                            frameReason = "below-post-aec-min-rms";
+                        }
+                    }
+                    else
+                    {
+                        double effectiveMinRms = frame.RenderActive ? minRms * ModelEvidenceMinRmsFraction : minRms;
+                        if (frame.CaptureRms < effectiveMinRms)
+                        {
+                            accepted = false;
+                            rejectDecay = Math.Max(rejectDecay, 0.22);
+                            frameReason = frame.RenderActive ? "below-model-backed-min-rms" : "below-min-rms";
+                        }
+                    }
                 }
 
                 double frameStartMs = totalMs;
@@ -168,11 +192,16 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
 
                 if (accepted)
                 {
+                    double weight = double.IsFinite(frame.FrameEvidenceWeight) && frame.FrameEvidenceWeight > 0 ? frame.FrameEvidenceWeight : 1.0;
                     acceptedFrames++;
                     acceptedMs += durationMs;
-                    scoreMs += durationMs;
+                    scoreMs += durationMs * weight;
                     contiguousAcceptedMs += durationMs;
                     longestContiguousAcceptedMs = Math.Max(longestContiguousAcceptedMs, contiguousAcceptedMs);
+                    candidateActive = true;
+                    candidateTotalMs += durationMs;
+                    if (frame.EchoLike)
+                        candidateEchoMs += durationMs;
                     if (!hasAcceptedTimeline && frame.StreamEpoch > 0 && frame.StartSample >= 0)
                     {
                         firstAcceptedStartSample = frame.StartSample;
@@ -185,6 +214,18 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                     contiguousAcceptedMs = 0;
                     scoreMs = Math.Max(0, scoreMs - durationMs * rejectDecay);
                     reason = frameReason;
+                    if (scoreMs <= 1e-9)
+                    {
+                        candidateActive = false;
+                        candidateTotalMs = 0;
+                        candidateEchoMs = 0;
+                    }
+                    else if (candidateActive)
+                    {
+                        candidateTotalMs += durationMs;
+                        if (frame.EchoLike)
+                            candidateEchoMs += durationMs;
+                    }
                 }
 
                 double tailStartMs = Math.Max(0, selectedDurationMs - ConfirmationTailMs);
@@ -229,7 +270,9 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                 acceptedMs >= requiredDurationMs * parameters.MinNearendFraction &&
                 longestContiguousAcceptedMs >=
                     requiredDurationMs * parameters.MinContiguousNearendFraction;
-            bool echoWithinLimit = totalMs <= 0 || echoMs <= totalMs * parameters.MaxEchoFraction;
+            // Scope echo-fraction guard to the active candidate segment (since scoreMs rose above
+            // zero) so pre-onset pure echo frames do not impose an artificial latency penalty.
+            bool echoWithinLimit = candidateTotalMs <= 0 || candidateEchoMs <= candidateTotalMs * parameters.MaxEchoFraction;
             bool tailStillNearEnd =
                 latestFrameAccepted &&
                 tailDurationMs > 0 &&

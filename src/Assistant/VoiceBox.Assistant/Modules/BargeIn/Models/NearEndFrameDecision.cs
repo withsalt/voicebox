@@ -16,4 +16,6 @@ internal readonly record struct NearEndFrameDecision(
         bool HasDiscontinuity = false,
         double PostAecResidualRatio = double.NaN,
         double RenderCorrelation = double.NaN,
-        double PostAecRenderCorrelation = double.NaN);
+        double PostAecRenderCorrelation = double.NaN,
+        double PostAecRms = double.NaN,
+        double FrameEvidenceWeight = 1.0);

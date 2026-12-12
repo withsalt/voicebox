@@ -30,6 +30,8 @@ internal sealed class PlaybackDuckingPolicy
         public bool IsEmpty => First.Kind == Kind.None && Second.Kind == Kind.None;
     }
 
+    private const int MinimumDuckOnsetFrames = 2;
+
     private long _duckedOwnerTurnId;
     private long _duckedStreamEpoch;
     private long _lastSpeechEndSample;
@@ -75,6 +77,9 @@ internal sealed class PlaybackDuckingPolicy
         {
             if (_duckedOwnerTurnId == 0)
             {
+                if (decision.AcceptedFrameCount < MinimumDuckOnsetFrames)
+                    return new CommandBatch(first, Command.None);
+
                 long sequence = checked(++_sequence);
                 _duckedOwnerTurnId = ownerTurnId;
                 _duckedStreamEpoch = frame.StreamEpoch;

@@ -9,7 +9,7 @@ namespace VoiceBox.Assistant.Diagnostics.Metrics;
 /// </summary>
 internal sealed class AecMetricsSampler
 {
-    private const int SampleIntervalMs = 100;
+    private const int SampleIntervalMs = 20;
 
     private readonly IAcousticProcessingMetricsSource? _source;
     private readonly TimeProvider _timeProvider;

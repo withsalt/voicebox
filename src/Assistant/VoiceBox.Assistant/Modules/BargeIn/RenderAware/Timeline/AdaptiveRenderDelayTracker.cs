@@ -61,7 +61,7 @@ internal sealed class AdaptiveRenderDelayTracker
 
         double promotedDelay = Math.Clamp(estimate.DelaySamples, 0.0, _maximumDelaySamples);
         double promotedConfidence = estimate.Confidence;
-        bool measured = !estimate.IsExternalHint;
+        bool refined = estimate.IsRefined;
         if (estimate.IsRefined || estimate.IsCorrelationFallback)
         {
             _coarseCandidate.Reset();
@@ -82,13 +82,13 @@ internal sealed class AdaptiveRenderDelayTracker
             _lastCorrectionPosition = samplePosition;
             _lastObservedDelay = promotedDelay;
             _confidence = promotedConfidence;
-            _pathVerified = measured;
+            _pathVerified = refined;
             return Snapshot(_delaySamples, samplePosition);
         }
 
         double predictedDelay = PredictDelay(samplePosition);
         double delayError = promotedDelay - predictedDelay;
-        if (!_pathVerified && measured)
+        if (!_pathVerified && refined)
         {
             bool materialJump = Math.Abs(delayError) >= UnverifiedCorrectionThresholdSamples;
             _delaySamples = promotedDelay;
@@ -134,7 +134,7 @@ internal sealed class AdaptiveRenderDelayTracker
                 _lastObservedDelay = stableDelay;
                 _driftPpm = 0.0;
                 _confidence = stableConfidence;
-                _pathVerified = measured;
+                _pathVerified = refined;
                 _generation++;
                 return Snapshot(_delaySamples, samplePosition) with
                 {
@@ -171,7 +171,7 @@ internal sealed class AdaptiveRenderDelayTracker
         _lastObservationPosition = samplePosition;
         _lastObservedDelay = promotedDelay;
         _confidence = Math.Clamp(_confidence * 0.8 + promotedConfidence * 0.2, 0.0, 1.0);
-        if (measured)
+        if (refined)
             _pathVerified = true;
         _pathChangeCandidate.Reset();
         return Snapshot(_delaySamples, samplePosition);

@@ -20,14 +20,20 @@ internal sealed class RenderAwareDtdEvidencePolicy
     private const double PreservedCaptureMargin = 1.50;
     private const float PureEchoModelMargin = 0.12f;
     private const double MinimumTrustedAlignmentConfidence = 0.60;
+    private const double MinimumEvidenceWeight = 0.45;
+    private const double MaximumEvidenceWeight = 1.35;
+    private const double EvidenceWeightLlrSlope = 0.36;
 
     private readonly float _decisionThreshold;
+    private readonly double _thresholdLogOdds;
 
     public RenderAwareDtdEvidencePolicy(float decisionThreshold)
     {
         if (!float.IsFinite(decisionThreshold) || decisionThreshold is < 0 or > 1)
             throw new ArgumentOutOfRangeException(nameof(decisionThreshold));
         _decisionThreshold = decisionThreshold;
+        double clampedThreshold = Math.Clamp(decisionThreshold, 0.01, 0.99);
+        _thresholdLogOdds = Math.Log(clampedThreshold / (1.0 - clampedThreshold));
     }
 
     public RenderAwareDtdEvidenceDecision Evaluate(in RenderAwareDtdFrameEvidence evidence, in RuntimeEchoProfileSnapshot profile)
@@ -45,20 +51,23 @@ internal sealed class RenderAwareDtdEvidencePolicy
             outputCorrelation);
         bool preservedNearEnd = causal.PreservedSupport >= 0.50;
         bool echoLike = causal.EchoSupport >= 0.55 && causal.EchoSupport > causal.ModelSupport && !preservedNearEnd;
-        bool accepted = evidence.DecisionEnabled && evidence.IsNearEndSpeech && causal.Score >= 0.50;
+        // Allow strong onset frames to enter immediately without waiting for the 3-hop boxcar
+        // moving average to plateau, while keeping isolated single-frame spikes rejected.
+        bool onsetNearEnd = !evidence.IsNearEndSpeech &&
+            float.IsFinite(evidence.Probability) &&
+            float.IsFinite(evidence.SmoothedProbability) &&
+            evidence.Probability >= _decisionThreshold &&
+            evidence.SmoothedProbability >= _decisionThreshold * 0.60f;
+        bool modelNearEnd = evidence.IsNearEndSpeech || onsetNearEnd;
+        bool accepted = evidence.DecisionEnabled && modelNearEnd && causal.Score >= 0.50;
+        double evidenceWeight = accepted ? ComputeEvidenceWeight(evidence.Probability, evidence.SmoothedProbability, causal.Score) : 1.0;
 
         string reason = accepted
             ? preservedNearEnd ? "render-aware-dtd-causal-preserved-nearend" : "render-aware-dtd-causal"
             : echoLike
                 ? "render-aware-dtd-causal-echo-veto"
                 : hasUsablePostAec ? "render-aware-dtd-causal-rejected" : "render-aware-dtd-causal-no-post-aec-evidence";
-        return new RenderAwareDtdEvidenceDecision(
-            accepted,
-            echoLike,
-            preservedNearEnd,
-            causal.TrustedEcho,
-            causal.AcousticPathChange,
-            reason);
+        return new RenderAwareDtdEvidenceDecision(accepted, echoLike, preservedNearEnd, causal.TrustedEcho, causal.AcousticPathChange, reason, evidenceWeight);
     }
 
     private RenderAwareDtdCausalEvidence ComputeCausalEvidence(
@@ -104,7 +113,10 @@ internal sealed class RenderAwareDtdEvidencePolicy
             bool exceedsCaptureEnvelope = evidence.CaptureRms > profile.PredictedCaptureRms * PreservedCaptureMargin;
             bool exceedsResidualEnvelope = evidence.PostAecResidualRatio > profile.PredictedResidualRatio * LearnedResidualMargin;
             bool envelopeBreak = modelSupport >= 0.20 && exceedsPostAecEnvelope && (exceedsCaptureEnvelope || exceedsResidualEnvelope);
-            acousticPathChange = envelopeBreak && Math.Max(inputCorrelation, outputCorrelation) >= MinimumAcousticPathChangeCorrelation;
+            // Pre-AEC mic correlation naturally stays high during true double-talk at low/moderate
+            // SER because raw mic still contains linear echo. Only post-AEC correlation indicates
+            // uncancelled coherent echo leaking past AEC3 due to a genuine acoustic path change.
+            acousticPathChange = envelopeBreak && outputCorrelation >= MinimumAcousticPathChangeCorrelation;
             if (envelopeBreak && !acousticPathChange)
                 preservedSupport = 0.90;
         }
@@ -134,11 +146,26 @@ internal sealed class RenderAwareDtdEvidencePolicy
         if (!float.IsFinite(probability) || !float.IsFinite(smoothedProbability))
             return 0;
 
-        double model = 0.35 * probability + 0.65 * smoothedProbability;
+        double model = 0.50 * probability + 0.50 * smoothedProbability;
         // The model's boolean near-end output is already thresholded. Keep a small
         // probability floor here so moderate, causal onset frames are not discarded
         // merely because smoothing has not reached the final plateau yet.
         double floor = _decisionThreshold * 0.20;
         return Math.Clamp((model - floor) / Math.Max(1e-6, 1.0 - floor), 0, 1);
+    }
+
+    private double ComputeEvidenceWeight(float probability, float smoothedProbability, double causalScore)
+    {
+        if (!float.IsFinite(probability) || !float.IsFinite(smoothedProbability))
+            return 1.0;
+
+        // Bounded sequential log-odds weight: weak borderline echo jitter near threshold
+        // accumulates slowly (0.45x-0.75x), typical speech accumulates near 1.0x, and clear
+        // high-confidence speech is capped at 1.35x so brief spikes can never bypass duration.
+        double fused = Math.Clamp(0.50 * probability + 0.50 * smoothedProbability, 0.01, 0.995);
+        double llrAboveThreshold = Math.Max(0.0, Math.Log(fused / (1.0 - fused)) - _thresholdLogOdds);
+        double probWeight = Math.Clamp(MinimumEvidenceWeight + EvidenceWeightLlrSlope * llrAboveThreshold, MinimumEvidenceWeight, MaximumEvidenceWeight);
+        double causalFactor = Math.Clamp(0.50 + 0.50 * causalScore, 0.50, 1.0);
+        return probWeight * causalFactor;
     }
 }

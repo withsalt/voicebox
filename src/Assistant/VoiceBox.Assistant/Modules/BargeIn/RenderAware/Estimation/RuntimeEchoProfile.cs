@@ -12,44 +12,60 @@ internal sealed class RuntimeEchoProfile
     private const double MinimumRenderDb = -72;
     private const double MaximumRenderDb = 0;
     private const double MinimumRenderRms = 1e-5;
-    private const double HalfLifeMs = 120_000;
+    private const double HalfLifeMs = 60_000;
     private const double ReadyTrustedEchoMs = 320;
     private const double ReadyRelevantEchoMs = 160;
-    private const double UpperQuantile = 0.995;
+    private const double ShrinkagePriorWeightMs = 120;
+    private const double UpperQuantile = 0.99;
+    private const double EarlyReverbDecayMs = 35.0;
+    private const double LateReverbDecayMs = 120.0;
+    private const double LateReverbEnergyFraction = 0.16;
 
-    private readonly DecayingHistogram[] _captureDbByRender = CreateHistograms(180, -100, 0);
-    private readonly DecayingHistogram[] _postAecDbByRender = CreateHistograms(180, -100, 0);
+    // Store scale-invariant room coupling gains (Capture/R_eff and PostAec/R_eff in dB) alongside
+    // AEC residual ratio so learned echo envelopes generalize immediately across playback levels.
+    private readonly DecayingHistogram[] _captureGainDbByRender = CreateHistograms(180, -60, 30);
+    private readonly DecayingHistogram[] _postAecGainDbByRender = CreateHistograms(200, -80, 20);
     private readonly DecayingHistogram[] _residualRatioDbByRender = CreateHistograms(160, -60, 20);
-    private readonly DecayingHistogram _captureDbPrior = new(180, -100, 0);
-    private readonly DecayingHistogram _postAecDbPrior = new(180, -100, 0);
+    private readonly DecayingHistogram _captureGainDbPrior = new(180, -60, 30);
+    private readonly DecayingHistogram _postAecGainDbPrior = new(200, -80, 20);
     private readonly DecayingHistogram _residualRatioDbPrior = new(160, -60, 20);
     private readonly DecayingHistogram _smoothedProbability = new(100, 0, 1);
 
     private double _trustedEchoDurationMs;
+    private double _effectiveRenderEarlyEnergy;
+    private double _effectiveRenderLateEnergy;
 
-    public void Advance(double elapsedMs)
+    public double EffectiveRenderRms => Math.Sqrt(Math.Max(_effectiveRenderEarlyEnergy, _effectiveRenderLateEnergy));
+
+    public void Advance(double elapsedMs, double renderRms = 0)
     {
         if (!double.IsFinite(elapsedMs) || elapsedMs <= 0)
             return;
 
         double retention = Math.Pow(0.5, elapsedMs / HalfLifeMs);
         _trustedEchoDurationMs *= retention;
-        _captureDbPrior.Decay(retention);
-        _postAecDbPrior.Decay(retention);
+        _captureGainDbPrior.Decay(retention);
+        _postAecGainDbPrior.Decay(retention);
         _residualRatioDbPrior.Decay(retention);
         _smoothedProbability.Decay(retention);
         for (int i = 0; i < RenderBucketCount; i++)
         {
-            _captureDbByRender[i].Decay(retention);
-            _postAecDbByRender[i].Decay(retention);
+            _captureGainDbByRender[i].Decay(retention);
+            _postAecGainDbByRender[i].Decay(retention);
             _residualRatioDbByRender[i].Decay(retention);
         }
+
+        double earlyDecay = Math.Exp(-elapsedMs / EarlyReverbDecayMs);
+        double lateDecay = Math.Exp(-elapsedMs / LateReverbDecayMs);
+        double renderEnergy = double.IsFinite(renderRms) && renderRms > 0 ? renderRms * renderRms : 0;
+        _effectiveRenderEarlyEnergy = Math.Max(renderEnergy, _effectiveRenderEarlyEnergy * earlyDecay);
+        _effectiveRenderLateEnergy = Math.Max(renderEnergy * LateReverbEnergyFraction, _effectiveRenderLateEnergy * lateDecay);
     }
 
     public void ObserveEcho(in RenderAwareDtdFrameEvidence evidence, bool trustedEcho, double frameDurationMs)
     {
-        if (!double.IsFinite(evidence.RenderRms) ||
-            evidence.RenderRms <= MinimumRenderRms ||
+        double effectiveRender = Math.Max(double.IsFinite(evidence.RenderRms) ? evidence.RenderRms : 0, EffectiveRenderRms);
+        if (effectiveRender <= MinimumRenderRms ||
             !double.IsFinite(evidence.CaptureRms) ||
             evidence.CaptureRms <= 0 ||
             !double.IsFinite(evidence.PostAecRms) ||
@@ -65,22 +81,22 @@ internal sealed class RuntimeEchoProfile
         }
 
         double weight = Math.Clamp(frameDurationMs, 1, 100);
-        double position = RenderBucketPosition(RmsToDb(evidence.RenderRms));
+        double position = RenderBucketPosition(RmsToDb(effectiveRender));
         int lower = (int)Math.Floor(position);
         int upper = Math.Min(lower + 1, RenderBucketCount - 1);
         double upperWeight = position - lower;
         double lowerWeight = 1 - upperWeight;
-        double captureDb = RmsToDb(evidence.CaptureRms);
-        double postAecDb = RmsToDb(evidence.PostAecRms);
+        double captureGainDb = RmsToDb(evidence.CaptureRms / effectiveRender);
+        double postAecGainDb = RmsToDb(evidence.PostAecRms / effectiveRender);
         double residualRatioDb = RmsToDb(evidence.PostAecResidualRatio);
 
         _trustedEchoDurationMs += weight;
-        AddInterpolated(_captureDbByRender, lower, upper, captureDb, weight, lowerWeight, upperWeight);
-        AddInterpolated(_postAecDbByRender, lower, upper, postAecDb, weight, lowerWeight, upperWeight);
+        AddInterpolated(_captureGainDbByRender, lower, upper, captureGainDb, weight, lowerWeight, upperWeight);
+        AddInterpolated(_postAecGainDbByRender, lower, upper, postAecGainDb, weight, lowerWeight, upperWeight);
         AddInterpolated(_residualRatioDbByRender, lower, upper, residualRatioDb, weight, lowerWeight, upperWeight);
-        _captureDbPrior.Add(captureDb, weight * 0.20);
-        _postAecDbPrior.Add(postAecDb, weight * 0.20);
-        _residualRatioDbPrior.Add(residualRatioDb, weight * 0.20);
+        _captureGainDbPrior.Add(captureGainDb, weight);
+        _postAecGainDbPrior.Add(postAecGainDb, weight);
+        _residualRatioDbPrior.Add(residualRatioDb, weight);
 
         // Guarded path changes can include near-end speech. Only trusted echo can calibrate the model veto.
         if (trustedEcho)
@@ -94,34 +110,29 @@ internal sealed class RuntimeEchoProfile
         if (_trustedEchoDurationMs <= 0)
             return default;
 
-        double position = RenderBucketPosition(RmsToDb(Math.Max(renderRms, MinimumRenderRms)));
+        double effectiveRender = Math.Max(Math.Max(double.IsFinite(renderRms) ? renderRms : 0, EffectiveRenderRms), MinimumRenderRms);
+        double position = RenderBucketPosition(RmsToDb(effectiveRender));
         int lower = (int)Math.Floor(position);
         int upper = Math.Min(lower + 1, RenderBucketCount - 1);
         double upperWeight = position - lower;
         double lowerWeight = 1 - upperWeight;
         double relevantDurationMs =
-            _captureDbByRender[lower].EffectiveWeight * lowerWeight +
-            _captureDbByRender[upper].EffectiveWeight * upperWeight;
-        double reliability = Math.Min(
-            Math.Clamp(_trustedEchoDurationMs / ReadyTrustedEchoMs, 0, 1),
-            Math.Clamp(relevantDurationMs / ReadyRelevantEchoMs, 0, 1));
+            _captureGainDbByRender[lower].EffectiveWeight * lowerWeight +
+            _captureGainDbByRender[upper].EffectiveWeight * upperWeight;
+        double globalReliability = Math.Clamp(_trustedEchoDurationMs / ReadyTrustedEchoMs, 0, 1);
+        double localCoverage = Math.Clamp(relevantDurationMs / ReadyRelevantEchoMs, 0, 1);
+        double reliability = globalReliability * (0.80 + 0.20 * localCoverage);
 
-        double captureDb = InterpolatedQuantile(_captureDbByRender, _captureDbPrior, lower, upper, lowerWeight, upperWeight);
-        double postAecDb = InterpolatedQuantile(_postAecDbByRender, _postAecDbPrior, lower, upper, lowerWeight, upperWeight);
-        double residualRatioDb = InterpolatedQuantile(
-            _residualRatioDbByRender,
-            _residualRatioDbPrior,
-            lower,
-            upper,
-            lowerWeight,
-            upperWeight);
+        double captureGainDb = ShrunkInterpolatedQuantile(_captureGainDbByRender, _captureGainDbPrior, lower, upper, lowerWeight, upperWeight);
+        double postAecGainDb = ShrunkInterpolatedQuantile(_postAecGainDbByRender, _postAecGainDbPrior, lower, upper, lowerWeight, upperWeight);
+        double residualRatioDb = ShrunkInterpolatedQuantile(_residualRatioDbByRender, _residualRatioDbPrior, lower, upper, lowerWeight, upperWeight);
 
         return new RuntimeEchoProfileSnapshot(
             reliability,
             _trustedEchoDurationMs,
             relevantDurationMs,
-            DbToRatio(captureDb),
-            DbToRatio(postAecDb),
+            effectiveRender * DbToRatio(captureGainDb),
+            effectiveRender * DbToRatio(postAecGainDb),
             DbToRatio(residualRatioDb),
             (float)Math.Clamp(_smoothedProbability.Quantile(UpperQuantile), 0, 1));
     }
@@ -129,14 +140,16 @@ internal sealed class RuntimeEchoProfile
     public void Reset()
     {
         _trustedEchoDurationMs = 0;
-        _captureDbPrior.Reset();
-        _postAecDbPrior.Reset();
+        _effectiveRenderEarlyEnergy = 0;
+        _effectiveRenderLateEnergy = 0;
+        _captureGainDbPrior.Reset();
+        _postAecGainDbPrior.Reset();
         _residualRatioDbPrior.Reset();
         _smoothedProbability.Reset();
         for (int i = 0; i < RenderBucketCount; i++)
         {
-            _captureDbByRender[i].Reset();
-            _postAecDbByRender[i].Reset();
+            _captureGainDbByRender[i].Reset();
+            _postAecGainDbByRender[i].Reset();
             _residualRatioDbByRender[i].Reset();
         }
     }
@@ -163,7 +176,7 @@ internal sealed class RuntimeEchoProfile
             histograms[upper].Add(value, weight * upperWeight);
     }
 
-    private static double InterpolatedQuantile(
+    private static double ShrunkInterpolatedQuantile(
         DecayingHistogram[] histograms,
         DecayingHistogram prior,
         int lower,
@@ -172,9 +185,19 @@ internal sealed class RuntimeEchoProfile
         double upperWeight)
     {
         double priorValue = prior.Quantile(UpperQuantile);
-        double lowerValue = histograms[lower].EffectiveWeight > 0 ? histograms[lower].Quantile(UpperQuantile) : priorValue;
-        double upperValue = histograms[upper].EffectiveWeight > 0 ? histograms[upper].Quantile(UpperQuantile) : priorValue;
+        double lowerValue = ShrunkBucketQuantile(histograms[lower], priorValue);
+        double upperValue = upper == lower ? lowerValue : ShrunkBucketQuantile(histograms[upper], priorValue);
         return lowerValue * lowerWeight + upperValue * upperWeight;
+    }
+
+    private static double ShrunkBucketQuantile(DecayingHistogram bucket, double priorValue)
+    {
+        double w = bucket.EffectiveWeight;
+        if (w <= 0)
+            return priorValue;
+
+        double localShare = w / (w + ShrinkagePriorWeightMs);
+        return localShare * bucket.Quantile(UpperQuantile) + (1.0 - localShare) * priorValue;
     }
 
     private static double RenderBucketPosition(double renderDb)

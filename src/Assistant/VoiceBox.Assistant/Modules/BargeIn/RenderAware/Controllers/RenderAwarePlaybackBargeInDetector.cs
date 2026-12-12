@@ -37,12 +37,17 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
 
     private const int TargetSampleRate = 16000;
     private const double GuardedEchoLearningMinimumCorrelation = 0.45;
+    private const int UnalignedFallbackRequiredActiveHops = 10;
+    private const double UnalignedFallbackAecCancellationRatio = 0.70;
 
     /// <summary>Full decay for frames with echo evidence or an active path-change guard.</summary>
     private const double CausalEchoRejectDecay = 1.0;
 
     /// <summary>Mild decay for frames without near-end evidence, so brief speech gaps do not erase the score.</summary>
     private const double EvidenceAbsentRejectDecay = 0.35;
+
+    /// <summary>Gentle decay for non-echo frames with moderate near-end probability (e.g. unvoiced consonants).</summary>
+    private const double ModerateSpeechDipRejectDecay = 0.15;
 
     private readonly object _sync = new();
     private readonly IRenderAwareDtdService _dtd;
@@ -53,13 +58,15 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private readonly TimelineMonoResampler _postAecResampler = new();
     private readonly BargeInDecisionAccumulator _decisions;
     private readonly RuntimeEchoProfile _echoProfile = new();
+    private readonly CausalEchoCoherenceAnalyzer _coherenceAnalyzer = new();
+    private readonly AdaptivePostAecNoiseFloorEstimator _postAecNoiseFloor = new();
     private readonly RenderAwareDtdEvidencePolicy _evidencePolicy;
     private readonly TimelinePairResampler _resampler = new();
     private readonly TimelinePairResampler.ResampledPairHandler _resampledPairHandler;
     private readonly float[] _microphoneHop = new float[320];
     private readonly float[] _renderHop = new float[320];
     private readonly float[] _postAecHop = new float[320];
-    private readonly float[] _renderEvidenceHop = new float[320];
+    private readonly float[] _postAecWindow = new float[640];
     private readonly PendingDtdObservation[] _pendingObservations;
     private readonly ILogger _logger;
     private readonly TimeProvider _timeProvider;
@@ -71,6 +78,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private readonly AcousticPathChangeGuard _pathChangeGuard;
     private readonly RenderAwareDetectorMetrics _metrics = new();
     private readonly long _postAecWaitSamples;
+    private readonly long _unalignedSearchFloorSamples;
 
     private uint _inputSampleRate;
     private uint _inputChannels;
@@ -101,6 +109,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private bool _pushEchoLearningEnabled;
     private bool _decisionDiscontinuityPending;
     private RenderSignalTimeline _lastRenderTimeline;
+    private int _unalignedSearchedActiveHops;
+    private bool _usedUnalignedFallback;
 
     internal RenderAwarePlaybackBargeInDetector(
         VoiceAssistantRenderAwareDtdOptions dtdOptions,
@@ -138,6 +148,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _timeProvider = timeProvider ?? TimeProvider.System;
         _alignmentStage = new RenderAlignmentStage(_timeProvider, alignmentOptions.DelayHintMaxAgeMs, checked((long)Math.Max(1, alignmentOptions.EstimateHoldoverMs) * 16));
         _postAecWaitSamples = checked((long)Math.Max(dtd.WindowLength + 320, (alignmentOptions.MaxTrackedDelayMs + 500) * 16));
+        _unalignedSearchFloorSamples = checked((long)alignmentOptions.MaxTrackedDelayMs * 16 + 1024);
         if (dtdOptions.AcousticPathChangeGuardMs is < 0 or > 60000)
             throw new ArgumentOutOfRangeException(nameof(dtdOptions.AcousticPathChangeGuardMs));
         _pathChangeGuard = new AcousticPathChangeGuard(checked((long)dtdOptions.AcousticPathChangeGuardMs * 16));
@@ -355,6 +366,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _pushHopCount++;
         long hopStartSample = _nextTargetSample - 320;
         _hopFill = 0;
+        _coherenceAnalyzer.AppendMicrophoneHop(_microphoneHop, out double captureRms);
 
         RenderDelayEstimate localEstimate = _delayEstimator?.Process(_renderHop, _microphoneHop) ?? default;
         if (localEstimate.HasEstimate && localEstimate.IsRefined)
@@ -369,10 +381,59 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             return;
         }
 
-        if (!_alignment.IsAligned)
-            return;
+        double effectiveDelaySamples;
+        double effectiveAlignmentConfidence;
+        if (_alignment.IsAligned)
+        {
+            _unalignedSearchedActiveHops = 0;
+            if (_usedUnalignedFallback)
+            {
+                _usedUnalignedFallback = false;
+                ResetModelForPathChange();
+                return;
+            }
 
-        double startSample = (double)hopStartSample - _alignment.DelaySamples;
+            effectiveDelaySamples = _alignment.DelaySamples;
+            effectiveAlignmentConfidence = _alignment.Confidence;
+        }
+        else
+        {
+            if (_nextTargetSample < _unalignedSearchFloorSamples)
+                return;
+            if (captureRms > 1e-4)
+            {
+                // If main AEC is actively cancelling an echo path (post-AEC residual << capture),
+                // an acoustic echo physically exists outside our current lock; do not fall back to
+                // bogus zero-delay alignment. Only treat the stream as zero-echo (e.g. headphones)
+                // when post-AEC shows no substantial echo cancellation.
+                bool aecCancellingEcho = _postAecTimelineSeen &&
+                    _postAecBuffer.TryRead(hopStartSample, _postAecHop) &&
+                    DspHopMath.Rms(_postAecHop) < captureRms * UnalignedFallbackAecCancellationRatio;
+                if (aecCancellingEcho)
+                {
+                    _unalignedSearchedActiveHops = 0;
+                    if (_usedUnalignedFallback)
+                    {
+                        _usedUnalignedFallback = false;
+                        ResetModelForPathChange();
+                    }
+                    return;
+                }
+
+                _unalignedSearchedActiveHops++;
+            }
+            if (_unalignedSearchedActiveHops < UnalignedFallbackRequiredActiveHops)
+                return;
+
+            // After searching the full tracked delay range with no echo lock and no active AEC
+            // cancellation (e.g. headphones or near-end-dominated speech), allow zero-delay DTD
+            // inference with zero alignment confidence so echo-profile learning stays gated off.
+            _usedUnalignedFallback = true;
+            effectiveDelaySamples = 0.0;
+            effectiveAlignmentConfidence = 0.0;
+        }
+
+        double startSample = (double)hopStartSample - effectiveDelaySamples;
         if (!_renderBuffer.TryRead(startSample, _renderHop))
             return;
 
@@ -387,7 +448,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _smoothedProbability = observation.SmoothedProbability;
         _nearEndSpeech = observation.IsNearEndSpeech;
 
-        DspHopMath.RmsPairWithCorrelation(_microphoneHop, _renderHop, out double captureRms, out double renderRms, out double renderCorrelation);
+        double renderRms = DspHopMath.Rms(_renderHop);
+        double renderCorrelation = _coherenceAnalyzer.ComputeMicrophoneRenderCorrelation(_renderBuffer, startSample, hopLength: 320);
         _metrics.RecordDtdObservation(observation.IsNearEndSpeech, captureRms, renderCorrelation);
 
         long startSourceSample = MapTargetToSource(hopStartSample);
@@ -410,12 +472,12 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 captureRms,
                 renderRms,
                 renderCorrelation,
-                _alignment.Confidence,
+                effectiveAlignmentConfidence,
                 _streamEpoch,
                 startSourceSample,
                 endSourceSample,
                 decisionDiscontinuityPending,
-                _alignment.DelaySamples));
+                effectiveDelaySamples));
             ResolvePendingObservations(forceFallback: false);
         }
     }
@@ -480,9 +542,14 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             postAecRms = DspHopMath.Rms(_postAecHop);
             double inputRms = observation.CaptureRms;
             residualRatio = inputRms > 1e-4 ? postAecRms / inputRms : double.PositiveInfinity;
-            if (_renderBuffer.TryRead(observation.StartSample - observation.DelaySamples, _renderEvidenceHop))
+            long postWindowStart = observation.EndSampleExclusive - _postAecWindow.Length;
+            if (postWindowStart >= _postAecBuffer.StartSample && _postAecBuffer.TryRead(postWindowStart, _postAecWindow))
             {
-                postAecRenderCorrelation = DspHopMath.Correlation(_postAecHop, _renderEvidenceHop);
+                postAecRenderCorrelation = _coherenceAnalyzer.ComputeSignalRenderCorrelation(_postAecWindow, _renderBuffer, postWindowStart - observation.DelaySamples);
+            }
+            else
+            {
+                postAecRenderCorrelation = _coherenceAnalyzer.ComputeSignalRenderCorrelation(_postAecHop, _renderBuffer, observation.StartSample - observation.DelaySamples);
             }
 
             _metrics.RecordPostAecEvidence(postAecRms, residualRatio, observation.RenderCorrelation, postAecRenderCorrelation);
@@ -492,7 +559,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             _metrics.RecordMissingPostAecEvidence(observation.RenderCorrelation);
         }
 
-        _echoProfile.Advance(20.0);
+        _echoProfile.Advance(20.0, observation.RenderRms);
         RuntimeEchoProfileSnapshot profile = _echoProfile.Snapshot(observation.RenderRms);
         var evidence = new RenderAwareDtdFrameEvidence(
             observation.DecisionEnabled,
@@ -523,7 +590,11 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             // previously earned near-end duration in full. The path-change guard
             // deliberately suppresses confirmation while the acoustic path is unsettled, so
             // it keeps full decay as well.
-            double rejectDecay = evidenceDecision.EchoLike || pathChangeGuarded ? CausalEchoRejectDecay : EvidenceAbsentRejectDecay;
+            double fusedProb = 0.50 * observation.Probability + 0.50 * observation.SmoothedProbability;
+            double rejectDecay = evidenceDecision.EchoLike || pathChangeGuarded
+                ? CausalEchoRejectDecay
+                : fusedProb >= 0.40 ? ModerateSpeechDipRejectDecay : EvidenceAbsentRejectDecay;
+            double requiredPostAecRms = hasPostAecEvidence ? _postAecNoiseFloor.RequiredPostAecRms : 0.0;
             _decisions.Add(new NearEndFrameDecision(
                 0L,
                 20.0,
@@ -531,7 +602,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 evidenceDecision.EchoLike,
                 RenderActive: true,
                 observation.CaptureRms,
-                0.0,
+                requiredPostAecRms,
                 rejectDecay,
                 reason,
                 observation.StreamEpoch,
@@ -540,14 +611,22 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 observation.HasDiscontinuity,
                 PostAecResidualRatio: hasPostAecEvidence ? residualRatio : double.NaN,
                 RenderCorrelation: observation.RenderCorrelation,
-                PostAecRenderCorrelation: postAecRenderCorrelation));
+                PostAecRenderCorrelation: postAecRenderCorrelation,
+                PostAecRms: hasPostAecEvidence ? postAecRms : double.NaN,
+                FrameEvidenceWeight: evidenceDecision.EvidenceWeight));
+        }
+
+        if (hasPostAecEvidence)
+        {
+            bool nearEndLikely = evidenceDecision.Accepted || observation.IsNearEndSpeech || observation.Probability >= 0.45f;
+            _postAecNoiseFloor.Observe(postAecRms, nearEndLikely);
         }
 
         double strongestCorrelation = Math.Max(Math.Abs(observation.RenderCorrelation), double.IsFinite(postAecRenderCorrelation) ? Math.Abs(postAecRenderCorrelation) : 0);
         bool guardedEchoLearning = pathChangeGuarded &&
             observation.EchoLearningEnabled &&
             hasPostAecEvidence &&
-            observation.RenderRms > 1e-5 &&
+            Math.Max(observation.RenderRms, _echoProfile.EffectiveRenderRms) > 1e-5 &&
             observation.CaptureRms > 1e-4 &&
             strongestCorrelation >= GuardedEchoLearningMinimumCorrelation;
         if (evidenceDecision.TrustedEcho || guardedEchoLearning)
@@ -614,6 +693,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _decisions.Reset();
         ClearPendingObservations();
         _echoProfile.Reset();
+        _coherenceAnalyzer.Reset();
+        _postAecNoiseFloor.Reset();
         _pathChangeGuard.Reset();
         _metrics.Reset();
         _inputSampleRate = 0u;
@@ -635,7 +716,9 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _postAecTimelineSeen = false;
         _renderStatus = RenderTimelineStatus.Unavailable;
         _decisionDiscontinuityPending = true;
-        _alignmentStage.LastRefinedEstimateSample = -1;
+        _alignmentStage.Reset();
+        _unalignedSearchedActiveHops = 0;
+        _usedUnalignedFallback = false;
     }
 
     private void ResetEchoProfile()

@@ -12,7 +12,7 @@ public sealed class VoiceAssistantRenderAlignmentOptions
     /// </summary>
     public int EstimateHoldoverMs { get; set; } = 30000;
 
-    public int MaxTrackedDelayMs { get; set; } = 300;
+    public int MaxTrackedDelayMs { get; set; } = 800;
     public int PathChangeThresholdMs { get; set; } = 40;
     public int DelayUpdateIntervalMs { get; set; } = 100;
     public double MaximumDriftPpm { get; set; } = 250;

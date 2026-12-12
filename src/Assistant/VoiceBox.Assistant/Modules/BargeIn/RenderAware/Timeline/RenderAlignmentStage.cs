@@ -13,6 +13,7 @@ internal sealed class RenderAlignmentStage
     private readonly long _refinedEstimateHoldoverSamples;
     private RenderDelayHint? _delayHint;
     private long _lastRefinedEstimateSample = -1;
+    private long _lastConsumedHintTimestampTicks;
 
     public RenderAlignmentStage(TimeProvider timeProvider, int delayHintMaxAgeMs, long refinedEstimateHoldoverSamples)
     {
@@ -33,7 +34,11 @@ internal sealed class RenderAlignmentStage
         set => _lastRefinedEstimateSample = value;
     }
 
-    public void Reset() => _lastRefinedEstimateSample = -1;
+    public void Reset()
+    {
+        _lastRefinedEstimateSample = -1;
+        _lastConsumedHintTimestampTicks = 0;
+    }
 
     public bool IsFreshDelayHint(RenderDelayHint? hint, long frameTimestampTicks)
     {
@@ -51,16 +56,24 @@ internal sealed class RenderAlignmentStage
     {
         if (localEstimate.HasEstimate && localEstimate.IsRefined)
             return localEstimate;
-        if (localEstimate.HasEstimate && localEstimate.IsCorrelationFallback)
-            return localEstimate;
         if (HasRecentRefinedEstimate(samplePosition))
             return default;
-        if (_delayHint is { IsValid: true, IsStable: true } stableHint)
+        if (localEstimate.HasEstimate && localEstimate.IsCorrelationFallback)
+            return localEstimate;
+        if (_delayHint is { IsValid: true, IsStable: true } stableHint && TryConsumeHint(stableHint.TimestampTicks))
             return new RenderDelayEstimate(HasEstimate: true, DelaySamples: stableHint.DelayMilliseconds * 16.0, Confidence: 0.85, IsRefined: true, IsCorrelationFallback: false, IsExternalHint: true);
         if (localEstimate.HasEstimate)
             return localEstimate;
-        if (_delayHint is { IsValid: true } hint)
+        if (_delayHint is { IsValid: true } hint && TryConsumeHint(hint.TimestampTicks))
             return new RenderDelayEstimate(HasEstimate: true, DelaySamples: hint.DelayMilliseconds * 16.0, Confidence: 0.65, IsRefined: false, IsCorrelationFallback: false, IsExternalHint: true);
         return localEstimate;
+    }
+
+    private bool TryConsumeHint(long timestampTicks)
+    {
+        if (timestampTicks <= 0 || timestampTicks == _lastConsumedHintTimestampTicks)
+            return false;
+        _lastConsumedHintTimestampTicks = timestampTicks;
+        return true;
     }
 }
