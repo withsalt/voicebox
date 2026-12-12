@@ -166,18 +166,14 @@ internal static class ComparisonProgram
         bool e2eOnly = false)
     {
         bool compareAcoustic = !e2eOnly;
+        bool compareE2e = e2eOnly || baselineE2ePath is not null || candidateE2ePath is not null;
         if (compareAcoustic && (baselineAcousticPath is null || candidateAcousticPath is null))
             throw new ArgumentException("Both acoustic reports are required when acoustic comparison is enabled.");
-        if (!e2eOnly && (baselineE2ePath is null || candidateE2ePath is null))
+        if (compareE2e && (baselineE2ePath is null || candidateE2ePath is null))
             throw new ArgumentException("Both E2E reports are required when E2E comparison is enabled.");
+
         EvaluationReport? baselineAcoustic = compareAcoustic ? Load<EvaluationReport>(baselineAcousticPath!) : null;
         EvaluationReport? candidateAcoustic = compareAcoustic ? Load<EvaluationReport>(candidateAcousticPath!) : null;
-        bool compareE2e = baselineE2ePath is not null && candidateE2ePath is not null;
-        if (!compareE2e && (baselineE2ePath is not null || candidateE2ePath is not null) && !e2eOnly)
-            throw new ArgumentException("Both E2E reports are required when E2E comparison is enabled.");
-        if (e2eOnly && !compareE2e)
-            throw new ArgumentException("Both E2E reports are required in E2E-only comparison mode.");
-
         EndToEndReport? baselineE2e = compareE2e ? Load<EndToEndReport>(baselineE2ePath!) : null;
         EndToEndReport? candidateE2e = compareE2e ? Load<EndToEndReport>(candidateE2ePath!) : null;
         EvidenceSnapshot baselineEvidence = EvidenceSnapshot.Load(baselineEvidencePath, compareE2e);
@@ -195,6 +191,10 @@ internal static class ComparisonProgram
             CompareAcousticSlices(baselineAcoustic!, candidateAcoustic!, metrics, findings);
             CompareGates("acoustic", baselineAcoustic!.Gates, candidateAcoustic!.Gates, findings);
         }
+        else
+        {
+            evidenceChecks.Add("acoustic:not-executed-by-explicit-e2e-only-mode");
+        }
         if (compareE2e)
         {
             CompareE2eReportIdentity(baselineE2e!, candidateE2e!, findings);
@@ -204,7 +204,7 @@ internal static class ComparisonProgram
         }
         else
         {
-            evidenceChecks.Add("acoustic:not-executed-by-explicit-e2e-only-mode");
+            evidenceChecks.Add("e2e:not-executed-by-explicit-acoustic-only-mode");
         }
 
         ComparisonStatus status = findings.Any(f => f.Kind == "incomparable")

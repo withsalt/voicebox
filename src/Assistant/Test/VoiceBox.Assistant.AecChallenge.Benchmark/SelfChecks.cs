@@ -36,6 +36,7 @@ internal static partial class SelfChecks
         ComparisonNormalizesLocalizedDotnetInfoButKeepsRuntimeIdentity();
         ComparisonIgnoresVolatileGpuTelemetryButKeepsGpuIdentity();
         ComparisonCliIsStrictAndDoesNotCaptureExistingModes();
+        AcousticOnlyComparisonSkipsE2e();
     }
 
     private static void AcousticWaitUsesInterruptionAdmissionLifecycle()

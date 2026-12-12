@@ -154,6 +154,31 @@ internal static partial class SelfChecks
         Assert(normalizedLocalized != normalizedChanged, "a .NET SDK identity change must remain incomparable");
     }
 
+    private static void AcousticOnlyComparisonSkipsE2e()
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("voicebox-acoustic-comparison-");
+        try
+        {
+            string root = directory.FullName;
+            string acoustic = Path.Combine(root, "acoustic.json");
+            File.WriteAllText(acoustic, JsonSerializer.Serialize(new EvaluationReport()));
+            File.WriteAllText(Path.Combine(root, "dataset-manifest.json"), "{}");
+            File.WriteAllText(Path.Combine(root, "commands.txt"), "--dataset test --callback-samples 256");
+            File.WriteAllText(Path.Combine(root, "execution-backends.txt"), "CPU");
+            File.WriteAllText(Path.Combine(root, "os.txt"), "test");
+            File.WriteAllText(Path.Combine(root, "model-files.sha256.csv"), "Path,Bytes,SHA256\nshared.onnx,1,A");
+
+            ComparisonReport report = ComparisonProgram.Compare(acoustic, acoustic, null, null, root, root);
+
+            Assert(report.Status == "Passed" && report.Scope == "acoustic", "identical acoustic reports should pass without E2E inputs");
+            Assert(report.EvidenceChecks.Contains("e2e:not-executed-by-explicit-acoustic-only-mode"), "only E2E should be marked as skipped");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static void ComparisonCliIsStrictAndDoesNotCaptureExistingModes()
     {
         Assert(ComparisonProgram.IsRequested(["--mode", "compare"]), "compare mode should be recognized");

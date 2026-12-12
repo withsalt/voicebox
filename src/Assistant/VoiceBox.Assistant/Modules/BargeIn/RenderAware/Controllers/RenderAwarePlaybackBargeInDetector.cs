@@ -552,14 +552,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             strongestCorrelation >= GuardedEchoLearningMinimumCorrelation;
         if (evidenceDecision.TrustedEcho || guardedEchoLearning)
         {
-            _echoProfile.ObserveTrustedEcho(
-                observation.RenderRms,
-                observation.CaptureRms,
-                postAecRms,
-                residualRatio,
-                observation.Probability,
-                observation.SmoothedProbability,
-                20.0);
+            _echoProfile.ObserveEcho(in evidence, evidenceDecision.TrustedEcho, 20.0);
             RuntimeEchoProfileSnapshot updatedProfile = _echoProfile.Snapshot(observation.RenderRms);
             _metrics.RecordEchoProfile(in updatedProfile, trustedEchoObserved: true);
         }

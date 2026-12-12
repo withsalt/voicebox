@@ -78,8 +78,8 @@ public sealed class RenderAwareAcousticGoldenTests
         Assert.False(d3.PreservedNearEnd);
         Assert.False(d3.TrustedEcho);
 
-        // 4. Current baseline behavior for learnedEcho with PredictedResidualRatio=0.25 (bug #1 intentionally frozen until post-refactor).
-        var highResidualEcho = new RenderAwareDtdFrameEvidence(
+        // 4. A reliable profile recognizes residual echo above the bootstrap threshold.
+        var learnedEcho = new RenderAwareDtdFrameEvidence(
             DecisionEnabled: true,
             EchoLearningEnabled: true,
             IsNearEndSpeech: false,
@@ -93,10 +93,107 @@ public sealed class RenderAwareAcousticGoldenTests
             PostAecRms: 0.024,
             PostAecResidualRatio: 0.30,
             PostAecRenderCorrelation: 0.55);
-        RenderAwareDtdEvidenceDecision d4 = policy.Evaluate(in highResidualEcho, in reliable);
+        RenderAwareDtdEvidenceDecision d4 = policy.Evaluate(in learnedEcho, in reliable);
         Assert.False(d4.Accepted);
-        Assert.False(d4.EchoLike);
+        Assert.True(d4.EchoLike);
         Assert.True(d4.TrustedEcho);
+        Assert.Equal("render-aware-dtd-causal-echo-veto", d4.Reason);
+    }
+
+    [Theory]
+    [InlineData(0.25, 0.30, 0.58f, 0.90, true)]
+    [InlineData(0.25, 0.375, 0.58f, 0.90, true)]
+    [InlineData(0.25, 0.376, 0.58f, 0.90, false)]
+    [InlineData(0.13, 0.20, 0.58f, 0.90, true)]
+    [InlineData(0.60, 0.65, 0.58f, 0.90, true)]
+    [InlineData(0.60, 0.72, 0.58f, 0.90, false)]
+    [InlineData(0.85, 0.70, 0.58f, 0.90, false)]
+    [InlineData(0.25, 0.30, 0.85f, 0.90, false)]
+    [InlineData(0.25, 0.30, 0.58f, 0.50, false)]
+    public void LearnedEchoRespectsResidualLimitsAndConfidence(double predictedRatio, double ratio, float smoothedProbability, double reliability, bool veto)
+    {
+        const double captureRms = 0.10;
+        var policy = new RenderAwareDtdEvidencePolicy(decisionThreshold: 0.55f);
+        var profile = new RuntimeEchoProfileSnapshot(
+            Reliability: reliability,
+            TrustedEchoDurationMs: 600,
+            RelevantEchoDurationMs: 600,
+            PredictedCaptureRms: captureRms,
+            PredictedPostAecRms: captureRms * predictedRatio,
+            PredictedResidualRatio: predictedRatio,
+            PureEchoSmoothedProbabilityUpper: 0.22f);
+        var evidence = new RenderAwareDtdFrameEvidence(
+            DecisionEnabled: true,
+            EchoLearningEnabled: true,
+            IsNearEndSpeech: true,
+            Probability: 0.60f,
+            SmoothedProbability: smoothedProbability,
+            CaptureRms: captureRms,
+            RenderRms: 0.12,
+            RenderCorrelation: 0.75,
+            AlignmentConfidence: 0.90,
+            HasPostAecEvidence: true,
+            PostAecRms: captureRms * ratio,
+            PostAecResidualRatio: ratio,
+            PostAecRenderCorrelation: 0.50);
+
+        RenderAwareDtdEvidenceDecision decision = policy.Evaluate(in evidence, in profile);
+
+        Assert.Equal(!veto, decision.Accepted);
+        Assert.Equal(veto, decision.EchoLike);
+        Assert.False(decision.PreservedNearEnd);
+        Assert.False(decision.TrustedEcho);
+        Assert.Equal(veto ? "render-aware-dtd-causal-echo-veto" : "render-aware-dtd-causal", decision.Reason);
+    }
+
+    [Fact]
+    public void SpeechDuringPlaybackGainGuardDoesNotRaiseThePureEchoProbabilityLimit()
+    {
+        const int hop = 320;
+        var options = new VoiceAssistantRenderAwareDtdOptions
+        {
+            AcousticPathChangeGuardMs = 400,
+        };
+        using var dtd = new DeterministicStubDtdService
+        {
+            NextNearEnd = true,
+            NextProbability = 0.99f,
+        };
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, new VoiceAssistantRenderAlignmentOptions(), dtd);
+        var render = new float[hop];
+        var postAec = new float[hop];
+        for (int i = 0; i < hop; i++)
+        {
+            render[i] = 0.15f * MathF.Sin(2f * MathF.PI * 300f * i / 16000f);
+            postAec[i] = 0.30f * render[i];
+        }
+
+        // Keep the same high-confidence speech going past the 400 ms gain guard.
+        for (int f = 0; f < 30; f++)
+        {
+            long ticks = (f + 1) * TimeSpan.TicksPerMillisecond * 20;
+            var frame = new DuplexAudioFrame(
+                SequenceNumber: f + 1,
+                TimestampTicks: ticks,
+                SampleRate: 16000,
+                Channels: 1,
+                FrameCount: hop,
+                CaptureProcessed: true,
+                RenderReference: render,
+                CaptureRaw: render,
+                CaptureBeforeAec: render,
+                CaptureAfterAec: postAec,
+                StreamEpoch: 1,
+                StartSample: f * hop,
+                PlaybackGain: f < 4 ? 0.25f : 1f);
+            detector.Push(in frame, new RenderDelayHint(0, ticks, IsStable: true), decisionEnabled: true);
+        }
+
+        RenderAwareBargeInSnapshot snapshot = detector.GetSnapshot();
+        Assert.Equal(1, snapshot.AcousticPathChangeCount);
+        Assert.False(snapshot.LastObservationPathChangeGuarded);
+        Assert.True(snapshot.EchoProfileReliability >= 0.75);
+        Assert.True(detector.GetRecentDecision(TimeSpan.FromMilliseconds(20), minDurationMs: 20, minRms: 0).LatestFrameAccepted);
     }
 
     [Fact]

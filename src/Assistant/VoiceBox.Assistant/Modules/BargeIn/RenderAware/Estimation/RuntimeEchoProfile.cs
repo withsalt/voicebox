@@ -46,34 +46,33 @@ internal sealed class RuntimeEchoProfile
         }
     }
 
-    public void ObserveTrustedEcho(
-        double renderRms,
-        double captureRms,
-        double postAecRms,
-        double residualRatio,
-        float probability,
-        float smoothedProbability,
-        double frameDurationMs)
+    public void ObserveEcho(in RenderAwareDtdFrameEvidence evidence, bool trustedEcho, double frameDurationMs)
     {
-        if (!double.IsFinite(renderRms) || renderRms <= MinimumRenderRms ||
-            !double.IsFinite(captureRms) || captureRms <= 0 ||
-            !double.IsFinite(postAecRms) || postAecRms < 0 ||
-            !double.IsFinite(residualRatio) || residualRatio < 0 ||
-            !float.IsFinite(probability) || !float.IsFinite(smoothedProbability) ||
-            !double.IsFinite(frameDurationMs) || frameDurationMs <= 0)
+        if (!double.IsFinite(evidence.RenderRms) ||
+            evidence.RenderRms <= MinimumRenderRms ||
+            !double.IsFinite(evidence.CaptureRms) ||
+            evidence.CaptureRms <= 0 ||
+            !double.IsFinite(evidence.PostAecRms) ||
+            evidence.PostAecRms < 0 ||
+            !double.IsFinite(evidence.PostAecResidualRatio) ||
+            evidence.PostAecResidualRatio < 0 ||
+            !float.IsFinite(evidence.Probability) ||
+            !float.IsFinite(evidence.SmoothedProbability) ||
+            !double.IsFinite(frameDurationMs) ||
+            frameDurationMs <= 0)
         {
             return;
         }
 
         double weight = Math.Clamp(frameDurationMs, 1, 100);
-        double position = RenderBucketPosition(RmsToDb(renderRms));
+        double position = RenderBucketPosition(RmsToDb(evidence.RenderRms));
         int lower = (int)Math.Floor(position);
         int upper = Math.Min(lower + 1, RenderBucketCount - 1);
         double upperWeight = position - lower;
         double lowerWeight = 1 - upperWeight;
-        double captureDb = RmsToDb(captureRms);
-        double postAecDb = RmsToDb(postAecRms);
-        double residualRatioDb = RmsToDb(residualRatio);
+        double captureDb = RmsToDb(evidence.CaptureRms);
+        double postAecDb = RmsToDb(evidence.PostAecRms);
+        double residualRatioDb = RmsToDb(evidence.PostAecResidualRatio);
 
         _trustedEchoDurationMs += weight;
         AddInterpolated(_captureDbByRender, lower, upper, captureDb, weight, lowerWeight, upperWeight);
@@ -82,7 +81,12 @@ internal sealed class RuntimeEchoProfile
         _captureDbPrior.Add(captureDb, weight * 0.20);
         _postAecDbPrior.Add(postAecDb, weight * 0.20);
         _residualRatioDbPrior.Add(residualRatioDb, weight * 0.20);
-        _smoothedProbability.Add(Math.Clamp(smoothedProbability, 0, 1), weight);
+
+        // Guarded path changes can include near-end speech. Only trusted echo can calibrate the model veto.
+        if (trustedEcho)
+        {
+            _smoothedProbability.Add(Math.Clamp(evidence.SmoothedProbability, 0, 1), weight);
+        }
     }
 
     public RuntimeEchoProfileSnapshot Snapshot(double renderRms)

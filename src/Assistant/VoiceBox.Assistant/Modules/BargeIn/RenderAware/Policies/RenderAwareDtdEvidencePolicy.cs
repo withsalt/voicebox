@@ -82,13 +82,13 @@ internal sealed class RenderAwareDtdEvidencePolicy
             {
                 double postAecUpper = profile.PredictedPostAecRms * LearnedPostAecMargin;
                 double captureUpper = profile.PredictedCaptureRms * LearnedCaptureMargin;
-                double residualUpper = Math.Max(BootstrapEchoResidualRatio, profile.PredictedResidualRatio * LearnedResidualMargin);
-                float learnedSmoothedUpper = Math.Max(
-                    _decisionThreshold + PureEchoModelMargin,
-                    profile.PureEchoSmoothedProbabilityUpper + PureEchoModelMargin);
+                double residualUpper = Math.Clamp(
+                    profile.PredictedResidualRatio * LearnedResidualMargin,
+                    BootstrapEchoResidualRatio,
+                    TrustedEchoResidualCeiling);
+                float learnedSmoothedUpper = Math.Max(_decisionThreshold + PureEchoModelMargin, profile.PureEchoSmoothedProbabilityUpper + PureEchoModelMargin);
                 bool learnedEcho = evidence.PostAecRms <= postAecUpper &&
                     evidence.CaptureRms <= captureUpper &&
-                    evidence.PostAecResidualRatio >= TrustedEchoResidualCeiling &&
                     evidence.PostAecResidualRatio <= residualUpper &&
                     evidence.SmoothedProbability <= Math.Min(1, learnedSmoothedUpper);
                 if (learnedEcho)
