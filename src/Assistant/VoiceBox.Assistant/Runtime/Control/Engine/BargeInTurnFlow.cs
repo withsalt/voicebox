@@ -4,6 +4,7 @@ using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
+using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -24,6 +25,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         if (!deps.StateStore.IsCurrentTurn(turnId))
             return ControlVerdict.Rejected;
 
+        deps.SpeechIngress.ClearDirectSession();
         deps.BargeInDataPlane.ResetDecisionState();
         deps.TurnBoundary.Reset();
         deps.NearEnd?.ClearAudioReservoirs(turnId);
@@ -39,8 +41,8 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
     /// 3) StopOwnedPlayback then CancelResponse (unique physical stop);
     /// 4) Publish Accepted (EO-12 / EO-13);
     /// 5) Publish TurnState(Listening, IsPlaybackBargeIn=true) + StateChanged(Speaking -> Listening);
-    /// 6) Commit NearEndCapture & clear candidates (Bug #8);
-    /// 7) Prepare ASR (preview opens only on RecognitionStarted, strictly after Accepted -> EO-21).
+    /// 6) Open RecognitionSession synchronously with pre-roll in its single channel (preview opens on RecognitionStarted -> EO-21);
+    /// 7) Commit NearEndCapture & clear candidates (Bug #8).
     /// </summary>
     public ControlVerdict HandleNearEndConfirmation(long operationId)
     {
@@ -86,21 +88,28 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         PublishBargeInValidation(BargeInValidationKind.Accepted, reason, BargeInTriggerSource.NearEndWindow, diagnostics);
 
         // Step 5 (EO-13): Commit new TurnState(Listening) and publish StateChanged(Speaking -> Listening).
-        deps.Slots.BeginTurn(newTurnId, initialPreRoll: lease.InitialAudio);
+        deps.Slots.BeginTurn(newTurnId);
         long pubSeq = engine.CommitStateAndPublish(nextListening, notifyWakeupActivity: true);
         // Close any cancel-before-register race if the interrupted response attached right before BeginTurn.
         deps.Responses.Cancel(ownerTurnId);
 
-        // Step 6 (P0-5 & Bug #8): Commit NearEndCapture AFTER TurnStateStore reflects Listening/newTurnId, clear candidates.
+        // Step 6 (EO-21): Synchronously create RecognitionSession with pre-roll in its single channel BEFORE
+        // NearEnd.TryCommit so direct-feed frames always land strictly after pre-roll in exact FIFO order.
+        if (engine.StartRecognitionTurn(newTurnId, lease.InitialAudio) is null)
+        {
+            deps.NearEnd.Abort(in lease);
+            deps.Candidates.Clear();
+            ObserveBenchmarkProgress();
+            return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: pubSeq);
+        }
+
+        // Step 7 (P0-5 & Bug #8): Commit NearEndCapture AFTER TurnStateStore and RecognitionSession are active, clear candidates.
         if (!deps.NearEnd.TryCommit(in lease, newTurnId, ownerTurnId))
         {
             deps.NearEnd.Abort(in lease);
             deps.Logger.LogWarning("Near-end capture commit rejected after barge-in state transition: turnId={TurnId}.", newTurnId);
         }
         deps.Candidates.Clear();
-
-        // Step 7 (EO-21): Start ASR preparation; preview opens inside RecognitionSession._previewLock upon session ready.
-        engine.PrepareRecognitionTurn(newTurnId);
         ObserveBenchmarkProgress();
 
         long preRollSamples = 0;
@@ -115,11 +124,11 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: pubSeq);
     }
 
-    public void HandleThinkingBargeIn(SpeakingDecision decision, BargeInTriggerSource source)
+    public RecognitionSession? HandleThinkingBargeIn(SpeakingDecision decision, BargeInTriggerSource source)
     {
         TurnState current = engine.CurrentState;
         if (!TurnStateMachine.TryInterruptThinking(current, decision.InterruptedTurnId, decision.TurnId, out TurnState nextListening))
-            return;
+            return null;
 
         if (deps.Logger.IsEnabled(LogLevel.Debug))
         {
@@ -133,11 +142,11 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.Playback.StopOwnedPlayback(decision.InterruptedTurnId);
         deps.Responses.Cancel(decision.InterruptedTurnId);
 
+        List<float[]> initialAudio = deps.Candidates.TakePendingAudioAndClear();
         deps.Slots.BeginTurn(decision.TurnId);
         _ = engine.CommitStateAndPublish(nextListening, notifyWakeupActivity: true);
         deps.Responses.Cancel(decision.InterruptedTurnId);
-        deps.Candidates.TryMarkConfirmed(SpeechCandidateKind.BargeIn);
-        engine.PrepareRecognitionTurn(decision.TurnId);
+        return engine.StartRecognitionTurn(decision.TurnId, initialAudio);
     }
 
     public void HandleInSessionWakeupInterrupt(WakeupAudioDecision decision)
@@ -176,8 +185,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
             deps.Playback.StopOwnedPlayback(interruptedTurnId);
         deps.Responses.Cancel(interruptedTurnId);
 
-        string? abandonedAsr = deps.Recognition.TakeAbandonedCaptureSession(interruptedTurnId);
-        deps.Recognition.ReleaseCaptureTurn(interruptedTurnId);
+        string? abandonedAsr = deps.Recognition.AbandonTurn(interruptedTurnId);
         deps.Candidates.Clear();
         deps.SpeakerGate.Reset();
         deps.TurnBoundary.Reset();

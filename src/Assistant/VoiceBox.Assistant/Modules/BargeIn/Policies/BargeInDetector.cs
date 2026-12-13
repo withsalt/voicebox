@@ -32,8 +32,6 @@ internal sealed class BargeInDetector
 
     public long InterruptedTurnId { get; private set; }
 
-    public IReadOnlyList<float[]> PendingAudio => _pendingAudio;
-
     public void BeginCandidate(long interruptedTurnId, BargeInConfirmationSettings settings)
     {
         Clear();
@@ -67,22 +65,22 @@ internal sealed class BargeInDetector
         return false;
     }
 
-    public void MarkConfirmedKeepingPendingAudio()
+    public List<float[]> TakePendingAudioAndClear()
     {
+        List<float[]> chunks = _pendingAudio.Count > 0 ? [.. _pendingAudio] : [];
+        Clear();
+        return chunks;
+    }
+
+    public void Clear()
+    {
+        _pendingAudio.Clear();
         IsCandidateActive = false;
         _samples = 0;
         _energy = 0;
         _confirmationMet = false;
         InterruptedTurnId = 0;
     }
-
-    public void Clear()
-    {
-        _pendingAudio.Clear();
-        MarkConfirmedKeepingPendingAudio();
-    }
-
-    public void ClearPendingAudio() => _pendingAudio.Clear();
 
     public double ComputeRms() => _samples <= 0 ? 0 : Math.Sqrt(_energy / _samples);
 

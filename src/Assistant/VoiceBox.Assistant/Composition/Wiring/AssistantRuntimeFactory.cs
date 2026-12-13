@@ -229,7 +229,6 @@ internal static class AssistantRuntimeFactory
         VadSpeakerGateHost speakerGateHost = new(mailbox, tasks, lifecycle);
         VadSpeakerGate speakerGate = new(speaker, speakerGateHost, speechTimeline, logger, timeProvider);
         SpeechBoundaryIngress speechIngress = new(mailbox, snapshots, listeningOptions, nearEnd, speakerGate);
-        ownedResources.Add(speechIngress);
         WakeupObservationQueue wakeupObservations = new(mailbox);
 
         // --- Control-plane engine (single consumer, pure TurnStateMachine). ------------------------

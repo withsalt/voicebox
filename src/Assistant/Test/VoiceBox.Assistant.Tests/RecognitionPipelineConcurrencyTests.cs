@@ -1,17 +1,24 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Runtime.CompilerServices;
+using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Models;
+using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
+using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
+using VoiceBox.Assistant.Runtime.Lifecycle;
+using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.VadService.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
@@ -63,11 +70,14 @@ public sealed class RecognitionPipelineConcurrencyTests
         provider.ThrowOnReadStreamForSession = "session-1";
         publisher.OnStarted = (turnId, sessionId) =>
         {
-            bool attached = pipeline.TryAttachCaptureSession(turnId, sessionId, [], out _, out _, out _);
-            Assert.True(attached);
+            bool accepted = pipeline.TryAcceptStartedSession(turnId, sessionId, out _, out _);
+            Assert.True(accepted);
         };
 
-        await pipeline.PrepareAsync(turnId: 1, operationId: 101, runCts.Token);
+        RecognitionSession? first = pipeline.OpenSession(turnId: 1, operationId: 101, runCts.Token, initialAudio: null, out bool overflow1);
+        Assert.NotNull(first);
+        Assert.False(overflow1);
+        await pipeline.StartProviderSessionAsync(first, runCts.Token);
         RecognitionOutcome faultOutcome = await publisher.WaitForFailureAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(1, faultOutcome.TurnId);
         Assert.Equal(RecognitionOutcomeKind.Failed, faultOutcome.Kind);
@@ -83,7 +93,10 @@ public sealed class RecognitionPipelineConcurrencyTests
         // Subsequent turn must succeed normally.
         provider.ThrowOnReadStreamForSession = null;
         provider.FinishText = "第二回合正常";
-        await pipeline.PrepareAsync(turnId: 2, operationId: 102, runCts.Token);
+        RecognitionSession? second = pipeline.OpenSession(turnId: 2, operationId: 102, runCts.Token, initialAudio: null, out bool overflow2);
+        Assert.NotNull(second);
+        Assert.False(overflow2);
+        await pipeline.StartProviderSessionAsync(second, runCts.Token);
         Assert.True(pipeline.TryFeedAudio(2, [0.3f, 0.4f]));
         RecognitionOutcome secondOutcome = await pipeline.FinishAsync(2, "session-2", TimeSpan.FromMilliseconds(120), runCts.Token);
         Assert.Equal(RecognitionOutcomeKind.Completed, secondOutcome.Kind);
@@ -104,21 +117,25 @@ public sealed class RecognitionPipelineConcurrencyTests
         publisher.ThrowOnFailurePublish = true;
         publisher.OnStarted = (turnId, sessionId) =>
         {
-            bool attached = pipeline.TryAttachCaptureSession(turnId, sessionId, [], out _, out _, out _);
-            Assert.True(attached);
+            bool accepted = pipeline.TryAcceptStartedSession(turnId, sessionId, out _, out _);
+            Assert.True(accepted);
         };
 
-        // Queue pre-session audio so the per-session feed loop drains and triggers FeedAudio failure.
+        // Enqueue audio into the synchronously opened session before provider start so the feed loop triggers FeedAudio failure.
+        RecognitionSession? first = pipeline.OpenSession(turnId: 1, operationId: 201, runCts.Token, initialAudio: null, out _);
+        Assert.NotNull(first);
         Assert.True(pipeline.TryFeedAudio(1, [0.5f, 0.5f]));
-        await pipeline.PrepareAsync(turnId: 1, operationId: 201, runCts.Token);
+        await pipeline.StartProviderSessionAsync(first, runCts.Token);
         await provider.WaitForCancelAsync("session-1", TimeSpan.FromSeconds(5));
 
-        // Second turn queued via pre-session audio must still be fed and finish cleanly.
+        // Second turn queued via synchronous session open must still be fed and finish cleanly.
         provider.ThrowOnFeedForSession = null;
         publisher.ThrowOnFailurePublish = false;
         provider.FinishText = "恢复后识别成功";
+        RecognitionSession? second = pipeline.OpenSession(turnId: 2, operationId: 202, runCts.Token, initialAudio: null, out _);
+        Assert.NotNull(second);
         Assert.True(pipeline.TryFeedAudio(2, [0.7f, 0.8f]));
-        await pipeline.PrepareAsync(turnId: 2, operationId: 202, runCts.Token);
+        await pipeline.StartProviderSessionAsync(second, runCts.Token);
         RecognitionOutcome secondOutcome = await pipeline.FinishAsync(2, "session-2", TimeSpan.FromMilliseconds(80), runCts.Token);
 
         Assert.Equal(RecognitionOutcomeKind.Completed, secondOutcome.Kind);
@@ -127,28 +144,158 @@ public sealed class RecognitionPipelineConcurrencyTests
     }
 
     [Fact]
-    public async Task RecognitionPipeline_BootstrapAudio_AlwaysPrecedesLiveCaptureAudio()
+    public async Task RecognitionPipeline_InitialAndLiveAudio_FlowInSingleChannelFifoOrder()
     {
         using var provider = new ControlledAsrService();
         var publisher = new RecordingRecognitionSignalPublisher();
         var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
         using var runCts = new CancellationTokenSource();
 
-        // Enqueue feeder-pending live audio before PrepareAsync starts the provider session.
+        // Synchronously open session with initial pre-roll audio, then feed pre-start live audio directly into the same channel.
+        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 301, runCts.Token, initialAudio: [[1.0f]], out bool overflow);
+        Assert.NotNull(session);
+        Assert.False(overflow);
         Assert.True(pipeline.TryFeedAudio(1, [2.0f]));
+
         publisher.OnStarted = (turnId, sessionId) =>
         {
-            bool attached = pipeline.TryAttachCaptureSession(turnId, sessionId, [[1.0f]], out _, out _, out _);
-            Assert.True(attached);
+            bool accepted = pipeline.TryAcceptStartedSession(turnId, sessionId, out _, out _);
+            Assert.True(accepted);
         };
 
-        await pipeline.PrepareAsync(turnId: 1, operationId: 301, runCts.Token);
+        await pipeline.StartProviderSessionAsync(session, runCts.Token);
         Assert.True(pipeline.TryFeedAudio(1, [3.0f]));
         RecognitionOutcome outcome = await pipeline.FinishAsync(1, "session-1", TimeSpan.FromMilliseconds(60), runCts.Token);
 
         Assert.Equal(RecognitionOutcomeKind.Completed, outcome.Kind);
         float[] flattened = provider.GetFedAudio("session-1").SelectMany(static chunk => chunk).ToArray();
         Assert.Equal([1.0f, 2.0f, 3.0f], flattened);
+    }
+
+    [Fact]
+    public void RecognitionPipeline_InitialAudioOverflow_FailsFastAndReportsCapacityOverflow()
+    {
+        using var provider = new ControlledAsrService();
+        var publisher = new RecordingRecognitionSignalPublisher();
+        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+
+        List<float[]> oversized = Enumerable.Range(0, RecognitionSession.ChannelCapacity + 1).Select(_ => new[] { 0.1f }).ToList();
+        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 401, CancellationToken.None, oversized, out bool capacityOverflow);
+
+        Assert.Null(session);
+        Assert.True(capacityOverflow);
+        Assert.Null(pipeline.GetActiveSession(1));
+    }
+
+    [Fact]
+    public async Task ListeningWithCandidateThreshold_FlushesCandidateAudioIntoSingleChannelInOrder()
+    {
+        using var harness = new TestAssistantHarness(options =>
+        {
+            options.Listening.MinDurationMs = 100;
+            options.Listening.MinRms = 0.05f;
+        });
+        harness.Asr.ResultText = "候选合并无损";
+
+        await harness.Assistant.StartAsync();
+
+        float[] chunk1 = new float[800];
+        Array.Fill(chunk1, 0.2f);
+        float[] chunk2 = new float[1000];
+        Array.Fill(chunk2, 0.4f);
+        float[] chunk3 = new float[600];
+        Array.Fill(chunk3, 0.6f);
+
+        harness.Vad.EmitSpeechStarted();
+        harness.Vad.EmitSpeaking(chunk1);
+        harness.Vad.EmitSpeaking(chunk2);
+        harness.Vad.EmitSpeaking(chunk3);
+        harness.Vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(150));
+
+        await harness.WaitForIdleAfterReplyAsync(TimeSpan.FromSeconds(5));
+        await harness.Assistant.StopAsync();
+
+        Assert.Contains("UserSpoke:候选合并无损", harness.Events);
+        float[] firstSamples = harness.Asr.FedChunks.Select(static c => c[0]).ToArray();
+        Assert.Equal([0.2f, 0.4f, 0.6f], firstSamples);
+    }
+
+    [Fact]
+    public async Task SpeechBoundaryIngress_DirectSessionFeeding_BypassesMailboxPreservesOrderAndIsolatesUtterances()
+    {
+        using var mailbox = new ControlMailbox();
+        var stateStore = new TurnStateStore();
+        var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
+        using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
+        var speakerGateHost = new VadSpeakerGateHost(mailbox, tasks, lifecycle);
+        var speakerGate = new VadSpeakerGate(speaker: null, speakerGateHost, timeline: null, NullLogger.Instance);
+        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, new VoiceAssistantListeningOptions { MinDurationMs = 0, MinRms = 0 }, nearEnd: null, speakerGate);
+
+        using var provider = new ControlledAsrService();
+        var session1 = new RecognitionSession(turnId: 1, operationId: 1);
+        Assert.True(session1.TryAttach("direct-1"));
+
+        // Utterance 1 starts; chunk [1.0f] arrives before control plane attaches the direct session.
+        ingress.OnSpeechStarted(this, EventArgs.Empty);
+        ingress.OnSpeaking(this, new VADEventArgs([1.0f], VADEventDataType.Chunk));
+
+        // Drain the two critical messages (SpeechStarted + SpeechAudioAvailable) produced pre-attach.
+        Assert.True(mailbox.TryReadCriticalForTest(out ControlMessage startMsg1));
+        Assert.Equal(ControlMessageKind.SpeechStarted, startMsg1.Kind);
+        Assert.True(mailbox.TryReadCriticalForTest(out ControlMessage audioAvailMsg));
+        Assert.Equal(ControlMessageKind.SpeechAudioAvailable, audioAvailMsg.Kind);
+        Assert.False(mailbox.TryReadCriticalForTest(out _));
+
+        // Attach direct session: must flush [1.0f] and route subsequent [2.0f] directly with ZERO mailbox messages!
+        Assert.True(ingress.AttachDirectSession(session1, startMsg1.Value, startMsg1.OperationId));
+        ingress.OnSpeaking(this, new VADEventArgs([2.0f], VADEventDataType.Chunk));
+        Assert.False(mailbox.TryReadCriticalForTest(out _));
+
+        // Utterance 1 ends and Utterance 2 immediately starts with [9.0f] — must NEVER bleed into session1!
+        ingress.OnSpeechEnded(this, new VADEventArgs([], VADEventDataType.End, TimeSpan.FromMilliseconds(100)));
+        ingress.OnSpeechStarted(this, EventArgs.Empty);
+        ingress.OnSpeaking(this, new VADEventArgs([9.0f], VADEventDataType.Chunk));
+
+        await session1.BeginFinishAndDrainAsync(provider, TimeSpan.FromSeconds(5), CancellationToken.None);
+        session1.MarkTerminal();
+
+        // Attaching an already-closing session must be a safe no-op and never swallow Utterance 2's frames.
+        Assert.True(ingress.AttachDirectSession(session1, startMsg1.Value, startMsg1.OperationId + 1));
+
+        float[] fedToSession1 = provider.GetFedAudio("direct-1").SelectMany(static c => c).ToArray();
+        Assert.Equal([1.0f, 2.0f], fedToSession1);
+    }
+
+    [Fact]
+    public async Task RecognitionPipeline_AbandonBeforeStartProvider_SkipsProviderStartRpc()
+    {
+        using var provider = new ControlledAsrService();
+        var publisher = new RecordingRecognitionSignalPublisher();
+        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+
+        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 501, CancellationToken.None, initialAudio: [[0.5f]], out _);
+        Assert.NotNull(session);
+        Assert.Null(pipeline.AbandonTurn(1));
+
+        await pipeline.StartProviderSessionAsync(session, CancellationToken.None);
+
+        Assert.Equal(0, provider.StartCount);
+        Assert.True(session.IsTerminal);
+    }
+
+    [Fact]
+    public void RecognitionPipeline_OpenSession_DuplicateTurnId_ThrowsInvalidOperationException()
+    {
+        using var provider = new ControlledAsrService();
+        var publisher = new RecordingRecognitionSignalPublisher();
+        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+
+        RecognitionSession? first = pipeline.OpenSession(turnId: 7, operationId: 601, CancellationToken.None, initialAudio: null, out _);
+        Assert.NotNull(first);
+
+        Assert.Throws<InvalidOperationException>(() => pipeline.OpenSession(turnId: 7, operationId: 602, CancellationToken.None, initialAudio: [[0.1f]], out _));
+        _ = pipeline.AbandonTurn(7);
+        first.MarkTerminal();
     }
 
     [Fact]
@@ -165,7 +312,7 @@ public sealed class RecognitionPipelineConcurrencyTests
 
         var session = new RecognitionSession(turnId: 1, operationId: 1);
         Assert.True(session.TryAttach("overflow-1"));
-        Assert.True(session.TryActivate(provider, _ => { }));
+        Assert.True(session.TryStartFeeding(provider));
 
         // First chunk wakes the single-reader feed task and blocks inside FeedAudio.
         Assert.True(session.TryFeedAudio([0.1f, 0.2f]));
@@ -209,7 +356,7 @@ public sealed class RecognitionPipelineConcurrencyTests
         using var provider = new ControlledAsrService();
         var session = new RecognitionSession(turnId: 1, operationId: 1);
         Assert.True(session.TryAttach("eo20-session"));
-        Assert.True(session.TryActivate(provider, _ => { }));
+        Assert.True(session.TryStartFeeding(provider));
         session.OpenPreview(events);
 
         using var stopSpam = new CancellationTokenSource();
@@ -221,7 +368,7 @@ public sealed class RecognitionPipelineConcurrencyTests
         });
 
         await Task.Delay(10);
-        await session.BeginFinishAndDrainAsync(provider, _ => { }, TimeSpan.FromSeconds(5), CancellationToken.None);
+        await session.BeginFinishAndDrainAsync(provider, TimeSpan.FromSeconds(5), CancellationToken.None);
         // Simulate control-plane publishing UserSpoke right after Finish returns.
         events.PublishUserSpoke(new UserSpokeEventArgs { Text = "最终文本", SpeechDuration = TimeSpan.FromMilliseconds(200) });
         await Task.Delay(15);
@@ -251,6 +398,7 @@ public sealed class RecognitionPipelineConcurrencyTests
         public string? ThrowOnReadStreamForSession { get; set; }
         public string? ThrowOnFeedForSession { get; set; }
         public Action<string>? OnFeedAudio { get; set; }
+        public int StartCount => Volatile.Read(ref _nextSession);
         public int CancelCount => Volatile.Read(ref _cancelCount);
 
         public Task<SessionInfo> StartSessionAsync(CancellationToken ct = default)

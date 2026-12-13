@@ -4,6 +4,7 @@ using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
+using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -49,9 +50,10 @@ internal sealed class TurnEngine : IControlMailboxHandler
                 ControlMessageKind.WakeupObserved => HandleWakeupObserved(message.OperationId),
                 ControlMessageKind.BargeInConfirmed => _bargeIn.HandleNearEndConfirmation(message.OperationId),
                 ControlMessageKind.PlaybackTransportStarted => _bargeIn.HandlePlaybackTransportStarted(message.TurnId),
-                ControlMessageKind.SpeechStarted => _listening.HandleSpeechStarted(message.Flag, message.Value, message.Flag2),
+                ControlMessageKind.SpeechStarted => _listening.HandleSpeechStarted(message.Flag, message.Value, message.Flag2, message.OperationId),
                 ControlMessageKind.SpeechAudioAvailable => _listening.HandleSpeechAudioAvailable(),
-                ControlMessageKind.SpeechEnded => _listening.HandleSpeechEnded(TimeSpan.FromTicks(message.DurationTicks), message.Flag, message.Value),
+                ControlMessageKind.SpeechEnded =>
+                    _listening.HandleSpeechEnded(TimeSpan.FromTicks(message.DurationTicks), message.Flag, message.Value, message.OperationId),
                 ControlMessageKind.NearEndSpeechEnded => _listening.HandleNearEndSpeechEnded(message.TurnId, TimeSpan.FromTicks(message.DurationTicks)),
                 ControlMessageKind.SpeakerGateResolved => _listening.HandleSpeakerGateResolved(message.OperationId),
                 ControlMessageKind.RecognitionStarted => _listening.HandleRecognitionStarted(message.TurnId, message.Text ?? string.Empty),
@@ -90,7 +92,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
 
     internal void ResetSessionTracking() => _listening.ResetSessionTracking();
 
-    internal string? TakeAbandonedAsrSession() => _deps.Recognition.TakeAbandonedCaptureSession(CurrentState.TurnId);
+    internal string? TakeAbandonedAsrSession() => _deps.Recognition.AbandonTurn(CurrentState.TurnId);
 
     internal Task CleanupAbandonedAsrSessionAsync(string sessionId) => _deps.Recognition.CancelSessionAsync(sessionId);
 
@@ -154,12 +156,22 @@ internal sealed class TurnEngine : IControlMailboxHandler
         }
     }
 
-    internal void PrepareRecognitionTurn(long turnId)
+    internal RecognitionSession? StartRecognitionTurn(long turnId, IReadOnlyList<float[]>? initialAudio = null)
     {
-        _deps.Recognition.PrepareCaptureTurn(turnId);
         long operationId = _deps.Mailbox.NextOperationId();
         CancellationToken runToken = _deps.Lifecycle.Token;
-        _deps.Tasks.Schedule("recognition.start", turnId, () => _deps.Recognition.PrepareAsync(turnId, operationId, runToken));
+        RecognitionSession? session = _deps.Recognition.OpenSession(turnId, operationId, runToken, initialAudio, out bool capacityOverflow);
+        if (session is null)
+        {
+            if (capacityOverflow)
+            {
+                _deps.Mailbox.TryTerminate(new AssistantFailure("VBX-CTRL-020", "capacity", "recognition-audio-data-plane", "asr-pending-queue-overflow"));
+            }
+            return null;
+        }
+
+        _deps.Tasks.Schedule("recognition.start", turnId, () => _deps.Recognition.StartProviderSessionAsync(session, runToken));
+        return session;
     }
 
     private ControlVerdict HandleWakeModeChanged(AssistantWakeMode fromMode, AssistantWakeMode toMode)

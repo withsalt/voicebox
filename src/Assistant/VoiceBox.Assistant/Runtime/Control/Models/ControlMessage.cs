@@ -47,14 +47,14 @@ internal readonly record struct ControlMessage
     public AssistantWakeMode FromWakeMode { get; }
     public AssistantWakeMode ToWakeMode { get; }
 
-    public static ControlMessage SpeechStarted(bool endpointObservationApplied, long admissionEpoch, bool wakeupReplayAuthorized)
-        => new(ControlMessageKind.SpeechStarted, value: admissionEpoch, flag: endpointObservationApplied, flag2: wakeupReplayAuthorized);
+    public static ControlMessage SpeechStarted(bool endpointObservationApplied, long admissionEpoch, bool wakeupReplayAuthorized, long utteranceId = 0)
+        => new(ControlMessageKind.SpeechStarted, operationId: utteranceId, value: admissionEpoch, flag: endpointObservationApplied, flag2: wakeupReplayAuthorized);
 
     public static ControlMessage SpeechAudioAvailable()
         => new(ControlMessageKind.SpeechAudioAvailable);
 
-    public static ControlMessage SpeechEnded(TimeSpan duration, bool endpointObservationApplied, long admissionEpoch)
-        => new(ControlMessageKind.SpeechEnded, durationTicks: duration.Ticks, value: admissionEpoch, flag: endpointObservationApplied);
+    public static ControlMessage SpeechEnded(TimeSpan duration, bool endpointObservationApplied, long admissionEpoch, long utteranceId = 0)
+        => new(ControlMessageKind.SpeechEnded, operationId: utteranceId, durationTicks: duration.Ticks, value: admissionEpoch, flag: endpointObservationApplied);
 
     public static ControlMessage WakeupObserved(long operationId)
         => new(ControlMessageKind.WakeupObserved, operationId: operationId);

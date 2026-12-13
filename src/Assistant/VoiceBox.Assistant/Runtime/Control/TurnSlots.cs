@@ -15,7 +15,7 @@ internal sealed class TurnSlots : IDisposable
     private Slot? _active;
     private int _disposed;
 
-    public void BeginTurn(long turnId, IReadOnlyList<float[]>? initialPreRoll = null)
+    public void BeginTurn(long turnId)
     {
         if (turnId <= 0)
             throw new ArgumentOutOfRangeException(nameof(turnId));
@@ -25,7 +25,7 @@ internal sealed class TurnSlots : IDisposable
         {
             ThrowIfDisposed();
             retiredCts = RetireActiveLocked();
-            _active = new Slot(turnId, initialPreRoll);
+            _active = new Slot(turnId);
         }
 
         if (retiredCts is not null)
@@ -33,22 +33,6 @@ internal sealed class TurnSlots : IDisposable
             try { retiredCts.Cancel(); }
             catch (ObjectDisposedException) { }
         }
-    }
-
-    public bool TryTakeInitialPreRoll(long turnId, out List<float[]> preRoll)
-    {
-        lock (_lock)
-        {
-            if (_active is { } active && active.TurnId == turnId && active.InitialPreRoll is { Count: > 0 } audio)
-            {
-                preRoll = audio;
-                active.InitialPreRoll = null;
-                return true;
-            }
-        }
-
-        preRoll = [];
-        return false;
     }
 
     public void Store(long turnId, ReadOnlyMemory<float> audio)
@@ -90,7 +74,7 @@ internal sealed class TurnSlots : IDisposable
             if (Volatile.Read(ref _disposed) != 0 || !turnState.IsCurrentTurn(turnId))
                 return false;
 
-            // Never overwrite a newer turn's active slot (preserves barge-in pre-roll across BeginTurn/CommitState window).
+            // Never overwrite a newer turn's active slot across the BeginTurn/CommitState window.
             if (_active is null || _active.TurnId != turnId || _active.ResponseCts is not null)
                 return false;
 
@@ -206,10 +190,9 @@ internal sealed class TurnSlots : IDisposable
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-    private sealed class Slot(long turnId, IReadOnlyList<float[]>? initialPreRoll)
+    private sealed class Slot(long turnId)
     {
         public long TurnId { get; } = turnId;
-        public List<float[]>? InitialPreRoll { get; set; } = initialPreRoll is { Count: > 0 } ? [.. initialPreRoll] : null;
         public ReadOnlyMemory<float> RecognitionAudio { get; set; }
         public CancellationTokenSource? ResponseCts { get; set; }
     }

@@ -1,12 +1,9 @@
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
-using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.Recognition.Formatting;
 using VoiceBox.Assistant.Modules.Recognition.Models;
-using VoiceBox.Assistant.Modules.Recognition.State;
-using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
@@ -17,15 +14,14 @@ using VoiceBox.Core.Services.ASRService.Models;
 namespace VoiceBox.Assistant.Modules.Recognition.Controllers;
 
 /// <summary>
-/// Owns streaming ASR session lifecycle, capture pre-session buffering, pooled per-session
-/// channel activation, streaming preview orchestration, and unified terminal Finish/Cancel convergence.
+/// Owns streaming ASR session lifecycle, synchronous per-turn session creation,
+/// single-channel audio feeding, streaming preview orchestration, and unified terminal Finish/Cancel convergence.
 /// </summary>
 internal sealed class RecognitionPipeline
 {
     private static readonly TimeSpan DefaultCleanupTimeout = TimeSpan.FromSeconds(5);
     private static readonly AsyncLocal<RecognitionSession?> CurrentStreamReaderSession = new();
 
-    private const int ActiveAudioCapacity = RecognitionSession.ChannelCapacity;
     private const int TerminalOperationRetentionCapacity = 256;
 
     private readonly IStreamASRService _provider;
@@ -35,12 +31,10 @@ internal sealed class RecognitionPipeline
     private readonly AssistantTaskSupervisor? _tasks;
     private readonly AssistantEventPublisher? _events;
     private readonly object _lock = new();
-    private readonly Dictionary<long, RecognitionTurn> _turns = [];
+    private readonly Dictionary<long, RecognitionSession> _sessionsByTurnId = [];
     private readonly Dictionary<string, RecognitionSession> _sessionsByProviderId = new(StringComparer.Ordinal);
     private readonly Dictionary<TerminalOperationKey, Task<RecognitionOutcome>> _terminalOperations = [];
     private readonly Queue<TerminalOperationKey> _completedTerminalOperations = [];
-    private readonly HashSet<long> _retiredTurns = [];
-    private readonly Queue<long> _retiredTurnOrder = [];
 
     public RecognitionPipeline(
         IStreamASRService provider,
@@ -60,22 +54,58 @@ internal sealed class RecognitionPipeline
 
     internal TimeSpan CleanupTimeout { get; init; } = DefaultCleanupTimeout;
 
-    public async Task PrepareAsync(long turnId, long operationId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Synchronously creates and registers a <see cref="RecognitionSession"/> for <paramref name="turnId"/>
+    /// and writes any initial pre-roll / candidate audio directly into its single channel before live frames arrive.
+    /// </summary>
+    public RecognitionSession? OpenSession(
+        long turnId,
+        long operationId,
+        CancellationToken runToken,
+        IReadOnlyList<float[]>? initialAudio,
+        out bool capacityOverflow)
     {
+        if (turnId <= 0)
+            throw new ArgumentOutOfRangeException(nameof(turnId));
         if (operationId <= 0)
             throw new ArgumentOutOfRangeException(nameof(operationId));
 
-        RecognitionSession session;
+        capacityOverflow = false;
+        var session = new RecognitionSession(turnId, operationId, captureAudio: _audioSnapshots is not null, runToken: runToken, owner: this);
+
+        if (initialAudio is { Count: > 0 })
+        {
+            for (int i = 0; i < initialAudio.Count; i++)
+            {
+                if (!session.TryFeedOwnedAudio(initialAudio[i]))
+                {
+                    session.MarkTerminal();
+                    capacityOverflow = true;
+                    return null;
+                }
+            }
+        }
+
         lock (_lock)
         {
-            RecognitionTurn turn = GetOrCreateTurnLocked(turnId);
-            if (turn.Session is not null)
-                return;
+            if (!_sessionsByTurnId.TryAdd(turnId, session))
+            {
+                session.MarkTerminal();
+                throw new InvalidOperationException($"Recognition session for turn '{turnId}' is already open.");
+            }
+        }
 
-            session = new RecognitionSession(turnId, operationId, captureAudio: _audioSnapshots is not null, runToken: cancellationToken, prepareToken: cancellationToken);
-            turn.Session = session;
-            while (turn.FeederPending.TryDequeue(out float[]? audio))
-                _ = session.TryFeedOwnedAudio(audio);
+        return session;
+    }
+
+    public async Task StartProviderSessionAsync(RecognitionSession session, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        if (session.IsCancelled || cancellationToken.IsCancellationRequested)
+        {
+            session.MarkTerminal();
+            RetireSession(session, null);
+            return;
         }
 
         string? providerSessionId = null;
@@ -89,7 +119,11 @@ internal sealed class RecognitionPipeline
                 return;
             }
 
-            bool accepted = await _control.PublishRecognitionStartedAsync(turnId, session.OperationId, providerSessionId, cancellationToken).ConfigureAwait(false);
+            bool accepted = await _control.PublishRecognitionStartedAsync(
+                session.TurnId,
+                session.OperationId,
+                providerSessionId,
+                cancellationToken).ConfigureAwait(false);
             if (accepted)
                 ActivateSessionAudio(session);
             else
@@ -110,7 +144,7 @@ internal sealed class RecognitionPipeline
             var failure = new AssistantFailure("VBX-CTRL-011", "operation", "recognition", "session-start-failed");
             session.MarkTerminal();
             await _control.PublishRecognitionFailedAsync(
-                new RecognitionOutcome(turnId, session.OperationId, RecognitionOutcomeKind.Failed, null, string.Empty, TimeSpan.Zero, failure),
+                new RecognitionOutcome(session.TurnId, session.OperationId, RecognitionOutcomeKind.Failed, null, string.Empty, TimeSpan.Zero, failure),
                 cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -120,205 +154,76 @@ internal sealed class RecognitionPipeline
         }
     }
 
+    public RecognitionSession? GetActiveSession(long turnId)
+    {
+        if (turnId <= 0)
+            return null;
+
+        lock (_lock)
+            return _sessionsByTurnId.TryGetValue(turnId, out RecognitionSession? session) ? session : null;
+    }
+
     public bool TryFeedAudio(long turnId, ReadOnlySpan<float> audio)
     {
         if (audio.IsEmpty)
             return true;
 
+        RecognitionSession? session = GetActiveSession(turnId);
+        return session is null || session.TryFeedAudio(audio);
+    }
+
+    public bool HasAttachedSession(long turnId) => GetActiveSession(turnId)?.IsAcceptedByControl == true;
+
+    public void ResetAudio(long turnId) => GetActiveSession(turnId)?.ClearPendingAudio();
+
+    public bool TryAcceptStartedSession(long turnId, string sessionId, out bool speechAlreadyEnded, out TimeSpan speechDuration)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        speechAlreadyEnded = false;
+        speechDuration = TimeSpan.Zero;
+
+        return GetActiveSession(turnId) is { } session && session.TryAcceptStarted(sessionId, out speechAlreadyEnded, out speechDuration);
+    }
+
+    public bool TryMarkSpeechEnded(long turnId, TimeSpan duration, out string? readySessionId)
+    {
+        readySessionId = null;
+        return GetActiveSession(turnId) is { } session && session.TryMarkSpeechEnded(duration, out readySessionId);
+    }
+
+    public string? AbandonTurn(long turnId)
+    {
+        if (turnId <= 0)
+            return null;
+
         RecognitionSession? session;
         lock (_lock)
         {
-            if (!_turns.TryGetValue(turnId, out RecognitionTurn? turn))
-            {
-                if (_retiredTurns.Contains(turnId))
-                    return true;
-                turn = GetOrCreateTurnLocked(turnId);
-            }
-
-            session = turn.Session;
-            if (session is null)
-            {
-                if (turn.FeederPending.Count >= ActiveAudioCapacity)
-                    return false;
-
-                turn.FeederPending.Enqueue(audio.ToArray());
-                return true;
-            }
+            if (!_sessionsByTurnId.Remove(turnId, out session))
+                return null;
         }
 
-        return session.TryFeedAudio(audio);
+        return session.Abandon();
     }
 
-    public bool HasAttachedSession(long turnId)
-    {
-        lock (_lock)
-            return _turns.TryGetValue(turnId, out RecognitionTurn? turn) && turn.Capture?.SessionId is not null;
-    }
-
-    public void ResetAudio(long turnId)
-    {
-        lock (_lock)
-        {
-            if (!_turns.TryGetValue(turnId, out RecognitionTurn? turn))
-                return;
-
-            turn.FeederPending.Clear();
-            turn.Session?.ClearPendingAudio();
-            if (turn.IsEmpty)
-                _turns.Remove(turnId);
-        }
-    }
-
-    public SpeakingDecision ObserveCaptureAudio(long activeTurnId, AssistantState conversationState, ReadOnlySpan<float> audio)
-    {
-        if (audio.IsEmpty || activeTurnId <= 0)
-            return default;
-
-        lock (_lock)
-        {
-            if (!_turns.TryGetValue(activeTurnId, out RecognitionTurn? turn) || turn.Capture is null)
-            {
-                if (conversationState != AssistantState.Listening)
-                    return default;
-                turn ??= GetOrCreateTurnLocked(activeTurnId);
-            }
-
-            return turn.GetOrCreateCapture().ObserveAudio(activeTurnId, conversationState, audio, ActiveAudioCapacity);
-        }
-    }
-
-    public SpeechEndedDecision ObserveCaptureSpeechEnded(long activeTurnId, AssistantState conversationState, TimeSpan duration)
-    {
-        if (activeTurnId <= 0)
-            return default;
-
-        lock (_lock)
-        {
-            if (!_turns.TryGetValue(activeTurnId, out RecognitionTurn? turn) || turn.Capture is null)
-            {
-                if (conversationState != AssistantState.Listening)
-                    return default;
-                turn ??= GetOrCreateTurnLocked(activeTurnId);
-            }
-
-            return turn.GetOrCreateCapture().ObserveSpeechEnded(activeTurnId, conversationState, duration);
-        }
-    }
-
-    public bool TryAttachCaptureSession(
-        long turnId,
-        string sessionId,
-        IReadOnlyList<float[]> bootstrapAudio,
-        out bool speechAlreadyEnded,
-        out TimeSpan speechDuration,
-        out bool capacityOverflow)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        ArgumentNullException.ThrowIfNull(bootstrapAudio);
-        speechAlreadyEnded = false;
-        speechDuration = TimeSpan.Zero;
-        capacityOverflow = false;
-
-        List<float[]> combinedBootstrap = bootstrapAudio.Count > 0 ? [.. bootstrapAudio] : [];
-        RecognitionSession session;
-        lock (_lock)
-        {
-            if (!_turns.TryGetValue(turnId, out RecognitionTurn? turn) ||
-                turn.Session is not { } candidate ||
-                !StringComparer.Ordinal.Equals(candidate.ProviderSessionId, sessionId))
-            {
-                return false;
-            }
-
-            session = candidate;
-            RecognitionCaptureState capture = turn.GetOrCreateCapture();
-            capture.DrainPendingInto(combinedBootstrap);
-
-            if (combinedBootstrap.Count > 0 && !session.TrySetBootstrapAudio(combinedBootstrap, out capacityOverflow))
-                return false;
-
-            capture.PublishAttachedSession(sessionId, out speechAlreadyEnded, out speechDuration);
-            return true;
-        }
-    }
-
-    public bool CanEnterCaptureRecognizing(long turnId, string asrSessionId, AssistantState conversationState)
-    {
-        lock (_lock)
-            return _turns.TryGetValue(turnId, out RecognitionTurn? turn) && turn.Capture is { } capture && capture.CanEnterRecognizing(asrSessionId, conversationState);
-    }
-
-    public bool CommitEnterCaptureRecognizing(long turnId, string asrSessionId)
-    {
-        lock (_lock)
-            return _turns.TryGetValue(turnId, out RecognitionTurn? turn) && turn.Capture is { } capture && capture.CommitEnterRecognizing(asrSessionId);
-    }
-
-    public bool CommitCaptureStartFailure(long turnId)
-    {
-        lock (_lock)
-        {
-            if (!_turns.TryGetValue(turnId, out RecognitionTurn? turn) || turn.Capture is null)
-                return false;
-
-            turn.Capture.CommitStartFailure();
-            return true;
-        }
-    }
-
-    public void PrepareCaptureTurn(long turnId)
+    public void ReleaseTurn(long turnId)
     {
         if (turnId <= 0)
             return;
 
         lock (_lock)
-            GetOrCreateTurnLocked(turnId).GetOrCreateCapture().Prepare();
-    }
-
-    public void ReleaseCaptureTurn(long turnId)
-    {
-        if (turnId <= 0)
-            return;
-
-        lock (_lock)
-        {
-            MarkTurnRetiredLocked(turnId);
-            if (!_turns.TryGetValue(turnId, out RecognitionTurn? turn))
-                return;
-
-            turn.FeederPending.Clear();
-            turn.Capture = null;
-            if (turn.IsEmpty)
-                _turns.Remove(turnId);
-        }
-    }
-
-    public string? TakeAbandonedCaptureSession(long activeTurnId)
-    {
-        lock (_lock)
-        {
-            if (activeTurnId > 0 && _turns.TryGetValue(activeTurnId, out RecognitionTurn? turn) && turn.Capture is { } capture)
-                return capture.TakeSessionAndClear();
-            return null;
-        }
+            _sessionsByTurnId.Remove(turnId);
     }
 
     public void OpenPreview(long turnId, string? sessionId = null)
     {
-        if (turnId <= 0)
+        RecognitionSession? session = GetActiveSession(turnId);
+        if (session is null)
+            return;
+        if (sessionId is not null && !StringComparer.Ordinal.Equals(session.ProviderSessionId, sessionId))
             return;
 
-        RecognitionSession? sessionToOpen = null;
-        lock (_lock)
-        {
-            if (!_turns.TryGetValue(turnId, out RecognitionTurn? turn) || turn.Session is not { } candidate)
-                return;
-            if (sessionId is not null && !StringComparer.Ordinal.Equals(candidate.ProviderSessionId, sessionId))
-                return;
-            sessionToOpen = candidate;
-        }
-
-        sessionToOpen.OpenPreview(_events);
+        session.OpenPreview(_events);
     }
 
     public Task<RecognitionOutcome> FinishAsync(long turnId, string sessionId, TimeSpan speechDuration, CancellationToken cancellationToken)
@@ -333,12 +238,8 @@ internal sealed class RecognitionPipeline
             if (_terminalOperations.TryGetValue(key, out Task<RecognitionOutcome>? existing))
                 return existing;
 
-            if (!_turns.TryGetValue(turnId, out RecognitionTurn? turn) ||
-                turn.Session is not { } candidate ||
-                !StringComparer.Ordinal.Equals(candidate.ProviderSessionId, sessionId))
-            {
+            if (!_sessionsByProviderId.TryGetValue(sessionId, out RecognitionSession? candidate) || candidate.TurnId != turnId)
                 throw new InvalidOperationException($"Recognition session '{sessionId}' is not owned by turn '{turnId}'.");
-            }
 
             session = candidate;
             owner = new TaskCompletionSource<RecognitionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -371,9 +272,23 @@ internal sealed class RecognitionPipeline
         await TeardownProviderSessionAsync(session, sessionId).ConfigureAwait(false);
     }
 
+    internal void ScheduleAudioFeedFailure(RecognitionSession session)
+    {
+        if (session.ProviderSessionId is not { } sessionId)
+            return;
+
+        Task task = Task.Run(() => HandleBackgroundSessionFaultAsync(
+            session,
+            sessionId,
+            session.AudioFeedFailure!,
+            "audio-feed-failed",
+            calledFromStreamReader: false));
+        _tasks?.Track(task, "recognition.audio-feed-failure", session.TurnId);
+    }
+
     private void ActivateSessionAudio(RecognitionSession session)
     {
-        if (!session.TryActivate(_provider, ScheduleAudioFeedFailure))
+        if (!session.TryStartFeeding(_provider))
             return;
 
         StartStreamReaderIfUnclaimed(session);
@@ -418,16 +333,12 @@ internal sealed class RecognitionPipeline
         }
     }
 
-    private void ScheduleAudioFeedFailure(RecognitionSession session)
-    {
-        if (session.ProviderSessionId is not { } sessionId)
-            return;
-
-        Task task = Task.Run(() => HandleBackgroundSessionFaultAsync(session, sessionId, session.AudioFeedFailure!, "audio-feed-failed", calledFromStreamReader: false));
-        _tasks?.Track(task, "recognition.audio-feed-failure", session.TurnId);
-    }
-
-    private async Task HandleBackgroundSessionFaultAsync(RecognitionSession session, string sessionId, Exception ex, string messageKey, bool calledFromStreamReader)
+    private async Task HandleBackgroundSessionFaultAsync(
+        RecognitionSession session,
+        string sessionId,
+        Exception ex,
+        string messageKey,
+        bool calledFromStreamReader)
     {
         if (calledFromStreamReader)
             session.MarkStreamFailed(ex);
@@ -502,11 +413,15 @@ internal sealed class RecognitionPipeline
         return default;
     }
 
-    private async Task<RecognitionOutcome> FinishCoreAsync(RecognitionSession session, string sessionId, TimeSpan speechDuration, CancellationToken cancellationToken)
+    private async Task<RecognitionOutcome> FinishCoreAsync(
+        RecognitionSession session,
+        string sessionId,
+        TimeSpan speechDuration,
+        CancellationToken cancellationToken)
     {
         try
         {
-            await session.BeginFinishAndDrainAsync(_provider, ScheduleAudioFeedFailure, CleanupTimeout, cancellationToken).ConfigureAwait(false);
+            await session.BeginFinishAndDrainAsync(_provider, CleanupTimeout, cancellationToken).ConfigureAwait(false);
 
             if (session.AudioFeedFailure is not null || session.StreamFailure is not null)
             {
@@ -514,7 +429,14 @@ internal sealed class RecognitionPipeline
                 await session.BeginCancelAndDrainAsync(CleanupTimeout).ConfigureAwait(false);
                 await CancelProviderSafelyAsync(sessionId).ConfigureAwait(false);
                 await StopAndJoinStreamReaderAsync(session, calledFromStreamReader: false).ConfigureAwait(false);
-                return new RecognitionOutcome(session.TurnId, session.OperationId, RecognitionOutcomeKind.Failed, null, string.Empty, speechDuration, new AssistantFailure("VBX-CTRL-013", "operation", "recognition", key));
+                return new RecognitionOutcome(
+                    session.TurnId,
+                    session.OperationId,
+                    RecognitionOutcomeKind.Failed,
+                    null,
+                    string.Empty,
+                    speechDuration,
+                    new AssistantFailure("VBX-CTRL-013", "operation", "recognition", key));
             }
 
             AsrResult? result = await _provider.FinishSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
@@ -594,14 +516,30 @@ internal sealed class RecognitionPipeline
         {
             var failure = new AssistantFailure("VBX-CTRL-012", "cancellation", "recognition", "session-cancelled");
             bool calledFromStreamReader = ReferenceEquals(CurrentStreamReaderSession.Value, session);
-            if (!TryClaimTerminalOperation(session, sessionId, out TerminalOperationKey key, out TaskCompletionSource<RecognitionOutcome>? owner, out Task<RecognitionOutcome>? existing))
+            if (!TryClaimTerminalOperation(
+                session,
+                sessionId,
+                out TerminalOperationKey key,
+                out TaskCompletionSource<RecognitionOutcome>? owner,
+                out Task<RecognitionOutcome>? existing))
             {
                 if (!calledFromStreamReader && existing is not null)
                     _ = await existing.ConfigureAwait(false);
                 return;
             }
 
-            _ = await RunTerminalAsync(false, owner!, session, key, sessionId, TimeSpan.Zero, RecognitionOutcomeKind.Cancelled, failure, alreadyPublished: true, calledFromStreamReader, CancellationToken.None).ConfigureAwait(false);
+            _ = await RunTerminalAsync(
+                finish: false,
+                owner!,
+                session,
+                key,
+                sessionId,
+                TimeSpan.Zero,
+                RecognitionOutcomeKind.Cancelled,
+                failure,
+                alreadyPublished: true,
+                calledFromStreamReader,
+                CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -680,22 +618,15 @@ internal sealed class RecognitionPipeline
         session.ClosePreview();
         lock (_lock)
         {
-            MarkTurnRetiredLocked(session.TurnId);
-            if (_turns.TryGetValue(session.TurnId, out RecognitionTurn? turn))
-            {
-                if (ReferenceEquals(turn.Session, session))
-                    _turns.Remove(session.TurnId);
-                else
-                {
-                    turn.FeederPending.Clear();
-                    turn.Capture = null;
-                    if (turn.IsEmpty)
-                        _turns.Remove(session.TurnId);
-                }
-            }
+            if (_sessionsByTurnId.TryGetValue(session.TurnId, out RecognitionSession? active) && ReferenceEquals(active, session))
+                _sessionsByTurnId.Remove(session.TurnId);
 
-            if (sessionId is not null && _sessionsByProviderId.TryGetValue(sessionId, out RecognitionSession? byProvider) && ReferenceEquals(byProvider, session))
+            if (sessionId is not null &&
+                _sessionsByProviderId.TryGetValue(sessionId, out RecognitionSession? byProvider) &&
+                ReferenceEquals(byProvider, session))
+            {
                 _sessionsByProviderId.Remove(sessionId);
+            }
         }
     }
 
@@ -710,27 +641,6 @@ internal sealed class RecognitionPipeline
                 _terminalOperations.Remove(expired);
             }
         }
-    }
-
-    private void MarkTurnRetiredLocked(long turnId)
-    {
-        if (turnId <= 0 || !_retiredTurns.Add(turnId))
-            return;
-
-        _retiredTurnOrder.Enqueue(turnId);
-        while (_retiredTurnOrder.Count > TerminalOperationRetentionCapacity)
-            _retiredTurns.Remove(_retiredTurnOrder.Dequeue());
-    }
-
-    private RecognitionTurn GetOrCreateTurnLocked(long turnId)
-    {
-        if (!_turns.TryGetValue(turnId, out RecognitionTurn? turn))
-        {
-            turn = new RecognitionTurn();
-            _turns.Add(turnId, turn);
-        }
-
-        return turn;
     }
 
     private readonly record struct TerminalOperationKey(long TurnId, string SessionId);

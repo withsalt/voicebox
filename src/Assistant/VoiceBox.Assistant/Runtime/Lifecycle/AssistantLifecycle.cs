@@ -330,7 +330,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
     {
         try { runtime.Responses.Dispose(); } catch { }
         try { runtime.Playback.Dispose(); } catch { }
-        try { runtime.SpeechIngress.Dispose(); } catch { }
+        try { runtime.SpeechIngress.ClearDirectSession(); } catch { }
         try { Interlocked.Exchange(ref _runCts, null)?.Dispose(); } catch { }
         try { runtime.TurnSlots.Dispose(); } catch { }
         DisposeAssistantOwnedModules(runtime);
@@ -420,6 +420,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
 
         _logger.LogDebug("VoiceAssistant stopping...");
         runtime.Gate.Close();
+        runtime.SpeechIngress.ClearDirectSession();
         runtime.SpeakerGate.Reset();
         runtime.BargeInDataPlane.ResetDecisionState();
         runtime.NearEnd?.Reset();

@@ -94,22 +94,19 @@ internal sealed class SpeechCandidateOwner
             SpeechEndedDecisionKind discardedKind = _kind == SpeechCandidateKind.Listening
                 ? SpeechEndedDecisionKind.DiscardedListeningCandidate
                 : SpeechEndedDecisionKind.DiscardedBargeInCandidate;
-            decision = new SpeechEndedDecision(discardedKind, AsrSessionId: null, TurnId: _turnState.TurnId, SpeechDuration: duration, _detector.CandidateSamples, rms);
+            decision = new SpeechEndedDecision(discardedKind, TurnId: _turnState.TurnId, SpeechDuration: duration, _detector.CandidateSamples, rms);
             ClearLocked();
             return true;
         }
     }
 
-    public bool TryMarkConfirmed(SpeechCandidateKind expectedKind)
+    public List<float[]> TakePendingAudioAndClear()
     {
         lock (_lock)
         {
-            if (!_detector.IsCandidateActive || _kind != expectedKind || !_detector.IsConfirmationMet)
-                return false;
-
-            _detector.MarkConfirmedKeepingPendingAudio();
+            List<float[]> chunks = _detector.TakePendingAudioAndClear();
             _kind = SpeechCandidateKind.None;
-            return true;
+            return chunks;
         }
     }
 
@@ -117,16 +114,6 @@ internal sealed class SpeechCandidateOwner
     {
         lock (_lock)
             ClearLocked();
-    }
-
-    public void DrainPendingAudioInto(List<float[]> destination)
-    {
-        ArgumentNullException.ThrowIfNull(destination);
-        lock (_lock)
-        {
-            destination.AddRange(_detector.PendingAudio);
-            _detector.ClearPendingAudio();
-        }
     }
 
     private SpeechStartedDecision ObserveSpeechStartedLocked(bool enableBargeIn, long proposedTurnId)
@@ -170,7 +157,7 @@ internal sealed class SpeechCandidateOwner
 
             long rejectedTurnId = _turnState.TurnId;
             ClearLocked();
-            return new SpeakingDecision(SpeakingDecisionKind.RejectedBySpeaker, AsrSessionId: null, InterruptedTurnId: rejectedTurnId, state, rejectedTurnId, samples);
+            return new SpeakingDecision(SpeakingDecisionKind.RejectedBySpeaker, InterruptedTurnId: rejectedTurnId, state, rejectedTurnId, samples);
         }
 
         if (proposedTurnId <= 0)
@@ -178,7 +165,7 @@ internal sealed class SpeechCandidateOwner
 
         SpeakingDecisionKind kind = _kind == SpeechCandidateKind.Listening ? SpeakingDecisionKind.ConfirmedListening : SpeakingDecisionKind.ConfirmedBargeIn;
         long interruptedTurnId = _kind == SpeechCandidateKind.Listening ? 0 : _detector.InterruptedTurnId;
-        return new SpeakingDecision(kind, AsrSessionId: null, interruptedTurnId, state, proposedTurnId, samples);
+        return new SpeakingDecision(kind, interruptedTurnId, state, proposedTurnId, samples);
     }
 
     private void BeginCandidateLocked(BargeInConfirmationSettings settings, SpeechCandidateKind kind)

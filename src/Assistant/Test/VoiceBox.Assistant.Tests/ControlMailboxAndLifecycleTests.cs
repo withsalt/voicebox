@@ -168,21 +168,22 @@ public sealed class ControlMailboxAndLifecycleTests
     }
 
     [Fact]
-    public void TurnSlots_TryAttachResponseCts_NeverOverwritesNewerTurnsSlotOrPreRoll()
+    public void TurnSlots_TryAttachResponseCts_NeverOverwritesNewerTurnsSlot()
     {
         using var slots = new TurnSlots();
         var store = new Runtime.Control.State.TurnStateStore();
-        // Store still reflects Turn 1 while BargeInTurnFlow has begun Turn 2 with pre-roll.
+        // Store still reflects Turn 1 while BargeInTurnFlow has begun Turn 2.
         store.Publish(Kernel.Models.TurnState.Initial with { ConversationState = Api.State.AssistantState.Speaking, TurnId = 1, NextTurnOrdinal = 2 });
-        slots.BeginTurn(turnId: 2, initialPreRoll: [[0.25f, 0.5f]]);
+        slots.BeginTurn(turnId: 2);
+        slots.Store(turnId: 2, new float[] { 0.25f, 0.5f });
 
         using var lateTurn1Cts = new CancellationTokenSource();
         Assert.False(slots.TryAttachResponseCts(turnId: 1, lateTurn1Cts, store));
 
-        // Turn 2's initial pre-roll must remain completely intact!
-        Assert.True(slots.TryTakeInitialPreRoll(turnId: 2, out List<float[]> preRoll));
-        Assert.Single(preRoll);
-        Assert.Equal(0.25f, preRoll[0][0]);
+        // Turn 2's active slot and stored audio must remain completely intact.
+        ReadOnlyMemory<float> audio = slots.TakeRecognitionAudio(turnId: 2);
+        Assert.Equal(2, audio.Length);
+        Assert.Equal(0.25f, audio.Span[0]);
     }
 
     [Fact]
