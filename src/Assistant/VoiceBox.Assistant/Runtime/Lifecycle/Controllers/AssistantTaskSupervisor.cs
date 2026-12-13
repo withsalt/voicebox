@@ -15,15 +15,6 @@ internal sealed class AssistantTaskSupervisor : IRuntimeTaskTracker
 
     public AssistantTaskSupervisor(ILogger logger) => _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
-    public int ActiveTaskCount
-    {
-        get
-        {
-            lock (_lock)
-                return _tasks.Count;
-        }
-    }
-
     public Task Track(Task task, string taskName, long? ownerTurnId, bool awaitOnStop = true)
     {
         ArgumentNullException.ThrowIfNull(task);

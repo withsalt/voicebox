@@ -21,10 +21,6 @@ internal sealed class NearEndConfirmationJournal
     // Endpoint VAD can locate a queued plan's first chunk before its end event retires the VAD candidate.
     public (long Generation, long StartSample)? LocatedVadStart { get; private set; }
 
-    public long ResumedSpeechEpoch => _resumedSpeechEpoch;
-
-    public long ResumedSpeechEndSample => _resumedSpeechEndSample;
-
     public void RecordVadStart(long generation, long sample)
     {
         if (LocatedVadStart is not { } prior || prior.Generation != generation || sample < prior.StartSample)
@@ -54,8 +50,6 @@ internal sealed class NearEndConfirmationJournal
     }
 
     public bool HasPending => _pending.HasValue;
-
-    public bool HasTaken => _taken.HasValue;
 
     public bool HasQueued => _pending.HasValue || _taken.HasValue;
 
@@ -104,9 +98,6 @@ internal sealed class NearEndConfirmationJournal
         return false;
     }
 
-    public bool IsQueuedOperation(long operationId)
-        => _pending?.OperationId == operationId || _taken?.OperationId == operationId;
-
     /// <summary>Discards a pending confirmation that could not be admitted to the control ingress.</summary>
     public bool TryDiscardPending(long operationId)
     {
@@ -136,10 +127,6 @@ internal sealed class NearEndConfirmationJournal
         ClearTransactionMetadata();
         return true;
     }
-
-    /// <summary>Commits exactly the current lease and releases it. Stale leases are ignored.</summary>
-    public bool TryCommit(in NearEndConfirmationLease lease)
-        => TryCommit(in lease, out _, out _);
 
     /// <summary>Aborts exactly the current lease. Stale or repeated aborts are ignored.</summary>
     public bool TryAbort(in NearEndConfirmationLease lease)

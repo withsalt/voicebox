@@ -31,8 +31,6 @@ internal sealed class BargeInDataPlaneController
 
     public Exception? FatalFault => Volatile.Read(ref _fatalFault);
 
-    public void ResetAll() => ResetDecisionState();
-
     public void ResetDecisionState()
     {
         if (_detector is null)

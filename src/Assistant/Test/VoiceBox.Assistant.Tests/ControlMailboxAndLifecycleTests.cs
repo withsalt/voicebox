@@ -174,7 +174,7 @@ public sealed class ControlMailboxAndLifecycleTests
         var store = new Runtime.Control.State.TurnStateStore();
         // Store still reflects Turn 1 while BargeInTurnFlow has begun Turn 2 with pre-roll.
         store.Publish(Kernel.Models.TurnState.Initial with { ConversationState = Api.State.AssistantState.Speaking, TurnId = 1, NextTurnOrdinal = 2 });
-        slots.BeginTurn(turnId: 2, isPlaybackBargeIn: true, initialPreRoll: [[0.25f, 0.5f]]);
+        slots.BeginTurn(turnId: 2, initialPreRoll: [[0.25f, 0.5f]]);
 
         using var lateTurn1Cts = new CancellationTokenSource();
         Assert.False(slots.TryAttachResponseCts(turnId: 1, lateTurn1Cts, store));

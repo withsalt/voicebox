@@ -34,8 +34,6 @@ internal sealed class BargeInDetector
 
     public IReadOnlyList<float[]> PendingAudio => _pendingAudio;
 
-    public BargeInConfirmationSettings CurrentSettings { get; private set; }
-
     public void BeginCandidate(long interruptedTurnId, BargeInConfirmationSettings settings)
     {
         Clear();
@@ -90,7 +88,6 @@ internal sealed class BargeInDetector
 
     private void ApplySettings(BargeInConfirmationSettings settings)
     {
-        CurrentSettings = settings;
         _minSamples = _sampleRate > 0 && _channels > 0 ? (long)settings.MinDurationMs * _sampleRate * _channels / 1000 : 0;
         _minRms = settings.MinRms;
     }

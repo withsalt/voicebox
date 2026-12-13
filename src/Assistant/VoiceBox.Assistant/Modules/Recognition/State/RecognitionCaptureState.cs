@@ -21,44 +21,12 @@ internal sealed class RecognitionCaptureState
     public SpeakingDecision ObserveAudio(long turnId, AssistantState conversationState, ReadOnlySpan<float> audio, int capacity)
     {
         if (SessionId is not null)
-        {
-            return new SpeakingDecision(
-                SpeakingDecisionKind.FeedAsr,
-                SessionId,
-                ResponseToCancel: null,
-                InterruptedTurnId: 0,
-                OldState: conversationState,
-                TurnId: turnId,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                default);
-        }
+            return new SpeakingDecision(SpeakingDecisionKind.FeedAsr, SessionId, InterruptedTurnId: 0, conversationState, turnId);
 
         if (!SpeechEndedBeforeAsrReady && conversationState == AssistantState.Listening)
         {
             if (_pendingAudio.Count >= capacity)
-            {
-                return new SpeakingDecision(
-                    SpeakingDecisionKind.RecognitionQueueOverflow,
-                    AsrSessionId: null,
-                    ResponseToCancel: null,
-                    InterruptedTurnId: 0,
-                    OldState: conversationState,
-                    TurnId: turnId,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    default);
-            }
+                return new SpeakingDecision(SpeakingDecisionKind.RecognitionQueueOverflow, AsrSessionId: null, InterruptedTurnId: 0, conversationState, turnId);
 
             _pendingAudio.Enqueue(audio.ToArray());
         }
@@ -69,14 +37,14 @@ internal sealed class RecognitionCaptureState
     public SpeechEndedDecision ObserveSpeechEnded(long turnId, AssistantState conversationState, TimeSpan duration)
     {
         if (SessionId is not null)
-            return new SpeechEndedDecision(SpeechEndedDecisionKind.ReadyForRecognition, SessionId, turnId, duration, 0, 0, 0, 0, default);
+            return new SpeechEndedDecision(SpeechEndedDecisionKind.ReadyForRecognition, SessionId, turnId, duration);
 
         if (conversationState != AssistantState.Listening)
             return default;
 
         SpeechEndedBeforeAsrReady = true;
         PendingSpeechDuration = duration;
-        return new SpeechEndedDecision(SpeechEndedDecisionKind.WaitingForAsrStart, AsrSessionId: null, turnId, duration, 0, 0, 0, 0, default);
+        return new SpeechEndedDecision(SpeechEndedDecisionKind.WaitingForAsrStart, AsrSessionId: null, turnId, duration);
     }
 
     public void DrainPendingInto(List<float[]> destination)

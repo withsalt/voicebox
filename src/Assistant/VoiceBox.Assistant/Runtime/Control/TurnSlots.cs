@@ -15,7 +15,7 @@ internal sealed class TurnSlots : IDisposable
     private Slot? _active;
     private int _disposed;
 
-    public void BeginTurn(long turnId, bool isPlaybackBargeIn = false, IReadOnlyList<float[]>? initialPreRoll = null)
+    public void BeginTurn(long turnId, IReadOnlyList<float[]>? initialPreRoll = null)
     {
         if (turnId <= 0)
             throw new ArgumentOutOfRangeException(nameof(turnId));
@@ -25,7 +25,7 @@ internal sealed class TurnSlots : IDisposable
         {
             ThrowIfDisposed();
             retiredCts = RetireActiveLocked();
-            _active = new Slot(turnId, isPlaybackBargeIn, initialPreRoll);
+            _active = new Slot(turnId, initialPreRoll);
         }
 
         if (retiredCts is not null)
@@ -49,22 +49,6 @@ internal sealed class TurnSlots : IDisposable
 
         preRoll = [];
         return false;
-    }
-
-    public void SetSpeechDuration(long turnId, TimeSpan duration)
-    {
-        lock (_lock)
-        {
-            Slot? slot = FindLocked(turnId);
-            if (slot is not null)
-                slot.SpeechDuration = duration;
-        }
-    }
-
-    public TimeSpan GetSpeechDuration(long turnId)
-    {
-        lock (_lock)
-            return FindLocked(turnId)?.SpeechDuration ?? TimeSpan.Zero;
     }
 
     public void Store(long turnId, ReadOnlyMemory<float> audio)
@@ -152,12 +136,6 @@ internal sealed class TurnSlots : IDisposable
         }
     }
 
-    public bool HasActiveResponseCts(long turnId)
-    {
-        lock (_lock)
-            return FindLocked(turnId)?.ResponseCts is not null;
-    }
-
     public bool IsResponseCancelled(long turnId)
     {
         lock (_lock)
@@ -228,12 +206,10 @@ internal sealed class TurnSlots : IDisposable
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-    private sealed class Slot(long turnId, bool isPlaybackBargeIn, IReadOnlyList<float[]>? initialPreRoll)
+    private sealed class Slot(long turnId, IReadOnlyList<float[]>? initialPreRoll)
     {
         public long TurnId { get; } = turnId;
-        public bool IsPlaybackBargeIn { get; } = isPlaybackBargeIn;
         public List<float[]>? InitialPreRoll { get; set; } = initialPreRoll is { Count: > 0 } ? [.. initialPreRoll] : null;
-        public TimeSpan SpeechDuration { get; set; }
         public ReadOnlyMemory<float> RecognitionAudio { get; set; }
         public CancellationTokenSource? ResponseCts { get; set; }
     }

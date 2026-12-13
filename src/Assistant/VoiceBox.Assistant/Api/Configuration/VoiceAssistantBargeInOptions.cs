@@ -21,12 +21,6 @@ public sealed class VoiceAssistantBargeInOptions
     public float MinRms { get; set; } = 0.03f;
 
     /// <summary>
-    /// 播放期间忽略候选开头的确认时长，用于过滤回声和短促误报。确认后这段音频仍会补喂 ASR。
-    /// 0 表示关闭；默认 120 ms。
-    /// </summary>
-    public int PlaybackCandidateSuppressionMs { get; set; } = 120;
-
-    /// <summary>
     /// 候选未确认时允许累计的最长时长。超时后重开候选并丢弃旧音频；0 表示不限制，默认 1200 ms。
     /// </summary>
     public int PlaybackMaxCandidateMs { get; set; } = 1200;
@@ -81,7 +75,6 @@ public sealed class VoiceAssistantBargeInOptions
         Enable = Enable,
         MinDurationMs = MinDurationMs,
         MinRms = MinRms,
-        PlaybackCandidateSuppressionMs = PlaybackCandidateSuppressionMs,
         PlaybackMaxCandidateMs = PlaybackMaxCandidateMs,
         PlaybackRecognitionAudioLimitMs = PlaybackRecognitionAudioLimitMs,
         PlaybackStartupGuardMs = PlaybackStartupGuardMs,

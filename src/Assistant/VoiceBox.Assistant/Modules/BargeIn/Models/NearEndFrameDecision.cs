@@ -1,7 +1,6 @@
 namespace VoiceBox.Assistant.Modules.BargeIn.Models;
 
 internal readonly record struct NearEndFrameDecision(
-        long TimestampTicks,
         double DurationMs,
         bool Accepted,
         bool EchoLike,

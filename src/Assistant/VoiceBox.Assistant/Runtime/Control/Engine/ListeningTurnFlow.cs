@@ -96,7 +96,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         SpeakingDecision decision = deps.Candidates.ResolveSpeakerGate(status, engine.CurrentState.NextTurnOrdinal);
         if (decision.Kind == SpeakingDecisionKind.RejectedBySpeaker)
         {
-            deps.Logger.LogDebug("barge-in 候选未通过本人说话人验证，保持当前回复: state={State}, samples={Samples}.", decision.OldState, decision.ConfirmedCandidateSamples);
+            deps.Logger.LogDebug("barge-in 候选未通过本人说话人验证，保持当前回复: state={State}, samples={Samples}.", decision.OldState, decision.CandidateSamples);
             return ControlVerdict.Rejected;
         }
 
@@ -467,7 +467,6 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         deps.Gate.Close();
         _ = deps.Recognition.CommitEnterCaptureRecognizing(turnId, sessionId);
         deps.Candidates.Clear();
-        deps.Slots.SetSpeechDuration(turnId, speechDuration);
 
         long operationId = deps.Mailbox.NextOperationId();
         CancellationToken runToken = deps.Lifecycle.Token;
@@ -508,7 +507,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         if (!TurnStateMachine.TryStartListening(engine.CurrentState, turnId, authorization, out TurnState listening))
             return;
 
-        deps.Slots.BeginTurn(turnId, isPlaybackBargeIn: false);
+        deps.Slots.BeginTurn(turnId);
         _ = engine.CommitStateAndPublish(listening, notifyWakeupActivity: authorization == TurnAuthorizationStatus.NotRequired);
         if (clearCandidates)
         {

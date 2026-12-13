@@ -86,7 +86,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         PublishBargeInValidation(BargeInValidationKind.Accepted, reason, BargeInTriggerSource.NearEndWindow, diagnostics);
 
         // Step 5 (EO-13): Commit new TurnState(Listening) and publish StateChanged(Speaking -> Listening).
-        deps.Slots.BeginTurn(newTurnId, isPlaybackBargeIn: true, initialPreRoll: lease.InitialAudio);
+        deps.Slots.BeginTurn(newTurnId, initialPreRoll: lease.InitialAudio);
         long pubSeq = engine.CommitStateAndPublish(nextListening, notifyWakeupActivity: true);
         // Close any cancel-before-register race if the interrupted response attached right before BeginTurn.
         deps.Responses.Cancel(ownerTurnId);
@@ -121,12 +121,19 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         if (!TurnStateMachine.TryInterruptThinking(current, decision.InterruptedTurnId, decision.TurnId, out TurnState nextListening))
             return;
 
-        BargeInDecisionDiagnostics thinkingDiagnostics = decision.ConfirmedBargeInDiagnostics;
-        deps.Journal.RecordConfirmed(decision.TurnId, in thinkingDiagnostics, source);
+        if (deps.Logger.IsEnabled(LogLevel.Debug))
+        {
+            deps.Logger.LogDebug(
+                "Thinking barge-in accepted: source={Source}, turnId={TurnId}, interruptedTurnId={InterruptedTurnId}, samples={Samples}.",
+                source,
+                decision.TurnId,
+                decision.InterruptedTurnId,
+                decision.CandidateSamples);
+        }
         deps.Playback.StopOwnedPlayback(decision.InterruptedTurnId);
         deps.Responses.Cancel(decision.InterruptedTurnId);
 
-        deps.Slots.BeginTurn(decision.TurnId, isPlaybackBargeIn: false);
+        deps.Slots.BeginTurn(decision.TurnId);
         _ = engine.CommitStateAndPublish(nextListening, notifyWakeupActivity: true);
         deps.Responses.Cancel(decision.InterruptedTurnId);
         deps.Candidates.TryMarkConfirmed(SpeechCandidateKind.BargeIn);
@@ -142,7 +149,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
             deps.Candidates.Clear();
             deps.SpeakerGate.Reset();
             deps.TurnBoundary.Reset();
-            deps.BargeInDataPlane.ResetAll();
+            deps.BargeInDataPlane.ResetDecisionState();
             deps.NearEnd?.Reset();
             deps.Wakeup?.MarkUserActivity();
             ReplayWakeupAudio(decision.ReplayAudio);
@@ -174,7 +181,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.Candidates.Clear();
         deps.SpeakerGate.Reset();
         deps.TurnBoundary.Reset();
-        deps.BargeInDataPlane.ResetAll();
+        deps.BargeInDataPlane.ResetDecisionState();
         deps.NearEnd?.Reset();
         deps.Wakeup?.MarkUserActivity();
 
@@ -213,7 +220,6 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.Events.PublishBargeInValidation(new BargeInValidationEventArgs
         {
             Kind = kind,
-            Text = null,
             Reason = reason,
             Source = source,
             AudioFrameCount = diagnostics.FrameCount,

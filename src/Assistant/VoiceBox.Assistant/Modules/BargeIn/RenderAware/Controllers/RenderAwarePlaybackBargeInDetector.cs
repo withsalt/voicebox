@@ -633,7 +633,6 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 : fusedProb >= 0.40 ? ModerateSpeechDipRejectDecay : EvidenceAbsentRejectDecay;
             double requiredPostAecRms = hasPostAecEvidence ? _postAecNoiseFloor.RequiredPostAecRms : 0.0;
             _decisions.Add(new NearEndFrameDecision(
-                0L,
                 20.0,
                 evidenceDecision.Accepted && !pathChangeGuarded,
                 evidenceDecision.EchoLike,

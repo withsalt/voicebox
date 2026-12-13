@@ -141,10 +141,6 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
     internal long CurrentConversationTurnId => _conversation.CurrentTurnId;
 
-    public long CommandAuthorizedCount => _trigger.CommandAuthorizedCount;
-
-    public long CommandDeniedCount => _trigger.CommandDeniedCount;
-
     public bool IsInCooldown()
     {
         if (Volatile.Read(ref _cooldownArmed) == 0 || _cooldownDuration <= TimeSpan.Zero)

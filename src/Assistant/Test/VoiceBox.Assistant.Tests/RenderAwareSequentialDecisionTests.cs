@@ -232,7 +232,6 @@ public sealed class RenderAwareSequentialDecisionTests
         double weight = 1.0,
         double requiredRms = 0.0)
         => new(
-            TimestampTicks: 0,
             DurationMs: 20.0,
             Accepted: accepted,
             EchoLike: echoLike,

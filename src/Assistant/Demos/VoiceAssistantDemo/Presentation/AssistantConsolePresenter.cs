@@ -118,15 +118,8 @@ internal sealed class AssistantConsolePresenter : IDisposable
     {
         if (_disposed)
             return;
-        switch (e.Kind)
-        {
-            case BargeInValidationKind.Heard:
-                _display.ShowImmediateStatus("🔴 听到你说话了...");
-                break;
-            case BargeInValidationKind.Rejected:
-                _display.ShowImmediateStatus($"{DescribeBargeInReason(e.Reason)}，识别结果无效，继续回答...");
-                break;
-        }
+        if (e.Kind == BargeInValidationKind.Heard)
+            _display.ShowImmediateStatus("🔴 听到你说话了...");
     }
 
     private void OnAssistantText(object? sender, AssistantTextEventArgs e)
@@ -158,16 +151,5 @@ internal sealed class AssistantConsolePresenter : IDisposable
         AssistantWakeMode.WaitingForWakeWord => $"等待唤醒词: {_wakeupWord}",
         AssistantWakeMode.ContinuousConversation => "连续对话中...",
         _ => "可以直接说话",
-    };
-
-    private static string DescribeBargeInReason(string? reason) => reason switch
-    {
-        "empty" => "未识别到有效文字",
-        "filler" => "只听到短促语气词",
-        "asr-start-failed" => "ASR 启动失败",
-        "asr-canceled" => "ASR 验证被取消",
-        "asr-error" => "ASR 验证失败",
-        null or "" => "未知原因",
-        _ => reason,
     };
 }

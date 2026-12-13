@@ -169,21 +169,6 @@ internal sealed class RecognitionPipeline
         }
     }
 
-    public bool TryGetProviderSession(long turnId, out long operationId, out string? sessionId)
-    {
-        lock (_lock)
-        {
-            operationId = 0;
-            sessionId = null;
-            if (!_turns.TryGetValue(turnId, out RecognitionTurn? turn) || turn.Session is not { ProviderSessionId: { } providerSessionId } session)
-                return false;
-
-            operationId = session.OperationId;
-            sessionId = providerSessionId;
-            return true;
-        }
-    }
-
     public SpeakingDecision ObserveCaptureAudio(long activeTurnId, AssistantState conversationState, ReadOnlySpan<float> audio)
     {
         if (audio.IsEmpty || activeTurnId <= 0)

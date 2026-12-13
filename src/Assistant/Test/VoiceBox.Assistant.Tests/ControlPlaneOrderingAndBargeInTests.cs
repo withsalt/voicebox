@@ -88,8 +88,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         Assert.Contains("State:Idle->Listening", events);
         Assert.Contains("State:Listening->Idle", events);
         Assert.Contains("Wake:ContinuousConversation->WaitingForWakeWord", events);
-        // EO-14 retired: BargeInValidationKind.Rejected must never be emitted.
-        Assert.DoesNotContain("BargeIn:Rejected", events);
+        Assert.DoesNotContain(events, static e => e.StartsWith("BargeIn:", StringComparison.Ordinal));
     }
 
     [Fact]

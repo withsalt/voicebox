@@ -10,10 +10,6 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Contracts;
 /// </summary>
 internal interface INearEndTriggerStrategy
 {
-    long CommandAuthorizedCount { get; }
-
-    long CommandDeniedCount { get; }
-
     /// <summary>Evaluates one duplex frame when no capture is active and no confirmation is queued.</summary>
     void ProcessDuplexFrame(in DuplexAudioFrame frame, in BargeInDecision decision);
 

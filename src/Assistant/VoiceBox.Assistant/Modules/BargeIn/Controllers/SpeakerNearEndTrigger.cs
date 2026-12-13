@@ -24,8 +24,6 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
     private readonly IRuntimeTaskTracker? _taskTracker;
     private readonly ILogger _logger;
     private readonly object _speakerEvaluationGate = new();
-    private long _commandAuthorizedCount;
-    private long _commandDeniedCount;
 
     public SpeakerNearEndTrigger(
         NearEndCoordinator coordinator,
@@ -40,10 +38,6 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _taskTracker = taskTracker;
     }
-
-    public long CommandAuthorizedCount => Volatile.Read(ref _commandAuthorizedCount);
-
-    public long CommandDeniedCount => Volatile.Read(ref _commandDeniedCount);
 
     public void ProcessDuplexFrame(in DuplexAudioFrame frame, in BargeInDecision decision)
     {
@@ -157,7 +151,6 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
         if (!_coordinator.TryAuthorizeSpeakerCandidate(generation, out BargeInDecision decision, out long ownerTurnId, out long streamEpoch))
             return;
 
-        Interlocked.Increment(ref _commandAuthorizedCount);
         NearEndDiagnosticsLog.LogCommandAuthorized(_logger, ownerTurnId, streamEpoch, in result, in decision);
         _coordinator.QueueSpeakerConfirmation(generation);
     }
@@ -173,7 +166,6 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
         if (!_coordinator.TryDenySpeakerCandidate(generation, in verdict, outcome, out long ownerTurnId, out long candidateId, out BargeInDecision decision, out NearEndCleanupIntents cleanup))
             return;
 
-        Interlocked.Increment(ref _commandDeniedCount);
         NearEndDiagnosticsLog.LogCommandDenied(_logger, outcome, candidateId, ownerTurnId, in verdict, in decision);
         _coordinator.ExecuteCleanup(in cleanup);
         _coordinator.StartCooldown();

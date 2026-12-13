@@ -41,9 +41,6 @@ internal sealed class WakeupSessionGate : IDisposable
     private long _waitingEvaluatedCaptureEnd = -1;
     private bool _started;
     private bool _disposed;
-    private WakeupAuthorizationOutcome _lastDeniedOutcome;
-    private long _deniedWakeups;
-    private long _authorizedWakeups;
 
     public WakeupSessionGate(
         IWakeupService wakeup,
@@ -120,16 +117,6 @@ internal sealed class WakeupSessionGate : IDisposable
     {
         get { lock (_lock) return _modeState.Mode; }
     }
-
-    /// <summary>Outcome of the most recently denied keyword candidate, for diagnostics.</summary>
-    public WakeupAuthorizationOutcome LastDeniedOutcome
-    {
-        get { lock (_lock) return _lastDeniedOutcome; }
-    }
-
-    public long DeniedWakeups => Volatile.Read(ref _deniedWakeups);
-
-    public long AuthorizedWakeups => Volatile.Read(ref _authorizedWakeups);
 
     public void Start()
     {
@@ -329,8 +316,6 @@ internal sealed class WakeupSessionGate : IDisposable
         _waitingEvaluatedCaptureEnd = -1;
         if (authorization.IsDenied())
         {
-            _lastDeniedOutcome = authorization;
-            Interlocked.Increment(ref _deniedWakeups);
             SpeakerVerificationResult evidence = _authorization?.LastResult ?? default;
             _logger.LogDebug(
                 "唤醒词命中但未通过声纹门控: keyword={Keyword}, score={Score}, threshold={Threshold}, authorization={Authorization}, "
@@ -351,7 +336,6 @@ internal sealed class WakeupSessionGate : IDisposable
             return RejectPendingWakeupLocked(captureEndSample);
         }
 
-        Interlocked.Increment(ref _authorizedWakeups);
         _logger.LogDebug(
             "唤醒词命中并通过唤醒门: keyword={Keyword}, score={Score}, threshold={Threshold}, speakerAuthorization={SpeakerAuthorization}, mode={Mode}.",
             wakeup.Keyword,

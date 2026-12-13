@@ -27,7 +27,7 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
         if (!TurnStateMachine.TryStartBackgroundResponse(engine.CurrentState, turnId, out TurnState thinking))
             return ControlVerdict.Rejected;
 
-        deps.Slots.BeginTurn(turnId, isPlaybackBargeIn: false);
+        deps.Slots.BeginTurn(turnId);
         long pubSeq = engine.CommitStateAndPublish(thinking);
         return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: pubSeq);
     }

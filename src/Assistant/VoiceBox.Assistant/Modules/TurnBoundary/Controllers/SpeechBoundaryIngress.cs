@@ -1,10 +1,7 @@
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
-using VoiceBox.Assistant.Modules.Recognition.Controllers;
-using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -23,7 +20,6 @@ internal sealed class SpeechBoundaryIngress : IDisposable
 
     private readonly ControlMailbox _mailbox;
     private readonly ITurnStateView _turnState;
-    private readonly RecognitionPipeline _recognitionAudio;
     private readonly NearEndCoordinator? _nearEnd;
     private readonly VadSpeakerGate _speakerGate;
     private readonly VoiceAssistantListeningOptions _listeningOptions;
@@ -37,14 +33,12 @@ internal sealed class SpeechBoundaryIngress : IDisposable
     public SpeechBoundaryIngress(
         ControlMailbox mailbox,
         ITurnStateView turnState,
-        RecognitionPipeline recognitionAudio,
         VoiceAssistantListeningOptions listeningOptions,
         NearEndCoordinator? nearEnd,
         VadSpeakerGate speakerGate)
     {
         _mailbox = mailbox ?? throw new ArgumentNullException(nameof(mailbox));
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
-        _recognitionAudio = recognitionAudio ?? throw new ArgumentNullException(nameof(recognitionAudio));
         _listeningOptions = listeningOptions ?? throw new ArgumentNullException(nameof(listeningOptions));
         _nearEnd = nearEnd;
         _speakerGate = speakerGate ?? throw new ArgumentNullException(nameof(speakerGate));
@@ -92,9 +86,6 @@ internal sealed class SpeechBoundaryIngress : IDisposable
             _nearEnd?.ObserveEndpointSpeechAudio(audio);
 
         if (activeNearEndCapture)
-            return;
-
-        if (TryFeedAdmittedRecognitionAudio(audio))
             return;
 
         if (!_deferredSpeakingAudio.TryWrite(new DeferredSpeakingAudio(admissionEpoch, audio)))
@@ -187,24 +178,6 @@ internal sealed class SpeechBoundaryIngress : IDisposable
                 return;
             observed = replaced;
         }
-    }
-
-    private bool TryFeedAdmittedRecognitionAudio(float[] audio)
-    {
-        if (_deferredSpeakingAudio.TryPeek(out _))
-            return false;
-        if (_speakerGate.HasActiveCandidate)
-            return false;
-
-        TurnState snapshot = _turnState.Snapshot;
-        if (snapshot.ConversationState != AssistantState.Listening ||
-            snapshot.TurnId <= 0 ||
-            !_recognitionAudio.HasAttachedSession(snapshot.TurnId))
-        {
-            return false;
-        }
-
-        return _recognitionAudio.TryFeedAudio(snapshot.TurnId, audio);
     }
 
     public void Dispose() => _deferredSpeakingAudio.Dispose();

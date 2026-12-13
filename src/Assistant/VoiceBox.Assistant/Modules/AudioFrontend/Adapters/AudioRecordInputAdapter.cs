@@ -11,6 +11,4 @@ internal sealed class AudioRecordInputAdapter(IAudioRecordService record) : IAss
     public uint ChannelCount => record.Options.ChannelCount;
 
     public SampleFormat SampleFormat => record.Options.SampleFormat;
-
-    public bool IsCapturing => record.IsRecording;
 }

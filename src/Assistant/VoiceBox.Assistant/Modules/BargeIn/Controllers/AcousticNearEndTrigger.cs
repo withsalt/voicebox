@@ -22,10 +22,6 @@ internal sealed class AcousticNearEndTrigger : INearEndTriggerStrategy
         _ducking = ducking ?? throw new ArgumentNullException(nameof(ducking));
     }
 
-    public long CommandAuthorizedCount => 0;
-
-    public long CommandDeniedCount => 0;
-
     public void ProcessDuplexFrame(in DuplexAudioFrame frame, in BargeInDecision decision)
     {
         long ownerTurnId = _coordinator.CurrentConversationTurnId;

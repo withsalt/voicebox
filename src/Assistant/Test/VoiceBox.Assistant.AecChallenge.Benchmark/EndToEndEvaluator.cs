@@ -200,10 +200,14 @@ internal sealed class EndToEndEvaluator : IDisposable
         await using var _ = new AsyncCaseCleanup(_tts);
         var probe = new VoiceAssistantBenchmarkProbe();
         probe.AttachCapturePosition(_audio);
-        VoiceAssistantOptions assistantOptions = CreateAssistantOptions();
+        VoiceAssistantOptions? assistantOptions = null;
         await using IConversationSession conversation = new ConversationBuilder(_llm).Build();
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
-            .UseOptions(assistantOptions.CopyTo)
+            .UseOptions(o =>
+            {
+                ConfigureAssistantOptions(o);
+                assistantOptions = o;
+            })
             .UseAudio(_audio)
             .UseVad(_vad)
             .UseAsr(_asr)
@@ -247,7 +251,7 @@ internal sealed class EndToEndEvaluator : IDisposable
                 nearRirSamples,
                 noiseSamples,
                 testCase.CallbackSamples,
-                assistantOptions.BargeIn.PlaybackStartupGuardMs,
+                assistantOptions!.BargeIn.PlaybackStartupGuardMs,
                 assistantOptions.BargeIn.MinDurationMs,
                 // Noise recorded in the case's own room already carries that room's acoustics;
                 // convolving it again would double-reverberate it. Only geometry-less external
@@ -343,7 +347,7 @@ internal sealed class EndToEndEvaluator : IDisposable
 
             BargeInValidationEventArgs? outcome = terminal.Task.IsCompletedSuccessfully ? terminal.Task.Result : null;
             BargeInValidationEventArgs? decision = heard ?? outcome;
-            string recognized = recognizedFromUserSpoke ?? outcome?.Text ?? string.Empty;
+            string recognized = recognizedFromUserSpoke ?? string.Empty;
             string reference = PreparedSpeechTranscript.ResolvePreparedReference(_manifest, testCase, speech);
             (int errors, int referenceCharacters, double? cer, bool exact) =
                 ChineseTextMetrics.Compare(reference, recognized);
@@ -432,7 +436,7 @@ internal sealed class EndToEndEvaluator : IDisposable
                 Heard = heard is not null,
                 EarlyFalseTrigger = earlyFalseTrigger,
                 Accepted = outcome?.Kind == BargeInValidationKind.Accepted,
-                Rejected = outcome?.Kind == BargeInValidationKind.Rejected,
+                Rejected = false,
                 PlaybackDucked = _audio.PlaybackDuckCapturePosition >= 0,
                 PlaybackStopped = _audio.PlaybackClearCapturePosition >= 0,
                 PlaybackResumed = _audio.PlaybackResumeCapturePosition >= 0,
@@ -599,10 +603,6 @@ internal sealed class EndToEndEvaluator : IDisposable
                 if (!testCase.OracleExpectAccepted)
                     terminal.TrySetResult(args);
             }
-            else if (args.Kind != BargeInValidationKind.Heard)
-            {
-                terminal.TrySetResult(args);
-            }
         }
 
         static void DumpControlTraceIfRequested(PreparedEndToEndCase testCase, VoiceAssistantBenchmarkProbe probe)
@@ -660,20 +660,15 @@ internal sealed class EndToEndEvaluator : IDisposable
         return _audio.CopyCapturedPlayback();
     }
 
-    private VoiceAssistantOptions CreateAssistantOptions()
+    private void ConfigureAssistantOptions(VoiceAssistantOptions options)
     {
-        var options = new VoiceAssistantOptions
-        {
-            TtsVoice = _options.TtsVoice,
-        };
+        options.TtsVoice = _options.TtsVoice;
         options.BargeIn.Enable = true;
         if (_speaker is not null)
         {
             options.Speaker.ProfilePath = _options.SpeakerProfilePath ?? options.Speaker.ProfilePath;
             options.Speaker.Confirmation.Enable = true;
         }
-
-        return options;
     }
 
     private static void ApplyRenderGap(PreparedEndToEndCase testCase, int frameOffset, Span<float> render)

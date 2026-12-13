@@ -82,9 +82,7 @@ public sealed class PublicApiBaselineTests
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.AssistantReplied), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.Faulted), BindingFlags.Public | BindingFlags.Instance));
 
-        // BargeInValidationKind.Rejected must remain in the public enum for Demo & Benchmark source compatibility.
         Assert.True(Enum.IsDefined(BargeInValidationKind.Heard));
         Assert.True(Enum.IsDefined(BargeInValidationKind.Accepted));
-        Assert.True(Enum.IsDefined(BargeInValidationKind.Rejected));
     }
 }

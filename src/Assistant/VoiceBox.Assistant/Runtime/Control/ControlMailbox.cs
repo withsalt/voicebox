@@ -46,21 +46,16 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
     private int _hasTerminalFault;
     private int _terminalConsumed;
     private int _started;
-    private int _consumerThreadId;
     private int _mutationDepth;
     private int _terminated;
     private int _disposed;
     private int _inFlightCriticalWriters;
-
-    public int ConsumerThreadId => Volatile.Read(ref _consumerThreadId);
 
     public bool IsStarted => Volatile.Read(ref _started) != 0;
 
     public bool IsCompleted => Volatile.Read(ref _loopTask).IsCompleted;
 
     public bool IsTerminated => Volatile.Read(ref _terminated) != 0;
-
-    public bool IsInMutation => Volatile.Read(ref _mutationDepth) != 0;
 
     public bool HasTerminalFault => Volatile.Read(ref _hasTerminalFault) != 0;
 
@@ -73,15 +68,6 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
     public bool HasSettledAllInterruptionAdmissions => Volatile.Read(ref _pendingInterruptionAdmissions) == 0;
 
     public int AvailableCompletionSlots => _completionSlots.CurrentCount;
-
-    public int PendingSignalCount
-    {
-        get
-        {
-            lock (_pendingLock)
-                return _pendingSignals.Count;
-        }
-    }
 
     public long NextOperationId() => Interlocked.Increment(ref _nextOperationId);
 
@@ -239,7 +225,7 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
             bool written;
             try
             {
-                written = _normalAndLifecycle.TryWrite(new NormalItem(NormalItemKind.Message, message, default, completion));
+                written = _normalAndLifecycle.TryWrite(new NormalItem(NormalItemKind.Message, message, completion));
             }
             catch (ObjectDisposedException)
             {
@@ -309,15 +295,12 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
                 _pendingCommands.Add(completion);
             }
 
-            bool isBarrier = kind is RuntimeCommandKind.Stop or RuntimeCommandKind.Dispose;
-            if (isBarrier)
-                Interlocked.Exchange(ref _barrierLatched, 1);
+            Interlocked.Exchange(ref _barrierLatched, 1);
 
-            NormalItemKind itemKind = isBarrier ? NormalItemKind.Barrier : NormalItemKind.LifecycleCommand;
             bool written;
             try
             {
-                written = _normalAndLifecycle.TryWrite(new NormalItem(itemKind, default, kind, completion));
+                written = _normalAndLifecycle.TryWrite(new NormalItem(NormalItemKind.Barrier, default, completion));
             }
             catch (ObjectDisposedException)
             {
@@ -470,7 +453,6 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
     {
         try
         {
-            Volatile.Write(ref _consumerThreadId, Environment.CurrentManagedThreadId);
             RunLoop(cancellationToken);
             completion.TrySetResult();
         }
@@ -593,12 +575,6 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
             }
 
             _barrierPassed = true;
-            item.Completion?.TrySetResult(new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: 0));
-            return true;
-        }
-
-        if (item.Kind == NormalItemKind.LifecycleCommand)
-        {
             item.Completion?.TrySetResult(new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: 0));
             return true;
         }
@@ -758,15 +734,10 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
     private enum NormalItemKind : byte
     {
         Message,
-        LifecycleCommand,
         Barrier,
     }
 
     private readonly record struct CriticalItem(ControlMessage Message, bool TrackInterruptionAdmission);
 
-    private readonly record struct NormalItem(
-        NormalItemKind Kind,
-        ControlMessage Message,
-        RuntimeCommandKind CommandKind,
-        TaskCompletionSource<ControlVerdict>? Completion);
+    private readonly record struct NormalItem(NormalItemKind Kind, ControlMessage Message, TaskCompletionSource<ControlVerdict>? Completion);
 }

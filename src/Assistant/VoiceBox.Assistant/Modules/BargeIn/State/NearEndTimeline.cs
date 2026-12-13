@@ -18,8 +18,6 @@ internal sealed class NearEndTimeline
 
     public long Generation { get; private set; }
 
-    public long InvalidatedGeneration { get; private set; }
-
     public long StreamEpoch { get; private set; }
 
     public long EndSample { get; private set; }
@@ -51,10 +49,7 @@ internal sealed class NearEndTimeline
         bool resetExisting = _reservoir.Add(audio, in sourceRange, hasDiscontinuity);
         bool discontinuity = hasDiscontinuity || resetExisting;
         if (discontinuity)
-        {
             Generation = checked(Generation + 1);
-            InvalidatedGeneration = Generation;
-        }
 
         StreamEpoch = sourceRange.StreamEpoch;
         EndSample = sourceRange.EndSampleExclusive;

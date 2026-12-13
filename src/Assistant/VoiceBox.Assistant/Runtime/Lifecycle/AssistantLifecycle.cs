@@ -133,9 +133,9 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
 
         try
         {
+            ct.ThrowIfCancellationRequested();
             runtime.Events.Start();
             runtime.Mailbox.EnsureStarted();
-            await runtime.Mailbox.EnqueueCommandAsync(RuntimeCommandKind.Start, ct).ConfigureAwait(false);
             AttachSubscriptions(runtime);
 
             using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(ct, runCts.Token);
@@ -421,7 +421,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
         _logger.LogDebug("VoiceAssistant stopping...");
         runtime.Gate.Close();
         runtime.SpeakerGate.Reset();
-        runtime.BargeInDataPlane.ResetAll();
+        runtime.BargeInDataPlane.ResetDecisionState();
         runtime.NearEnd?.Reset();
         CancelRun();
         runtime.Engine.ResetSessionTracking();

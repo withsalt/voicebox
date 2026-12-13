@@ -77,8 +77,6 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException("BargeIn.MinDurationMs must be >= 0.", optionsParameterName);
             if (!float.IsFinite(bargeIn.MinRms) || bargeIn.MinRms < 0)
                 throw new ArgumentException("BargeIn.MinRms must be finite and >= 0.", optionsParameterName);
-            if (bargeIn.PlaybackCandidateSuppressionMs is < 0 or > 60000)
-                throw new ArgumentException("BargeIn.PlaybackCandidateSuppressionMs must be within [0, 60000].", optionsParameterName);
             if (bargeIn.PlaybackMaxCandidateMs is < 0 or > 60000)
                 throw new ArgumentException("BargeIn.PlaybackMaxCandidateMs must be within [0, 60000].", optionsParameterName);
             if (speaker.Confirmation?.Enable == true && bargeIn.Enable)

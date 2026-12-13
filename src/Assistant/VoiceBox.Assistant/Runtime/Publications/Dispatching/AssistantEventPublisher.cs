@@ -73,12 +73,6 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     public event EventHandler<AssistantResponseGeneratedEventArgs>? AssistantResponseGenerated;
     public event EventHandler<AssistantReplyEventArgs>? AssistantReplied;
 
-    public long NextPublicationSequence => Volatile.Read(ref _enqueuedSequence) + 1;
-
-    public long DeliveredSequence => Volatile.Read(ref _deliveredSequence);
-
-    public long LastPublicationSequence => Volatile.Read(ref _enqueuedSequence);
-
     public int PublisherThreadId => Volatile.Read(ref _publisherThreadId);
 
     public Task Completion => _worker;

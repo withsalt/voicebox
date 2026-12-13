@@ -49,15 +49,11 @@ internal sealed class BargeInDecisionJournal
             return;
 
         _logger.LogDebug(
-            "Discarded listening candidate: turnId={TurnId}, total={Samples} samples ({DurationMs:F0}ms), rms={Rms:F4}; "
-            + "confirmation={ConfirmSamples} samples ({ConfirmDurationMs:F0}ms), rms={ConfirmRms:F4}; threshold={MinDurationMs}ms/{MinRms:F4}.",
+            "Discarded listening candidate: turnId={TurnId}, samples={Samples} ({DurationMs:F0}ms), rms={Rms:F4}, threshold={MinDurationMs}ms/{MinRms:F4}.",
             decision.TurnId,
             decision.DiscardedCandidateSamples,
             _audioFormat.SamplesToMilliseconds(decision.DiscardedCandidateSamples),
             decision.DiscardedCandidateRms,
-            decision.DiscardedConfirmationSamples,
-            _audioFormat.SamplesToMilliseconds(decision.DiscardedConfirmationSamples),
-            decision.DiscardedConfirmationRms,
             _listeningOptions.MinDurationMs,
             _listeningOptions.MinRms);
     }
@@ -67,16 +63,12 @@ internal sealed class BargeInDecisionJournal
         if (!_logger.IsEnabled(LogLevel.Debug))
             return;
 
-        BargeInDecisionDiagnostics diagnostics = decision.DiscardedBargeInDiagnostics;
         _logger.LogDebug(
-            "Discarded playback candidate: state={State}, turnId={TurnId}, frames={Frames}, "
-            + "acceptedMs={AcceptedMs:F0}, scoreMs={ScoreMs:F0}, peakScoreMs={PeakScoreMs:F0}, reason={Reason}.",
+            "Discarded barge-in candidate: state={State}, turnId={TurnId}, samples={Samples} ({DurationMs:F0}ms), rms={Rms:F4}.",
             currentState,
             decision.TurnId,
-            diagnostics.FrameCount,
-            diagnostics.AcceptedDurationMs,
-            diagnostics.ScoreDurationMs,
-            diagnostics.PeakScoreDurationMs,
-            diagnostics.LastRejectReason ?? "none");
+            decision.DiscardedCandidateSamples,
+            _audioFormat.SamplesToMilliseconds(decision.DiscardedCandidateSamples),
+            decision.DiscardedCandidateRms);
     }
 }

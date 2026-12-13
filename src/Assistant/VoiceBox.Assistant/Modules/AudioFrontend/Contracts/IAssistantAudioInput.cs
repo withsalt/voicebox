@@ -13,6 +13,4 @@ internal interface IAssistantAudioInput
     uint ChannelCount { get; }
 
     SampleFormat SampleFormat { get; }
-
-    bool IsCapturing { get; }
 }
