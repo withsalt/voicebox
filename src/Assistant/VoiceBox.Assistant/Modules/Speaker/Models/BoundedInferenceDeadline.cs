@@ -1,9 +1,8 @@
 namespace VoiceBox.Assistant.Modules.Speaker.Models;
 
 /// <summary>
-/// Unified, allocation-free bounded inference deadline tracker shared by <c>VadSpeakerGate</c>,
-/// <c>NearEndSpeakerCandidate</c>, and <c>WakeupSpeakerAuthorization</c>. Tracks per-window
-/// inference start timestamps against an injected <see cref="TimeProvider"/> so repeated polls of
+/// Allocation-free bounded inference deadline tracker owned by <see cref="Controllers.SpeakerCandidateSession"/>.
+/// Tracks per-window inference start timestamps against an injected <see cref="TimeProvider"/> so repeated polls of
 /// the same pending window never extend its deadline, while advancing to a new window gets a fresh budget.
 /// </summary>
 internal struct BoundedInferenceDeadline

@@ -4,9 +4,9 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
+using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Adapters;
-using VoiceBox.Assistant.Modules.Wakeup.Extensions;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.WakeupService;
@@ -15,22 +15,22 @@ using VoiceBox.Core.Services.WakeupService.Models;
 namespace VoiceBox.Assistant.Modules.Wakeup.Controllers;
 
 /// <summary>
-/// Wake-word session gate. It coordinates four owned parts — <see cref="WakeupModeState"/>,
-/// <see cref="WakeupPreRollTimeline"/>, <see cref="WakeupSpeakerAuthorization"/> and
-/// <see cref="WakeupDetectorAdapter"/> — behind one state lock, so a mode change plus its pre-roll
-/// re-anchoring is a single atomic step. Speaker authorization is evaluated
-/// against the same capture interval reported by KWS; it never appends a second, independently
-/// scheduled copy of candidate audio.
+/// Wake-word session gate. Coordinates <see cref="WakeupModeState"/>, <see cref="WakeupPreRollTimeline"/>,
+/// <see cref="SpeakerCandidateSession"/>, and <see cref="WakeupDetectorAdapter"/> behind one state lock,
+/// so a mode change plus its pre-roll re-anchoring is a single atomic step. Speaker authorization is
+/// evaluated against the same capture interval reported by KWS; it never appends a second copy of audio.
 /// </summary>
 internal sealed class WakeupSessionGate : IDisposable
 {
     private readonly WakeupModeState _modeState;
     private readonly WakeupPreRollTimeline _timeline;
-    private readonly WakeupSpeakerAuthorization? _authorization;
+    private readonly SpeakerCandidateSession? _speakerSession;
     private readonly WakeupDetectorAdapter _detector;
     private readonly TimeSpan _idleTimeout;
     private readonly int _sampleRate;
     private readonly int _channels;
+    private readonly int _wakeupStrongScoreMargin;
+    private readonly int _postTriggerEvidenceSamples;
     private readonly ILogger _logger;
     private readonly object _lock = new();
 
@@ -68,17 +68,19 @@ internal sealed class WakeupSessionGate : IDisposable
             throw new ArgumentOutOfRangeException(nameof(replayLeadInMs));
         if (wakeupStrongScoreMargin is < 0 or > 100)
             throw new ArgumentOutOfRangeException(nameof(wakeupStrongScoreMargin));
+        if (postTriggerEvidenceSamples < 0)
+            throw new ArgumentOutOfRangeException(nameof(postTriggerEvidenceSamples));
 
         TimeProvider clock = timeProvider ?? TimeProvider.System;
         _idleTimeout = idleTimeout;
         _sampleRate = sampleRate;
         _channels = channels;
+        _wakeupStrongScoreMargin = wakeupStrongScoreMargin;
+        _postTriggerEvidenceSamples = postTriggerEvidenceSamples;
         _logger = logger ?? NullLogger<WakeupSessionGate>.Instance;
         _modeState = new WakeupModeState(clock);
         _timeline = new WakeupPreRollTimeline(preRollSamples, sampleRate, channels, replayLeadInMs);
-        _authorization = speakerEvidence is null
-            ? null
-            : new WakeupSpeakerAuthorization(speakerEvidence, clock, wakeupStrongScoreMargin, postTriggerEvidenceSamples);
+        _speakerSession = speakerEvidence is null ? null : new SpeakerCandidateSession(speakerEvidence, clock);
         _detector = new WakeupDetectorAdapter(wakeup);
         _detector.Subscribe(OnWakeup);
     }
@@ -126,7 +128,7 @@ internal sealed class WakeupSessionGate : IDisposable
             _started = true;
             _modeState.ResetToWaitingForWakeWord();
             _pendingWakeup = null;
-            _authorization?.Reset();
+            _speakerSession?.Reset();
             _timeline.ResetOrigin();
             _detector.SetGateActive(true);
         }
@@ -139,7 +141,7 @@ internal sealed class WakeupSessionGate : IDisposable
         {
             _started = false;
             _pendingWakeup = null;
-            _authorization?.Reset();
+            _speakerSession?.Reset();
             _timeline.ResetOrigin();
             _detector.SetGateActive(false);
         }
@@ -155,9 +157,7 @@ internal sealed class WakeupSessionGate : IDisposable
             return new WakeupAudioDecision(WakeupAudioRoute.WakeDetectorOnly, null, null, WakeupTriggerKind.None, mode, mode, false);
         }
         if (frame.SampleRate != _sampleRate || frame.Channels != _channels || frame.SourceRange.Length != audio.Length)
-        {
             throw new InvalidOperationException("Wakeup audio does not match its capture timeline or configured format.");
-        }
 
         bool restartForDiscontinuity = false;
         bool feedWakeDetector = false;
@@ -177,7 +177,7 @@ internal sealed class WakeupSessionGate : IDisposable
             else if (frame.HasDiscontinuity || frame.SourceRange.StreamEpoch != _timeline.WakeDetectorStreamEpoch)
             {
                 _pendingWakeup = null;
-                _authorization?.Reset();
+                _speakerSession?.Reset();
                 _timeline.ClearForDiscontinuity(in sourceRange);
                 restartForDiscontinuity = true;
             }
@@ -185,10 +185,7 @@ internal sealed class WakeupSessionGate : IDisposable
             // A wake event raised by the previous KWS feed is evaluated before the
             // current block enters the bounded pre-roll. This preserves the entire
             // already-buffered wake word plus the current trailing block for replay.
-            WakeupAudioDecision? beforeAppend = TryConsumeWakeupLocked(
-                frame.SourceRange.EndSampleExclusive,
-                frame.SourceRange.TimestampTicks,
-                audio);
+            WakeupAudioDecision? beforeAppend = TryConsumeWakeupLocked(frame.SourceRange.EndSampleExclusive, audio);
             if (beforeAppend.HasValue)
             {
                 completedBeforeFeed = TouchAcceptedWakeupLocked(beforeAppend.Value);
@@ -198,9 +195,7 @@ internal sealed class WakeupSessionGate : IDisposable
                 if (_modeState.IsListeningForWakeWordOrInSession)
                     _timeline.Append(audio, frame.SourceRange.EndSampleExclusive);
 
-                WakeupAudioDecision? pending = TryConsumeWakeupLocked(
-                    frame.SourceRange.EndSampleExclusive,
-                    frame.SourceRange.TimestampTicks);
+                WakeupAudioDecision? pending = TryConsumeWakeupLocked(frame.SourceRange.EndSampleExclusive);
                 if (pending.HasValue)
                 {
                     completedBeforeFeed = TouchAcceptedWakeupLocked(pending.Value);
@@ -208,9 +203,7 @@ internal sealed class WakeupSessionGate : IDisposable
                 else
                 {
                     feedWakeDetector = _pendingWakeup is null && _modeState.IsListeningForWakeWordOrInSession;
-                    routeBeforeFeed = _modeState.Mode == AssistantWakeMode.ContinuousConversation
-                        ? WakeupAudioRoute.Conversation
-                        : WakeupAudioRoute.WakeDetectorOnly;
+                    routeBeforeFeed = _modeState.Mode == AssistantWakeMode.ContinuousConversation ? WakeupAudioRoute.Conversation : WakeupAudioRoute.WakeDetectorOnly;
                 }
             }
         }
@@ -232,13 +225,11 @@ internal sealed class WakeupSessionGate : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_started)
                 return CreateStoppedDecisionLocked();
-            completedAfterFeed = TryConsumeWakeupLocked(frame.SourceRange.EndSampleExclusive, frame.SourceRange.TimestampTicks);
+            completedAfterFeed = TryConsumeWakeupLocked(frame.SourceRange.EndSampleExclusive);
             if (completedAfterFeed.HasValue)
                 completedAfterFeed = TouchAcceptedWakeupLocked(completedAfterFeed.Value);
 
-            WakeupAudioRoute route = _modeState.Mode == AssistantWakeMode.ContinuousConversation
-                ? WakeupAudioRoute.Conversation
-                : routeBeforeFeed;
+            WakeupAudioRoute route = _modeState.Mode == AssistantWakeMode.ContinuousConversation ? WakeupAudioRoute.Conversation : routeBeforeFeed;
             noWakeupDecision = new WakeupAudioDecision(route, null, null, WakeupTriggerKind.None, _modeState.Mode, _modeState.Mode, false);
         }
 
@@ -291,10 +282,7 @@ internal sealed class WakeupSessionGate : IDisposable
             _modeState.TouchActivityIfInConversation();
     }
 
-    private WakeupAudioDecision? TryConsumeWakeupLocked(
-        long captureEndSample,
-        long timestampTicks,
-        ReadOnlySpan<float> trailingAudio = default)
+    private WakeupAudioDecision? TryConsumeWakeupLocked(long captureEndSample, ReadOnlySpan<float> trailingAudio = default)
     {
         if (_pendingWakeup is null)
             return null;
@@ -302,30 +290,24 @@ internal sealed class WakeupSessionGate : IDisposable
             return null;
 
         WakeupEventArgs wakeup = _pendingWakeup;
-        WakeupAuthorizationOutcome authorization = _authorization?.Authorize(
-            wakeup,
-            _timeline,
-            captureEndSample,
-            timestampTicks) ?? WakeupAuthorizationOutcome.Authorized;
-        if (authorization == WakeupAuthorizationOutcome.Waiting)
+        SpeakerVerificationStatus status = AuthorizePendingWakeupLocked(wakeup, captureEndSample, out SpeakerVerificationResult evidence);
+        if (status == SpeakerVerificationStatus.Pending)
         {
             _waitingEvaluatedCaptureEnd = captureEndSample;
             return null;
         }
 
         _waitingEvaluatedCaptureEnd = -1;
-        if (authorization.IsDenied())
+        if (status != SpeakerVerificationStatus.Match)
         {
-            SpeakerVerificationResult evidence = _authorization?.LastResult ?? default;
             _logger.LogDebug(
-                "唤醒词命中但未通过声纹门控: keyword={Keyword}, score={Score}, threshold={Threshold}, authorization={Authorization}, "
+                "唤醒词命中但未通过声纹门控: keyword={Keyword}, score={Score}, threshold={Threshold}, "
                 + "speakerStatus={SpeakerStatus}, speakerReason={SpeakerReason}, observed={Observed}, matched={Matched}/{Required}, "
                 + "invalid={Invalid}, missing={Missing}, mode={Mode}.",
                 wakeup.Keyword,
                 wakeup.Score,
                 wakeup.Threshold,
-                authorization,
-                evidence.Status,
+                status,
                 evidence.Reason,
                 evidence.ObservedWindows,
                 evidence.MatchedWindows,
@@ -341,50 +323,85 @@ internal sealed class WakeupSessionGate : IDisposable
             wakeup.Keyword,
             wakeup.Score,
             wakeup.Threshold,
-            _authorization is null ? "disabled" : "authorized",
+            _speakerSession is null ? "disabled" : "authorized",
             _modeState.Mode);
         _pendingWakeup = null;
-        _authorization?.Reset();
+        _speakerSession?.Reset();
         AssistantWakeMode oldMode = _modeState.EnterConversation();
-        WakeupTriggerKind triggerKind = oldMode == AssistantWakeMode.WaitingForWakeWord
-            ? WakeupTriggerKind.InitialWakeup
-            : WakeupTriggerKind.InSessionWakeup;
+        WakeupTriggerKind triggerKind = oldMode == AssistantWakeMode.WaitingForWakeWord ? WakeupTriggerKind.InitialWakeup : WakeupTriggerKind.InSessionWakeup;
         float[] replayAudio = _timeline.TakeReplayAudio(trailingAudio, wakeup, triggerKind);
         _timeline.AnchorAt(captureEndSample);
 
-        return new WakeupAudioDecision(
-            WakeupAudioRoute.Conversation,
-            replayAudio,
-            wakeup,
-            triggerKind,
-            oldMode,
-            _modeState.Mode,
-            oldMode != _modeState.Mode);
+        return new WakeupAudioDecision(WakeupAudioRoute.Conversation, replayAudio, wakeup, triggerKind, oldMode, _modeState.Mode, oldMode != _modeState.Mode);
+    }
+
+    private SpeakerVerificationStatus AuthorizePendingWakeupLocked(WakeupEventArgs wakeup, long captureEndSample, out SpeakerVerificationResult evidence)
+    {
+        evidence = default;
+        if (_speakerSession is null)
+            return SpeakerVerificationStatus.Match;
+
+        long wakeStartSample;
+        long wakeEndSample;
+        long requiredEnd;
+        try
+        {
+            wakeStartSample = _timeline.ComputeWakeStartCaptureSample(wakeup);
+            if (wakeStartSample < _timeline.WakeDetectorStartCaptureSample)
+                return SpeakerVerificationStatus.Unavailable;
+            wakeEndSample = _timeline.ComputeWakeEndCaptureSample(wakeStartSample, wakeup);
+            requiredEnd = checked(wakeEndSample + _postTriggerEvidenceSamples);
+        }
+        catch (OverflowException)
+        {
+            return SpeakerVerificationStatus.Unavailable;
+        }
+
+        // A detector that reports no keyword extent, with no post-trigger context configured, still
+        // has to yield a candidate: the audio available now is its evidence.
+        if (requiredEnd <= wakeStartSample)
+            requiredEnd = captureEndSample;
+        long candidateStart = _timeline.ComputeCandidateStartCaptureSample(wakeStartSample);
+        long candidateEnd = Math.Min(captureEndSample, requiredEnd);
+        if (candidateEnd <= candidateStart)
+            return SpeakerVerificationStatus.Unavailable;
+
+        bool inputComplete = captureEndSample >= requiredEnd;
+        // A zero-duration KWS estimate carries no focus; windows then anchor on the candidate start.
+        long focusEnd = Math.Min(wakeEndSample, captureEndSample);
+        bool hasFocus = focusEnd > wakeStartSample;
+        var anchor = new SpeakerCandidateAnchor(
+            SpeakerVerificationPurpose.Wakeup,
+            _timeline.WakeDetectorStreamEpoch,
+            candidateStart,
+            candidateEnd,
+            InputComplete: inputComplete,
+            FocusStartSample: hasFocus ? wakeStartSample : 0,
+            FocusEndSampleExclusive: hasFocus ? focusEnd : 0,
+            StrongUpstreamEvidence: (long)wakeup.Score - wakeup.Threshold >= _wakeupStrongScoreMargin);
+        long generation = _speakerSession.UpsertAnchored(in anchor);
+        if (!_speakerSession.TryEvaluate(generation, out SpeakerCandidateEvaluation evaluation, enforceCompleteBudget: true))
+            return SpeakerVerificationStatus.Unavailable;
+
+        evidence = evaluation.Result;
+        return evaluation.Result.Status;
     }
 
     private WakeupAudioDecision RejectPendingWakeupLocked(long captureEndSample)
     {
         AssistantWakeMode mode = _modeState.Mode;
         _pendingWakeup = null;
-        _authorization?.Reset();
+        _speakerSession?.Reset();
         _timeline.Clear();
         _timeline.AnchorAt(captureEndSample);
-        return new WakeupAudioDecision(
-            mode == AssistantWakeMode.ContinuousConversation
-                ? WakeupAudioRoute.Conversation
-                : WakeupAudioRoute.WakeDetectorOnly,
-            null,
-            null,
-            WakeupTriggerKind.None,
-            mode,
-            mode,
-            false);
+        WakeupAudioRoute route = mode == AssistantWakeMode.ContinuousConversation ? WakeupAudioRoute.Conversation : WakeupAudioRoute.WakeDetectorOnly;
+        return new WakeupAudioDecision(route, null, null, WakeupTriggerKind.None, mode, mode, false);
     }
 
     private void ResetWakeDetectorStateLocked()
     {
         _pendingWakeup = null;
-        _authorization?.Reset();
+        _speakerSession?.Reset();
         _timeline.ResetOrigin();
     }
 
@@ -405,12 +422,11 @@ internal sealed class WakeupSessionGate : IDisposable
         lock (_lock)
         {
             if (_disposed || !_started || _timeline.OriginPending || !_modeState.IsListeningForWakeWordOrInSession || _pendingWakeup != null)
-            {
                 return;
-            }
+
             _pendingWakeup = e;
             _waitingEvaluatedCaptureEnd = -1;
-            _authorization?.Reset();
+            _speakerSession?.Reset();
             stopWakeup = true;
             mode = _modeState.Mode;
         }
@@ -423,7 +439,7 @@ internal sealed class WakeupSessionGate : IDisposable
             e.DurationMs,
             e.StartTimeMs,
             mode,
-            _authorization is null ? "disabled" : "pending");
+            _speakerSession is null ? "disabled" : "pending");
         if (stopWakeup)
             _detector.StopIfActive();
     }
@@ -439,7 +455,7 @@ internal sealed class WakeupSessionGate : IDisposable
             _disposed = true;
             _started = false;
             _pendingWakeup = null;
-            _authorization?.Reset();
+            _speakerSession?.Reset();
             _detector.SetGateActive(false);
         }
         _detector.Unsubscribe(OnWakeup);

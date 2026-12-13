@@ -9,13 +9,11 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Models;
 /// lock-free so continuations or timer callbacks can never inline onto a lock-holding thread.
 /// </summary>
 internal readonly record struct NearEndCleanupIntents(
-    SpeakerCandidateId CancelledCandidate,
-    CancellationTokenSource? SpeakerWaitToCancel,
+    SpeakerCandidateRetirement SpeakerRetirement,
     ITimer? PendingTimerToDispose,
     PlaybackDuckingPolicy.Command PlaybackRestore)
 {
     public static NearEndCleanupIntents None => default;
 
-    public bool IsEmpty
-        => CancelledCandidate.IsNone && SpeakerWaitToCancel is null && PendingTimerToDispose is null && PlaybackRestore.Kind == PlaybackDuckingPolicy.Kind.None;
+    public bool IsEmpty => SpeakerRetirement.IsEmpty && PendingTimerToDispose is null && PlaybackRestore.Kind == PlaybackDuckingPolicy.Kind.None;
 }

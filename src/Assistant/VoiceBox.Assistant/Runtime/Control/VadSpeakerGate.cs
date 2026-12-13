@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
+using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
@@ -8,365 +9,150 @@ namespace VoiceBox.Assistant.Runtime.Control;
 
 /// <summary>
 /// Runtime-layer speaker identity gate for VAD Thinking barge-in and idle SingleTalk candidates.
-/// Owns the versioned candidate session, async wait cancellation, and <see cref="BoundedInferenceDeadline"/>
-/// under a single leaf lock, reporting async endpoint verdicts via <see cref="VadSpeakerGateHost"/>.
+/// Delegates candidate versioning, interval growth, bounded inference deadlines, and cancellable
+/// completion waiting to <see cref="SpeakerCandidateSession"/>, reporting async endpoint verdicts
+/// via <see cref="VadSpeakerGateHost"/>.
 /// </summary>
 internal sealed class VadSpeakerGate
 {
-    private readonly ISpeakerVerifier? _speaker;
+    private readonly SpeakerCandidateSession? _session;
     private readonly ISpeechTimelineLocator? _timeline;
     private readonly VadSpeakerGateHost _host;
     private readonly ILogger _logger;
     private readonly bool _singleTalkEffective;
-    private readonly TimeProvider _timeProvider;
-    private readonly object _stateLock = new();
-    private SpeakerEvidenceQuery? _query;
-    private SpeakerVerificationPurpose _purpose;
-    private SpeakerCandidateId _candidateId;
-    private CancellationTokenSource? _candidateWaitCts;
-    private long _version;
-    private bool _candidateActive;
-    private BoundedInferenceDeadline _inferenceDeadline;
-    private long _deadlineVersion = -1;
     private int _lastDeniedStatus = (int)SpeakerVerificationStatus.Unavailable;
-    private int _activePurpose = -1;
 
     public VadSpeakerGate(ISpeakerVerifier? speaker, VadSpeakerGateHost host, ISpeechTimelineLocator? timeline, ILogger logger, TimeProvider? timeProvider = null)
     {
-        _speaker = speaker;
+        _session = speaker is null ? null : new SpeakerCandidateSession(speaker, timeProvider);
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _timeline = timeline;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _timeProvider = timeProvider ?? TimeProvider.System;
         _singleTalkEffective = speaker is not null && speaker.Policy.IsEnabled(SpeakerVerificationPurpose.SingleTalk);
     }
 
-    public bool IsIdentityRequired => _speaker is not null;
+    public bool IsIdentityRequired => _session is not null;
 
     public bool IsSingleTalkEffective => _singleTalkEffective;
 
-    public bool HasActiveCandidate => Volatile.Read(ref _activePurpose) >= 0;
+    public bool HasActiveCandidate => _session?.IsActive == true;
 
-    public SpeakerVerificationPurpose? ActivePurpose
-    {
-        get
-        {
-            int purpose = Volatile.Read(ref _activePurpose);
-            return purpose < 0 ? null : (SpeakerVerificationPurpose)purpose;
-        }
-    }
+    public SpeakerVerificationPurpose? ActivePurpose => _session?.ActivePurpose;
 
     public SpeakerVerificationStatus LastDeniedStatus => (SpeakerVerificationStatus)Volatile.Read(ref _lastDeniedStatus);
 
     public void BeginCandidate(SpeakerVerificationPurpose purpose)
     {
-        if (_speaker is null)
-        {
-            Reset();
+        if (_session is null)
             return;
-        }
 
         if (purpose == SpeakerVerificationPurpose.SingleTalk && !_singleTalkEffective)
         {
-            Reset();
+            _session.Reset();
             throw new InvalidOperationException("A single-talk speaker candidate was requested although the SingleTalk purpose is not effective.");
         }
 
-        SpeakerCandidateId candidateId = _speaker.NewCandidateId();
-        SpeakerCandidateId previous;
-        CancellationTokenSource? previousWaitCts;
-        lock (_stateLock)
-        {
-            previous = _candidateId;
-            previousWaitCts = _candidateWaitCts;
-            _candidateWaitCts = null;
-            _version = checked(_version + 1);
-            _candidateActive = true;
-            _purpose = purpose;
-            _candidateId = candidateId;
-            _query = null;
-            ResetDeadlineLocked();
-            Volatile.Write(ref _activePurpose, (int)purpose);
-        }
-
-        CancelRetiredCandidate(previous, previousWaitCts);
+        _ = _session.Begin(purpose);
     }
 
-    public void Reset()
-    {
-        SpeakerCandidateId previous;
-        CancellationTokenSource? previousWaitCts;
-        lock (_stateLock)
-        {
-            previous = _candidateId;
-            previousWaitCts = _candidateWaitCts;
-            _candidateWaitCts = null;
-            _version = checked(_version + 1);
-            _candidateActive = false;
-            _candidateId = default;
-            _query = null;
-            ResetDeadlineLocked();
-            Volatile.Write(ref _activePurpose, -1);
-        }
-
-        CancelRetiredCandidate(previous, previousWaitCts);
-    }
+    public void Reset() => _session?.Reset();
 
     public BargeInSpeakerGateStatus Evaluate(ReadOnlySpan<float> latestAudio)
     {
-        if (_speaker is null)
+        if (_session is null || !_session.TryGetCurrentGeneration(out long generation))
             return BargeInSpeakerGateStatus.Match;
 
-        long version;
-        lock (_stateLock)
-        {
-            if (!_candidateActive)
-                return BargeInSpeakerGateStatus.Match;
-            version = _version;
-        }
-
         if (_timeline is null || !_timeline.TryLocate(latestAudio, out long streamEpoch, out long startSample, out long endSample))
-            return DenyUnavailable(version, SpeakerVerificationReason.NotReady, latestAudioSamples: latestAudio.Length);
+            return DenyUnavailable(generation, SpeakerVerificationReason.NotReady, latestAudioSamples: latestAudio.Length);
 
-        QueryBuildStatus buildStatus = TryBuildQuery(version, streamEpoch, startSample, endSample, out SpeakerEvidenceQuery query);
-        if (buildStatus == QueryBuildStatus.StaleVersion)
+        if (!_session.TryExtendContiguousRange(generation, streamEpoch, startSample, endSample, out bool rangeInvalid))
             return BargeInSpeakerGateStatus.Rejected;
-        if (buildStatus == QueryBuildStatus.RangeInvalid)
-            return DenyUnavailable(version, SpeakerVerificationReason.CandidateRangeInvalid, startSample, endSample);
+        if (rangeInvalid)
+            return DenyUnavailable(generation, SpeakerVerificationReason.CandidateRangeInvalid, startSample, endSample);
 
-        SpeakerVerificationResult result = _speaker.Evaluate(in query);
-        if (!IsCurrent(version))
+        if (!_session.TryEvaluate(generation, out SpeakerCandidateEvaluation evaluation))
             return BargeInSpeakerGateStatus.Rejected;
 
-        if (query.Purpose == SpeakerVerificationPurpose.SingleTalk && !query.InputComplete && result.Status == SpeakerVerificationStatus.Unavailable)
-            return BargeInSpeakerGateStatus.Pending;
-        if (query.Purpose == SpeakerVerificationPurpose.SingleTalk && !query.InputComplete)
-            return MapEvaluateResult(version, in result, in query);
-
-        result = ApplyBoundedDeadline(version, in query, result, out bool stillCurrent);
-        return stillCurrent ? MapEvaluateResult(version, in result, in query) : BargeInSpeakerGateStatus.Rejected;
+        SpeakerVerificationResult result = evaluation.Result;
+        SpeakerEvidenceQuery query = evaluation.Query;
+        return MapEvaluateResult(generation, in result, in query);
     }
 
     public void CompleteInput(TimeSpan duration)
     {
-        if (_speaker is null)
+        if (_session is null || !_session.TryCompleteInput(out long generation, out SpeakerVerificationPurpose purpose, out bool hasRange, out SpeakerEvidenceQuery query))
             return;
 
-        long version;
-        SpeakerVerificationPurpose purpose;
-        bool hasAlignedQuery;
-        SpeakerEvidenceQuery query;
-        lock (_stateLock)
+        if (!hasRange)
         {
-            if (!_candidateActive)
-                return;
-            version = _version;
-            purpose = _purpose;
-            if (_query is { } current)
-            {
-                query = current.InputComplete ? current : current with { InputComplete = true };
-                _query = query;
-                hasAlignedQuery = true;
-            }
-            else
-            {
-                query = default;
-                hasAlignedQuery = false;
-            }
-        }
-
-        if (!hasAlignedQuery)
-        {
-            Resolve(version, purpose, SpeakerVerificationResult.Unavailable(0, in query, SpeakerVerificationReason.CandidateRangeInvalid), in query, false, duration);
+            Resolve(generation, purpose, SpeakerVerificationResult.Unavailable(0, in query, SpeakerVerificationReason.CandidateRangeInvalid), in query, hasQuery: false, duration);
             return;
         }
 
-        SpeakerVerificationResult result = _speaker.Evaluate(in query);
-        if (result.IsFinal)
+        if (!_session.TryEvaluate(generation, out SpeakerCandidateEvaluation evaluation))
+            return;
+
+        if (evaluation.Result.IsFinal)
         {
-            Resolve(version, purpose, result, in query, hasQuery: true, duration);
+            SpeakerEvidenceQuery evaluatedQuery = evaluation.Query;
+            Resolve(generation, purpose, evaluation.Result, in evaluatedQuery, hasQuery: true, duration);
             return;
         }
 
-        CancellationTokenSource waitCts = CancellationTokenSource.CreateLinkedTokenSource(_host.RunToken);
-        TimeSpan waitTimeout;
-        lock (_stateLock)
-        {
-            if (!_candidateActive || version != _version || _candidateWaitCts is not null)
-            {
-                waitCts.Dispose();
-                return;
-            }
-
-            _candidateWaitCts = waitCts;
-            TimeSpan budget = _speaker.GetInferenceTimeout(query.Purpose);
-            waitTimeout = _deadlineVersion == version ? _inferenceDeadline.GetRemaining(_timeProvider, budget) : budget;
-        }
-
-        _host.Track("speaker.vad-verification", WaitForDecisionAsync(version, purpose, query, duration, waitTimeout, waitCts));
+        if (_session.TryStartCompletionWait(generation, _host.RunToken, out Task<SpeakerCandidateEvaluation?> waitTask))
+            _host.Track("speaker.vad-verification", ObserveCompletionWaitAsync(generation, purpose, evaluation.Query, duration, waitTask));
     }
 
-    private async Task WaitForDecisionAsync(
-        long version,
+    private async Task ObserveCompletionWaitAsync(
+        long generation,
         SpeakerVerificationPurpose purpose,
         SpeakerEvidenceQuery query,
         TimeSpan duration,
-        TimeSpan waitTimeout,
-        CancellationTokenSource waitCts)
+        Task<SpeakerCandidateEvaluation?> waitTask)
     {
-        if (_speaker is null)
-        {
-            ReleaseWaitCts(waitCts);
-            return;
-        }
-
         try
         {
-            SpeakerVerificationResult result = waitTimeout > TimeSpan.Zero
-                ? await _speaker.WaitForDecisionAsync(query, waitTimeout, waitCts.Token).ConfigureAwait(false)
-                : SpeakerVerificationResult.Unavailable(0, in query, SpeakerVerificationReason.InferenceTimeout);
-            if (result.Status == SpeakerVerificationStatus.Pending)
-                result = SpeakerVerificationResult.Unavailable(0, in query, SpeakerVerificationReason.InferenceTimeout);
-            Resolve(version, purpose, result, in query, hasQuery: true, duration);
-        }
-        catch (OperationCanceledException) when (_host.IsRunCancelled || waitCts.IsCancellationRequested)
-        {
+            SpeakerCandidateEvaluation? outcome = await waitTask.ConfigureAwait(false);
+            if (outcome is { } final)
+            {
+                SpeakerEvidenceQuery finalQuery = final.Query;
+                Resolve(final.Generation, purpose, final.Result, in finalQuery, hasQuery: true, duration);
+            }
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "VAD 说话人异步等待异常，按不可用收敛: purpose={Purpose}, candidate={CandidateId}.", purpose, query.CandidateId);
             SpeakerVerificationResult unavailable = SpeakerVerificationResult.Unavailable(0, in query, SpeakerVerificationReason.ProviderError);
-            Resolve(version, purpose, unavailable, in query, hasQuery: true, duration);
-        }
-        finally
-        {
-            ReleaseWaitCts(waitCts);
+            Resolve(generation, purpose, unavailable, in query, hasQuery: true, duration);
         }
     }
 
-    private void Resolve(long version, SpeakerVerificationPurpose purpose, SpeakerVerificationResult result, in SpeakerEvidenceQuery query, bool hasQuery, TimeSpan? pendingSpeechEnd)
+    private void Resolve(
+        long generation,
+        SpeakerVerificationPurpose purpose,
+        SpeakerVerificationResult result,
+        in SpeakerEvidenceQuery query,
+        bool hasQuery,
+        TimeSpan? pendingSpeechEnd)
     {
-        if (result.Status == SpeakerVerificationStatus.Pending)
+        if (result.Status == SpeakerVerificationStatus.Pending || !_session!.TryCloseIfCurrent(generation))
             return;
 
         BargeInSpeakerGateStatus status = result.Status == SpeakerVerificationStatus.Match ? BargeInSpeakerGateStatus.Match : BargeInSpeakerGateStatus.Rejected;
-        SpeakerCandidateId previous;
-        CancellationTokenSource? previousWaitCts;
-        lock (_stateLock)
-        {
-            if (!_candidateActive || version != _version)
-                return;
-
-            if (status == BargeInSpeakerGateStatus.Rejected)
-                Volatile.Write(ref _lastDeniedStatus, (int)result.Status);
-            previous = _candidateId;
-            previousWaitCts = _candidateWaitCts;
-            _candidateWaitCts = null;
-            _version = checked(_version + 1);
-            _candidateActive = false;
-            _candidateId = default;
-            _query = null;
-            ResetDeadlineLocked();
-            Volatile.Write(ref _activePurpose, -1);
-        }
-
-        CancelRetiredCandidate(previous, previousWaitCts);
         if (status == BargeInSpeakerGateStatus.Rejected)
+        {
+            Volatile.Write(ref _lastDeniedStatus, (int)result.Status);
             LogCandidateDenied(in result, in query, hasQuery);
+        }
 
         _host.SubmitGateResolved(_host.NextOperationId(), purpose, status, result.Status, pendingSpeechEnd);
     }
 
-    private QueryBuildStatus TryBuildQuery(long version, long streamEpoch, long startSample, long endSample, out SpeakerEvidenceQuery query)
+    private BargeInSpeakerGateStatus DenyUnavailable(long generation, SpeakerVerificationReason reason, long startSample = 0, long endSample = 0, int latestAudioSamples = 0)
     {
-        lock (_stateLock)
-        {
-            query = default;
-            if (!_candidateActive || version != _version)
-                return QueryBuildStatus.StaleVersion;
+        if (_session!.IsCurrent(generation))
+            Volatile.Write(ref _lastDeniedStatus, (int)SpeakerVerificationStatus.Unavailable);
 
-            if (_query is { } existing)
-            {
-                if (existing.InputComplete)
-                {
-                    query = existing;
-                    return QueryBuildStatus.Built;
-                }
-                if (existing.StreamEpoch != streamEpoch || startSample > existing.CandidateEndSampleExclusive)
-                    return QueryBuildStatus.RangeInvalid;
-
-                startSample = existing.CandidateStartSample;
-                endSample = Math.Max(endSample, existing.CandidateEndSampleExclusive);
-            }
-
-            query = new SpeakerEvidenceQuery(_purpose, streamEpoch, startSample, endSample, CandidateId: _candidateId);
-            _query = query;
-            return QueryBuildStatus.Built;
-        }
-    }
-
-    private bool IsCurrent(long version)
-    {
-        lock (_stateLock)
-            return _candidateActive && version == _version;
-    }
-
-    private SpeakerVerificationResult ApplyBoundedDeadline(long version, in SpeakerEvidenceQuery query, SpeakerVerificationResult result, out bool stillCurrent)
-    {
-        TimeSpan timeout = _speaker!.GetInferenceTimeout(query.Purpose);
-        lock (_stateLock)
-        {
-            if (!_candidateActive || version != _version)
-            {
-                stillCurrent = false;
-                return result;
-            }
-
-            stillCurrent = true;
-            if (_deadlineVersion != version)
-            {
-                _deadlineVersion = version;
-                _inferenceDeadline.Reset();
-            }
-
-            return _inferenceDeadline.ObservePendingWindow(in result, _timeProvider, timeout, out _) ? result.WithInferenceTimeout() : result;
-        }
-    }
-
-    private void ResetDeadlineLocked()
-    {
-        _inferenceDeadline.Reset();
-        _deadlineVersion = -1;
-    }
-
-    private void CancelRetiredCandidate(SpeakerCandidateId previous, CancellationTokenSource? previousWaitCts)
-    {
-        if (previousWaitCts is not null)
-        {
-            try { previousWaitCts.Cancel(); }
-            catch (ObjectDisposedException) { }
-        }
-        if (!previous.IsNone)
-            _speaker?.Cancel(previous);
-    }
-
-    private void ReleaseWaitCts(CancellationTokenSource waitCts)
-    {
-        lock (_stateLock)
-        {
-            if (ReferenceEquals(_candidateWaitCts, waitCts))
-                _candidateWaitCts = null;
-        }
-        waitCts.Dispose();
-    }
-
-    private BargeInSpeakerGateStatus DenyUnavailable(long version, SpeakerVerificationReason reason, long startSample = 0, long endSample = 0, int latestAudioSamples = 0)
-    {
-        lock (_stateLock)
-        {
-            if (_candidateActive && version == _version)
-                Volatile.Write(ref _lastDeniedStatus, (int)SpeakerVerificationStatus.Unavailable);
-        }
         if (_logger.IsEnabled(LogLevel.Debug))
         {
             _logger.LogDebug(
@@ -381,7 +167,7 @@ internal sealed class VadSpeakerGate
         return BargeInSpeakerGateStatus.Rejected;
     }
 
-    private BargeInSpeakerGateStatus MapEvaluateResult(long version, in SpeakerVerificationResult result, in SpeakerEvidenceQuery query)
+    private BargeInSpeakerGateStatus MapEvaluateResult(long generation, in SpeakerVerificationResult result, in SpeakerEvidenceQuery query)
     {
         switch (result.Status)
         {
@@ -390,11 +176,8 @@ internal sealed class VadSpeakerGate
             case SpeakerVerificationStatus.Pending:
                 return BargeInSpeakerGateStatus.Pending;
             default:
-                lock (_stateLock)
-                {
-                    if (_candidateActive && version == _version)
-                        Volatile.Write(ref _lastDeniedStatus, (int)result.Status);
-                }
+                if (_session!.IsCurrent(generation))
+                    Volatile.Write(ref _lastDeniedStatus, (int)result.Status);
                 LogCandidateDenied(in result, in query, hasQuery: true);
                 return BargeInSpeakerGateStatus.Rejected;
         }
@@ -419,12 +202,5 @@ internal sealed class VadSpeakerGate
             hasQuery ? query.CandidateStartSample : 0,
             hasQuery ? query.CandidateEndSampleExclusive : 0,
             hasQuery && query.InputComplete);
-    }
-
-    private enum QueryBuildStatus
-    {
-        Built,
-        StaleVersion,
-        RangeInvalid,
     }
 }
