@@ -97,6 +97,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
             double candidateTotalMs = 0;
             double candidateEchoMs = 0;
             bool candidateActive = false;
+            var sustainedSpeech = new SustainedSpeechScore();
             double scoreMs = 0;
             double peakScoreMs = 0;
             double lastRms = 0;
@@ -196,6 +197,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                     acceptedFrames++;
                     acceptedMs += durationMs;
                     scoreMs += durationMs * weight;
+                    sustainedSpeech.Accept(in frame);
                     contiguousAcceptedMs += durationMs;
                     longestContiguousAcceptedMs = Math.Max(longestContiguousAcceptedMs, contiguousAcceptedMs);
                     candidateActive = true;
@@ -212,7 +214,9 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                 {
                     rejectedFrames++;
                     contiguousAcceptedMs = 0;
-                    scoreMs = Math.Max(0, scoreMs - durationMs * rejectDecay);
+                    double penaltyMs = durationMs * rejectDecay;
+                    scoreMs = Math.Max(0, scoreMs - penaltyMs);
+                    sustainedSpeech.Reject(penaltyMs);
                     reason = frameReason;
                     if (scoreMs <= 1e-9)
                     {
@@ -277,6 +281,15 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                 latestFrameAccepted &&
                 tailDurationMs > 0 &&
                 tailAcceptedMs >= tailDurationMs * ConfirmationTailMinAcceptedFraction;
+
+            // Preserve fast confirmation for strong speech. A low-correlation window can
+            // also qualify on actual speech duration, subject to the same temporal guards.
+            if (scoreMs < requiredDurationMs && sustainedSpeech.Qualifies(requiredDurationMs))
+            {
+                scoreMs = sustainedSpeech.DurationMs;
+                peakScoreMs = Math.Max(peakScoreMs, scoreMs);
+            }
+
             bool shouldInterrupt =
                 scoreMs >= requiredDurationMs &&
                 hasEnoughNearEnd &&

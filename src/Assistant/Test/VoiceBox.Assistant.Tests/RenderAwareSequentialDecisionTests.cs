@@ -87,6 +87,87 @@ public sealed class RenderAwareSequentialDecisionTests
         Assert.Equal(BargeInAction.Continue, weakDecision.Action);
     }
 
+    [Theory]
+    [InlineData(0.40, 0.05, 0.05, true)]
+    [InlineData(0.39, 0.05, 0.05, false)]
+    [InlineData(0.60, 0.15, 0.05, false)]
+    [InlineData(0.60, 0.05, 0.15, false)]
+    [InlineData(0.60, double.NaN, 0.05, false)]
+    [InlineData(0.60, 0.05, double.NaN, false)]
+    public void SustainedSpeechRequiresWeightAndLowAbsoluteCorrelationOnBothSignals(double weight, double input, double output, bool expected)
+    {
+        var accumulator = new BargeInDecisionAccumulator(18);
+        for (int i = 0; i < 9; i++)
+        {
+            double sign = i % 2 == 0 ? 1 : -1;
+            accumulator.Add(Frame(i * 320L, true, false, 0.10, 0.04, weight) with
+            {
+                RenderCorrelation = sign * input,
+                PostAecRenderCorrelation = sign * output,
+            });
+        }
+
+        BargeInDecision decision = accumulator.AggregateRecent(360, 180, 0.03f, BargeInDecisionParameters.Default);
+        Assert.Equal(expected ? BargeInAction.Interrupt : BargeInAction.Continue, decision.Action);
+        Assert.Equal(expected ? 180 : 180 * weight, decision.ScoreDurationMs, precision: 6);
+        Assert.Equal(decision.ScoreDurationMs, decision.PeakScoreDurationMs);
+    }
+
+    [Fact]
+    public void SustainedSpeechUsesWindowMeansWithoutAllocatingOrBridgingDiscontinuities()
+    {
+        var accumulator = new BargeInDecisionAccumulator(18);
+        accumulator.Add(Frame(0, true, false, 0.10, 0.04, weight: 0.35) with
+        {
+            RenderCorrelation = 0.25,
+        });
+        for (int i = 1; i < 9; i++)
+            accumulator.Add(Frame(i * 320L, true, false, 0.10, 0.04, weight: 0.6));
+
+        Assert.Equal(BargeInAction.Interrupt, accumulator.AggregateRecent(360, 180, 0.03f, BargeInDecisionParameters.Default).Action);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        BargeInDecision confirmed = accumulator.AggregateRecent(360, 180, 0.03f, BargeInDecisionParameters.Default);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, bytes);
+        Assert.Equal(180, confirmed.ScoreDurationMs);
+
+        accumulator.Add(Frame(10 * 320L, true, false, 0.10, 0.04, weight: 0.6));
+        BargeInDecision broken = accumulator.AggregateRecent(360, 180, 0.03f, BargeInDecisionParameters.Default);
+        Assert.True(broken.HasDiscontinuity);
+        Assert.Equal(BargeInAction.Continue, broken.Action);
+    }
+
+    [Fact]
+    public void SustainedSpeechRequiresCompleteEvidenceInTheCurrentWindow()
+    {
+        var accumulator = new BargeInDecisionAccumulator(18);
+        accumulator.Add(Frame(0, true, false, 0.10, double.NaN, weight: 0.6));
+        for (int i = 1; i <= 9; i++)
+            accumulator.Add(Frame(i * 320L, true, false, 0.10, 0.04, weight: 0.6));
+
+        BargeInDecision incomplete = accumulator.AggregateRecent(200, 180, 0.03f, BargeInDecisionParameters.Default);
+        BargeInDecision complete = accumulator.AggregateRecent(180, 180, 0.03f, BargeInDecisionParameters.Default);
+        Assert.Equal(BargeInAction.Continue, incomplete.Action);
+        Assert.Equal(BargeInAction.Interrupt, complete.Action);
+    }
+
+    [Fact]
+    public void SustainedSpeechPaysTheSameEchoPenaltyBeforeConfirming()
+    {
+        var accumulator = new BargeInDecisionAccumulator(18);
+        for (int i = 0; i < 10; i++)
+            accumulator.Add(Frame(i * 320L, accepted: i != 5, echoLike: i == 5, captureRms: 0.10, postAecRms: 0.04, weight: 0.6));
+
+        BargeInDecision shortRun = accumulator.AggregateRecent(360, 180, 0.03f, BargeInDecisionParameters.Default);
+        Assert.Equal(180, shortRun.AcceptedDurationMs);
+        Assert.Equal(BargeInAction.Continue, shortRun.Action);
+
+        accumulator.Add(Frame(3200, true, false, 0.10, 0.04, weight: 0.6));
+        BargeInDecision recovered = accumulator.AggregateRecent(360, 180, 0.03f, BargeInDecisionParameters.Default);
+        Assert.Equal(BargeInAction.Interrupt, recovered.Action);
+        Assert.Equal(180, recovered.ScoreDurationMs);
+    }
+
     [Fact]
     public void RenderAwareDtdEvidencePolicy_StrongOnsetBypassesBoxcarLag_WhileIsolatedSpikeStaysRejected()
     {

@@ -197,7 +197,7 @@ public sealed class RenderAwareDelayAlignmentTests
         {
             MaxTrackedDelayMs = 100,
         };
-        using var dtd = new AlwaysNearEndStubDtd();
+        using var dtd = new StubDtd();
         using var detector = new RenderAwarePlaybackBargeInDetector(dtdOptions, alignmentOptions, dtd);
 
         float[] render = GenerateSpeechLikeSignal(16000 * 2, seed: 404);
@@ -254,7 +254,7 @@ public sealed class RenderAwareDelayAlignmentTests
         {
             MaxTrackedDelayMs = 100,
         };
-        using var dtd = new AlwaysNearEndStubDtd();
+        using var dtd = new StubDtd();
         using var detector = new RenderAwarePlaybackBargeInDetector(dtdOptions, alignmentOptions, dtd);
 
         float[] render = GenerateSpeechLikeSignal(16000 * 2, seed: 505);
@@ -287,6 +287,187 @@ public sealed class RenderAwareDelayAlignmentTests
         }
 
         Assert.Equal(0, observations);
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(6, true)]
+    [InlineData(7, false)]
+    public void OnlyShortContiguousGapsReuseTheLastAlignedDelay(int gapHops, bool reuse)
+    {
+        using var dtd = new StubDtd();
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), dtd);
+        EstablishDelay(detector);
+        for (int i = 0; i < gapHops; i++)
+        {
+            DtdProcessBatch gap = detector.Push(CreateHop(i + 10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
+            Assert.True(gap.StateReset);
+            Assert.False(gap.HasObservation);
+        }
+
+        Assert.Equal(0, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), 180, 0).FrameCount);
+        int first = 10 + gapHops;
+        for (int i = first; i < first + 5; i++)
+            detector.Push(CreateHop(i), null, decisionEnabled: true);
+
+        RenderAwareBargeInSnapshot snapshot = detector.GetSnapshot();
+        Assert.False(snapshot.AlignmentReady);
+        Assert.Equal(reuse, snapshot.HasObservation);
+        if (reuse)
+        {
+            // The last completed hop is first + 3. The 40 ms delay selects first + 1.
+            Assert.Equal(CreateHop(first + 1).RenderReference.Span[0], dtd.LastRenderSample);
+            Assert.Equal(1, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), 180, 0).FrameCount);
+        }
+    }
+
+    [Theory]
+    [InlineData(2, 1, 16000, 1, 0)]
+    [InlineData(1, 2, 16000, 1, 0)]
+    [InlineData(1, 1, 48000, 1, 0)]
+    [InlineData(1, 1, 16000, 2, 0)]
+    [InlineData(1, 1, 16000, 1, 320)]
+    public void GapDelayDoesNotCrossStreamOrFormatChanges(long captureEpoch, long renderEpoch, uint sampleRate, uint channels, long captureOffset)
+    {
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), new StubDtd());
+        EstablishDelay(detector);
+        detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
+
+        long start = 11 * 320L;
+        for (int i = 11; i < 25; i++)
+        {
+            var frame = CreateHop(i, sampleRate: sampleRate, channels: channels) with
+            {
+                StreamEpoch = captureEpoch,
+                StartSample = start + captureOffset,
+                RenderTimeline = new RenderSignalTimeline(renderEpoch, start, start + sampleRate / 50 * channels, RenderTimelineStatus.Valid),
+            };
+            detector.Push(in frame, null, decisionEnabled: true);
+            start = frame.RenderTimeline.EndSampleExclusive;
+        }
+
+        Assert.Equal(0, detector.GetSnapshot().ObservationCount);
+    }
+
+    [Fact]
+    public void EchoLearningWaitsForFreshAlignmentAfterAGap()
+    {
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), new StubDtd(nearEnd: false));
+        EstablishDelay(detector);
+        detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
+
+        float[] echo = GenerateSpeechLikeSignal(320, seed: 71);
+        float[] residual = Array.ConvertAll(echo, sample => sample * 0.1f);
+        for (int i = 11; i < 35; i++)
+        {
+            var frame = CreateHop(i) with
+            {
+                RenderReference = echo,
+                CaptureRaw = echo,
+                CaptureBeforeAec = echo,
+                CaptureAfterAec = residual,
+            };
+            RenderDelayHint? hint = i < 23 ? null : new RenderDelayHint(40, frame.TimestampTicks, IsStable: true);
+            detector.Push(in frame, hint, decisionEnabled: true);
+            if (i == 22)
+            {
+                RenderAwareBargeInSnapshot held = detector.GetSnapshot();
+                Assert.True(held.ObservationCount > 0);
+                Assert.Equal(0, held.TrustedEchoObservationCount);
+            }
+        }
+
+        Assert.True(detector.GetSnapshot().TrustedEchoObservationCount > 0);
+    }
+
+    [Fact]
+    public void TemporaryDelayExpiresAfterOneSecondAndClearsPendingSpeech()
+    {
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), new StubDtd());
+        EstablishDelay(detector);
+        detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
+        // The pair resampler needs the next source sample to finish each 20 ms hop.
+        for (int i = 11; i < 62; i++)
+            detector.Push(CreateHop(i), null, decisionEnabled: true);
+
+        Assert.True(detector.GetSnapshot().HasObservation);
+        Assert.True(detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), 180, 0).LatestFrameAccepted);
+        DtdProcessBatch expired = detector.Push(CreateHop(62), null, decisionEnabled: true);
+        Assert.True(expired.StateReset);
+        Assert.False(expired.HasObservation);
+        Assert.Equal(0, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), 180, 0).FrameCount);
+    }
+
+    [Fact]
+    public void FreshAlignmentReplacesTheTemporaryDelayAndDiscardsUnverifiedDecisions()
+    {
+        using var dtd = new StubDtd();
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), dtd);
+        EstablishDelay(detector);
+        detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
+        for (int i = 11; i < 20; i++)
+            detector.Push(CreateHop(i), null, decisionEnabled: true);
+
+        Assert.True(detector.GetSnapshot().HasObservation);
+        var frame = CreateHop(20);
+        var hint = new RenderDelayHint(0, frame.TimestampTicks, IsStable: true);
+        Assert.True(detector.Push(in frame, hint, decisionEnabled: true).StateReset);
+        Assert.True(detector.GetSnapshot().AlignmentReady);
+        Assert.Equal(0, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), 180, 0).FrameCount);
+        detector.Push(CreateHop(21), null, decisionEnabled: true);
+        detector.Push(CreateHop(22), null, decisionEnabled: true);
+        Assert.Equal(CreateHop(21).RenderReference.Span[0], dtd.LastRenderSample);
+    }
+
+    [Theory]
+    [InlineData(RenderTimelineStatus.Gap)]
+    [InlineData(RenderTimelineStatus.Missing)]
+    public void FurtherRenderLossCannotRenewAnUnverifiedDelay(RenderTimelineStatus status)
+    {
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), new StubDtd());
+        EstablishDelay(detector);
+        detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
+        for (int i = 11; i < 18; i++)
+            detector.Push(CreateHop(i), null, decisionEnabled: true);
+        Assert.True(detector.GetSnapshot().HasObservation);
+
+        detector.Push(CreateHop(18, status), null, decisionEnabled: true);
+        for (int i = 19; i < 30; i++)
+            detector.Push(CreateHop(i), null, decisionEnabled: true);
+        Assert.Equal(0, detector.GetSnapshot().ObservationCount);
+    }
+
+    private static void EstablishDelay(RenderAwarePlaybackBargeInDetector detector)
+    {
+        for (int i = 0; i < 10; i++)
+        {
+            var frame = CreateHop(i);
+            detector.Push(in frame, new RenderDelayHint(40, frame.TimestampTicks, IsStable: true), decisionEnabled: true);
+        }
+        Assert.True(detector.GetSnapshot().AlignmentReady);
+        Assert.True(detector.GetSnapshot().HasObservation);
+    }
+
+    private static DuplexAudioFrame CreateHop(int index, RenderTimelineStatus status = RenderTimelineStatus.Valid, uint sampleRate = 16000, uint channels = 1)
+    {
+        uint frames = sampleRate / 50;
+        var samples = new float[frames * channels];
+        Array.Fill(samples, (index + 1) * 0.01f);
+        long start = index * (long)samples.Length;
+        return new DuplexAudioFrame(
+            SequenceNumber: index + 1,
+            TimestampTicks: (index + 1) * TimeSpan.TicksPerMillisecond * 20,
+            SampleRate: sampleRate,
+            Channels: channels,
+            FrameCount: frames,
+            CaptureProcessed: true,
+            RenderReference: samples,
+            CaptureRaw: samples,
+            CaptureBeforeAec: samples,
+            CaptureAfterAec: samples,
+            StreamEpoch: 1,
+            StartSample: start,
+            RenderTimeline: new RenderSignalTimeline(1, start, start + samples.Length, status));
     }
 
     private static RenderDelayEstimate RunEstimator(CompositeRenderDelayEstimator estimator, float[] render, float[] mic)
@@ -348,9 +529,10 @@ public sealed class RenderAwareDelayAlignmentTests
         public void Dispose() { }
     }
 
-    private sealed class AlwaysNearEndStubDtd : IRenderAwareDtdService
+    private sealed class StubDtd(bool nearEnd = true) : IRenderAwareDtdService
     {
         private long _frameIndex;
+        public float LastRenderSample { get; private set; }
         public int HopLength => 320;
         public int WindowLength => 640;
         public uint SampleRate => 16000;
@@ -358,10 +540,18 @@ public sealed class RenderAwareDelayAlignmentTests
 
         public RenderAwareDtdObservation? Process(ReadOnlySpan<float> microphone, ReadOnlySpan<float> render, uint channels, uint sampleRate)
         {
+            LastRenderSample = render[0];
             _frameIndex++;
             if (_frameIndex == 1)
                 return null;
-            return new RenderAwareDtdObservation(0.95f, 0.95f, true, _frameIndex - 1, TimeSpan.FromMilliseconds((_frameIndex - 1) * 20), TimeSpan.FromMilliseconds(20));
+            float probability = nearEnd ? 0.95f : 0.1f;
+            return new RenderAwareDtdObservation(
+                probability,
+                probability,
+                nearEnd,
+                _frameIndex - 1,
+                TimeSpan.FromMilliseconds((_frameIndex - 1) * 20),
+                TimeSpan.FromMilliseconds(20));
         }
 
         public void Reset() => _frameIndex = 0;

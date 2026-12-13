@@ -36,6 +36,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         double DelaySamples);
 
     private const int TargetSampleRate = 16000;
+    private const int MaxRenderGapMs = 120;
+    private const int GapDelayHoldoverSamples = TargetSampleRate; // One second after render resumes.
     private const double GuardedEchoLearningMinimumCorrelation = 0.45;
     private const int UnalignedFallbackRequiredActiveHops = 10;
     private const double UnalignedFallbackAecCancellationRatio = 0.70;
@@ -111,6 +113,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private RenderSignalTimeline _lastRenderTimeline;
     private int _unalignedSearchedActiveHops;
     private bool _usedUnalignedFallback;
+    private long _renderGapFrames;
+    private double? _heldDelaySamples;
 
     internal RenderAwarePlaybackBargeInDetector(
         VoiceAssistantRenderAwareDtdOptions dtdOptions,
@@ -192,7 +196,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 CaptureRange sourceRange = microphoneTimeline.SourceRange;
                 bool formatChanged = _inputSampleRate != 0 && (_inputSampleRate != frame.SampleRate || _inputChannels != frame.Channels);
                 bool epochChanged = _streamEpoch != 0L && _streamEpoch != sourceRange.StreamEpoch;
-                bool captureDiscontinuous = _sourceTimelineInitialized && sourceRange.StartSample != _expectedSourceSample;
+                bool captureDiscontinuous = (_sourceTimelineInitialized || _renderGapFrames > 0) && sourceRange.StartSample != _expectedSourceSample;
                 bool renderDiscontinuous = HasRenderDiscontinuity(in frame);
                 if (formatChanged || epochChanged || captureDiscontinuous || frame.HasDiscontinuity || renderDiscontinuous)
                 {
@@ -204,29 +208,23 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
 
                 if (renderStatus is RenderTimelineStatus.Missing or RenderTimelineStatus.Gap)
                 {
-                    ResetPipeline();
+                    ResetForRenderLoss(in frame, in sourceRange, renderStatus);
                     _renderStatus = renderStatus;
                     _pushStateReset = true;
                     return Batch();
                 }
 
-                _inputSampleRate = frame.SampleRate;
-                _inputChannels = frame.Channels;
-                _streamEpoch = sourceRange.StreamEpoch;
+                _renderGapFrames = 0;
+                TrackInputTimeline(in frame, in sourceRange);
                 if (!_sourceTimelineInitialized)
                 {
                     _sourceTimelineInitialized = true;
                     _sourceOriginSample = sourceRange.StartSample;
                 }
 
-                _expectedSourceSample = sourceRange.EndSampleExclusive;
                 _renderStatus = renderStatus;
                 if (_pathChangeGuard.ObservePlaybackGain(frame.PlaybackGain, _nextTargetSample))
                     _decisions.Reset();
-                if (frame.RenderTimeline.IsValid)
-                {
-                    _lastRenderTimeline = frame.RenderTimeline;
-                }
 
                 checked
                 {
@@ -341,7 +339,39 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private bool HasRenderDiscontinuity(in DuplexAudioFrame frame)
     {
         RenderSignalTimeline next = frame.RenderTimeline;
+        if (_renderGapFrames > 0 && !next.IsValid)
+            return true;
         return next.IsValid && (next.HasDiscontinuity || (_lastRenderTimeline.IsValid && !_lastRenderTimeline.IsContiguousWith(in next)));
+    }
+
+    private void TrackInputTimeline(in DuplexAudioFrame frame, in CaptureRange source)
+    {
+        _inputSampleRate = frame.SampleRate;
+        _inputChannels = frame.Channels;
+        _streamEpoch = source.StreamEpoch;
+        _expectedSourceSample = source.EndSampleExclusive;
+        if (frame.RenderTimeline.IsValid)
+            _lastRenderTimeline = frame.RenderTimeline;
+    }
+
+    private void ResetForRenderLoss(in DuplexAudioFrame frame, in CaptureRange source, RenderTimelineStatus status)
+    {
+        // A second gap during reacquisition cannot renew an unverified delay.
+        double? delay = _alignment.IsAligned ? _alignment.DelaySamples : null;
+        if (_renderGapFrames > 0)
+            delay = _heldDelaySamples;
+
+        long gapFrames = _renderGapFrames + frame.FrameCount;
+        bool canHold = status == RenderTimelineStatus.Gap && _lastRenderTimeline.IsValid && gapFrames * 1000 <= (long)frame.SampleRate * MaxRenderGapMs;
+        ResetPipeline();
+        if (canHold && delay.HasValue)
+        {
+            // Keep only the delay and continuity checks. PCM, decisions and learning
+            // restart with a new source origin on the first valid callback.
+            TrackInputTimeline(in frame, in source);
+            _renderGapFrames = gapFrames;
+            _heldDelaySamples = delay;
+        }
     }
 
     private static RenderTimelineStatus ResolveRenderStatus(in DuplexAudioFrame frame)
@@ -385,10 +415,10 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         double effectiveAlignmentConfidence;
         if (_alignment.IsAligned)
         {
+            _heldDelaySamples = null;
             _unalignedSearchedActiveHops = 0;
             if (_usedUnalignedFallback)
             {
-                _usedUnalignedFallback = false;
                 ResetModelForPathChange();
                 return;
             }
@@ -396,8 +426,18 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             effectiveDelaySamples = _alignment.DelaySamples;
             effectiveAlignmentConfidence = _alignment.Confidence;
         }
+        else if (_heldDelaySamples is double heldDelay && _nextTargetSample <= GapDelayHoldoverSamples)
+        {
+            // The old delay can position a fresh render window but cannot authorize echo learning.
+            effectiveDelaySamples = heldDelay;
+            effectiveAlignmentConfidence = 0;
+            _usedUnalignedFallback = true;
+        }
         else
         {
+            if (_heldDelaySamples.HasValue)
+                ResetModelForPathChange();
+
             if (_nextTargetSample < _unalignedSearchFloorSamples)
                 return;
             if (captureRms > 1e-4)
@@ -413,10 +453,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 {
                     _unalignedSearchedActiveHops = 0;
                     if (_usedUnalignedFallback)
-                    {
-                        _usedUnalignedFallback = false;
                         ResetModelForPathChange();
-                    }
                     return;
                 }
 
@@ -465,7 +502,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 hopStartSample,
                 hopStartSample + 320,
                 _pushDecisionEnabled,
-                _pushEchoLearningEnabled,
+                _pushEchoLearningEnabled && !_heldDelaySamples.HasValue,
                 observation.IsNearEndSpeech,
                 observation.Probability,
                 observation.SmoothedProbability,
@@ -666,6 +703,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
 
     private void ResetModelForPathChange()
     {
+        _heldDelaySamples = null;
+        _usedUnalignedFallback = false;
         _dtd.Reset();
         _decisions.Reset();
         ClearPendingObservations();
@@ -717,6 +756,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _renderStatus = RenderTimelineStatus.Unavailable;
         _decisionDiscontinuityPending = true;
         _alignmentStage.Reset();
+        _renderGapFrames = 0;
+        _heldDelaySamples = null;
         _unalignedSearchedActiveHops = 0;
         _usedUnalignedFallback = false;
     }
