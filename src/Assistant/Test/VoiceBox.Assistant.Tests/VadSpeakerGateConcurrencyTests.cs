@@ -24,11 +24,10 @@ public sealed class VadSpeakerGateConcurrencyTests
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
         using CancellationTokenSource runCts = lifecycle.BeginStandaloneRunForTest();
-        var host = new VadSpeakerGateHost(mailbox, tasks, lifecycle);
 
         using var verifier = new StubSpeakerVerifier(SpeakerVerificationStatus.Pending);
         var locator = new FixedTimelineLocator();
-        var gate = new VadSpeakerGate(verifier, host, locator, NullLogger.Instance);
+        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
         float[] chunk = new float[1600];
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -70,12 +69,11 @@ public sealed class VadSpeakerGateConcurrencyTests
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
         using CancellationTokenSource runCts = lifecycle.BeginStandaloneRunForTest();
-        var host = new VadSpeakerGateHost(mailbox, tasks, lifecycle);
 
         var waitEntered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var verifier = new StubSpeakerVerifier(SpeakerVerificationStatus.Pending, waitEntered: waitEntered);
         var locator = new FixedTimelineLocator();
-        var gate = new VadSpeakerGate(verifier, host, locator, NullLogger.Instance);
+        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
 
         gate.BeginCandidate(SpeakerVerificationPurpose.BargeInCommand);
         Assert.Equal(BargeInSpeakerGateStatus.Pending, gate.Evaluate(new float[1600]));
@@ -88,7 +86,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         Assert.True(waitToken.IsCancellationRequested);
         await tasks.WaitForCompletionAsync();
 
-        Assert.False(host.TryTakeObservation(1, out _, out _, out _));
+        Assert.False(mailbox.TryReadCriticalForTest(out _));
         Assert.Equal(SpeakerVerificationStatus.Unavailable, gate.LastDeniedStatus);
     }
 
@@ -99,11 +97,10 @@ public sealed class VadSpeakerGateConcurrencyTests
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
         using CancellationTokenSource runCts = lifecycle.BeginStandaloneRunForTest();
-        var host = new VadSpeakerGateHost(mailbox, tasks, lifecycle);
 
         using var verifier = new StubSpeakerVerifier(SpeakerVerificationStatus.Pending);
         var locator = new FixedTimelineLocator();
-        var gate = new VadSpeakerGate(verifier, host, locator, NullLogger.Instance);
+        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
 
         gate.BeginCandidate(SpeakerVerificationPurpose.SingleTalk);
         Assert.Equal(BargeInSpeakerGateStatus.Pending, gate.Evaluate(new float[1600]));

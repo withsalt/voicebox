@@ -5,7 +5,7 @@ namespace VoiceBox.Assistant.Runtime.Control.Contracts;
 
 internal interface IControlMailboxHandler
 {
-    ValueTask<ControlVerdict> HandleMessageAsync(ControlMessage message, CancellationToken cancellationToken);
+    ControlVerdict HandleMessage(ControlMessage message);
 
     void HandleTerminalFault(AssistantFailure failure);
 }

@@ -50,7 +50,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         HandleSpeechStartedCore(endpointObservationApplied, wakeupReplayAuthorized, admissionEpoch, utteranceId);
         deps.SpeechIngress.SettlePendingSpeechStart(admissionEpoch);
         DrainSpeechIngressAudio(utteranceId);
-        return new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: 0);
+        return new ControlVerdict(Accepted: true, StateChanged: false);
     }
 
     public ControlVerdict HandleSpeechAudioAvailable()
@@ -82,25 +82,15 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         return ControlVerdict.Rejected;
     }
 
-    public ControlVerdict HandleSpeakerGateResolved(long operationId)
+    public ControlVerdict HandleSpeakerGateResolved(VadSpeakerGateVerdict verdict)
     {
-        if (!deps.SpeakerGateHost.TryTakeObservation(
-            operationId,
-            out SpeakerVerificationPurpose purpose,
-            out BargeInSpeakerGateStatus status,
-            out SpeakerVerificationStatus verificationStatus,
-            out TimeSpan? pendingSpeechEnd))
+        if (verdict.Purpose == SpeakerVerificationPurpose.SingleTalk)
         {
-            return ControlVerdict.Rejected;
+            ApplySingleTalkVerdict(verdict.Status, verdict.VerificationStatus, resetGate: false);
+            return new ControlVerdict(Accepted: true, StateChanged: false);
         }
 
-        if (purpose == SpeakerVerificationPurpose.SingleTalk)
-        {
-            ApplySingleTalkVerdict(status, verificationStatus, resetGate: false);
-            return new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: 0);
-        }
-
-        SpeakingDecision decision = deps.Candidates.ResolveSpeakerGate(status, engine.CurrentState.NextTurnOrdinal);
+        SpeakingDecision decision = deps.Candidates.ResolveSpeakerGate(verdict.Status, engine.CurrentState.NextTurnOrdinal);
         if (decision.Kind == SpeakingDecisionKind.RejectedBySpeaker)
         {
             deps.Logger.LogDebug("barge-in 候选未通过本人说话人验证，保持当前回复: state={State}, samples={Samples}.", decision.OldState, decision.CandidateSamples);
@@ -110,7 +100,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         if (decision.Kind == SpeakingDecisionKind.ConfirmedBargeIn && decision.OldState == AssistantState.Thinking)
         {
             RecognitionSession? session = bargeIn.HandleThinkingBargeIn(decision, BargeInTriggerSource.Vad);
-            if (pendingSpeechEnd is { } duration)
+            if (verdict.PendingSpeechEnd is { } duration)
                 HandleSpeechEndedCore(duration);
             else if (session is not null)
                 _ = deps.SpeechIngress.AttachDirectSession(session, _currentAdmissionEpoch, _currentUtteranceId);
@@ -135,11 +125,11 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             return ControlVerdict.Rejected;
         }
 
-        long pubSeq = 0;
+        bool stateChanged = false;
         // Normal listening transitions eagerly to Recognizing when ASR opens; playback barge-in keeps
         // Listening until the utterance endpoint arrives so Speaking -> Listening stays accurate.
         if (!state.IsPlaybackBargeIn && TurnStateMachine.TryRecognitionReady(state, turnId, out TurnState recognizing))
-            pubSeq = engine.CommitStateAndPublish(recognizing);
+            stateChanged = engine.CommitStateAndPublish(recognizing);
 
         deps.Logger.LogDebug("ASR 会话已启动: {SessionId}", sessionId);
         if (speechAlreadyEnded)
@@ -152,7 +142,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             deps.Recognition.OpenPreview(turnId, sessionId);
         }
 
-        return new ControlVerdict(Accepted: true, StateChanged: pubSeq != 0, PublicationSequence: pubSeq);
+        return new ControlVerdict(Accepted: true, StateChanged: stateChanged);
     }
 
     public ControlVerdict HandleRecognitionCompleted(long turnId, string text, TimeSpan speechDuration)
@@ -166,13 +156,13 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         {
             _parkedSingleTalk = new ParkedRecognition(turnId, text, speechDuration);
             deps.Logger.LogDebug("单讲识别结果已暂存, 等待说话人裁决: turnId={TurnId}, text=\"{Text}\"。", turnId, text);
-            return new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: 0);
+            return new ControlVerdict(Accepted: true, StateChanged: false);
         }
 
         if (state.Authorization.IsDenied())
         {
             CompleteTurnWithoutResponse(turnId);
-            return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: 0);
+            return new ControlVerdict(Accepted: true, StateChanged: true);
         }
 
         // Playback barge-in utterance filter (5-line replacement for BargeInRecognitionOutcomeCoordinator).
@@ -185,7 +175,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                 string reason = echoMatch.IsMatch ? "playback-echo-text" : string.IsNullOrEmpty(text) ? "empty" : "filler";
                 deps.Logger.LogDebug("播放期打断整句文本无效, 不生成新回复: turnId={TurnId}, reason={Reason}.", turnId, reason);
                 CompleteTurnWithoutResponse(turnId);
-                return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: 0);
+                return new ControlVerdict(Accepted: true, StateChanged: true);
             }
         }
 
@@ -213,12 +203,12 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
         bool wasPlaybackBargeIn = current.IsPlaybackBargeIn;
         bool wasActive = false;
-        long pubSeq = 0;
+        bool stateChanged = false;
 
         if (TurnStateMachine.TryReturnToIdle(current, turnId, out TurnState idle))
         {
             wasActive = true;
-            pubSeq = engine.CommitStateAndPublish(idle);
+            stateChanged = engine.CommitStateAndPublish(idle);
         }
 
         if (wasPlaybackBargeIn)
@@ -232,7 +222,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         if (wasActive)
             engine.CompleteTurn(turnId, endConversationRequested: false, wasActiveTurn: true);
 
-        return new ControlVerdict(Accepted: true, StateChanged: pubSeq != 0, PublicationSequence: pubSeq);
+        return new ControlVerdict(Accepted: true, StateChanged: stateChanged);
     }
 
     private void HandleSpeechStartedCore(bool endpointObservationApplied, bool wakeupReplayAuthorized, long admissionEpoch, long utteranceId)
@@ -525,9 +515,9 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         engine.CommitStateOnly(thinking);
         // EO-03 & EO-06: UserSpoke strictly precedes StateChanged(Recognizing/Listening -> Thinking).
         PublishUserSpoke(text, speechDuration);
-        long pubSeq = deps.Events.PublishStateChanged(previous.ConversationState, AssistantState.Thinking);
+        deps.Events.PublishStateChanged(previous.ConversationState, AssistantState.Thinking);
         response.StartResponse(turnId, text);
-        return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: pubSeq);
+        return new ControlVerdict(Accepted: true, StateChanged: true);
     }
 
     private void PublishUserSpoke(string text, TimeSpan speechDuration)

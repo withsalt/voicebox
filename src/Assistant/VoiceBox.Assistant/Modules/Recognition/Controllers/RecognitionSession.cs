@@ -584,9 +584,9 @@ internal sealed class RecognitionSession
         _lastPublishedPreview = key;
         try
         {
-            // Strict EO-20: non-blocking enqueue onto AssistantEventPublisher._queueLock (Level 4)
-            // while holding RecognitionSession._previewLock (Level 3).
-            _ = events.PublishUserSpeaking(new UserSpeakingEventArgs
+            // Strict EO-20: lock-free non-blocking enqueue onto AssistantEventPublisher's unbounded channel
+            // while holding RecognitionSession._previewLock.
+            events.PublishUserSpeaking(new UserSpeakingEventArgs
             {
                 Text = text,
                 CommittedText = committed,

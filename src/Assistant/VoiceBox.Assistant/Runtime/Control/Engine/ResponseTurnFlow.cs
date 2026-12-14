@@ -28,8 +28,8 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
             return ControlVerdict.Rejected;
 
         deps.Slots.BeginTurn(turnId);
-        long pubSeq = engine.CommitStateAndPublish(thinking);
-        return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: pubSeq);
+        _ = engine.CommitStateAndPublish(thinking);
+        return new ControlVerdict(Accepted: true, StateChanged: true);
     }
 
     public ControlVerdict HandleResponseSpeakableStarted(long turnId)
@@ -39,13 +39,16 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
 
         // Bug #8 fix: discard any Thinking-state VAD candidate when entering Speaking so it cannot bypass DTD.
         if (stateChanged)
+        {
             deps.Candidates.Clear();
-
-        long pubSeq = stateChanged ? engine.CommitStateAndPublish(speaking) : 0;
-        if (!stateChanged && !ReferenceEquals(speaking, engine.CurrentState))
+            _ = engine.CommitStateAndPublish(speaking);
+        }
+        else if (!ReferenceEquals(speaking, engine.CurrentState))
+        {
             engine.CommitStateOnly(speaking);
+        }
 
-        return new ControlVerdict(Accepted: true, StateChanged: stateChanged, PublicationSequence: pubSeq);
+        return new ControlVerdict(Accepted: true, StateChanged: stateChanged);
     }
 
     public ControlVerdict HandleResponseGenerated(long turnId, string text)
@@ -56,8 +59,11 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
 
         // Refresh continuous-conversation activity for non-spoken replies completing in Thinking.
         engine.CommitStateOnly(updated, notifyWakeupActivity: current.ConversationState == AssistantState.Thinking);
-        long pubSeq = deps.Events.PublishAssistantResponseGenerated(new AssistantResponseGeneratedEventArgs { Text = text });
-        return new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: pubSeq);
+        deps.Events.PublishAssistantResponseGenerated(new AssistantResponseGeneratedEventArgs
+        {
+            Text = text,
+        });
+        return new ControlVerdict(Accepted: true, StateChanged: false);
     }
 
     public ControlVerdict HandlePlaybackCompleted(long turnId, string text, TimeSpan elapsed)
@@ -67,45 +73,43 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
 
         // Bug #4 fix + EO-11: publish AssistantReplied, then StateChanged(Speaking -> Idle), then CompleteTurn (which may publish WakeModeChanged).
         engine.CommitStateOnly(idle, notifyWakeupActivity: true);
-        _ = deps.Events.PublishAssistantReplied(new AssistantReplyEventArgs
+        deps.Events.PublishAssistantReplied(new AssistantReplyEventArgs
         {
             Text = text,
             Elapsed = elapsed,
         });
-        long pubSeq = deps.Events.PublishStateChanged(AssistantState.Speaking, AssistantState.Idle);
+        deps.Events.PublishStateChanged(AssistantState.Speaking, AssistantState.Idle);
         engine.CompleteTurn(turnId, endConversationRequested: false, wasActiveTurn: true);
-        return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: pubSeq);
+        return new ControlVerdict(Accepted: true, StateChanged: true);
     }
 
     public ControlVerdict HandleResponseTerminated(long turnId, bool isFailure)
     {
         bool wasActive = false;
-        long pubSeq = 0;
         if (TurnStateMachine.TryReturnToIdle(engine.CurrentState, turnId, out TurnState idle))
         {
             wasActive = true;
             if (!isFailure)
                 deps.Responses.Cancel(turnId);
             deps.Candidates.Clear();
-            pubSeq = engine.CommitStateAndPublish(idle);
+            _ = engine.CommitStateAndPublish(idle);
             engine.CompleteTurn(turnId, endConversationRequested: false, wasActiveTurn: true);
         }
 
-        return new ControlVerdict(Accepted: true, StateChanged: wasActive, PublicationSequence: pubSeq);
+        return new ControlVerdict(Accepted: true, StateChanged: wasActive);
     }
 
     public ControlVerdict HandleTurnCompleted(long turnId, bool endConversationRequested)
     {
         TurnState current = engine.CurrentState;
         bool wasActive = false;
-        long pubSeq = 0;
         if (current.TurnId == turnId && current.ConversationState != AssistantState.Idle)
         {
             if (TurnStateMachine.TryReturnToIdle(current, turnId, out TurnState idle))
             {
                 wasActive = true;
                 deps.Candidates.Clear();
-                pubSeq = engine.CommitStateAndPublish(idle);
+                _ = engine.CommitStateAndPublish(idle);
             }
         }
 
@@ -114,7 +118,7 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
         else
             deps.Slots.RetireTurn(turnId);
 
-        return new ControlVerdict(Accepted: true, StateChanged: wasActive, PublicationSequence: pubSeq);
+        return new ControlVerdict(Accepted: true, StateChanged: wasActive);
     }
 
     private async Task RunResponseCoreAsync(long turnId, long operationId, string text)

@@ -226,10 +226,8 @@ internal static class AssistantRuntimeFactory
             : null;
         ISpeechTimelineLocator? speechTimeline = (ISpeechTimelineLocator?)standaloneSpeechTimeline ?? nearEnd;
 
-        VadSpeakerGateHost speakerGateHost = new(mailbox, tasks, lifecycle);
-        VadSpeakerGate speakerGate = new(speaker, speakerGateHost, speechTimeline, logger, timeProvider);
+        VadSpeakerGate speakerGate = new(speaker, mailbox, tasks, lifecycle, speechTimeline, logger, timeProvider);
         SpeechBoundaryIngress speechIngress = new(mailbox, snapshots, listeningOptions, nearEnd, speakerGate);
-        WakeupObservationQueue wakeupObservations = new(mailbox);
 
         // --- Control-plane engine (single consumer, pure TurnStateMachine). ------------------------
         TurnEngine engine = new(new TurnEngineDependencies
@@ -250,10 +248,8 @@ internal static class AssistantRuntimeFactory
             SpeechIngress = speechIngress,
             TurnBoundary = context.TurnBoundary,
             SpeakerGate = speakerGate,
-            SpeakerGateHost = speakerGateHost,
             BargeInDataPlane = bargeInDataPlane,
             Journal = journal,
-            WakeupObservations = wakeupObservations,
             Options = options,
             IdentityRequired = speaker is not null,
             Logger = logger,
@@ -282,7 +278,7 @@ internal static class AssistantRuntimeFactory
             conversationView,
             lifecycle,
             startupGuard,
-            wakeupObservations,
+            mailbox,
             speechIngress,
             nearEnd,
             logger));

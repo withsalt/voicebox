@@ -92,10 +92,13 @@ public sealed class ControlPlaneOrderingAndBargeInTests
     }
 
     [Fact]
-    public async Task EventPublisher_ConcurrentPreviewPublish_DoesNotPolluteDirectPublishSequence()
+    public async Task EventPublisher_ConcurrentPreviewPublish_PreservesDirectStateChangeFifoOrderAndDrain()
     {
         var snapshots = new TurnStateStore();
         await using var events = new AssistantEventPublisher(new object(), snapshots, NullLogger.Instance, startWorker: true);
+        var observedStates = new List<AssistantState>();
+        events.StateChanged += (_, args) => observedStates.Add(args.To);
+
         using var previewCts = new CancellationTokenSource();
         Task backgroundPreview = Task.Run(() =>
         {
@@ -105,13 +108,24 @@ public sealed class ControlPlaneOrderingAndBargeInTests
 
         try
         {
-            long prev = 0;
-            for (int i = 0; i < 20; i++)
+            AssistantState[] expected =
+            [
+                AssistantState.Listening,
+                AssistantState.Recognizing,
+                AssistantState.Thinking,
+                AssistantState.Speaking,
+                AssistantState.Idle,
+            ];
+            for (int round = 0; round < 4; round++)
             {
-                long seq = events.PublishStateChanged(AssistantState.Idle, AssistantState.Listening);
-                Assert.True(seq > prev);
-                prev = seq;
+                foreach (AssistantState next in expected)
+                    events.PublishStateChanged(AssistantState.Idle, next);
             }
+
+            await events.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(expected.Length * 4, observedStates.Count);
+            for (int i = 0; i < observedStates.Count; i++)
+                Assert.Equal(expected[i % expected.Length], observedStates[i]);
         }
         finally
         {

@@ -27,7 +27,7 @@ public sealed class ControlMailboxAndLifecycleTests
         Assert.True(mailbox.HasTerminalFault);
 
         var faultReceived = new TaskCompletionSource<AssistantFailure>(TaskCreationOptions.RunContinuationsAsynchronously);
-        mailbox.Bind(new DelegateMailboxHandler(_ => ValueTask.FromResult(ControlVerdict.Rejected), f => faultReceived.TrySetResult(f)));
+        mailbox.Bind(new DelegateMailboxHandler(_ => ControlVerdict.Rejected, f => faultReceived.TrySetResult(f)));
         mailbox.EnsureStarted();
 
         AssistantFailure fault = await faultReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -39,39 +39,82 @@ public sealed class ControlMailboxAndLifecycleTests
     public async Task ControlMailbox_StopBarrier_ConcurrentCompletionsReturnRejectedWithoutFaultOrSlotLeak()
     {
         using var mailbox = new ControlMailbox();
-        var handlerGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handlerGate = new ManualResetEventSlim(initialState: false);
+        var inFirst = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int faultCount = 0;
 
         mailbox.Bind(new DelegateMailboxHandler(
-            async message =>
+            message =>
             {
                 if (message.TurnId == 1)
-                    await handlerGate.Task.ConfigureAwait(false);
-                return new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: message.TurnId);
+                {
+                    inFirst.TrySetResult(true);
+                    handlerGate.Wait(TimeSpan.FromSeconds(5));
+                }
+                return new ControlVerdict(Accepted: true, StateChanged: message.TurnId == 1);
             },
             _ => Interlocked.Increment(ref faultCount)));
         mailbox.EnsureStarted();
 
         ValueTask<ControlVerdict> first = mailbox.EnqueueAsync(ControlMessage.ResponseGenerated(1, 1, "first"));
-        await Task.Delay(20);
+        await inFirst.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Task stopTask = mailbox.EnqueueCommandAsync(RuntimeCommandKind.Stop);
+        Task stopTask = mailbox.DrainAndCloseIngressAsync();
 
         Task<ControlVerdict>[] racers = Enumerable.Range(2, 20)
             .Select(i => mailbox.EnqueueAsync(ControlMessage.ResponseGenerated(i, i, "after-stop")).AsTask())
             .ToArray();
 
-        handlerGate.TrySetResult(true);
+        handlerGate.Set();
         ControlVerdict firstVerdict = await first.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
         ControlVerdict[] postStopVerdicts = await Task.WhenAll(racers).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(firstVerdict.Accepted);
-        Assert.Equal(1, firstVerdict.PublicationSequence);
+        Assert.True(firstVerdict.StateChanged);
         Assert.All(postStopVerdicts, static v => Assert.False(v.Accepted));
         Assert.Equal(0, faultCount);
         Assert.False(mailbox.HasTerminalFault);
         Assert.Equal(ControlMailbox.CompletionCapacity, mailbox.AvailableCompletionSlots);
+    }
+
+    [Fact]
+    public async Task ControlMailbox_StopBarrier_DrainsPreBarrierCriticalItemsEvenWhenNormalWasBlocked()
+    {
+        using var mailbox = new ControlMailbox();
+        using var releaseFirst = new ManualResetEventSlim(initialState: false);
+        var enteredFirst = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handledCriticalIds = new List<long>();
+
+        mailbox.Bind(new DelegateMailboxHandler(message =>
+        {
+            if (message.Kind == ControlMessageKind.ResponseGenerated)
+            {
+                enteredFirst.TrySetResult(true);
+                releaseFirst.Wait(TimeSpan.FromSeconds(5));
+                return new ControlVerdict(Accepted: true, StateChanged: false);
+            }
+
+            if (message.Kind == ControlMessageKind.PlaybackTransportStarted)
+                handledCriticalIds.Add(message.TurnId);
+            return new ControlVerdict(Accepted: true, StateChanged: false);
+        }));
+        mailbox.EnsureStarted();
+
+        ValueTask<ControlVerdict> inFlight = mailbox.EnqueueAsync(ControlMessage.ResponseGenerated(1, 1, "block"));
+        await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        for (int i = 1; i <= ControlMailbox.CriticalCapacity; i++)
+            Assert.True(mailbox.TryEnqueueCritical(ControlMessage.PlaybackTransportStarted(i)));
+
+        Task barrierTask = mailbox.DrainAndCloseIngressAsync();
+        Assert.False(mailbox.TryEnqueueCritical(ControlMessage.PlaybackTransportStarted(999)));
+
+        releaseFirst.Set();
+        await inFlight.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        await barrierTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal([1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L], handledCriticalIds);
     }
 
     [Fact]
@@ -80,16 +123,16 @@ public sealed class ControlMailboxAndLifecycleTests
         using var mailbox = new ControlMailbox();
         var log = new List<string>();
         var inHandler = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseHandler = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseHandler = new ManualResetEventSlim(initialState: false);
         var faultHandled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         mailbox.Bind(new DelegateMailboxHandler(
-            async message =>
+            message =>
             {
                 inHandler.TrySetResult(true);
-                await releaseHandler.Task.ConfigureAwait(false);
+                releaseHandler.Wait(TimeSpan.FromSeconds(5));
                 log.Add($"committed:{message.TurnId}");
-                return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: 42);
+                return new ControlVerdict(Accepted: true, StateChanged: true);
             },
             fault =>
             {
@@ -102,14 +145,47 @@ public sealed class ControlMailboxAndLifecycleTests
         await inHandler.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(mailbox.TryTerminate(new AssistantFailure("VBX-CTRL-099", "test", "unit", "simulated")));
-        releaseHandler.TrySetResult(true);
+        releaseHandler.Set();
 
         ControlVerdict verdict = await inFlight.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         await faultHandled.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(verdict.Accepted);
-        Assert.Equal(42, verdict.PublicationSequence);
+        Assert.True(verdict.StateChanged);
         Assert.Equal(["committed:7", "fault:VBX-CTRL-099"], log);
+    }
+
+    [Fact]
+    public async Task ControlMailbox_DrainAndCloseIngress_DuringTerminalFault_WaitsForInFlightHandlerAndFaultConvergence()
+    {
+        using var mailbox = new ControlMailbox();
+        var inHandler = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseHandler = new ManualResetEventSlim(initialState: false);
+        int faultConverged = 0;
+
+        mailbox.Bind(new DelegateMailboxHandler(
+            _ =>
+            {
+                inHandler.TrySetResult(true);
+                releaseHandler.Wait(TimeSpan.FromSeconds(5));
+                return new ControlVerdict(Accepted: true, StateChanged: false);
+            },
+            _ => Interlocked.Exchange(ref faultConverged, 1)));
+        mailbox.EnsureStarted();
+
+        ValueTask<ControlVerdict> inFlight = mailbox.EnqueueAsync(ControlMessage.ResponseGenerated(1, 1, "in-flight"));
+        await inHandler.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(mailbox.TryTerminate(new AssistantFailure("VBX-CTRL-099", "test", "unit", "simulated")));
+
+        Task drainTask = mailbox.DrainAndCloseIngressAsync();
+        await Task.Delay(20);
+        Assert.False(drainTask.IsCompleted);
+
+        releaseHandler.Set();
+        await inFlight.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        await drainTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, Volatile.Read(ref faultConverged));
+        Assert.True(mailbox.HasSettledAllInterruptionAdmissions);
     }
 
     [Fact]
@@ -125,7 +201,7 @@ public sealed class ControlMailboxAndLifecycleTests
         mailbox.Bind(new DelegateMailboxHandler(_ =>
         {
             done.TrySetResult(true);
-            return ValueTask.FromResult(ControlVerdict.Rejected);
+            return ControlVerdict.Rejected;
         }));
         mailbox.EnsureStarted();
 
@@ -143,9 +219,9 @@ public sealed class ControlMailboxAndLifecycleTests
         var lifecycle = (AssistantLifecycle)lifecycleField.GetValue(harness.Assistant)!;
         var events = (Runtime.Publications.Dispatching.AssistantEventPublisher)eventsField.GetValue(harness.Assistant)!;
 
-        Assert.Equal(0, events.PublisherThreadId);
+        Assert.False(events.IsStarted);
         harness.Assistant.Dispose();
-        Assert.Equal(0, events.PublisherThreadId);
+        Assert.False(events.IsStarted);
         Assert.True(lifecycle.IsDisposed);
         Assert.True(lifecycle.IsStopping);
     }
@@ -202,9 +278,11 @@ public sealed class ControlMailboxAndLifecycleTests
         Assert.True(mailbox.HasSettledAllInterruptionAdmissions);
     }
 
-    private sealed class DelegateMailboxHandler(Func<ControlMessage, ValueTask<ControlVerdict>> onMessage, Action<AssistantFailure>? onFault = null) : IControlMailboxHandler
+    private sealed class DelegateMailboxHandler(
+        Func<ControlMessage, ControlVerdict> onMessage,
+        Action<AssistantFailure>? onFault = null) : IControlMailboxHandler
     {
-        public ValueTask<ControlVerdict> HandleMessageAsync(ControlMessage message, CancellationToken cancellationToken) => onMessage(message);
+        public ControlVerdict HandleMessage(ControlMessage message) => onMessage(message);
         public void HandleTerminalFault(AssistantFailure failure) => onFault?.Invoke(failure);
     }
 }

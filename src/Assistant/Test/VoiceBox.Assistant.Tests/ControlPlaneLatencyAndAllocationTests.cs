@@ -54,7 +54,7 @@ public sealed class ControlPlaneLatencyAndAllocationTests
                 if (Interlocked.Increment(ref received) == samples)
                     dispatched.TrySetResult(true);
             }
-            return ValueTask.FromResult(ControlVerdict.Rejected);
+            return ControlVerdict.Rejected;
         }));
         mailbox.EnsureStarted();
 
@@ -91,9 +91,11 @@ public sealed class ControlPlaneLatencyAndAllocationTests
         await harness.Assistant.StopAsync();
     }
 
-    private sealed class DelegateMailboxHandler(Func<ControlMessage, ValueTask<ControlVerdict>> onMessage, Action<AssistantFailure>? onFault = null) : IControlMailboxHandler
+    private sealed class DelegateMailboxHandler(
+        Func<ControlMessage, ControlVerdict> onMessage,
+        Action<AssistantFailure>? onFault = null) : IControlMailboxHandler
     {
-        public ValueTask<ControlVerdict> HandleMessageAsync(ControlMessage message, CancellationToken cancellationToken) => onMessage(message);
+        public ControlVerdict HandleMessage(ControlMessage message) => onMessage(message);
         public void HandleTerminalFault(AssistantFailure failure) => onFault?.Invoke(failure);
     }
 }

@@ -31,7 +31,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.NearEnd?.ClearAudioReservoirs(turnId);
         if (deps.Options.BargeIn.PlaybackStartupGuardMs > 0)
             deps.StartupGuard.Start(deps.Options.BargeIn.PlaybackStartupGuardMs);
-        return new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: 0);
+        return new ControlVerdict(Accepted: true, StateChanged: false);
     }
 
     /// <summary>
@@ -89,7 +89,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
 
         // Step 5 (EO-13): Commit new TurnState(Listening) and publish StateChanged(Speaking -> Listening).
         deps.Slots.BeginTurn(newTurnId);
-        long pubSeq = engine.CommitStateAndPublish(nextListening, notifyWakeupActivity: true);
+        _ = engine.CommitStateAndPublish(nextListening, notifyWakeupActivity: true);
         // Close any cancel-before-register race if the interrupted response attached right before BeginTurn.
         deps.Responses.Cancel(ownerTurnId);
 
@@ -100,7 +100,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
             deps.NearEnd.Abort(in lease);
             deps.Candidates.Clear();
             ObserveBenchmarkProgress();
-            return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: pubSeq);
+            return new ControlVerdict(Accepted: true, StateChanged: true);
         }
 
         // Step 7 (P0-5 & Bug #8): Commit NearEndCapture AFTER TurnStateStore and RecognitionSession are active, clear candidates.
@@ -121,7 +121,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
             ownerTurnId,
             reason,
             preRollSamples);
-        return new ControlVerdict(Accepted: true, StateChanged: true, PublicationSequence: pubSeq);
+        return new ControlVerdict(Accepted: true, StateChanged: true);
     }
 
     public RecognitionSession? HandleThinkingBargeIn(SpeakingDecision decision, BargeInTriggerSource source)

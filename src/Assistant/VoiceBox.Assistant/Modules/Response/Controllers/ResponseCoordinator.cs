@@ -352,8 +352,8 @@ internal sealed class ResponseCoordinator : IDisposable
             return false;
 
         // EO-08 (R7): fence first visible AssistantText until StateChanged(Thinking -> Speaking) is delivered.
-        if (verdict.StateChanged && verdict.PublicationSequence > 0)
-            await _textStream.WaitUntilDeliveredAsync(verdict.PublicationSequence, cancellationToken).ConfigureAwait(false);
+        if (verdict.StateChanged)
+            await _textStream.DrainAsync(cancellationToken).ConfigureAwait(false);
 
         return true;
     }

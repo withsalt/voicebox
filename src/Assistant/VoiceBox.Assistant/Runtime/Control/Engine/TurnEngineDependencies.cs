@@ -35,10 +35,8 @@ internal sealed class TurnEngineDependencies
     public required SpeechBoundaryIngress SpeechIngress { get; init; }
     public required IVoiceActivityDetectService TurnBoundary { get; init; }
     public required VadSpeakerGate SpeakerGate { get; init; }
-    public required VadSpeakerGateHost SpeakerGateHost { get; init; }
     public required BargeInDataPlaneController BargeInDataPlane { get; init; }
     public required BargeInDecisionJournal Journal { get; init; }
-    public required WakeupObservationQueue WakeupObservations { get; init; }
     public required VoiceAssistantOptions Options { get; init; }
     public required bool IdentityRequired { get; init; }
     public required ILogger Logger { get; init; }

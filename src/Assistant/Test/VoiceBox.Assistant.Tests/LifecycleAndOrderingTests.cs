@@ -229,9 +229,10 @@ public sealed class LifecycleAndOrderingTests
         var snapshots = new TurnStateStore();
         var publisher = new AssistantEventPublisher(new object(), snapshots, NullLogger.Instance, startWorker: false);
 
+        await publisher.DrainAsync().WaitAsync(TimeSpan.FromSeconds(2));
         await publisher.DisposeAsync();
 
-        Assert.Equal(0, publisher.PublisherThreadId);
+        Assert.False(publisher.IsStarted);
         Assert.True(publisher.Completion.IsCompletedSuccessfully);
     }
 

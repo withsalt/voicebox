@@ -3,67 +3,58 @@ using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.Recognition.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
-using VoiceBox.Assistant.Runtime.Control.Queues;
 
 namespace VoiceBox.Assistant.Runtime.Control;
 
 /// <summary>
-/// Dual-lane bounded control mailbox with a dedicated single-consumer OS thread:
-/// - Critical lane (audio callbacks): lock-free, 0-allocation MPSC queue (capacity 8); overflow triggers terminal fault VBX-CTRL-001.
-/// - Normal + Lifecycle lane (async completions and lifecycle barriers): bounded MPSC queue (capacity 32 = 24 completion + 8 lifecycle slots)
-///   carrying per-message <see cref="TaskCompletionSource{TResult}"/> receipts for <see cref="ControlVerdict"/>.
-/// Post-barrier normal completions return <see cref="ControlVerdict.Rejected"/> cleanly without slot leaks or VBX-CTRL-004 faults.
+/// Dual-lane control mailbox with a single synchronization gate and a dedicated OS consumer thread:
+/// - Critical lane (audio callbacks): bounded ring queue (capacity 8, 0-allocation steady state); overflow triggers VBX-CTRL-001.
+/// - Normal lane (async completions and shutdown ingress barrier): bounded completion slots (capacity 24) with per-message verdict receipts.
+/// Keeping one dedicated OS thread shields real-time barge-in dispatch from ThreadPool starvation while keeping synchronization minimal.
 /// </summary>
 internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IRecognitionSignalPublisher, IDisposable
 {
     public const int CriticalCapacity = 8;
     public const int CompletionCapacity = 24;
-    public const int LifecycleCapacity = 8;
-    public const int NormalAndLifecycleCapacity = CompletionCapacity + LifecycleCapacity;
 
     private const int CriticalBatchLimit = 8;
     private const string ConsumerThreadName = "voicebox-assistant-control-loop";
 
-    private readonly BoundedMpscQueue<CriticalItem> _critical = new(CriticalCapacity);
-    private readonly BoundedMpscQueue<NormalItem> _normalAndLifecycle = new(NormalAndLifecycleCapacity);
+    private readonly object _gate = new();
+    private readonly Queue<CriticalItem> _critical = new(CriticalCapacity);
+    private readonly Queue<NormalItem> _normal = new(CompletionCapacity + 2);
     private readonly SemaphoreSlim _completionSlots = new(CompletionCapacity, CompletionCapacity);
-    private readonly SemaphoreSlim _lifecycleSlots = new(LifecycleCapacity, LifecycleCapacity);
-    private readonly ManualResetEventSlim _wakeupEvent = new(initialState: false);
-    private readonly CancellationTokenSource _stop = new();
-    private readonly object _pendingLock = new();
-    private readonly HashSet<TaskCompletionSource<ControlVerdict>> _pendingSignals = [];
-    private readonly HashSet<TaskCompletionSource<ControlVerdict>> _pendingCommands = [];
 
     private IControlMailboxHandler? _handler;
     private Task _loopTask = Task.CompletedTask;
-    private AssistantFailure _terminalFault;
+    private TaskCompletionSource? _barrierCompletion;
+    private AssistantFailure? _terminalFault;
     private long _nextOperationId;
+    private int _consumerThreadId;
     private int _pendingInterruptionAdmissions;
-    private int _barrierLatched;
+    private bool _barrierLatched;
     private bool _barrierPassed;
     private bool _signalsFailed;
-    private bool _allFailed;
-    private int _hasTerminalFault;
-    private int _terminalConsumed;
-    private int _started;
-    private int _mutationDepth;
-    private int _terminated;
-    private int _disposed;
-    private int _inFlightCriticalWriters;
+    private bool _terminalConsumed;
+    private bool _started;
+    private bool _terminated;
+    private bool _stopRequested;
+    private bool _disposed;
 
-    public bool IsStarted => Volatile.Read(ref _started) != 0;
+    public bool IsStarted
+    {
+        get { lock (_gate) return _started; }
+    }
 
-    public bool IsCompleted => Volatile.Read(ref _loopTask).IsCompleted;
+    public bool HasTerminalFault
+    {
+        get { lock (_gate) return _terminalFault is not null; }
+    }
 
-    public bool IsTerminated => Volatile.Read(ref _terminated) != 0;
-
-    public bool HasTerminalFault => Volatile.Read(ref _hasTerminalFault) != 0;
-
-    public bool IsBarrierLatched => Volatile.Read(ref _barrierLatched) != 0;
-
-    public bool CanAcceptSignals => Volatile.Read(ref _disposed) == 0 && !HasTerminalFault && !IsBarrierLatched && !IsTerminated;
-
-    public bool CanEnqueueLifecycleCommand => Volatile.Read(ref _disposed) == 0 && !HasTerminalFault && !IsTerminated && !IsCompleted;
+    public bool CanAcceptSignals
+    {
+        get { lock (_gate) return CanAcceptSignalsLocked(); }
+    }
 
     public bool HasSettledAllInterruptionAdmissions => Volatile.Read(ref _pendingInterruptionAdmissions) == 0;
 
@@ -88,106 +79,61 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
     public void Bind(IControlMailboxHandler handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        if (_handler is not null)
-            throw new InvalidOperationException("Control mailbox handler was already bound.");
-        _handler = handler;
+        lock (_gate)
+        {
+            if (_handler is not null)
+                throw new InvalidOperationException("Control mailbox handler was already bound.");
+            _handler = handler;
+        }
     }
 
     public void EnsureStarted()
     {
-        if (Volatile.Read(ref _started) != 0)
-            return;
-
-        lock (_pendingLock)
+        lock (_gate)
         {
-            if (Volatile.Read(ref _started) != 0)
+            if (_started || _disposed)
                 return;
             if (_handler is null)
                 throw new InvalidOperationException("Control mailbox handler was never bound.");
 
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            Volatile.Write(ref _loopTask, completion.Task);
-            Volatile.Write(ref _started, 1);
-            StartConsumerThread(completion, _stop.Token);
+            _loopTask = completion.Task;
+            _started = true;
+            var consumer = new Thread(() => RunConsumer(completion))
+            {
+                IsBackground = true,
+                Name = ConsumerThreadName,
+            };
+            consumer.Start();
         }
     }
 
-    public void BeginMutation(string context)
-    {
-        if (Interlocked.Exchange(ref _mutationDepth, 1) != 0)
-            throw new InvalidOperationException($"ControlMailbox received concurrent {context}.");
-    }
-
-    public void EndMutation() => Volatile.Write(ref _mutationDepth, 0);
-
-    public void MarkTerminated() => Volatile.Write(ref _terminated, 1);
-
     /// <summary>
-    /// Audio-callback-safe, lock-free, 0-allocation critical lane enqueue.
+    /// Audio-callback-safe, 0-allocation critical lane enqueue.
     /// Returns false quietly if stopping/barrier-latched/disposed/faulted.
     /// Triggers terminal fault VBX-CTRL-001 on capacity overflow.
     /// </summary>
     public bool TryEnqueueCritical(in ControlMessage message, bool trackInterruptionAdmission = false)
     {
-        if (!CanAcceptCritical())
-            return false;
-
-        bool overflow = false;
-        Interlocked.Increment(ref _inFlightCriticalWriters);
-        try
+        lock (_gate)
         {
-            if (!CanAcceptCritical())
+            if (!CanAcceptCriticalLocked())
                 return false;
+
+            if (_critical.Count >= CriticalCapacity)
+            {
+                TryTerminateLocked(new AssistantFailure("VBX-CTRL-001", "capacity", "ControlMailbox", "critical-lane-overflow"));
+                return false;
+            }
 
             if (trackInterruptionAdmission)
-            {
                 Interlocked.Increment(ref _pendingInterruptionAdmissions);
-                if (!CanAcceptCritical())
-                {
-                    Interlocked.Decrement(ref _pendingInterruptionAdmissions);
-                    return false;
-                }
-            }
 
-            bool written;
-            try
-            {
-                written = _critical.TryWrite(new CriticalItem(message, trackInterruptionAdmission));
-            }
-            catch (ObjectDisposedException)
-            {
-                if (trackInterruptionAdmission)
-                    Interlocked.Decrement(ref _pendingInterruptionAdmissions);
-                return false;
-            }
-
-            if (!written)
-            {
-                if (trackInterruptionAdmission)
-                    Interlocked.Decrement(ref _pendingInterruptionAdmissions);
-                overflow = true;
-            }
-            else
-            {
-                SignalWakeup();
-                return true;
-            }
+            _critical.Enqueue(new CriticalItem(message, trackInterruptionAdmission));
+            Monitor.Pulse(_gate);
+            return true;
         }
-        finally
-        {
-            Interlocked.Decrement(ref _inFlightCriticalWriters);
-        }
-
-        if (overflow)
-            TryTerminate(new AssistantFailure("VBX-CTRL-001", "capacity", "ControlMailbox", "critical-lane-overflow"));
-        return false;
     }
-
-    private bool CanAcceptCritical()
-        => Volatile.Read(ref _disposed) == 0 &&
-           Volatile.Read(ref _hasTerminalFault) == 0 &&
-           Volatile.Read(ref _barrierLatched) == 0 &&
-           Volatile.Read(ref _terminated) == 0;
 
     /// <summary>
     /// Enqueues a normal async completion message and awaits its <see cref="ControlVerdict"/> receipt.
@@ -207,192 +153,133 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
             return ControlVerdict.Rejected;
         }
 
-        TaskCompletionSource<ControlVerdict>? completion = null;
+        TaskCompletionSource<ControlVerdict> completion;
         bool enqueued = false;
         try
         {
-            if (!CanAcceptSignals)
-                return ControlVerdict.Rejected;
-
-            completion = new TaskCompletionSource<ControlVerdict>(TaskCreationOptions.RunContinuationsAsynchronously);
-            lock (_pendingLock)
+            lock (_gate)
             {
-                if (_signalsFailed || _allFailed || !CanAcceptSignals)
+                if (!CanAcceptSignalsLocked())
                     return ControlVerdict.Rejected;
-                _pendingSignals.Add(completion);
-            }
 
-            bool written;
-            try
-            {
-                written = _normalAndLifecycle.TryWrite(new NormalItem(NormalItemKind.Message, message, completion));
+                completion = new TaskCompletionSource<ControlVerdict>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _normal.Enqueue(NormalItem.ForMessage(message, completion));
+                enqueued = true;
+                Monitor.Pulse(_gate);
             }
-            catch (ObjectDisposedException)
-            {
-                UntrackSignal(completion);
-                return ControlVerdict.Rejected;
-            }
-
-            if (!written)
-            {
-                UntrackSignal(completion);
-                TryTerminate(new AssistantFailure("VBX-CTRL-004", "completion", "ControlMailbox", "completion-admission-failed"));
-                return ControlVerdict.Rejected;
-            }
-
-            enqueued = true;
-            SignalWakeup();
         }
         finally
         {
             if (!enqueued)
-            {
-                try { _completionSlots.Release(); }
-                catch (ObjectDisposedException) { }
-            }
+                ReleaseCompletionSlot();
         }
 
-        try
-        {
-            return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            UntrackSignal(completion);
-        }
+        return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Enqueues a reserved lifecycle command (Start, Stop, Dispose). Barrier commands atomically latch
-    /// the post-barrier gate and drain all pre-barrier critical items before completing.
+    /// Atomically closes ingress for new critical and normal messages and waits until all pre-barrier
+    /// critical items and any in-flight handler execution have completed on the consumer thread.
+    /// Idempotent across repeated stop and dispose calls.
     /// </summary>
-    public async Task EnqueueCommandAsync(RuntimeCommandKind kind, CancellationToken cancellationToken = default)
+    public async Task DrainAndCloseIngressAsync(CancellationToken cancellationToken = default)
     {
-        if (!CanEnqueueLifecycleCommand)
-            return;
-
-        try
+        Task waitTask;
+        bool absorbWaitFault = false;
+        lock (_gate)
         {
-            await _lifecycleSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (ObjectDisposedException)
-        {
-            return;
-        }
-
-        TaskCompletionSource<ControlVerdict>? completion = null;
-        bool enqueued = false;
-        try
-        {
-            if (!CanEnqueueLifecycleCommand)
+            _barrierLatched = true;
+            if (!_started || _loopTask.IsCompleted || _barrierPassed)
                 return;
 
-            completion = new TaskCompletionSource<ControlVerdict>(TaskCreationOptions.RunContinuationsAsynchronously);
-            lock (_pendingLock)
+            if (_disposed || _stopRequested || _terminated || _terminalFault is not null)
             {
-                if (_allFailed || !CanEnqueueLifecycleCommand)
+                if (Environment.CurrentManagedThreadId == Volatile.Read(ref _consumerThreadId))
                     return;
-                _pendingCommands.Add(completion);
+
+                waitTask = _loopTask;
+                absorbWaitFault = true;
             }
-
-            Interlocked.Exchange(ref _barrierLatched, 1);
-
-            bool written;
-            try
+            else
             {
-                written = _normalAndLifecycle.TryWrite(new NormalItem(NormalItemKind.Barrier, default, completion));
-            }
-            catch (ObjectDisposedException)
-            {
-                UntrackCommand(completion);
-                return;
-            }
+                if (_barrierCompletion is null)
+                {
+                    _barrierCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _normal.Enqueue(NormalItem.ForBarrier(_barrierCompletion));
+                    Monitor.Pulse(_gate);
+                }
 
-            if (!written)
-            {
-                UntrackCommand(completion);
-                TryTerminate(new AssistantFailure("VBX-CTRL-003", "lifecycle", "ControlMailbox", "lifecycle-admission-failed"));
-                return;
+                waitTask = _barrierCompletion.Task;
             }
-
-            enqueued = true;
-            SignalWakeup();
         }
-        finally
+
+        if (!absorbWaitFault)
         {
-            if (!enqueued)
-            {
-                try { _lifecycleSlots.Release(); }
-                catch (ObjectDisposedException) { }
-            }
+            await waitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return;
         }
 
         try
         {
-            _ = await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await waitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        finally
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            UntrackCommand(completion);
+            throw;
+        }
+        catch
+        {
         }
     }
 
     public bool TryTerminate(AssistantFailure failure)
     {
-        if (Volatile.Read(ref _disposed) != 0)
-            return false;
-        if (Interlocked.CompareExchange(ref _hasTerminalFault, 1, 0) != 0)
-            return false;
-
-        _terminalFault = failure;
-        Volatile.Write(ref _hasTerminalFault, 2);
-        SignalWakeup();
-        return true;
+        lock (_gate)
+            return TryTerminateLocked(failure);
     }
 
     public void FailPendingSignals()
     {
-        TaskCompletionSource<ControlVerdict>[] signals;
-        lock (_pendingLock)
+        List<TaskCompletionSource<ControlVerdict>>? rejected = null;
+        int releasedSlots = 0;
+
+        lock (_gate)
         {
             _signalsFailed = true;
-            signals = [.. _pendingSignals];
-            _pendingSignals.Clear();
+            int count = _normal.Count;
+            for (int i = 0; i < count; i++)
+            {
+                NormalItem item = _normal.Dequeue();
+                if (item.Kind == NormalItemKind.Message)
+                {
+                    releasedSlots++;
+                    if (item.MessageCompletion is not null)
+                        (rejected ??= []).Add(item.MessageCompletion);
+                }
+                else
+                {
+                    _normal.Enqueue(item);
+                }
+            }
         }
 
-        for (int i = 0; i < signals.Length; i++)
-            signals[i].TrySetResult(ControlVerdict.Rejected);
+        CompleteRejected(rejected, releasedSlots);
     }
 
-    public void FailAllPending(string reason)
-    {
-        TaskCompletionSource<ControlVerdict>[] signals;
-        TaskCompletionSource<ControlVerdict>[] commands;
-        lock (_pendingLock)
-        {
-            _signalsFailed = true;
-            _allFailed = true;
-            signals = [.. _pendingSignals];
-            commands = [.. _pendingCommands];
-            _pendingSignals.Clear();
-            _pendingCommands.Clear();
-        }
-
-        for (int i = 0; i < signals.Length; i++)
-            signals[i].TrySetResult(ControlVerdict.Rejected);
-        for (int i = 0; i < commands.Length; i++)
-            commands[i].TrySetResult(ControlVerdict.Rejected);
-    }
+    public void FailAllPending() => DrainAndAbandonRemaining();
 
     /// <summary>Direct critical dequeue for deterministic zero-allocation unit tests.</summary>
     internal bool TryReadCriticalForTest(out ControlMessage message)
     {
-        if (_critical.TryRead(out CriticalItem item))
+        lock (_gate)
         {
-            if (item.TrackInterruptionAdmission)
-                Interlocked.Decrement(ref _pendingInterruptionAdmissions);
-            message = item.Message;
-            return true;
+            if (_critical.TryDequeue(out CriticalItem item))
+            {
+                if (item.TrackInterruptionAdmission)
+                    Interlocked.Decrement(ref _pendingInterruptionAdmissions);
+                message = item.Message;
+                return true;
+            }
         }
 
         message = default;
@@ -401,161 +288,152 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
 
     public void RequestStop()
     {
-        try { _stop.Cancel(); }
-        catch (ObjectDisposedException) { }
-        SignalWakeup();
+        lock (_gate)
+        {
+            _stopRequested = true;
+            Monitor.PulseAll(_gate);
+        }
     }
 
     public void WaitForCompletion()
     {
-        if (!IsStarted)
-            return;
+        Task loopTask;
+        lock (_gate)
+        {
+            if (!_started)
+                return;
+            loopTask = _loopTask;
+        }
 
-        try { Volatile.Read(ref _loopTask).GetAwaiter().GetResult(); }
+        try { loopTask.GetAwaiter().GetResult(); }
         catch (OperationCanceledException) { }
     }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
+        Task loopTask;
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
 
-        try
-        {
-            Interlocked.Exchange(ref _barrierLatched, 1);
-            FailAllPending("disposed");
-            RequestStop();
-            try { WaitForCompletion(); } catch { }
-            DrainAndAbandonRemaining();
+            _disposed = true;
+            _barrierLatched = true;
+            _stopRequested = true;
+            loopTask = _loopTask;
+            Monitor.PulseAll(_gate);
         }
-        finally
-        {
-            try { _wakeupEvent.Dispose(); } catch { }
-            try { _stop.Dispose(); } catch { }
-            try { _completionSlots.Dispose(); } catch { }
-            try { _lifecycleSlots.Dispose(); } catch { }
-            try { _critical.Dispose(); } catch { }
-            try { _normalAndLifecycle.Dispose(); } catch { }
-        }
+
+        DrainAndAbandonRemaining();
+        try { loopTask.GetAwaiter().GetResult(); } catch { }
+        DrainAndAbandonRemaining();
+        try { _completionSlots.Dispose(); } catch { }
     }
 
-    private void StartConsumerThread(TaskCompletionSource completion, CancellationToken cancellationToken)
+    private void RunConsumer(TaskCompletionSource completion)
     {
-        var consumer = new Thread(() => RunConsumer(completion, cancellationToken))
-        {
-            IsBackground = true,
-            Name = ConsumerThreadName,
-        };
-        consumer.Start();
-    }
-
-    private void RunConsumer(TaskCompletionSource completion, CancellationToken cancellationToken)
-    {
+        Volatile.Write(ref _consumerThreadId, Environment.CurrentManagedThreadId);
+        Exception? unhandled = null;
         try
         {
-            RunLoop(cancellationToken);
-            completion.TrySetResult();
-        }
-        catch (OperationCanceledException exception)
-        {
-            completion.TrySetCanceled(exception.CancellationToken);
+            RunLoop();
         }
         catch (Exception exception)
         {
-            completion.TrySetException(exception);
+            unhandled = exception;
         }
-        finally
-        {
-            DrainAndAbandonRemaining();
-            FailAllPending("consumer-stopped");
-        }
+
+        DrainAndAbandonRemaining();
+        if (unhandled is not null)
+            completion.TrySetException(unhandled);
+        else
+            completion.TrySetResult();
     }
 
-    private void RunLoop(CancellationToken cancellationToken)
+    private void RunLoop()
     {
+        int consecutiveCritical = 0;
+
         while (true)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            AssistantFailure? faultToConverge = null;
+            CriticalItem critical = default;
+            NormalItem normal = default;
+            bool hasCritical = false;
+            bool hasNormal = false;
 
-            if (TryConsumeTerminalFault(out AssistantFailure fault))
+            lock (_gate)
             {
-                ConvergeTerminalFault(fault);
+                while (true)
+                {
+                    if (_stopRequested)
+                        return;
+
+                    if (_terminalFault is { } fault && !_terminalConsumed)
+                    {
+                        _terminalConsumed = true;
+                        faultToConverge = fault;
+                        break;
+                    }
+
+                    bool headIsBarrier = _normal.TryPeek(out NormalItem nextNormal) && nextNormal.Kind == NormalItemKind.Barrier;
+                    if (_critical.Count > 0 && (headIsBarrier || consecutiveCritical < CriticalBatchLimit || _normal.Count == 0))
+                    {
+                        critical = _critical.Dequeue();
+                        hasCritical = true;
+                        consecutiveCritical++;
+                        break;
+                    }
+
+                    if (_normal.Count > 0)
+                    {
+                        normal = _normal.Dequeue();
+                        hasNormal = true;
+                        consecutiveCritical = 0;
+                        break;
+                    }
+
+                    consecutiveCritical = 0;
+                    Monitor.Wait(_gate);
+                }
+            }
+
+            if (faultToConverge is { } terminal)
+            {
+                ConvergeTerminalFault(terminal);
                 return;
             }
 
-            bool processedAny = false;
-
-            // Drain a bounded batch from Critical lane so audio interrupts experience minimal latency
-            // without starving Normal completions or Lifecycle commands.
-            for (int i = 0; i < CriticalBatchLimit; i++)
+            if (hasCritical)
             {
-                if (!_critical.TryRead(out CriticalItem critical))
-                    break;
-
-                processedAny = true;
-                if (!DispatchCritical(critical, cancellationToken))
+                if (!DispatchCritical(critical))
                     return;
-
-                if (TryConsumeTerminalFault(out fault))
-                {
-                    ConvergeTerminalFault(fault);
-                    return;
-                }
+                continue;
             }
 
-            if (_normalAndLifecycle.TryRead(out NormalItem normal))
+            if (hasNormal)
             {
-                processedAny = true;
-                ReleaseNormalSlot(normal.Kind);
-                if (!DispatchNormal(normal, cancellationToken))
+                if (normal.Kind == NormalItemKind.Message)
+                    ReleaseCompletionSlot();
+                if (!DispatchNormal(normal))
                     return;
-
-                if (TryConsumeTerminalFault(out fault))
-                {
-                    ConvergeTerminalFault(fault);
-                    return;
-                }
             }
-
-            if (processedAny)
-                continue;
-
-            // Single-waiter StoreLoad protocol: Reset -> MemoryBarrier -> re-check -> Wait.
-            _wakeupEvent.Reset();
-            Interlocked.MemoryBarrier();
-            if (HasPendingWork())
-                continue;
-
-            _wakeupEvent.Wait(cancellationToken);
         }
     }
 
-    private bool DispatchCritical(CriticalItem item, CancellationToken cancellationToken)
+    private bool DispatchCritical(CriticalItem item)
     {
         try
         {
             if (_barrierPassed)
                 return true;
 
-            _ = Complete(_handler!.HandleMessageAsync(item.Message, cancellationToken));
+            _ = _handler!.HandleMessage(item.Message);
             return true;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
         }
         catch (Exception exception)
         {
-            if (Volatile.Read(ref _disposed) != 0)
-                return false;
-
-            var failure = new AssistantFailure("VBX-CTRL-010", "handler", "ControlMailbox", exception.GetType().Name);
-            TryTerminate(failure);
-            if (TryConsumeTerminalFault(out AssistantFailure latched))
-                ConvergeTerminalFault(latched);
-            else
-                ConvergeTerminalFault(failure);
-            return false;
+            return HandleDispatchException(exception);
         }
         finally
         {
@@ -564,172 +442,133 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
         }
     }
 
-    private bool DispatchNormal(NormalItem item, CancellationToken cancellationToken)
+    private bool DispatchNormal(NormalItem item)
     {
         if (item.Kind == NormalItemKind.Barrier)
         {
-            if (!DrainPreBarrierCritical(cancellationToken))
-            {
-                item.Completion?.TrySetResult(ControlVerdict.Rejected);
-                return false;
-            }
-
-            _barrierPassed = true;
-            item.Completion?.TrySetResult(new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: 0));
+            lock (_gate)
+                _barrierPassed = true;
+            item.BarrierCompletion?.TrySetResult();
             return true;
         }
 
         if (_barrierPassed)
         {
-            item.Completion?.TrySetResult(ControlVerdict.Rejected);
+            item.MessageCompletion?.TrySetResult(ControlVerdict.Rejected);
             return true;
         }
 
         try
         {
-            ControlVerdict verdict = Complete(_handler!.HandleMessageAsync(item.Message, cancellationToken));
-            item.Completion?.TrySetResult(verdict);
+            ControlVerdict verdict = _handler!.HandleMessage(item.Message);
+            item.MessageCompletion?.TrySetResult(verdict);
             return true;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            item.Completion?.TrySetResult(ControlVerdict.Rejected);
-            throw;
         }
         catch (Exception exception)
         {
-            item.Completion?.TrySetResult(ControlVerdict.Rejected);
-            if (Volatile.Read(ref _disposed) != 0)
-                return false;
-
-            var failure = new AssistantFailure("VBX-CTRL-010", "handler", "ControlMailbox", exception.GetType().Name);
-            TryTerminate(failure);
-            if (TryConsumeTerminalFault(out AssistantFailure latched))
-                ConvergeTerminalFault(latched);
-            else
-                ConvergeTerminalFault(failure);
-            return false;
+            item.MessageCompletion?.TrySetResult(ControlVerdict.Rejected);
+            return HandleDispatchException(exception);
         }
     }
 
-    private bool DrainPreBarrierCritical(CancellationToken cancellationToken)
+    private bool HandleDispatchException(Exception exception)
     {
-        var spin = new SpinWait();
-        while (true)
+        AssistantFailure faultToConverge;
+        lock (_gate)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            while (_critical.TryRead(out CriticalItem critical))
-            {
-                if (!DispatchCritical(critical, cancellationToken))
-                    return false;
-                if (TryConsumeTerminalFault(out AssistantFailure fault))
-                {
-                    ConvergeTerminalFault(fault);
-                    return false;
-                }
-            }
+            if (_disposed)
+                return false;
 
-            if (!_critical.HasInFlightWrites)
-                return true;
-            spin.SpinOnce();
+            var failure = new AssistantFailure("VBX-CTRL-010", "handler", "ControlMailbox", exception.GetType().Name);
+            _terminalFault ??= failure;
+            _terminalConsumed = true;
+            faultToConverge = _terminalFault.Value;
         }
+
+        ConvergeTerminalFault(faultToConverge);
+        return false;
     }
 
     private void ConvergeTerminalFault(AssistantFailure fault)
     {
-        MarkTerminated();
+        lock (_gate)
+            _terminated = true;
+
         DrainAndAbandonRemaining();
-        FailAllPending("terminal-fault");
         _handler!.HandleTerminalFault(fault);
     }
 
     private void DrainAndAbandonRemaining()
     {
-        var spin = new SpinWait();
-        while (Volatile.Read(ref _inFlightCriticalWriters) > 0)
-            spin.SpinOnce();
+        List<TaskCompletionSource<ControlVerdict>>? rejected = null;
+        List<TaskCompletionSource>? barriers = null;
+        int releasedSlots = 0;
 
-        while (true)
+        lock (_gate)
         {
-            while (_critical.TryRead(out CriticalItem critical))
+            _signalsFailed = true;
+
+            while (_critical.Count > 0)
             {
+                CriticalItem critical = _critical.Dequeue();
                 if (critical.TrackInterruptionAdmission)
                     Interlocked.Decrement(ref _pendingInterruptionAdmissions);
             }
 
-            if (!_critical.HasInFlightWrites)
-                break;
-            spin.SpinOnce();
+            while (_normal.Count > 0)
+            {
+                NormalItem normal = _normal.Dequeue();
+                if (normal.Kind == NormalItemKind.Message)
+                {
+                    releasedSlots++;
+                    if (normal.MessageCompletion is not null)
+                        (rejected ??= []).Add(normal.MessageCompletion);
+                }
+                else if (normal.BarrierCompletion is not null)
+                {
+                    (barriers ??= []).Add(normal.BarrierCompletion);
+                }
+            }
         }
 
-        while (_normalAndLifecycle.TryRead(out NormalItem normal))
+        CompleteRejected(rejected, releasedSlots);
+        if (barriers is not null)
         {
-            ReleaseNormalSlot(normal.Kind);
-            normal.Completion?.TrySetResult(ControlVerdict.Rejected);
+            for (int i = 0; i < barriers.Count; i++)
+                barriers[i].TrySetResult();
         }
     }
 
-    private void ReleaseNormalSlot(NormalItemKind kind)
+    private bool TryTerminateLocked(AssistantFailure failure)
     {
-        try
-        {
-            if (kind == NormalItemKind.Message)
-                _completionSlots.Release();
-            else
-                _lifecycleSlots.Release();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+        if (_disposed || _terminalFault is not null)
+            return false;
+
+        _terminalFault = failure;
+        Monitor.PulseAll(_gate);
+        return true;
     }
 
-    private bool TryConsumeTerminalFault(out AssistantFailure fault)
+    private bool CanAcceptCriticalLocked() => !_disposed && _terminalFault is null && !_barrierLatched && !_terminated;
+
+    private bool CanAcceptSignalsLocked() => !_disposed && _terminalFault is null && !_barrierLatched && !_terminated && !_signalsFailed;
+
+    private void CompleteRejected(List<TaskCompletionSource<ControlVerdict>>? rejected, int releasedSlots)
     {
-        if (Volatile.Read(ref _hasTerminalFault) == 2 && Interlocked.Exchange(ref _terminalConsumed, 1) == 0)
+        for (int i = 0; i < releasedSlots; i++)
+            ReleaseCompletionSlot();
+        if (rejected is not null)
         {
-            fault = _terminalFault;
-            return true;
-        }
-
-        fault = default;
-        return false;
-    }
-
-    private bool HasPendingWork()
-        => _critical.TryPeek(out _) ||
-           _normalAndLifecycle.TryPeek(out _) ||
-           (Volatile.Read(ref _hasTerminalFault) == 2 && Volatile.Read(ref _terminalConsumed) == 0);
-
-    private void SignalWakeup()
-    {
-        Interlocked.MemoryBarrier();
-        if (Volatile.Read(ref _disposed) != 0)
-            return;
-
-        try
-        {
-            if (!_wakeupEvent.IsSet)
-                _wakeupEvent.Set();
-        }
-        catch (ObjectDisposedException)
-        {
+            for (int i = 0; i < rejected.Count; i++)
+                rejected[i].TrySetResult(ControlVerdict.Rejected);
         }
     }
 
-    private void UntrackSignal(TaskCompletionSource<ControlVerdict> completion)
+    private void ReleaseCompletionSlot()
     {
-        lock (_pendingLock)
-            _pendingSignals.Remove(completion);
+        try { _completionSlots.Release(); }
+        catch (ObjectDisposedException) { }
     }
-
-    private void UntrackCommand(TaskCompletionSource<ControlVerdict> completion)
-    {
-        lock (_pendingLock)
-            _pendingCommands.Remove(completion);
-    }
-
-    private static ControlVerdict Complete(ValueTask<ControlVerdict> task)
-        => task.IsCompletedSuccessfully ? task.GetAwaiter().GetResult() : task.AsTask().GetAwaiter().GetResult();
 
     private enum NormalItemKind : byte
     {
@@ -739,5 +578,16 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
 
     private readonly record struct CriticalItem(ControlMessage Message, bool TrackInterruptionAdmission);
 
-    private readonly record struct NormalItem(NormalItemKind Kind, ControlMessage Message, TaskCompletionSource<ControlVerdict>? Completion);
+    private readonly record struct NormalItem(
+        NormalItemKind Kind,
+        ControlMessage Message,
+        TaskCompletionSource<ControlVerdict>? MessageCompletion,
+        TaskCompletionSource? BarrierCompletion)
+    {
+        public static NormalItem ForMessage(ControlMessage message, TaskCompletionSource<ControlVerdict> completion)
+            => new(NormalItemKind.Message, message, completion, BarrierCompletion: null);
+
+        public static NormalItem ForBarrier(TaskCompletionSource completion)
+            => new(NormalItemKind.Barrier, default, MessageCompletion: null, completion);
+    }
 }

@@ -227,8 +227,7 @@ public sealed class RecognitionPipelineConcurrencyTests
         var stateStore = new TurnStateStore();
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
-        var speakerGateHost = new VadSpeakerGateHost(mailbox, tasks, lifecycle);
-        var speakerGate = new VadSpeakerGate(speaker: null, speakerGateHost, timeline: null, NullLogger.Instance);
+        var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, timeline: null, NullLogger.Instance);
         var ingress = new SpeechBoundaryIngress(mailbox, stateStore, new VoiceAssistantListeningOptions { MinDurationMs = 0, MinRms = 0 }, nearEnd: null, speakerGate);
 
         using var provider = new ControlledAsrService();

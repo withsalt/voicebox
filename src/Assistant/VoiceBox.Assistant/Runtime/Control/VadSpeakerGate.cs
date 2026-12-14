@@ -4,6 +4,9 @@ using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
+using VoiceBox.Assistant.Runtime.Control.Models;
+using VoiceBox.Assistant.Runtime.Lifecycle;
+using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 
 namespace VoiceBox.Assistant.Runtime.Control;
 
@@ -11,21 +14,32 @@ namespace VoiceBox.Assistant.Runtime.Control;
 /// Runtime-layer speaker identity gate for VAD Thinking barge-in and idle SingleTalk candidates.
 /// Delegates candidate versioning, interval growth, bounded inference deadlines, and cancellable
 /// completion waiting to <see cref="SpeakerCandidateSession"/>, reporting async endpoint verdicts
-/// via <see cref="VadSpeakerGateHost"/>.
+/// directly to <see cref="ControlMailbox"/>.
 /// </summary>
 internal sealed class VadSpeakerGate
 {
     private readonly SpeakerCandidateSession? _session;
     private readonly ISpeechTimelineLocator? _timeline;
-    private readonly VadSpeakerGateHost _host;
+    private readonly ControlMailbox _mailbox;
+    private readonly AssistantTaskSupervisor _tasks;
+    private readonly AssistantLifecycle _lifecycle;
     private readonly ILogger _logger;
     private readonly bool _singleTalkEffective;
     private int _lastDeniedStatus = (int)SpeakerVerificationStatus.Unavailable;
 
-    public VadSpeakerGate(ISpeakerVerifier? speaker, VadSpeakerGateHost host, ISpeechTimelineLocator? timeline, ILogger logger, TimeProvider? timeProvider = null)
+    public VadSpeakerGate(
+        ISpeakerVerifier? speaker,
+        ControlMailbox mailbox,
+        AssistantTaskSupervisor tasks,
+        AssistantLifecycle lifecycle,
+        ISpeechTimelineLocator? timeline,
+        ILogger logger,
+        TimeProvider? timeProvider = null)
     {
         _session = speaker is null ? null : new SpeakerCandidateSession(speaker, timeProvider);
-        _host = host ?? throw new ArgumentNullException(nameof(host));
+        _mailbox = mailbox ?? throw new ArgumentNullException(nameof(mailbox));
+        _tasks = tasks ?? throw new ArgumentNullException(nameof(tasks));
+        _lifecycle = lifecycle ?? throw new ArgumentNullException(nameof(lifecycle));
         _timeline = timeline;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _singleTalkEffective = speaker is not null && speaker.Policy.IsEnabled(SpeakerVerificationPurpose.SingleTalk);
@@ -99,8 +113,8 @@ internal sealed class VadSpeakerGate
             return;
         }
 
-        if (_session.TryStartCompletionWait(generation, _host.RunToken, out Task<SpeakerCandidateEvaluation?> waitTask))
-            _host.Track("speaker.vad-verification", ObserveCompletionWaitAsync(generation, purpose, evaluation.Query, duration, waitTask));
+        if (_session.TryStartCompletionWait(generation, _lifecycle.Token, out Task<SpeakerCandidateEvaluation?> waitTask))
+            _tasks.Track(ObserveCompletionWaitAsync(generation, purpose, evaluation.Query, duration, waitTask), "speaker.vad-verification", ownerTurnId: null);
     }
 
     private async Task ObserveCompletionWaitAsync(
@@ -145,7 +159,7 @@ internal sealed class VadSpeakerGate
             LogCandidateDenied(in result, in query, hasQuery);
         }
 
-        _host.SubmitGateResolved(_host.NextOperationId(), purpose, status, result.Status, pendingSpeechEnd);
+        _ = _mailbox.TryEnqueueCritical(ControlMessage.SpeakerGateResolved(new VadSpeakerGateVerdict(purpose, status, result.Status, pendingSpeechEnd)));
     }
 
     private BargeInSpeakerGateStatus DenyUnavailable(long generation, SpeakerVerificationReason reason, long startSample = 0, long endSample = 0, int latestAudioSamples = 0)

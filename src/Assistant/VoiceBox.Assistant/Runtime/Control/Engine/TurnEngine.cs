@@ -39,55 +39,37 @@ internal sealed class TurnEngine : IControlMailboxHandler
 
     internal bool IsSpeakingWithoutPendingCandidate => CurrentState.ConversationState == AssistantState.Speaking && !_deps.Candidates.IsCandidateActive;
 
-    public ValueTask<ControlVerdict> HandleMessageAsync(ControlMessage message, CancellationToken cancellationToken)
-    {
-        _deps.Mailbox.BeginMutation("turn-engine");
-        try
+    public ControlVerdict HandleMessage(ControlMessage message)
+        => message.Kind switch
         {
-            ControlVerdict verdict = message.Kind switch
-            {
-                ControlMessageKind.WakeModeChanged => HandleWakeModeChanged(message.FromWakeMode, message.ToWakeMode),
-                ControlMessageKind.WakeupObserved => HandleWakeupObserved(message.OperationId),
-                ControlMessageKind.BargeInConfirmed => _bargeIn.HandleNearEndConfirmation(message.OperationId),
-                ControlMessageKind.PlaybackTransportStarted => _bargeIn.HandlePlaybackTransportStarted(message.TurnId),
-                ControlMessageKind.SpeechStarted => _listening.HandleSpeechStarted(message.Flag, message.Value, message.Flag2, message.OperationId),
-                ControlMessageKind.SpeechAudioAvailable => _listening.HandleSpeechAudioAvailable(),
-                ControlMessageKind.SpeechEnded =>
-                    _listening.HandleSpeechEnded(TimeSpan.FromTicks(message.DurationTicks), message.Flag, message.Value, message.OperationId),
-                ControlMessageKind.NearEndSpeechEnded => _listening.HandleNearEndSpeechEnded(message.TurnId, TimeSpan.FromTicks(message.DurationTicks)),
-                ControlMessageKind.SpeakerGateResolved => _listening.HandleSpeakerGateResolved(message.OperationId),
-                ControlMessageKind.RecognitionStarted => _listening.HandleRecognitionStarted(message.TurnId, message.Text ?? string.Empty),
-                ControlMessageKind.RecognitionCompleted => _listening.HandleRecognitionCompleted(message.TurnId, message.Text ?? string.Empty, TimeSpan.FromTicks(message.DurationTicks)),
-                ControlMessageKind.RecognitionFailed => _listening.HandleRecognitionFailed(message.TurnId),
-                ControlMessageKind.BackgroundResponseStarted => _response.HandleBackgroundResponseStarted(message.TurnId),
-                ControlMessageKind.ResponseSpeakableStarted => _response.HandleResponseSpeakableStarted(message.TurnId),
-                ControlMessageKind.ResponseGenerated => _response.HandleResponseGenerated(message.TurnId, message.Text ?? string.Empty),
-                ControlMessageKind.PlaybackCompleted => _response.HandlePlaybackCompleted(message.TurnId, message.Text ?? string.Empty, TimeSpan.FromTicks(message.DurationTicks)),
-                ControlMessageKind.ResponseTerminated => _response.HandleResponseTerminated(message.TurnId, message.Flag),
-                ControlMessageKind.TurnCompleted => _response.HandleTurnCompleted(message.TurnId, message.Flag),
-                _ => ControlVerdict.Rejected,
-            };
-            return ValueTask.FromResult(verdict);
-        }
-        finally
-        {
-            _deps.Mailbox.EndMutation();
-        }
-    }
+            ControlMessageKind.WakeModeChanged => HandleWakeModeChanged(message.FromWakeMode, message.ToWakeMode),
+            ControlMessageKind.WakeupObserved => HandleWakeupObserved((WakeupAudioDecision)message.Payload!),
+            ControlMessageKind.BargeInConfirmed => _bargeIn.HandleNearEndConfirmation(message.OperationId),
+            ControlMessageKind.PlaybackTransportStarted => _bargeIn.HandlePlaybackTransportStarted(message.TurnId),
+            ControlMessageKind.SpeechStarted => _listening.HandleSpeechStarted(message.Flag, message.Value, message.Flag2, message.OperationId),
+            ControlMessageKind.SpeechAudioAvailable => _listening.HandleSpeechAudioAvailable(),
+            ControlMessageKind.SpeechEnded =>
+                _listening.HandleSpeechEnded(TimeSpan.FromTicks(message.DurationTicks), message.Flag, message.Value, message.OperationId),
+            ControlMessageKind.NearEndSpeechEnded => _listening.HandleNearEndSpeechEnded(message.TurnId, TimeSpan.FromTicks(message.DurationTicks)),
+            ControlMessageKind.SpeakerGateResolved => _listening.HandleSpeakerGateResolved((VadSpeakerGateVerdict)message.Payload!),
+            ControlMessageKind.RecognitionStarted => _listening.HandleRecognitionStarted(message.TurnId, message.Text ?? string.Empty),
+            ControlMessageKind.RecognitionCompleted =>
+                _listening.HandleRecognitionCompleted(message.TurnId, message.Text ?? string.Empty, TimeSpan.FromTicks(message.DurationTicks)),
+            ControlMessageKind.RecognitionFailed => _listening.HandleRecognitionFailed(message.TurnId),
+            ControlMessageKind.BackgroundResponseStarted => _response.HandleBackgroundResponseStarted(message.TurnId),
+            ControlMessageKind.ResponseSpeakableStarted => _response.HandleResponseSpeakableStarted(message.TurnId),
+            ControlMessageKind.ResponseGenerated => _response.HandleResponseGenerated(message.TurnId, message.Text ?? string.Empty),
+            ControlMessageKind.PlaybackCompleted =>
+                _response.HandlePlaybackCompleted(message.TurnId, message.Text ?? string.Empty, TimeSpan.FromTicks(message.DurationTicks)),
+            ControlMessageKind.ResponseTerminated => _response.HandleResponseTerminated(message.TurnId, message.Flag),
+            ControlMessageKind.TurnCompleted => _response.HandleTurnCompleted(message.TurnId, message.Flag),
+            _ => ControlVerdict.Rejected,
+        };
 
     public void HandleTerminalFault(AssistantFailure failure)
     {
-        _deps.Mailbox.BeginMutation("terminal-fault");
-        try
-        {
-            _deps.Mailbox.MarkTerminated();
-            PublishFaultedOnce(failure);
-            _deps.Lifecycle.ConvergeFault(failure);
-        }
-        finally
-        {
-            _deps.Mailbox.EndMutation();
-        }
+        PublishFaultedOnce(failure);
+        _deps.Lifecycle.ConvergeFault(failure);
     }
 
     internal void ResetSessionTracking() => _listening.ResetSessionTracking();
@@ -96,7 +78,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
 
     internal Task CleanupAbandonedAsrSessionAsync(string sessionId) => _deps.Recognition.CancelSessionAsync(sessionId);
 
-    internal long CommitStateAndPublish(TurnState next, bool notifyWakeupActivity = false)
+    internal bool CommitStateAndPublish(TurnState next, bool notifyWakeupActivity = false)
     {
         TurnState previous = CurrentState;
         if (notifyWakeupActivity && _deps.Options.Conversation.ContinuousConversationEnabled)
@@ -106,8 +88,11 @@ internal sealed class TurnEngine : IControlMailboxHandler
         _deps.StateStore.Publish(next);
 
         if (previous.ConversationState != next.ConversationState)
-            return _deps.Events.PublishStateChanged(previous.ConversationState, next.ConversationState);
-        return 0;
+        {
+            _deps.Events.PublishStateChanged(previous.ConversationState, next.ConversationState);
+            return true;
+        }
+        return false;
     }
 
     internal void CommitStateOnly(TurnState next, bool notifyWakeupActivity = false)
@@ -181,15 +166,12 @@ internal sealed class TurnEngine : IControlMailboxHandler
             return ControlVerdict.Rejected;
 
         CommitStateOnly(next);
-        long pubSeq = _deps.Events.PublishWakeModeChanged(fromMode, toMode);
-        return new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: pubSeq);
+        _deps.Events.PublishWakeModeChanged(fromMode, toMode);
+        return new ControlVerdict(Accepted: true, StateChanged: false);
     }
 
-    private ControlVerdict HandleWakeupObserved(long operationId)
+    private ControlVerdict HandleWakeupObserved(WakeupAudioDecision decision)
     {
-        if (!_deps.WakeupObservations.TryTake(operationId, out WakeupAudioDecision decision))
-            return ControlVerdict.Rejected;
-
         TurnState current = CurrentState;
         bool modeChanged = decision.OldMode != decision.NewMode;
         if (modeChanged && TurnStateMachine.TryWakeModeChanged(current, decision.NewMode, out TurnState nextMode))
@@ -209,7 +191,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
         if (decision.TriggerKind == WakeupTriggerKind.InSessionWakeup && decision.Wakeup is not null)
             _bargeIn.HandleInSessionWakeupInterrupt(decision);
 
-        return new ControlVerdict(Accepted: true, StateChanged: false, PublicationSequence: 0);
+        return new ControlVerdict(Accepted: true, StateChanged: false);
     }
 
     private void PublishFaultedOnce(AssistantFailure failure)

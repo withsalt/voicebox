@@ -7,6 +7,8 @@ using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Contracts;
+using VoiceBox.Assistant.Runtime.Control;
+using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -27,7 +29,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
     private readonly ActiveNearEndConversationView _conversation;
     private readonly IRuntimeLivenessView _runtime;
     private readonly PlaybackStartupGuard _playbackStartupGuard;
-    private readonly WakeupObservationQueue _wakeupDecisions;
+    private readonly ControlMailbox _mailbox;
     private readonly SpeechBoundaryIngress _wakeupReplayAuthorization;
     private readonly NearEndCoordinator? _nearEnd;
     private readonly ILogger _logger;
@@ -39,7 +41,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         ActiveNearEndConversationView conversation,
         IRuntimeLivenessView runtime,
         PlaybackStartupGuard playbackStartupGuard,
-        WakeupObservationQueue wakeupDecisions,
+        ControlMailbox mailbox,
         SpeechBoundaryIngress wakeupReplayAuthorization,
         NearEndCoordinator? nearEnd,
         ILogger logger)
@@ -50,7 +52,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _playbackStartupGuard = playbackStartupGuard ?? throw new ArgumentNullException(nameof(playbackStartupGuard));
-        _wakeupDecisions = wakeupDecisions ?? throw new ArgumentNullException(nameof(wakeupDecisions));
+        _mailbox = mailbox ?? throw new ArgumentNullException(nameof(mailbox));
         _wakeupReplayAuthorization = wakeupReplayAuthorization ?? throw new ArgumentNullException(nameof(wakeupReplayAuthorization));
         _nearEnd = nearEnd;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -73,21 +75,22 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                     WakeupTimeoutDecision timeout = _wakeup.CheckIdleTimeout();
                     if (timeout.ModeChanged)
                     {
-                        _wakeupDecisions.TryEnqueueObservation(new WakeupAudioDecision(
+                        var timeoutDecision = new WakeupAudioDecision(
                             WakeupAudioRoute.WakeDetectorOnly,
                             null,
                             null,
                             WakeupTriggerKind.None,
                             timeout.OldMode,
                             timeout.NewMode,
-                            true));
+                            true);
+                        _ = _mailbox.TryEnqueueCritical(ControlMessage.WakeupObserved(timeoutDecision));
                     }
                 }
 
                 WakeupAudioDecision decision = _wakeup.OnAudio(in frame);
                 if (decision.ModeChanged || decision.Wakeup is not null)
                 {
-                    if (!_wakeupDecisions.TryEnqueueObservation(decision))
+                    if (!_mailbox.TryEnqueueCritical(ControlMessage.WakeupObserved(decision)))
                         return;
                     if (decision.TriggerKind == WakeupTriggerKind.InSessionWakeup)
                         return;

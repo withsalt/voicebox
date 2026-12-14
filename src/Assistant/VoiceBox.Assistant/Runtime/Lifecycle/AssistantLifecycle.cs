@@ -297,8 +297,8 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
 
         if (neverStarted)
         {
-            // Bug #9b guarantee: disposing an unstarted instance never starts the control or event OS threads.
-            runtime.Mailbox.FailAllPending("disposed");
+            // Bug #9b guarantee: disposing an unstarted instance never starts the control or event workers.
+            runtime.Mailbox.FailAllPending();
             try { runtime.Mailbox.Dispose(); } catch { }
             try { runtime.Events.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
             DisposeRuntimeResources(runtime);
@@ -308,13 +308,10 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
         stopTask = StartPreparedStop(stopTask, startupTask, runCts, stopCompletion);
         try { stopTask.GetAwaiter().GetResult(); } catch { }
         runtime.Mailbox.FailPendingSignals();
-        if (runtime.Mailbox.IsStarted && runtime.Mailbox.CanEnqueueLifecycleCommand)
-        {
-            try { runtime.Mailbox.EnqueueCommandAsync(RuntimeCommandKind.Dispose).GetAwaiter().GetResult(); }
-            catch { }
-        }
+        try { runtime.Mailbox.DrainAndCloseIngressAsync().GetAwaiter().GetResult(); }
+        catch { }
 
-        runtime.Mailbox.FailAllPending("disposed");
+        runtime.Mailbox.FailAllPending();
         runtime.Mailbox.RequestStop();
         try { runtime.Mailbox.WaitForCompletion(); } catch { }
         runtime.Engine.ResetSessionTracking();
@@ -415,8 +412,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
 
     private async Task StopRuntimeAsync(RuntimeBindings runtime)
     {
-        if (runtime.Mailbox.IsStarted && runtime.Mailbox.CanEnqueueLifecycleCommand)
-            await runtime.Mailbox.EnqueueCommandAsync(RuntimeCommandKind.Stop).ConfigureAwait(false);
+        await runtime.Mailbox.DrainAndCloseIngressAsync().ConfigureAwait(false);
 
         _logger.LogDebug("VoiceAssistant stopping...");
         runtime.Gate.Close();
