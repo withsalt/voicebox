@@ -57,7 +57,10 @@ internal sealed class ConversationToolRuntime : IAsyncDisposable
                 await provider.StartAsync(cancellationToken).ConfigureAwait(false);
                 _startedProviders.Add(provider);
 
-                IReadOnlyList<ConversationToolDefinition> tools = await provider.GetToolsAsync(cancellationToken).ConfigureAwait(false);
+                IReadOnlyList<ConversationToolDefinition> tools = await provider.GetToolsAsync(cancellationToken).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("A tool provider returned a null tool catalog.");
+                if (tools.Any(static tool => tool is null))
+                    throw new ArgumentException("Tool definitions cannot contain null values.", nameof(provider));
                 foreach (string alias in tools.Select(static tool => tool.Id.ServerAlias).Distinct(StringComparer.Ordinal))
                 {
                     if (string.Equals(alias, LocalToolProvider.LocalServerAlias, StringComparison.Ordinal))
@@ -146,6 +149,7 @@ internal sealed class ConversationToolRuntime : IAsyncDisposable
     {
         _started = false;
         _providersByAlias = NoProviders;
+        _argumentValidator.Clear();
         for (int index = _startedProviders.Count - 1; index >= 0; index--)
         {
             try

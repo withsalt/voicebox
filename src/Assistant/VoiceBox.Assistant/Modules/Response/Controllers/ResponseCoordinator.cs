@@ -114,7 +114,7 @@ internal sealed class ResponseCoordinator : IDisposable
             await PlayAndPublishCompletionAsync(operation, ReadRecognizedSpeakableTextAsync(operation, userText, audio, ct), ct).ConfigureAwait(false);
             return new ResponseTurnResult(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception) when (IsOperationCancelled(operation, exception))
         {
             await TryPublishTerminalOutcomeAsync(operation, isFailure: false, failure: null).ConfigureAwait(false);
             throw;
@@ -141,7 +141,7 @@ internal sealed class ResponseCoordinator : IDisposable
                 throw new OperationCanceledException(ct);
             await PlayAndPublishCompletionAsync(operation, ReadBackgroundSpeakableTextAsync(operation, text, ct), ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException exception)
+        catch (OperationCanceledException exception) when (IsOperationCancelled(operation, exception))
         {
             bool interrupted = (ct.IsCancellationRequested || exception is ResponsePlaybackCanceledException) &&
                 !cancellationToken.IsCancellationRequested &&
@@ -333,6 +333,9 @@ internal sealed class ResponseCoordinator : IDisposable
     private bool IsCurrentOperation(ResponseOperation operation)
         => ReferenceEquals(Volatile.Read(ref _currentOperation), operation) && _turnState.IsCurrentTurn(operation.TurnId);
 
+    private bool IsOperationCancelled(ResponseOperation operation, OperationCanceledException exception)
+        => operation.Token.IsCancellationRequested || exception is ResponsePlaybackCanceledException || !IsCurrentOperation(operation);
+
     private async ValueTask<bool> TryTransitionToSpeakingAsync(ResponseOperation operation, CancellationToken cancellationToken)
     {
         if (!IsCurrentOperation(operation))
@@ -342,7 +345,10 @@ internal sealed class ResponseCoordinator : IDisposable
             ControlMessage.ResponseSpeakableStarted(operation.TurnId, operation.OperationId),
             cancellationToken).ConfigureAwait(false);
         if (!verdict.Accepted)
+        {
+            Cancel(operation.TurnId, operation.OperationId);
             return false;
+        }
 
         // EO-08 (R7): fence first visible AssistantText until StateChanged(Thinking -> Speaking) is delivered.
         if (verdict.StateChanged)
@@ -387,6 +393,7 @@ internal sealed class ResponseCoordinator : IDisposable
         public long TurnId { get; } = turnId;
         public long OperationId { get; } = operationId;
         public CancellationTokenSource Cancellation { get; } = cancellation;
+        public CancellationToken Token { get; } = cancellation.Token;
     }
 
     internal sealed class ResponseOperationAdmissionRejectedException : Exception

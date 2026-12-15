@@ -21,14 +21,21 @@ namespace VoiceBox.Assistant.Conversation.Mcp;
 /// </remarks>
 public sealed class McpToolProvider : IConversationToolProvider, IConversationToolProviderMetadata
 {
+    private static readonly TimeSpan MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+    private static readonly IReadOnlyDictionary<ConversationToolId, RegisteredTool> EmptyTools = new Dictionary<ConversationToolId, RegisteredTool>();
+
     private readonly McpServerRegistration[] _servers;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
-    private readonly Dictionary<ConversationToolId, RegisteredTool> _tools = [];
+    private readonly object _stateLock = new();
+    private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly List<McpClient> _clients = [];
-    private readonly List<SemaphoreSlim> _serverGates = [];
-    private IReadOnlyList<ConversationToolDefinition> _catalog = Array.Empty<ConversationToolDefinition>();
-    private bool _started;
+    // Replaced as a whole and never mutated once published: in-flight calls may still read it while stopping.
+    private volatile IReadOnlyDictionary<ConversationToolId, RegisteredTool> _tools = EmptyTools;
+    private volatile IReadOnlyList<ConversationToolDefinition> _catalog = Array.Empty<ConversationToolDefinition>();
+    private volatile bool _started;
+    private bool _starting;
+    private CancellationTokenSource? _startCts;
     private int _disposed;
 
     private McpToolProvider(IReadOnlyList<McpServerRegistration> servers, ILoggerFactory? loggerFactory)
@@ -78,25 +85,57 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (_started)
-            throw new InvalidOperationException("The MCP tool provider is already started.");
+        CancellationTokenSource startCts;
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_started || _starting)
+                throw new InvalidOperationException("The MCP tool provider is already started.");
+            cancellationToken.ThrowIfCancellationRequested();
+            _starting = true;
+            startCts = new CancellationTokenSource();
+            _startCts = startCts;
+        }
 
-        _tools.Clear();
+        var newClients = new List<McpClient>(_servers.Length);
+        var newTools = new Dictionary<ConversationToolId, RegisteredTool>();
+        bool enteredGate = false;
         try
         {
-            foreach (McpServerRegistration registration in _servers)
-                await AddServerAsync(registration, cancellationToken).ConfigureAwait(false);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, startCts.Token);
+            await _lifecycleGate.WaitAsync(linked.Token).ConfigureAwait(false);
+            enteredGate = true;
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            linked.Token.ThrowIfCancellationRequested();
 
-            _catalog = Array.AsReadOnly(_tools.Values.Select(static value => value.Definition).ToArray());
+            foreach (McpServerRegistration registration in _servers)
+                await AddServerAsync(registration, newClients, newTools, linked.Token).ConfigureAwait(false);
+
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            linked.Token.ThrowIfCancellationRequested();
+
+            _clients.AddRange(newClients);
+            newClients.Clear();
+            _tools = newTools;
+            _catalog = Array.AsReadOnly(newTools.Values.Select(static value => value.Definition).ToArray());
             _started = true;
         }
         catch
         {
-            await DisposeClientsAsync().ConfigureAwait(false);
-            DisposeServerGates();
-            _tools.Clear();
+            await DisposeClientListAsync(newClients).ConfigureAwait(false);
             throw;
+        }
+        finally
+        {
+            lock (_stateLock)
+            {
+                _starting = false;
+                if (ReferenceEquals(_startCts, startCts))
+                    _startCts = null;
+            }
+            startCts.Dispose();
+            if (enteredGate)
+                _lifecycleGate.Release();
         }
     }
 
@@ -121,36 +160,49 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
         return await ExecuteMcpAsync(registered, call, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task StopAsync()
-    {
-        _started = false;
-        _catalog = Array.Empty<ConversationToolDefinition>();
-        _tools.Clear();
-        return StopCoreAsync();
-    }
+    public Task StopAsync() => StopCoreAsync();
 
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        _started = false;
-        _catalog = Array.Empty<ConversationToolDefinition>();
-        _tools.Clear();
         await StopCoreAsync().ConfigureAwait(false);
     }
 
     private async Task StopCoreAsync()
     {
-        await DisposeClientsAsync().ConfigureAwait(false);
-        DisposeServerGates();
+        CancellationTokenSource? startCts;
+        lock (_stateLock)
+            startCts = _startCts;
+        if (startCts is not null)
+        {
+            try { await startCts.CancelAsync().ConfigureAwait(false); } catch { }
+        }
+
+        await _lifecycleGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _started = false;
+            _catalog = Array.Empty<ConversationToolDefinition>();
+            _tools = EmptyTools;
+            await DisposeClientListAsync(_clients).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
     }
 
-    private async Task AddServerAsync(McpServerRegistration registration, CancellationToken cancellationToken)
+    private async Task AddServerAsync(
+        McpServerRegistration registration,
+        List<McpClient> clients,
+        Dictionary<ConversationToolId, RegisteredTool> tools,
+        CancellationToken cancellationToken)
     {
         IClientTransport transport = CreateTransport(registration);
         using var connect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        connect.CancelAfter(registration.ConnectTimeout);
+        CancelAfterIfBounded(connect, registration.ConnectTimeout);
         McpClient client;
         try
         {
@@ -163,11 +215,12 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
             throw;
         }
 
-        _clients.Add(client);
+        clients.Add(client);
+        // The per-server semaphore is never disposed: a left-behind call may still be unwinding
+        // from cancellation and would otherwise throw ObjectDisposedException from Release.
         var executionGate = new SemaphoreSlim(registration.MaxConcurrentCalls, registration.MaxConcurrentCalls);
-        _serverGates.Add(executionGate);
         using var discovery = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        discovery.CancelAfter(registration.RequestTimeout);
+        CancelAfterIfBounded(discovery, registration.RequestTimeout);
         IList<McpClientTool> discovered = await client.ListToolsAsync(options: null, discovery.Token).ConfigureAwait(false);
         foreach (McpClientTool mcpTool in discovered)
         {
@@ -177,18 +230,21 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
             }
 
             Tool protocol = mcpTool.ProtocolTool;
+            string? outputSchemaJson = protocol.OutputSchema is JsonElement { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } outputSchema
+                ? outputSchema.GetRawText()
+                : null;
             var descriptor = new ConversationToolDescriptor(
                 protocol.Name,
                 registration.DisplayName,
                 protocol.Description ?? string.Empty,
                 protocol.InputSchema.GetRawText(),
-                protocol.OutputSchema?.GetRawText(),
+                outputSchemaJson,
                 registration.DefaultRisk,
                 registration.ExecutionPolicy,
                 executionPrompt: null,
                 timeout: registration.RequestTimeout);
             var definition = new ConversationToolDefinition(new ConversationToolId(registration.Alias, protocol.Name), descriptor);
-            if (!_tools.TryAdd(definition.Id, new RegisteredTool(definition, mcpTool, client, registration, executionGate)))
+            if (!tools.TryAdd(definition.Id, new RegisteredTool(definition, mcpTool, client, registration, executionGate)))
             {
                 throw new InvalidOperationException($"Duplicate MCP tool identity '{definition.Id}'.");
             }
@@ -235,11 +291,11 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
         // The call owns its arguments, so the property values stay valid for the whole request.
         var arguments = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (JsonProperty property in call.Arguments.EnumerateObject())
-            arguments.Add(property.Name, property.Value);
+            arguments[property.Name] = property.Value;
 
         SemaphoreSlim executionGate = registered.ExecutionGate;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(server.RequestTimeout);
+        CancelAfterIfBounded(timeout, server.RequestTimeout);
         bool acquired = false;
         bool dispatched = false;
         CallToolResult result;
@@ -296,8 +352,11 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
                 structuredContentJson: unsupported);
         }
 
-        string text = string.Join("\n", result.Content.OfType<TextContentBlock>().Select(static block => block.Text));
-        string? structured = result.StructuredContent is JsonElement element ? element.GetRawText() : null;
+        IList<ContentBlock>? content = result.Content;
+        string text = content is null
+            ? string.Empty
+            : string.Join("\n", content.OfType<TextContentBlock>().Select(static block => block.Text ?? string.Empty));
+        string? structured = TryGetStructuredContent(result, out JsonElement element) ? element.GetRawText() : null;
         if (Encoding.UTF8.GetByteCount(text) > server.MaxResultBytes ||
             (structured is not null && Encoding.UTF8.GetByteCount(structured) > server.MaxResultBytes))
         {
@@ -315,12 +374,13 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
     /// </summary>
     private static string? TryDescribeUnsupportedContent(CallToolResult result)
     {
-        if (result.StructuredContent is JsonElement)
+        if (TryGetStructuredContent(result, out _))
             return null;
-        if (result.Content.Count == 0 || result.Content.OfType<TextContentBlock>().Any())
+        IList<ContentBlock>? content = result.Content;
+        if (content is null || content.Count == 0 || content.OfType<TextContentBlock>().Any())
             return null;
 
-        string[] kinds = result.Content
+        string[] kinds = content
             .Select(static block => block.Type)
             .Where(static type => !string.IsNullOrWhiteSpace(type))
             .Distinct(StringComparer.Ordinal)
@@ -333,27 +393,38 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
         });
     }
 
-    private async Task DisposeClientsAsync()
+    private static bool TryGetStructuredContent(CallToolResult result, out JsonElement element)
     {
-        for (int index = _clients.Count - 1; index >= 0; index--)
+        if (result.StructuredContent is JsonElement { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } value)
+        {
+            element = value;
+            return true;
+        }
+
+        element = default;
+        return false;
+    }
+
+    private static void CancelAfterIfBounded(CancellationTokenSource cts, TimeSpan delay)
+    {
+        if (delay < MaxTimerDelay)
+            cts.CancelAfter(delay);
+    }
+
+    private async Task DisposeClientListAsync(List<McpClient> clients)
+    {
+        for (int index = clients.Count - 1; index >= 0; index--)
         {
             try
             {
-                await _clients[index].DisposeAsync().ConfigureAwait(false);
+                await clients[index].DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception exception)
             {
                 _logger.LogWarning(exception, "Closing an MCP client connection failed.");
             }
         }
-        _clients.Clear();
-    }
-
-    private void DisposeServerGates()
-    {
-        foreach (SemaphoreSlim gate in _serverGates)
-            gate.Dispose();
-        _serverGates.Clear();
+        clients.Clear();
     }
 
     private sealed record RegisteredTool(

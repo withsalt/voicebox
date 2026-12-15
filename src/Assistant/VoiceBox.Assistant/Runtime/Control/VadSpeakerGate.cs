@@ -25,6 +25,9 @@ internal sealed class VadSpeakerGate
     private readonly AssistantLifecycle _lifecycle;
     private readonly ILogger _logger;
     private readonly bool _singleTalkEffective;
+    private readonly object _verdictLock = new();
+    private long _activeGeneration;
+    private long _highestSeenGeneration;
     private int _lastDeniedStatus = (int)SpeakerVerificationStatus.Unavailable;
 
     public VadSpeakerGate(
@@ -55,21 +58,55 @@ internal sealed class VadSpeakerGate
 
     public SpeakerVerificationStatus LastDeniedStatus => (SpeakerVerificationStatus)Volatile.Read(ref _lastDeniedStatus);
 
-    public void BeginCandidate(SpeakerVerificationPurpose purpose)
+    public long BeginCandidate(SpeakerVerificationPurpose purpose)
+    {
+        if (_session is null)
+            return 0;
+
+        if (purpose == SpeakerVerificationPurpose.SingleTalk && !_singleTalkEffective)
+        {
+            Reset();
+            throw new InvalidOperationException("A single-talk speaker candidate was requested although the SingleTalk purpose is not effective.");
+        }
+
+        long generation = _session.Begin(purpose);
+        lock (_verdictLock)
+        {
+            if (generation > _highestSeenGeneration)
+            {
+                _highestSeenGeneration = generation;
+                _activeGeneration = _session.IsCurrent(generation) ? generation : 0;
+            }
+        }
+
+        return generation;
+    }
+
+    public void Reset()
     {
         if (_session is null)
             return;
 
-        if (purpose == SpeakerVerificationPurpose.SingleTalk && !_singleTalkEffective)
+        SpeakerCandidateRetirement retirement;
+        lock (_verdictLock)
         {
-            _session.Reset();
-            throw new InvalidOperationException("A single-talk speaker candidate was requested although the SingleTalk purpose is not effective.");
+            _activeGeneration = 0;
+            retirement = _session.ResetDeferred(cancelCandidate: true);
         }
 
-        _ = _session.Begin(purpose);
+        retirement.Execute(_session.Verifier);
     }
 
-    public void Reset() => _session?.Reset();
+    public bool TryConsumeVerdict(long generation)
+    {
+        lock (_verdictLock)
+        {
+            if (generation <= 0 || _activeGeneration != generation)
+                return false;
+            _activeGeneration = 0;
+            return true;
+        }
+    }
 
     public BargeInSpeakerGateStatus Evaluate(ReadOnlySpan<float> latestAudio)
     {
@@ -159,7 +196,8 @@ internal sealed class VadSpeakerGate
             LogCandidateDenied(in result, in query, hasQuery);
         }
 
-        _ = _mailbox.TryEnqueueCritical(ControlMessage.SpeakerGateResolved(new VadSpeakerGateVerdict(purpose, status, result.Status, pendingSpeechEnd)));
+        var verdict = new VadSpeakerGateVerdict(purpose, status, result.Status, pendingSpeechEnd, generation);
+        _ = _mailbox.TryEnqueueCritical(ControlMessage.SpeakerGateResolved(verdict));
     }
 
     private BargeInSpeakerGateStatus DenyUnavailable(long generation, SpeakerVerificationReason reason, long startSample = 0, long endSample = 0, int latestAudioSamples = 0)

@@ -5,6 +5,7 @@ using VoiceBox.Assistant.Kernel;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.Response.Models;
+using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Models;
 
 namespace VoiceBox.Assistant.Runtime.Control.Engine;
@@ -27,6 +28,10 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
         if (!TurnStateMachine.TryStartBackgroundResponse(engine.CurrentState, turnId, out TurnState thinking))
             return ControlVerdict.Rejected;
 
+        deps.Candidates.Clear();
+        deps.SpeakerGate.Reset();
+        if (deps.NearEnd is null)
+            deps.Gate.Close();
         deps.Slots.BeginTurn(turnId);
         _ = engine.CommitStateAndPublish(thinking);
         return new ControlVerdict(Accepted: true, StateChanged: true);
@@ -41,6 +46,7 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
         if (stateChanged)
         {
             deps.Candidates.Clear();
+            deps.SpeakerGate.Reset();
             _ = engine.CommitStateAndPublish(speaking);
         }
         else if (!ReferenceEquals(speaking, engine.CurrentState))
@@ -71,29 +77,34 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
         if (!TurnStateMachine.TryPlaybackCompleted(engine.CurrentState, turnId, out TurnState idle))
             return ControlVerdict.Rejected;
 
-        // Bug #4 fix + EO-11: publish AssistantReplied, then StateChanged(Speaking -> Idle), then CompleteTurn (which may publish WakeModeChanged).
+        // Bug #4 fix + EO-11: commit Idle and reopen turn resources before publishing AssistantReplied,
+        // StateChanged(Speaking -> Idle), and any trailing WakeModeChanged.
         engine.CommitStateOnly(idle, notifyWakeupActivity: true);
+        WakeupTimeoutDecision wakeDecision = engine.CompleteTurnState(turnId, endConversationRequested: false, wasActiveTurn: true);
         deps.Events.PublishAssistantReplied(new AssistantReplyEventArgs
         {
             Text = text,
             Elapsed = elapsed,
         });
         deps.Events.PublishStateChanged(AssistantState.Speaking, AssistantState.Idle);
-        engine.CompleteTurn(turnId, endConversationRequested: false, wasActiveTurn: true);
+        engine.PublishTurnCompletionWakeMode(wakeDecision);
         return new ControlVerdict(Accepted: true, StateChanged: true);
     }
 
     public ControlVerdict HandleResponseTerminated(long turnId, bool isFailure)
     {
+        TurnState current = engine.CurrentState;
+        AssistantState previousState = current.ConversationState;
         bool wasActive = false;
-        if (TurnStateMachine.TryReturnToIdle(engine.CurrentState, turnId, out TurnState idle))
+        if (TurnStateMachine.TryReturnToIdle(current, turnId, out TurnState idle))
         {
             wasActive = true;
             if (!isFailure)
                 deps.Responses.Cancel(turnId);
             deps.Candidates.Clear();
-            _ = engine.CommitStateAndPublish(idle);
-            engine.CompleteTurn(turnId, endConversationRequested: false, wasActiveTurn: true);
+            deps.SpeakerGate.Reset();
+            engine.CommitStateOnly(idle);
+            engine.CompleteTurnAndPublishIdle(turnId, previousState, endConversationRequested: false, wasActiveTurn: true);
         }
 
         return new ControlVerdict(Accepted: true, StateChanged: wasActive);
@@ -102,6 +113,7 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
     public ControlVerdict HandleTurnCompleted(long turnId, bool endConversationRequested)
     {
         TurnState current = engine.CurrentState;
+        AssistantState previousState = current.ConversationState;
         bool wasActive = false;
         if (current.TurnId == turnId && current.ConversationState != AssistantState.Idle)
         {
@@ -109,12 +121,15 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
             {
                 wasActive = true;
                 deps.Candidates.Clear();
-                _ = engine.CommitStateAndPublish(idle);
+                deps.SpeakerGate.Reset();
+                engine.CommitStateOnly(idle);
             }
         }
 
-        if (wasActive || (current.TurnId == turnId && current.ConversationState == AssistantState.Idle))
-            engine.CompleteTurn(turnId, endConversationRequested, wasActiveTurn: wasActive);
+        if (wasActive)
+            engine.CompleteTurnAndPublishIdle(turnId, previousState, endConversationRequested, wasActiveTurn: true);
+        else if (current.TurnId == turnId && current.ConversationState == AssistantState.Idle)
+            engine.CompleteTurn(turnId, endConversationRequested, wasActiveTurn: false);
         else
             deps.Slots.RetireTurn(turnId);
 

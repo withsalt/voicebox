@@ -194,6 +194,88 @@ public sealed class NearEndCoordinatorConcurrencyTests
         Assert.Equal(640, capture.DirectFeedNextSample);
     }
 
+    [Fact]
+    public void NearEndCaptureState_Draining_StreamEpochChangeWithLowerSampleForcesEndDrain()
+    {
+        var capture = new Modules.BargeIn.State.NearEndCaptureState();
+        var origin = new Modules.BargeIn.State.NearEndCaptureState.SpeechOrigin(StreamEpoch: 1, EarliestEndpointSample: 48000);
+        capture.Start(turnId: 7, streamEpoch: 1, firstFeedSample: 48000, speechDurationMs: 200, preRollSource: "main", preRollSamples: 1600, in origin);
+        capture.BeginDrain(streamEpoch: 1, endSampleExclusive: 56000, hasDiscontinuity: false, timeoutSamples: 16000);
+
+        // Epoch 2 starts from sample 0, which is strictly below Epoch 1's _nextSample (48000).
+        // ReserveFeed must still detect stream-epoch-changed and force finalization rather than returning early.
+        var epoch2Obs = new MainAudioObservation(Generation: 2, StreamEpoch: 2, StartSample: 0, EndSample: 320, HasDiscontinuity: false);
+        Modules.BargeIn.State.NearEndCaptureState.FeedDecision decision = capture.ReserveFeed(in epoch2Obs, currentGeneration: 2, currentStreamEpoch: 2);
+
+        Assert.True(decision.Handled);
+        Assert.False(decision.Reservation.IsValid);
+        Assert.True(decision.Finalized);
+        Assert.Equal("stream-epoch-changed", decision.Outcome.Reason);
+        Assert.Equal(48000, decision.Outcome.FedThroughSample);
+        Assert.Equal(8000, decision.Outcome.MissingSamples);
+    }
+
+    [Fact]
+    public void NearEndCaptureState_BeginDrainOnNewEpoch_DoesNotTreatOldEpochWatermarkAsAligned()
+    {
+        var capture = new Modules.BargeIn.State.NearEndCaptureState();
+        var origin = new Modules.BargeIn.State.NearEndCaptureState.SpeechOrigin(StreamEpoch: 1, EarliestEndpointSample: 48000);
+        capture.Start(turnId: 8, streamEpoch: 1, firstFeedSample: 48000, speechDurationMs: 200, preRollSource: "main", preRollSamples: 1600, in origin);
+
+        // Duplex switched to Epoch 2 and triggers drain at sample 640 while feed watermark is still Epoch 1 @ 48000.
+        capture.BeginDrain(streamEpoch: 2, endSampleExclusive: 640, hasDiscontinuity: false, timeoutSamples: 16000);
+        Assert.False(capture.TryClaimEndFinalization(out _, out _));
+
+        // When Epoch 2 main audio arrives, ReserveFeed rebases watermark to Epoch 2 and feeds [0, 640).
+        var obs = new MainAudioObservation(Generation: 2, StreamEpoch: 2, StartSample: 0, EndSample: 640, HasDiscontinuity: false);
+        Modules.BargeIn.State.NearEndCaptureState.FeedDecision decision = capture.ReserveFeed(in obs, currentGeneration: 2, currentStreamEpoch: 2);
+        Assert.True(decision.Handled);
+        Assert.True(decision.Reservation.IsValid);
+        Assert.Equal(2, decision.Reservation.StreamEpoch);
+        Assert.Equal(0, decision.Reservation.StartSample);
+        Assert.Equal(640, decision.Reservation.EndSampleExclusive);
+
+        capture.CompleteFeed(turnId: 8, decision.Reservation, failed: false);
+        Assert.True(capture.TryClaimEndFinalization(out _, out Modules.BargeIn.State.NearEndCaptureState.DrainOutcome outcome));
+        Assert.Equal("aligned", outcome.Reason);
+        Assert.Equal(640, outcome.FedThroughSample);
+        Assert.Equal(0, outcome.MissingSamples);
+    }
+
+    [Fact]
+    public void NearEndCaptureState_RebasePending_ClearsStaleEndpointVadFlags()
+    {
+        var capture = new Modules.BargeIn.State.NearEndCaptureState();
+        var plan = new NearEndCapturePlan(
+            StreamEpoch: 1,
+            StartSample: 48000,
+            Source: "main-vad-timeline",
+            EndpointVadCandidate: true,
+            PreferEndpointVadStart: true,
+            Ready: false);
+        var lease = new NearEndConfirmationLease(
+            OperationId: 1,
+            CandidateId: default,
+            OwnerTurnId: 1,
+            CapturePlan: plan,
+            Selection: ActiveNearEndPreRollSelection.Empty("main-vad-timeline"),
+            InitialAudio: [],
+            Decision: default,
+            EndpointVadCandidate: true,
+            IdentityRequired: false,
+            IdentityAuthorized: false,
+            SpeakerResult: default);
+        var origin = new Modules.BargeIn.State.NearEndCaptureState.SpeechOrigin(StreamEpoch: 1, EarliestEndpointSample: 48000);
+
+        capture.BeginPending(turnId: 9, in plan, in lease, speechDurationMs: 200, in origin);
+        Assert.True(capture.RebasePending(streamEpoch: 2, endSample: 320));
+        Assert.True(capture.TryGetPending(out Modules.BargeIn.State.NearEndCaptureState.PendingCapture rebased));
+        Assert.Equal(2, rebased.Plan.StreamEpoch);
+        Assert.Equal(320, rebased.Plan.StartSample);
+        Assert.False(rebased.Plan.EndpointVadCandidate);
+        Assert.False(rebased.Plan.PreferEndpointVadStart);
+    }
+
     private static async IAsyncEnumerable<SpeakableTextDelta> HoldOpenAsync(TaskCompletionSource started, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         started.TrySetResult();

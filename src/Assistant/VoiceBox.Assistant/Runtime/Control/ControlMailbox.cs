@@ -331,7 +331,9 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
         DrainAndAbandonRemaining();
         try { loopTask.GetAwaiter().GetResult(); } catch { }
         DrainAndAbandonRemaining();
-        try { _completionSlots.Dispose(); } catch { }
+        // _completionSlots is deliberately not disposed: concurrent EnqueueAsync callers unwinding
+        // from WaitAsync still release their slots so queued WaitAsync(CancellationToken.None)
+        // waiters wake and return Rejected instead of hanging forever.
     }
 
     private void RunConsumer(TaskCompletionSource completion)

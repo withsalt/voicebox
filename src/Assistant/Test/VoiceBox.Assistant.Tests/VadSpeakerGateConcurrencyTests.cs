@@ -117,6 +117,31 @@ public sealed class VadSpeakerGateConcurrencyTests
         await tasks.WaitForCompletionAsync();
     }
 
+    [Fact]
+    public void TryConsumeVerdict_RejectsStaleGenerationAfterResetAndNewCandidate()
+    {
+        using var mailbox = new ControlMailbox();
+        var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
+        using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
+        using var verifier = new StubSpeakerVerifier(SpeakerVerificationStatus.Pending);
+        var locator = new FixedTimelineLocator();
+        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
+
+        long gen1 = gate.BeginCandidate(SpeakerVerificationPurpose.SingleTalk);
+        Assert.True(gen1 > 0);
+        gate.Reset();
+
+        // Stale verdict from gen1 after Reset must be rejected.
+        Assert.False(gate.TryConsumeVerdict(gen1));
+
+        // Even after a new candidate gen2 starts, gen1 must still be rejected and gen2 stays intact.
+        long gen2 = gate.BeginCandidate(SpeakerVerificationPurpose.SingleTalk);
+        Assert.True(gen2 > gen1);
+        Assert.False(gate.TryConsumeVerdict(gen1));
+        Assert.True(gate.TryConsumeVerdict(gen2));
+        Assert.False(gate.TryConsumeVerdict(gen2));
+    }
+
     private sealed class FixedTimelineLocator : ISpeechTimelineLocator
     {
         private long _cursor;

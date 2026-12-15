@@ -177,6 +177,10 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
             Volatile.Write(ref _stopping, 1);
             _runToken = new CancellationToken(canceled: true);
             CancelRun();
+            runtime.Mailbox.FailPendingSignals();
+            try { await runtime.Mailbox.DrainAndCloseIngressAsync().ConfigureAwait(false); } catch { }
+            runtime.Mailbox.RequestStop();
+            try { runtime.Mailbox.WaitForCompletion(); } catch { }
             try { await runtime.Playback.StopAsync().ConfigureAwait(false); } catch { }
             await RollbackStartedModulesAsync(runtime).ConfigureAwait(false);
             await _tasks.WaitForCompletionAsync().ConfigureAwait(false);
@@ -194,10 +198,14 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
             }
 
             try { runCts.Dispose(); } catch { }
-            startupCompletion.TrySetResult();
             if (stateChanged)
-                runtime.Events.PublishStateChanged(oldState, AssistantState.Stopped);
+            {
+                try { runtime.Events.PublishStateChanged(oldState, AssistantState.Stopped); }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }
+            }
             try { await runtime.Events.DrainAsync().ConfigureAwait(false); } catch { }
+            startupCompletion.TrySetResult();
             throw;
         }
     }

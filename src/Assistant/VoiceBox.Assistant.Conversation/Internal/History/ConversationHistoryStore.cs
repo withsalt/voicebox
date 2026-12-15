@@ -308,8 +308,9 @@ internal sealed class ConversationHistoryStore
                 BackgroundAssistantMessages = combinedBackground,
             };
 
-            AppendToolMessagesLocked(retained);
-            _history.Add(message);
+            int insertIndex = FindBackgroundInsertIndexLocked();
+            InsertToolMessagesLocked(insertIndex, retained, out int insertedCount);
+            _history.Insert(insertIndex + insertedCount, message);
             TrimHistoryLocked();
             return true;
         }
@@ -458,12 +459,46 @@ internal sealed class ConversationHistoryStore
         }
     }
 
+    private int FindBackgroundInsertIndexLocked()
+    {
+        if (_turnUserMessages.Count == 0)
+            return _history.Count;
+
+        int earliest = _history.Count;
+        foreach (ChatMessage pendingUser in _turnUserMessages.Values)
+        {
+            for (int i = 1; i < earliest; i++)
+            {
+                if (ReferenceEquals(_history[i], pendingUser))
+                {
+                    earliest = i;
+                    break;
+                }
+            }
+        }
+        return earliest;
+    }
+
+    private void InsertToolMessagesLocked(int insertIndex, IReadOnlyList<ChatMessage> toolMessages, out int insertedCount)
+    {
+        insertedCount = 0;
+        for (int i = 0; i < toolMessages.Count; i++)
+        {
+            ChatMessage message = toolMessages[i];
+            if (!ContainsReferenceLocked(message))
+            {
+                _history.Insert(insertIndex + insertedCount, message);
+                insertedCount++;
+            }
+        }
+    }
+
     private bool HasToolCorrelatedRecordsLocked()
     {
         for (int i = 0; i < _turnRecords.Count; i++)
         {
             ConversationTurnRecord record = _turnRecords[i];
-            if (record.ToolActivity.Count > 0 || record.ToolMessages.Count > 0)
+            if (record.ToolActivity.Count > 0 || record.ToolMessages.Count > 0 || record.BackgroundAssistantMessages.Count > 0)
                 return true;
         }
 
@@ -472,10 +507,22 @@ internal sealed class ConversationHistoryStore
 
     private void TrimToolCorrelatedTurnsLocked()
     {
-        while (_turnRecords.Count > _maxHistoryTurns)
+        while (_committedResponseTurnIds.Count > _maxHistoryTurns && _turnRecords.Count > 0)
         {
-            ConversationTurnRecord oldest = _turnRecords[0];
-            _turnRecords.RemoveAt(0);
+            int dropIndex = -1;
+            for (int i = 0; i < _turnRecords.Count; i++)
+            {
+                if (!_turnUserMessages.ContainsKey(_turnRecords[i].TurnId))
+                {
+                    dropIndex = i;
+                    break;
+                }
+            }
+            if (dropIndex < 0)
+                break;
+
+            ConversationTurnRecord oldest = _turnRecords[dropIndex];
+            _turnRecords.RemoveAt(dropIndex);
             _committedResponseTurnIds.Remove(oldest.TurnId);
             for (int i = _history.Count - 1; i >= 1; i--)
             {
@@ -496,7 +543,8 @@ internal sealed class ConversationHistoryStore
         int turnsWithToolMessages = 0;
         for (int index = 0; index < _turnRecords.Count; index++)
         {
-            if (_turnRecords[index].ToolMessages.Count > 0)
+            ConversationTurnRecord record = _turnRecords[index];
+            if (record.ToolMessages.Count > 0 && !_turnUserMessages.ContainsKey(record.TurnId))
                 turnsWithToolMessages++;
         }
         if (turnsWithToolMessages <= _toolTranscriptRetentionTurns)
@@ -506,7 +554,7 @@ internal sealed class ConversationHistoryStore
         for (int index = 0; index < _turnRecords.Count && dropCount > 0; index++)
         {
             ConversationTurnRecord record = _turnRecords[index];
-            if (record.ToolMessages.Count == 0)
+            if (record.ToolMessages.Count == 0 || _turnUserMessages.ContainsKey(record.TurnId))
                 continue;
 
             for (int i = _history.Count - 1; i >= 1; i--)

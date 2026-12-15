@@ -80,10 +80,7 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     }
 
     public void PublishStateChanged(AssistantState from, AssistantState to)
-    {
-        if (!IsFaulted)
-            Enqueue(new PublicationEvent(PublicationEventKind.StateChanged, FromValue: (int)from, ToValue: (int)to));
-    }
+        => Enqueue(new PublicationEvent(PublicationEventKind.StateChanged, FromValue: (int)from, ToValue: (int)to));
 
     public void PublishWakeModeChanged(AssistantWakeMode from, AssistantWakeMode to)
         => Enqueue(new PublicationEvent(PublicationEventKind.WakeModeChanged, FromValue: (int)from, ToValue: (int)to));
@@ -181,6 +178,8 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     private void Enqueue(PublicationEvent item)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (IsFaulted)
+            return;
         if (!_channel.Writer.TryWrite(item))
             throw new InvalidOperationException("Assistant event publisher is no longer running.");
     }

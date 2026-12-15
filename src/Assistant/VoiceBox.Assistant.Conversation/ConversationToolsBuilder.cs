@@ -67,7 +67,9 @@ public sealed class ConversationToolsBuilder
             throw new InvalidOperationException("UseTools must register at least one tool or provider.");
 
         string? duplicateLocal = _tools
-            .GroupBy(static tool => tool.Descriptor.Name, StringComparer.Ordinal)
+            .GroupBy(
+                static tool => (tool.Descriptor ?? throw new InvalidOperationException("A local tool returned a null descriptor.")).Name,
+                StringComparer.Ordinal)
             .FirstOrDefault(static group => group.Count() > 1)?.Key;
         if (duplicateLocal is not null)
             throw new InvalidOperationException($"Local tool '{duplicateLocal}' is already registered.");

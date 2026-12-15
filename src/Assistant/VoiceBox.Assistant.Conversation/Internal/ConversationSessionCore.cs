@@ -16,6 +16,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
 {
     private readonly SemaphoreSlim _turnGate = new(1, 1);
     private readonly CancellationTokenSource _lifetimeCancellation = new();
+    private readonly CancellationToken _lifetimeToken;
     private readonly ConversationHistoryStore _history;
     private readonly LlmConversationOptions _options;
     private readonly IConversationContextProvider[] _contextProviders;
@@ -42,6 +43,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
         _contextProviders = contextProviders.ToArray();
         _executor = executor ?? throw new ArgumentNullException(nameof(executor));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _lifetimeToken = _lifetimeCancellation.Token;
     }
 
     public string ConversationId { get; }
@@ -101,7 +103,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-        using var linked = CreateLinkedCancellation(requestCancellationToken, enumeratorCancellationToken, runCancellationToken, _lifetimeCancellation.Token);
+        using var linked = CreateLinkedCancellation(requestCancellationToken, enumeratorCancellationToken, runCancellationToken, _lifetimeToken);
         CancellationToken token = linked.Token;
         await _turnGate.WaitAsync(token).ConfigureAwait(false);
 
@@ -152,6 +154,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
                             throw new InvalidOperationException("The conversation executor completed the turn more than once.");
                         }
                         finished = true;
+                        commitGate = finishedUpdate.CommitGate;
 
                         // Final cancellation check: once history commits, a later cancel must not
                         // roll the turn back.
@@ -162,10 +165,9 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
                             throw new InvalidOperationException("The conversation turn was not pending when it completed.");
                         }
                         committed = true;
-                        commitGate = finishedUpdate.CommitGate;
                         // Background work is released only after the foreground history commit and
                         // before ConversationCompleted becomes observable.
-                        finishedUpdate.CommitGate?.Commit();
+                        commitGate?.Commit();
                         yield return new ConversationCompleted(answer);
                         yield break;
                     default:

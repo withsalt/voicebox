@@ -19,7 +19,10 @@ internal sealed class StructuredLlmTurnClient(IToolCallingStreamLLMService servi
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var request = new LlmToolTurnRequest(transcript, catalog.ModelDefinitions, options.ToProviderOptions());
-        await foreach (LlmTurnEvent turnEvent in _service.StreamTurnAsync(request, cancellationToken).ConfigureAwait(false))
+        await foreach (LlmTurnEvent turnEvent in _service
+            .StreamTurnAsync(request, cancellationToken)
+            .WithCancellation(cancellationToken)
+            .ConfigureAwait(false))
         {
             switch (turnEvent)
             {

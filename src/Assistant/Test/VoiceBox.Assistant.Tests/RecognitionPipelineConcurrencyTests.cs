@@ -228,7 +228,12 @@ public sealed class RecognitionPipelineConcurrencyTests
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
         var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, timeline: null, NullLogger.Instance);
-        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, new VoiceAssistantListeningOptions { MinDurationMs = 0, MinRms = 0 }, nearEnd: null, speakerGate);
+        var listeningOptions = new VoiceAssistantListeningOptions
+        {
+            MinDurationMs = 0,
+            MinRms = 0,
+        };
+        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningOptions, nearEnd: null, speakerGate);
 
         using var provider = new ControlledAsrService();
         var session1 = new RecognitionSession(turnId: 1, operationId: 1);
@@ -263,6 +268,108 @@ public sealed class RecognitionPipelineConcurrencyTests
 
         float[] fedToSession1 = provider.GetFedAudio("direct-1").SelectMany(static c => c).ToArray();
         Assert.Equal([1.0f, 2.0f], fedToSession1);
+    }
+
+    [Fact]
+    public async Task SpeechBoundaryIngress_PendingListeningProjection_SettlesAcrossConcurrentConsumerBackToBackAndClosedMailbox()
+    {
+        using var mailbox = new ControlMailbox();
+        var stateStore = new TurnStateStore();
+        var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
+        using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
+        var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, timeline: null, NullLogger.Instance);
+        var listeningOptions = new VoiceAssistantListeningOptions
+        {
+            MinDurationMs = 0,
+            MinRms = 0,
+        };
+        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningOptions, nearEnd: null, speakerGate);
+
+        // 1. Concurrent immediate consumer must never leave HasPendingListeningProjection stuck true (BUG-014).
+        int settledCount = 0;
+        using var batchSettled = new SemaphoreSlim(0);
+        mailbox.Bind(new DelegateMailboxHandler(msg =>
+        {
+            if (msg.Kind == ControlMessageKind.SpeechStarted)
+            {
+                ingress.SettlePendingSpeechStart(msg.OperationId);
+                Interlocked.Increment(ref settledCount);
+                batchSettled.Release();
+            }
+            return new ControlVerdict(Accepted: true, StateChanged: false);
+        }));
+        mailbox.EnsureStarted();
+
+        // Pace within ControlMailbox critical-lane capacity so every enqueue races directly with immediate consumer settlement.
+        for (int i = 0; i < 200; i++)
+        {
+            ingress.OnSpeechStarted(this, EventArgs.Empty);
+            await batchSettled.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(ingress.HasPendingListeningProjection);
+        }
+
+        Assert.Equal(200, Volatile.Read(ref settledCount));
+        Assert.False(ingress.HasPendingListeningProjection);
+
+        mailbox.RequestStop();
+        mailbox.WaitForCompletion();
+
+        // 2. Back-to-back utterances in one admission epoch settle individually by utteranceId (fresh mailbox without consumer).
+        using var manualMailbox = new ControlMailbox();
+        var manualIngress = new SpeechBoundaryIngress(manualMailbox, stateStore, listeningOptions, nearEnd: null, speakerGate);
+        manualIngress.OnSpeechStarted(this, EventArgs.Empty);
+        manualIngress.OnSpeechStarted(this, EventArgs.Empty);
+        Assert.True(manualMailbox.TryReadCriticalForTest(out ControlMessage first));
+        Assert.True(manualMailbox.TryReadCriticalForTest(out ControlMessage second));
+        Assert.True(manualIngress.HasPendingListeningProjection);
+        manualIngress.SettlePendingSpeechStart(first.OperationId);
+        Assert.True(manualIngress.HasPendingListeningProjection);
+        manualIngress.SettlePendingSpeechStart(second.OperationId);
+        Assert.False(manualIngress.HasPendingListeningProjection);
+
+        // 3. ResetAfterWakeupInterrupt clears any pending projection immediately.
+        manualIngress.OnSpeechStarted(this, EventArgs.Empty);
+        Assert.True(manualIngress.HasPendingListeningProjection);
+        manualIngress.ResetAfterWakeupInterrupt();
+        Assert.False(manualIngress.HasPendingListeningProjection);
+
+        // 4. Closed mailbox (TryEnqueueCritical returns false) must not leave projection stuck true.
+        manualMailbox.Dispose();
+        manualIngress.OnSpeechStarted(this, EventArgs.Empty);
+        Assert.False(manualIngress.HasPendingListeningProjection);
+    }
+
+    [Fact]
+    public async Task RecognitionPipeline_FinishSessionUnrequestedTimeout_ReportsFailedWhileRequestedCancelReportsCancelled()
+    {
+        using var provider = new ControlledAsrService();
+        var publisher = new RecordingRecognitionSignalPublisher();
+        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        publisher.OnStarted = (turnId, sessionId) => Assert.True(pipeline.TryAcceptStartedSession(turnId, sessionId, out _, out _));
+
+        // 1. Provider throws TaskCanceledException (e.g. HTTP timeout) while caller token is NOT cancelled -> Failed (BUG-016).
+        provider.ThrowOnFinishForSession = "session-1";
+        provider.FinishExceptionFactory = static () => new TaskCanceledException("Simulated ASR HTTP timeout.");
+        RecognitionSession? first = pipeline.OpenSession(turnId: 1, operationId: 901, CancellationToken.None, initialAudio: null, out _);
+        Assert.NotNull(first);
+        await pipeline.StartProviderSessionAsync(first, CancellationToken.None);
+
+        RecognitionOutcome timeoutOutcome = await pipeline.FinishAsync(1, "session-1", TimeSpan.FromMilliseconds(150), CancellationToken.None);
+        Assert.Equal(RecognitionOutcomeKind.Failed, timeoutOutcome.Kind);
+        Assert.Equal("VBX-CTRL-013", timeoutOutcome.Failure.Code);
+        Assert.Equal("session-failed", timeoutOutcome.Failure.MessageKey);
+
+        // 2. Caller token IS cancelled -> Cancelled.
+        using var cancelCts = new CancellationTokenSource();
+        provider.ThrowOnFinishForSession = null;
+        RecognitionSession? second = pipeline.OpenSession(turnId: 2, operationId: 902, cancelCts.Token, initialAudio: null, out _);
+        Assert.NotNull(second);
+        await pipeline.StartProviderSessionAsync(second, cancelCts.Token);
+        cancelCts.Cancel();
+
+        RecognitionOutcome cancelledOutcome = await pipeline.FinishAsync(2, "session-2", TimeSpan.FromMilliseconds(150), cancelCts.Token);
+        Assert.Equal(RecognitionOutcomeKind.Cancelled, cancelledOutcome.Kind);
+        Assert.Equal("VBX-CTRL-012", cancelledOutcome.Failure.Code);
     }
 
     [Fact]
@@ -396,6 +503,8 @@ public sealed class RecognitionPipelineConcurrencyTests
         public string FinishText { get; set; } = "识别成功";
         public string? ThrowOnReadStreamForSession { get; set; }
         public string? ThrowOnFeedForSession { get; set; }
+        public string? ThrowOnFinishForSession { get; set; }
+        public Func<Exception>? FinishExceptionFactory { get; set; }
         public Action<string>? OnFeedAudio { get; set; }
         public int StartCount => Volatile.Read(ref _nextSession);
         public int CancelCount => Volatile.Read(ref _cancelCount);
@@ -438,6 +547,8 @@ public sealed class RecognitionPipelineConcurrencyTests
         public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
+            if (StringComparer.Ordinal.Equals(sessionId, ThrowOnFinishForSession))
+                throw FinishExceptionFactory?.Invoke() ?? new InvalidOperationException("Simulated ASR finish failure.");
             return Task.FromResult<AsrResult?>(new AsrResult { Text = FinishText });
         }
 
@@ -509,5 +620,12 @@ public sealed class RecognitionPipelineConcurrencyTests
         }
 
         public Task<RecognitionOutcome> WaitForFailureAsync(TimeSpan timeout) => _firstFailure.Task.WaitAsync(timeout);
+    }
+
+    private sealed class DelegateMailboxHandler(Func<ControlMessage, ControlVerdict> onMessage) : IControlMailboxHandler
+    {
+        public ControlVerdict HandleMessage(ControlMessage message) => onMessage(message);
+
+        public void HandleTerminalFault(Kernel.Signals.AssistantFailure failure) { }
     }
 }

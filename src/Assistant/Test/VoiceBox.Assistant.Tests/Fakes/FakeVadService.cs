@@ -7,15 +7,14 @@ internal sealed class FakeVadService : IVoiceActivityDetectService
 {
     public bool Disposed { get; private set; }
     public int ResetCount { get; private set; }
+    public int PredictCount { get; private set; }
 
     public event EventHandler<VADEventArgs>? OnSpeechEnded;
     public event EventHandler<EventArgs>? OnSpeechStarted;
     public event EventHandler<VADEventArgs>? OnSpeaking;
     public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
 
-    public void Predict(ReadOnlySpan<float> audioData)
-    {
-    }
+    public void Predict(ReadOnlySpan<float> audioData) => PredictCount++;
 
     public void EmitSpeechStarted() => OnSpeechStarted?.Invoke(this, EventArgs.Empty);
 

@@ -13,7 +13,9 @@ internal sealed class ToolArgumentValidator(bool validateSchema = true)
 {
     private const int MaxReportedViolations = 8;
 
-    private readonly ConcurrentDictionary<ConversationToolId, JsonSchema?> _schemas = new();
+    private readonly ConcurrentDictionary<ConversationToolId, CachedSchema> _schemas = new();
+
+    public void Clear() => _schemas.Clear();
 
     /// <summary>Returns JSON errors for invalid arguments. An unusable schema is skipped.</summary>
     public string? Validate(ToolCatalogEntry tool, JsonElement arguments)
@@ -28,7 +30,13 @@ internal sealed class ToolArgumentValidator(bool validateSchema = true)
         if (!validateSchema)
             return null;
 
-        JsonSchema? schema = _schemas.GetOrAdd(tool.Id, static (_, schemaJson) => TryCompile(schemaJson), tool.Descriptor.InputSchemaJson);
+        string schemaJson = tool.Descriptor.InputSchemaJson;
+        if (!_schemas.TryGetValue(tool.Id, out CachedSchema? cached) || !string.Equals(cached.SchemaJson, schemaJson, StringComparison.Ordinal))
+        {
+            cached = new CachedSchema(schemaJson, TryCompile(schemaJson));
+            _schemas[tool.Id] = cached;
+        }
+        JsonSchema? schema = cached.Schema;
         if (schema is null)
             return null;
 
@@ -98,6 +106,8 @@ internal sealed class ToolArgumentValidator(bool validateSchema = true)
             Collect(nested, violations);
         }
     }
+
+    private sealed record CachedSchema(string SchemaJson, JsonSchema? Schema);
 
     private sealed record ValidationFailure(string Error, string Message, IReadOnlyList<Violation> Violations);
 

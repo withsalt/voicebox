@@ -84,7 +84,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.Responses.Cancel(ownerTurnId);
 
         // Step 4 (EO-12 / EO-13): Publish Accepted strictly BEFORE StateChanged(Speaking -> Listening).
-        string reason = deps.IdentityRequired ? SpeakerMatchReason : AudioConfirmedReason;
+        string reason = lease.IdentityRequired ? SpeakerMatchReason : AudioConfirmedReason;
         PublishBargeInValidation(BargeInValidationKind.Accepted, reason, BargeInTriggerSource.NearEndWindow, diagnostics);
 
         // Step 5 (EO-13): Commit new TurnState(Listening) and publish StateChanged(Speaking -> Listening).
@@ -99,6 +99,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         {
             deps.NearEnd.Abort(in lease);
             deps.Candidates.Clear();
+            deps.SpeakerGate.Reset();
             ObserveBenchmarkProgress();
             return new ControlVerdict(Accepted: true, StateChanged: true);
         }
@@ -110,6 +111,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
             deps.Logger.LogWarning("Near-end capture commit rejected after barge-in state transition: turnId={TurnId}.", newTurnId);
         }
         deps.Candidates.Clear();
+        deps.SpeakerGate.Reset();
         ObserveBenchmarkProgress();
 
         if (deps.Logger.IsEnabled(LogLevel.Debug))
@@ -201,8 +203,8 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
 
         _ = engine.CommitStateAndPublish(idle);
         deps.Responses.Cancel(interruptedTurnId);
-        // Do NOT return to wake word in single-turn mode: the user just issued an in-session wake word and replay follows immediately.
-        engine.CompleteTurn(interruptedTurnId, endConversationRequested: false, wasActiveTurn: true, suppressWakeWordReturn: true);
+        // Do NOT return to wake word or open input early: the user just issued an in-session wake word and replay follows immediately.
+        engine.CompleteTurn(interruptedTurnId, endConversationRequested: false, wasActiveTurn: true, suppressWakeWordReturn: true, openInput: false);
 
         if (abandonedAsr is not null)
             _ = deps.Tasks.Track(deps.Recognition.CancelSessionAsync(abandonedAsr), "recognition.cleanup-abandoned-session", interruptedTurnId);

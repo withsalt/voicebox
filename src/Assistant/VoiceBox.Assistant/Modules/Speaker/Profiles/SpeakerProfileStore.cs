@@ -372,7 +372,7 @@ public static class SpeakerProfileStore
             throw new InvalidDataException($"Speaker embedding from '{source}' is not valid Base64.", ex);
         }
 
-        if (bytes.Length != embeddingSize * sizeof(float))
+        if (embeddingSize <= 0 || bytes.Length != (long)embeddingSize * sizeof(float))
         {
             throw new InvalidDataException(
                 $"Speaker embedding from '{source}' byte length {bytes.Length} is invalid for {embeddingSize} dimensions.");

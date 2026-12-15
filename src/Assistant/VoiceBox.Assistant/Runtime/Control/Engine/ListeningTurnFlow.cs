@@ -41,14 +41,14 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
     {
         if (!deps.SpeechIngress.IsCurrentAdmissionEpoch(admissionEpoch))
         {
-            deps.SpeechIngress.SettlePendingSpeechStart(admissionEpoch);
+            deps.SpeechIngress.SettlePendingSpeechStart(utteranceId);
             return ControlVerdict.Rejected;
         }
 
         _currentAdmissionEpoch = admissionEpoch;
         _currentUtteranceId = utteranceId;
         HandleSpeechStartedCore(endpointObservationApplied, wakeupReplayAuthorized, admissionEpoch, utteranceId);
-        deps.SpeechIngress.SettlePendingSpeechStart(admissionEpoch);
+        deps.SpeechIngress.SettlePendingSpeechStart(utteranceId);
         DrainSpeechIngressAudio(utteranceId);
         return new ControlVerdict(Accepted: true, StateChanged: false);
     }
@@ -84,6 +84,9 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
     public ControlVerdict HandleSpeakerGateResolved(VadSpeakerGateVerdict verdict)
     {
+        if (!deps.SpeakerGate.TryConsumeVerdict(verdict.Generation))
+            return ControlVerdict.Rejected;
+
         if (verdict.Purpose == SpeakerVerificationPurpose.SingleTalk)
         {
             ApplySingleTalkVerdict(verdict.Status, verdict.VerificationStatus, resetGate: false);
@@ -100,10 +103,13 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         if (decision.Kind == SpeakingDecisionKind.ConfirmedBargeIn && decision.OldState == AssistantState.Thinking)
         {
             RecognitionSession? session = bargeIn.HandleThinkingBargeIn(decision, BargeInTriggerSource.Vad);
-            if (verdict.PendingSpeechEnd is { } duration)
-                HandleSpeechEndedCore(duration);
-            else if (session is not null)
-                _ = deps.SpeechIngress.AttachDirectSession(session, _currentAdmissionEpoch, _currentUtteranceId);
+            if (session is not null)
+            {
+                if (verdict.PendingSpeechEnd is { } duration)
+                    HandleSpeechEndedCore(duration);
+                else
+                    _ = deps.SpeechIngress.AttachDirectSession(session, _currentAdmissionEpoch, _currentUtteranceId);
+            }
         }
 
         return ControlVerdict.Rejected;
@@ -206,6 +212,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         if (!isCurrentListeningTurn)
             return ControlVerdict.Rejected;
 
+        AssistantState previousState = current.ConversationState;
         bool wasPlaybackBargeIn = current.IsPlaybackBargeIn;
         bool wasActive = false;
         bool stateChanged = false;
@@ -213,7 +220,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         if (TurnStateMachine.TryReturnToIdle(current, turnId, out TurnState idle))
         {
             wasActive = true;
-            stateChanged = engine.CommitStateAndPublish(idle);
+            stateChanged = previousState != AssistantState.Idle;
+            engine.CommitStateOnly(idle);
         }
 
         if (wasPlaybackBargeIn)
@@ -225,7 +233,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         _skipSingleTalkForWakeupReplay = false;
 
         if (wasActive)
-            engine.CompleteTurn(turnId, endConversationRequested: false, wasActiveTurn: true);
+            engine.CompleteTurnAndPublishIdle(turnId, previousState, endConversationRequested: false, wasActiveTurn: true);
 
         return new ControlVerdict(Accepted: true, StateChanged: stateChanged);
     }
@@ -581,10 +589,11 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
     private void CompleteTurnWithoutResponse(long turnId)
     {
-        if (TurnStateMachine.TryReturnToIdle(engine.CurrentState, turnId, out TurnState idle))
+        TurnState current = engine.CurrentState;
+        if (TurnStateMachine.TryReturnToIdle(current, turnId, out TurnState idle))
         {
-            _ = engine.CommitStateAndPublish(idle);
-            engine.CompleteTurn(turnId, endConversationRequested: false, wasActiveTurn: true);
+            engine.CommitStateOnly(idle);
+            engine.CompleteTurnAndPublishIdle(turnId, current.ConversationState, endConversationRequested: false, wasActiveTurn: true);
         }
         else
         {

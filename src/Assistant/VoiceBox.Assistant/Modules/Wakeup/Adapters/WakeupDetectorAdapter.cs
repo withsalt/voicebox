@@ -16,27 +16,29 @@ internal sealed class WakeupDetectorAdapter
 
     private long _transitionVersion;
     private bool _requestedActive;
+    private bool _providerRunning;
     private bool _disposed;
-    private int _gateActive;
+    private long _gateState;
     private int _providerThreadId;
 
-    public WakeupDetectorAdapter(IWakeupService wakeup)
-        => _wakeup = wakeup ?? throw new ArgumentNullException(nameof(wakeup));
+    public WakeupDetectorAdapter(IWakeupService wakeup) => _wakeup = wakeup ?? throw new ArgumentNullException(nameof(wakeup));
 
-    private bool IsGateActive => Volatile.Read(ref _gateActive) != 0;
+    private bool IsGateActive => (Volatile.Read(ref _gateState) & 1L) != 0;
+
+    private long GateEpoch => Volatile.Read(ref _gateState) >> 1;
 
     public void Subscribe(EventHandler<WakeupEventArgs> handler) => _wakeup.OnWakeup += handler;
 
     public void Unsubscribe(EventHandler<WakeupEventArgs> handler) => _wakeup.OnWakeup -= handler;
 
-    /// <summary>Updates the lock-free gate-active latch without acquiring <see cref="_stateLock"/>.</summary>
-    public void SetGateActive(bool active) => Volatile.Write(ref _gateActive, active ? 1 : 0);
+    /// <summary>Updates the lock-free gate epoch and active latch without acquiring <see cref="_stateLock"/>.</summary>
+    public void SetGateState(long epoch, bool active) => Volatile.Write(ref _gateState, (epoch << 1) | (active ? 1L : 0L));
 
-    public void StartIfActive() => RunTransition(active: true, requireGateState: true);
+    public void StartIfCurrent(long epoch) => RunTransition(epoch, active: true, requireGateState: true, stopBeforeStartIfRunning: false);
 
-    public void StopIfInactive() => RunTransition(active: false, requireGateState: false);
+    public void EnsureStartedFreshIfCurrent(long epoch) => RunTransition(epoch, active: true, requireGateState: true, stopBeforeStartIfRunning: true);
 
-    public void StopIfActive() => RunTransition(active: false, requireGateState: true);
+    public void StopIfCurrent(long epoch, bool requireGateState) => RunTransition(epoch, active: false, requireGateState, stopBeforeStartIfRunning: false);
 
     public void FeedIfActive(ReadOnlySpan<float> audio)
     {
@@ -57,12 +59,12 @@ internal sealed class WakeupDetectorAdapter
         }
     }
 
-    public void RestartIfActive()
+    public void RestartIfCurrent(long epoch)
     {
         long version;
         lock (_stateLock)
         {
-            if (_disposed || !IsGateActive)
+            if (_disposed || !IsGateActive || GateEpoch != epoch)
                 return;
 
             _requestedActive = true;
@@ -72,13 +74,17 @@ internal sealed class WakeupDetectorAdapter
         bool enteredGate = EnterProviderGate();
         try
         {
-            if (!IsCurrentTransition(version, active: true, requireGateState: true))
+            if (!IsCurrentTransition(version, epoch, active: true, requireGateState: true))
                 return;
 
             _wakeup.Stop();
+            _providerRunning = false;
 
-            if (IsCurrentTransition(version, active: true, requireGateState: true))
+            if (IsCurrentTransition(version, epoch, active: true, requireGateState: true))
+            {
                 _wakeup.Start();
+                _providerRunning = true;
+            }
         }
         finally
         {
@@ -88,7 +94,7 @@ internal sealed class WakeupDetectorAdapter
 
     public void Dispose()
     {
-        Volatile.Write(ref _gateActive, 0);
+        Volatile.Write(ref _gateState, 0);
         lock (_stateLock)
         {
             if (_disposed)
@@ -101,15 +107,14 @@ internal sealed class WakeupDetectorAdapter
 
         bool enteredGate = EnterProviderGate();
         ExitProviderGate(enteredGate);
-        _providerGate.Dispose();
     }
 
-    private void RunTransition(bool active, bool requireGateState)
+    private void RunTransition(long epoch, bool active, bool requireGateState, bool stopBeforeStartIfRunning)
     {
         long version;
         lock (_stateLock)
         {
-            if (_disposed || IsGateActive != requireGateState)
+            if (_disposed || IsGateActive != requireGateState || GateEpoch != epoch)
                 return;
 
             _requestedActive = active;
@@ -119,13 +124,27 @@ internal sealed class WakeupDetectorAdapter
         bool enteredGate = EnterProviderGate();
         try
         {
-            if (!IsCurrentTransition(version, active, requireGateState))
+            if (!IsCurrentTransition(version, epoch, active, requireGateState))
                 return;
 
             if (active)
+            {
+                if (stopBeforeStartIfRunning && _providerRunning)
+                {
+                    _wakeup.Stop();
+                    _providerRunning = false;
+                    if (!IsCurrentTransition(version, epoch, active, requireGateState))
+                        return;
+                }
+
                 _wakeup.Start();
+                _providerRunning = true;
+            }
             else
+            {
                 _wakeup.Stop();
+                _providerRunning = false;
+            }
         }
         finally
         {
@@ -133,10 +152,10 @@ internal sealed class WakeupDetectorAdapter
         }
     }
 
-    private bool IsCurrentTransition(long version, bool active, bool requireGateState)
+    private bool IsCurrentTransition(long version, long epoch, bool active, bool requireGateState)
     {
         lock (_stateLock)
-            return !_disposed && _transitionVersion == version && _requestedActive == active && IsGateActive == requireGateState;
+            return !_disposed && _transitionVersion == version && _requestedActive == active && IsGateActive == requireGateState && GateEpoch == epoch;
     }
 
     private bool EnterProviderGate()

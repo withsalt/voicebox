@@ -57,6 +57,20 @@ internal sealed class RecentOwnerMatchState
         }
     }
 
+    public void InvalidateCurrentStream()
+    {
+        lock (_lock)
+        {
+            if (!_active)
+                return;
+
+            _runGeneration++;
+            _hasMatch = false;
+            _lastMatchEpoch = 0;
+            _lastMatchEvidenceEnd = 0;
+        }
+    }
+
     public RecentOwnerMatchSnapshot CaptureSnapshot(long currentTimelineEpoch)
     {
         lock (_lock)

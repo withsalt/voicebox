@@ -7,4 +7,5 @@ internal sealed record VadSpeakerGateVerdict(
     SpeakerVerificationPurpose Purpose,
     BargeInSpeakerGateStatus Status,
     SpeakerVerificationStatus VerificationStatus,
-    TimeSpan? PendingSpeechEnd);
+    TimeSpan? PendingSpeechEnd,
+    long Generation = 0);

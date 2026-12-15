@@ -32,7 +32,8 @@ internal sealed class SpeechBoundaryIngress
     private long _utteranceId;
     private bool _inSpeech;
     private long _speechAdmissionEpoch;
-    private long _pendingSpeechStartProjection;
+    private long _pendingSpeechStartUtteranceId;
+    private long _settledSpeechStartUtteranceId;
     private int _speechAudioDrainScheduled;
     private long _authorizedWakeupReplayEpoch = -1;
 
@@ -52,7 +53,7 @@ internal sealed class SpeechBoundaryIngress
 
     public long AdmissionEpoch => Volatile.Read(ref _speechAdmissionEpoch);
 
-    public bool HasPendingListeningProjection => Volatile.Read(ref _pendingSpeechStartProjection) == AdmissionEpoch + 1;
+    public bool HasPendingListeningProjection => Volatile.Read(ref _pendingSpeechStartUtteranceId) > Volatile.Read(ref _settledSpeechStartUtteranceId);
 
     public void BeginWakeupReplay()
     {
@@ -68,6 +69,8 @@ internal sealed class SpeechBoundaryIngress
 
     public void OnSpeechStarted(object? sender, EventArgs e)
     {
+        AssistantState currentState = _turnState.ConversationState;
+        bool shouldProjectListening = currentState == AssistantState.Idle && _listeningOptions.MinDurationMs == 0 && _listeningOptions.MinRms == 0;
         long admissionEpoch;
         long utteranceId;
         bool wakeupReplayAuthorized;
@@ -80,16 +83,17 @@ internal sealed class SpeechBoundaryIngress
             wakeupReplayAuthorized = _authorizedWakeupReplayEpoch == admissionEpoch;
             if (wakeupReplayAuthorized)
                 _authorizedWakeupReplayEpoch = -1;
+            if (shouldProjectListening)
+                MarkPendingSpeechStart(utteranceId);
         }
 
-        AssistantState currentState = _turnState.ConversationState;
         bool activeCapture = _nearEnd?.HasActiveCapture == true;
         if (currentState == AssistantState.Speaking || activeCapture)
             _nearEnd?.ObserveEndpointSpeechStarted();
 
         bool accepted = _mailbox.TryEnqueueCritical(ControlMessage.SpeechStarted(activeCapture, admissionEpoch, wakeupReplayAuthorized, utteranceId));
-        if (accepted && currentState == AssistantState.Idle && _listeningOptions.MinDurationMs == 0 && _listeningOptions.MinRms == 0)
-            MarkPendingSpeechStart(admissionEpoch);
+        if (!accepted && shouldProjectListening)
+            SettlePendingSpeechStart(utteranceId);
     }
 
     public void OnSpeaking(object? sender, VADEventArgs e)
@@ -281,17 +285,16 @@ internal sealed class SpeechBoundaryIngress
 
     public bool IsCurrentAdmissionEpoch(long admissionEpoch) => admissionEpoch == AdmissionEpoch;
 
-    public void SettlePendingSpeechStart(long admissionEpoch)
-        => Interlocked.CompareExchange(ref _pendingSpeechStartProjection, 0, admissionEpoch + 1);
+    public void SettlePendingSpeechStart(long utteranceId) => AdvanceMonotonic(ref _settledSpeechStartUtteranceId, utteranceId);
 
     public void ResetAfterWakeupInterrupt()
     {
-        Volatile.Write(ref _pendingSpeechStartProjection, 0);
         lock (_lock)
         {
             _directSession = null;
             _inSpeech = false;
             _deferredSpeakingAudio.Clear();
+            AdvanceMonotonic(ref _settledSpeechStartUtteranceId, _utteranceId);
             Interlocked.Increment(ref _speechAdmissionEpoch);
         }
     }
@@ -302,13 +305,14 @@ internal sealed class SpeechBoundaryIngress
         _mailbox.TryTerminate(new AssistantFailure("VBX-CTRL-020", "capacity", "recognition-audio-data-plane", reason));
     }
 
-    private void MarkPendingSpeechStart(long admissionEpoch)
+    private void MarkPendingSpeechStart(long utteranceId) => AdvanceMonotonic(ref _pendingSpeechStartUtteranceId, utteranceId);
+
+    private static void AdvanceMonotonic(ref long target, long value)
     {
-        long token = admissionEpoch + 1;
-        long observed = Volatile.Read(ref _pendingSpeechStartProjection);
-        while (observed < token)
+        long observed = Volatile.Read(ref target);
+        while (observed < value)
         {
-            long replaced = Interlocked.CompareExchange(ref _pendingSpeechStartProjection, token, observed);
+            long replaced = Interlocked.CompareExchange(ref target, value, observed);
             if (replaced == observed)
                 return;
             observed = replaced;

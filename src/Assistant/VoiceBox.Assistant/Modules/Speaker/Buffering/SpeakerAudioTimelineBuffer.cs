@@ -44,10 +44,14 @@ internal sealed class SpeakerAudioTimelineBuffer
 
     public int GapGeneration => Volatile.Read(ref _gapGeneration);
 
-    public bool Append(in SpeakerCaptureFrame frame) => Append(in frame, out _, out _);
+    public bool Append(in SpeakerCaptureFrame frame) => Append(in frame, out _, out _, out _);
 
     public bool Append(in SpeakerCaptureFrame frame, out long streamEpoch, out long retainedStart)
+        => Append(in frame, out streamEpoch, out retainedStart, out _);
+
+    public bool Append(in SpeakerCaptureFrame frame, out long streamEpoch, out long retainedStart, out bool timelineReset)
     {
+        timelineReset = false;
         if (!frame.IsValid || frame.SampleRate != _sampleRate || frame.Channels != 1)
         {
             lock (_lock)
@@ -84,6 +88,7 @@ internal sealed class SpeakerAudioTimelineBuffer
                     _end = range.StartSample;
                     _qualityRing.ResetFrames();
                     _qualityRing.ResetPending();
+                    timelineReset = true;
                 }
 
                 _segmentStart = range.StartSample;

@@ -2,6 +2,7 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.State;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Timeline;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -435,6 +436,57 @@ public sealed class RenderAwareDelayAlignmentTests
         for (int i = 19; i < 30; i++)
             detector.Push(CreateHop(i), null, decisionEnabled: true);
         Assert.Equal(0, detector.GetSnapshot().ObservationCount);
+    }
+
+    [Fact]
+    public void TimelineMonoResampler_RoundingDownSampleRate_DoesNotReadBeforeInitialTimelineStart()
+    {
+        // At 44056 Hz, step = 44056 / 16000.0 rounds down in IEEE-754 double so 46000 * step = 126660.99999999999 < 126661.
+        // Without adjusting initial _nextTargetSample, ReadMono threw InvalidOperationException on the first chunk.
+        const uint sampleRate = 44056;
+        const long startFrame = 126661;
+        var resampler = new TimelineMonoResampler();
+        var buffer = new BoundedFractionalRenderBuffer(2048);
+        var samples = new float[1000];
+        for (int i = 0; i < samples.Length; i++)
+            samples[i] = 0.25f;
+
+        var range = new CaptureRange(StreamEpoch: 1, 1, 1, startFrame, startFrame + samples.Length, TimestampTicks: 1);
+        CaptureSignalTimeline timeline = CaptureSignalTimeline.FromWholeBuffer(in range, samples.Length);
+
+        resampler.Append(in timeline, samples, sampleRate, channels: 1, originSample: 0, streamEpoch: 1, buffer);
+        Assert.True(buffer.Count > 0);
+        Assert.Equal(46001, buffer.StartSample);
+    }
+
+    [Fact]
+    public void RenderAwareDetectorMetrics_RecordDelaySelection_DistinguishesLocalExternalAndUnselected()
+    {
+        var metrics = new RenderAwareDetectorMetrics();
+        var guard = new AcousticPathChangeGuard(0);
+
+        // Local unrefined estimate at 0 samples suppressed (selected = default) must report LastSelectedDelayWasLocal = false.
+        var localZero = new RenderDelayEstimate(HasEstimate: true, DelaySamples: 0.0, Confidence: 0.65, IsRefined: false);
+        RenderDelayEstimate unselected = default;
+        metrics.RecordDelaySelection(in localZero, in unselected);
+        var snapshot1 = metrics.BuildSnapshot(false, 0f, 0f, false, default, 1, 0, 0, RenderTimelineStatus.Valid, false, guard, 0, 16000);
+        Assert.True(double.IsNaN(snapshot1.LastSelectedDelayMs));
+        Assert.False(snapshot1.LastSelectedDelayWasLocal);
+
+        // External hint matching local delay samples must report LastSelectedDelayWasLocal = false.
+        var local160 = new RenderDelayEstimate(HasEstimate: true, DelaySamples: 160.0, Confidence: 0.65, IsRefined: false);
+        var external160 = new RenderDelayEstimate(HasEstimate: true, DelaySamples: 160.0, Confidence: 0.85, IsRefined: true, IsExternalHint: true);
+        metrics.RecordDelaySelection(in local160, in external160);
+        var snapshot2 = metrics.BuildSnapshot(false, 0f, 0f, false, default, 1, 0, 0, RenderTimelineStatus.Valid, false, guard, 0, 16000);
+        Assert.Equal(10.0, snapshot2.LastSelectedDelayMs);
+        Assert.False(snapshot2.LastSelectedDelayWasLocal);
+
+        // Genuine local refined estimate selected must report LastSelectedDelayWasLocal = true.
+        var localRefined = new RenderDelayEstimate(HasEstimate: true, DelaySamples: 320.0, Confidence: 0.95, IsRefined: true);
+        metrics.RecordDelaySelection(in localRefined, in localRefined);
+        var snapshot3 = metrics.BuildSnapshot(false, 0f, 0f, false, default, 1, 0, 0, RenderTimelineStatus.Valid, false, guard, 0, 16000);
+        Assert.Equal(20.0, snapshot3.LastSelectedDelayMs);
+        Assert.True(snapshot3.LastSelectedDelayWasLocal);
     }
 
     private static void EstablishDelay(RenderAwarePlaybackBargeInDetector detector)

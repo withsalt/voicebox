@@ -90,6 +90,8 @@ public sealed class ConversationBuilder
 
         var tools = new ConversationToolsBuilder();
         configure(tools);
+        if (_toolsBuilder is not null)
+            throw new InvalidOperationException("Tools are already configured for this builder.");
         _toolsBuilder = tools;
         return this;
     }

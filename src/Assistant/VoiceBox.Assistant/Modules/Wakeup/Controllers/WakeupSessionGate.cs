@@ -39,6 +39,7 @@ internal sealed class WakeupSessionGate : IDisposable
     // gate consults the authorization up to three times per frame (before append, after append,
     // after the detector feed); the same position is never evaluated twice.
     private long _waitingEvaluatedCaptureEnd = -1;
+    private long _detectorEpoch;
     private bool _started;
     private bool _disposed;
 
@@ -122,6 +123,7 @@ internal sealed class WakeupSessionGate : IDisposable
 
     public void Start()
     {
+        long startEpoch;
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -130,22 +132,23 @@ internal sealed class WakeupSessionGate : IDisposable
             _pendingWakeup = null;
             _speakerSession?.Reset();
             _timeline.ResetOrigin();
-            _detector.SetGateActive(true);
+            startEpoch = AdvanceDetectorEpochLocked(gateActive: true);
         }
-        _detector.StartIfActive();
+        _detector.StartIfCurrent(startEpoch);
     }
 
     public void Stop()
     {
+        long stopEpoch;
         lock (_lock)
         {
             _started = false;
             _pendingWakeup = null;
             _speakerSession?.Reset();
             _timeline.ResetOrigin();
-            _detector.SetGateActive(false);
+            stopEpoch = AdvanceDetectorEpochLocked(gateActive: false);
         }
-        _detector.StopIfInactive();
+        _detector.StopIfCurrent(stopEpoch, requireGateState: false);
     }
 
     public WakeupAudioDecision OnAudio(in ProcessedCaptureFrame frame)
@@ -160,6 +163,8 @@ internal sealed class WakeupSessionGate : IDisposable
             throw new InvalidOperationException("Wakeup audio does not match its capture timeline or configured format.");
 
         bool restartForDiscontinuity = false;
+        long restartEpoch = 0;
+        long completedBeforeEpoch = 0;
         bool feedWakeDetector = false;
         WakeupAudioRoute routeBeforeFeed = WakeupAudioRoute.WakeDetectorOnly;
         WakeupAudioDecision? completedBeforeFeed = null;
@@ -180,6 +185,7 @@ internal sealed class WakeupSessionGate : IDisposable
                 _speakerSession?.Reset();
                 _timeline.ClearForDiscontinuity(in sourceRange);
                 restartForDiscontinuity = true;
+                restartEpoch = AdvanceDetectorEpochLocked(gateActive: true);
             }
 
             // A wake event raised by the previous KWS feed is evaluated before the
@@ -189,6 +195,7 @@ internal sealed class WakeupSessionGate : IDisposable
             if (beforeAppend.HasValue)
             {
                 completedBeforeFeed = TouchAcceptedWakeupLocked(beforeAppend.Value);
+                completedBeforeEpoch = AdvanceDetectorEpochLocked(gateActive: true);
             }
             else
             {
@@ -199,6 +206,7 @@ internal sealed class WakeupSessionGate : IDisposable
                 if (pending.HasValue)
                 {
                     completedBeforeFeed = TouchAcceptedWakeupLocked(pending.Value);
+                    completedBeforeEpoch = AdvanceDetectorEpochLocked(gateActive: true);
                 }
                 else
                 {
@@ -210,16 +218,17 @@ internal sealed class WakeupSessionGate : IDisposable
 
         if (completedBeforeFeed.HasValue)
         {
-            _detector.StartIfActive();
+            _detector.EnsureStartedFreshIfCurrent(completedBeforeEpoch);
             return completedBeforeFeed.Value;
         }
         if (restartForDiscontinuity)
-            _detector.RestartIfActive();
+            _detector.RestartIfCurrent(restartEpoch);
         if (feedWakeDetector)
             _detector.FeedIfActive(audio);
 
         WakeupAudioDecision? completedAfterFeed;
         WakeupAudioDecision noWakeupDecision;
+        long completedAfterEpoch = 0;
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -227,7 +236,10 @@ internal sealed class WakeupSessionGate : IDisposable
                 return CreateStoppedDecisionLocked();
             completedAfterFeed = TryConsumeWakeupLocked(frame.SourceRange.EndSampleExclusive);
             if (completedAfterFeed.HasValue)
+            {
                 completedAfterFeed = TouchAcceptedWakeupLocked(completedAfterFeed.Value);
+                completedAfterEpoch = AdvanceDetectorEpochLocked(gateActive: true);
+            }
 
             WakeupAudioRoute route = _modeState.Mode == AssistantWakeMode.ContinuousConversation ? WakeupAudioRoute.Conversation : routeBeforeFeed;
             noWakeupDecision = new WakeupAudioDecision(route, null, null, WakeupTriggerKind.None, _modeState.Mode, _modeState.Mode, false);
@@ -236,7 +248,7 @@ internal sealed class WakeupSessionGate : IDisposable
         if (!completedAfterFeed.HasValue)
             return noWakeupDecision;
 
-        _detector.StartIfActive();
+        _detector.EnsureStartedFreshIfCurrent(completedAfterEpoch);
         return completedAfterFeed.Value;
     }
 
@@ -246,6 +258,7 @@ internal sealed class WakeupSessionGate : IDisposable
             return default;
 
         WakeupTimeoutDecision decision;
+        long restartEpoch;
         lock (_lock)
         {
             if (!_modeState.IsIdleTimeoutElapsed(_idleTimeout))
@@ -254,15 +267,17 @@ internal sealed class WakeupSessionGate : IDisposable
             if (!_modeState.TryLeaveConversation(out AssistantWakeMode old))
                 return default;
             ResetWakeDetectorStateLocked();
+            restartEpoch = AdvanceDetectorEpochLocked(gateActive: true);
             decision = new WakeupTimeoutDecision(old, _modeState.Mode, true);
         }
-        _detector.RestartIfActive();
+        _detector.RestartIfCurrent(restartEpoch);
         return decision;
     }
 
     public WakeupTimeoutDecision ReturnToWakeWord()
     {
         WakeupTimeoutDecision decision;
+        long restartEpoch;
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -270,9 +285,10 @@ internal sealed class WakeupSessionGate : IDisposable
                 return default;
 
             ResetWakeDetectorStateLocked();
+            restartEpoch = AdvanceDetectorEpochLocked(gateActive: true);
             decision = new WakeupTimeoutDecision(old, _modeState.Mode, true);
         }
-        _detector.RestartIfActive();
+        _detector.RestartIfCurrent(restartEpoch);
         return decision;
     }
 
@@ -415,9 +431,16 @@ internal sealed class WakeupSessionGate : IDisposable
     private WakeupAudioDecision CreateStoppedDecisionLocked()
         => new(WakeupAudioRoute.WakeDetectorOnly, null, null, WakeupTriggerKind.None, _modeState.Mode, _modeState.Mode, false);
 
+    private long AdvanceDetectorEpochLocked(bool gateActive)
+    {
+        long epoch = ++_detectorEpoch;
+        _detector.SetGateState(epoch, gateActive);
+        return epoch;
+    }
+
     private void OnWakeup(object? sender, WakeupEventArgs e)
     {
-        bool stopWakeup;
+        long stopEpoch;
         AssistantWakeMode mode;
         lock (_lock)
         {
@@ -427,7 +450,7 @@ internal sealed class WakeupSessionGate : IDisposable
             _pendingWakeup = e;
             _waitingEvaluatedCaptureEnd = -1;
             _speakerSession?.Reset();
-            stopWakeup = true;
+            stopEpoch = AdvanceDetectorEpochLocked(gateActive: true);
             mode = _modeState.Mode;
         }
         _logger.LogDebug(
@@ -440,13 +463,13 @@ internal sealed class WakeupSessionGate : IDisposable
             e.StartTimeMs,
             mode,
             _speakerSession is null ? "disabled" : "pending");
-        if (stopWakeup)
-            _detector.StopIfActive();
+        _detector.StopIfCurrent(stopEpoch, requireGateState: true);
     }
 
     public void Dispose()
     {
         bool wasStarted;
+        long stopEpoch;
         lock (_lock)
         {
             if (_disposed)
@@ -456,11 +479,11 @@ internal sealed class WakeupSessionGate : IDisposable
             _started = false;
             _pendingWakeup = null;
             _speakerSession?.Reset();
-            _detector.SetGateActive(false);
+            stopEpoch = AdvanceDetectorEpochLocked(gateActive: false);
         }
         _detector.Unsubscribe(OnWakeup);
         if (wasStarted)
-            _detector.StopIfInactive();
+            _detector.StopIfCurrent(stopEpoch, requireGateState: false);
         _detector.Dispose();
     }
 }

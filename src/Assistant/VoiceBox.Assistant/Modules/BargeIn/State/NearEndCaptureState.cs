@@ -179,6 +179,8 @@ internal sealed class NearEndCaptureState
             {
                 StreamEpoch = streamEpoch,
                 StartSample = endSample,
+                EndpointVadCandidate = false,
+                PreferEndpointVadStart = false,
             },
         };
         _feedStreamEpoch = streamEpoch;
@@ -277,7 +279,13 @@ internal sealed class NearEndCaptureState
             return Claim(handled: true, default);
         }
 
-        if (State == Status.DirectFeed && observation.StreamEpoch != _feedStreamEpoch)
+        if (State == Status.Draining && observation.StreamEpoch != _drainStreamEpoch)
+        {
+            ForceEndDrain("stream-epoch-changed");
+            return Claim(handled: true, default);
+        }
+
+        if (observation.StreamEpoch != _feedStreamEpoch)
         {
             _feedStreamEpoch = observation.StreamEpoch;
             _nextSample = observation.StartSample;
@@ -287,19 +295,7 @@ internal sealed class NearEndCaptureState
             return Claim(handled: true, default);
 
         long feedStart = Math.Max(observation.StartSample, _nextSample);
-        long feedEnd = observation.EndSample;
-        if (State == Status.Draining)
-        {
-            if (observation.StreamEpoch != _drainStreamEpoch)
-            {
-                ForceEndDrain("stream-epoch-changed");
-                feedEnd = feedStart;
-            }
-            else
-            {
-                feedEnd = Math.Min(feedEnd, _drainTargetSample);
-            }
-        }
+        long feedEnd = State == Status.Draining ? Math.Min(observation.EndSample, _drainTargetSample) : observation.EndSample;
 
         FeedReservation reservation = default;
         if (feedEnd > feedStart)
@@ -310,7 +306,7 @@ internal sealed class NearEndCaptureState
             _feedsInFlight++;
         }
 
-        if (State == Status.Draining && _nextSample >= _drainTargetSample && !_drainForced)
+        if (State == Status.Draining && _feedStreamEpoch == _drainStreamEpoch && _nextSample >= _drainTargetSample && !_drainForced)
             _drainReason = "aligned";
 
         return reservation.IsValid ? new FeedDecision(turnId, true, reservation, false, TimeSpan.Zero, default) : Claim(handled: true, reservation);
@@ -399,7 +395,7 @@ internal sealed class NearEndCaptureState
 
         if (hasDiscontinuity || streamEpoch <= 0 || endSampleExclusive < 0)
             ForceEndDrain("invalid-capture-timeline");
-        else if (_nextSample >= _drainTargetSample)
+        else if (_feedStreamEpoch == _drainStreamEpoch && _nextSample >= _drainTargetSample)
             _drainReason = "aligned";
     }
 
@@ -420,14 +416,14 @@ internal sealed class NearEndCaptureState
             _finalizationClaimed ||
             _feedsInFlight != 0 ||
             _endpointObservationsInFlight != 0 ||
-            (!_drainForced && _nextSample < _drainTargetSample))
+            (!_drainForced && (_feedStreamEpoch != _drainStreamEpoch || _nextSample < _drainTargetSample)))
         {
             return false;
         }
 
         _finalizationClaimed = true;
         speechDuration = _drainSpeechDuration;
-        long fedThrough = Math.Min(_nextSample, _drainTargetSample);
+        long fedThrough = _feedStreamEpoch == _drainStreamEpoch ? Math.Min(_nextSample, _drainTargetSample) : 0;
         outcome = new DrainOutcome(_drainReason, _drainStreamEpoch, _drainTargetSample, fedThrough, Math.Max(0, _drainTargetSample - fedThrough));
         return true;
     }

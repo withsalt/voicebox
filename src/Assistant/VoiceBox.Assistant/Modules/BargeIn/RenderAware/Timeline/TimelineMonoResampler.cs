@@ -59,7 +59,14 @@ internal sealed class TimelineMonoResampler
             _streamEpoch = streamEpoch;
             _originSample = originSample;
             _expectedSourceFrame = sourceStartFrame;
-            _nextTargetSample = Math.Max(0, checked((long)Math.Ceiling((sourceStartFrame - originFrame) * 16000.0 / sampleRate)));
+            long nextTargetSample = Math.Max(0, checked((long)Math.Ceiling((sourceStartFrame - originFrame) * 16000.0 / sampleRate)));
+            if (sampleRate != 16000 || channels != 1)
+            {
+                double initSourceStep = sampleRate / 16000.0;
+                while ((long)Math.Floor(originFrame + nextTargetSample * initSourceStep) < sourceStartFrame)
+                    nextTargetSample = checked(nextTargetSample + 1);
+            }
+            _nextTargetSample = nextTargetSample;
             _configured = true;
         }
         else if (_sampleRate != sampleRate ||

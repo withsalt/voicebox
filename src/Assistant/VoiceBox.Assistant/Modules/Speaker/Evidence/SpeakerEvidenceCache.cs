@@ -16,7 +16,10 @@ internal sealed class SpeakerEvidenceCache
     private TaskCompletionSource<bool>? _updateSignal;
     private long _minCachedStart = long.MaxValue;
     private long _minCachedEpoch;
+    private long _clearGeneration;
     private bool _singleEpoch = true;
+
+    public long ClearGeneration => Volatile.Read(ref _clearGeneration);
 
     public bool TryGet(long streamEpoch, long start, long end, out SpeakerWindowEvidence evidence, SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
     {
@@ -77,32 +80,65 @@ internal sealed class SpeakerEvidenceCache
         }
     }
 
+    public void Release(
+        long streamEpoch,
+        long start,
+        long end,
+        long expectedClearGeneration,
+        bool notify = true,
+        SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
+    {
+        lock (_lock)
+        {
+            if (_clearGeneration != expectedClearGeneration)
+                return;
+            _inFlight.Remove(new WindowKey(streamEpoch, start, end, mode));
+            if (notify)
+                PulseLocked();
+        }
+    }
+
     public void Store(SpeakerWindowEvidence evidence)
     {
         ArgumentNullException.ThrowIfNull(evidence);
         lock (_lock)
+            StoreLocked(evidence);
+    }
+
+    public bool TryStore(SpeakerWindowEvidence evidence, long expectedClearGeneration)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        lock (_lock)
         {
-            var key = new WindowKey(evidence.StreamEpoch, evidence.StartSample, evidence.EndSampleExclusive, evidence.Mode);
-            bool wasEmpty = _entries.Count == 0;
-            _entries[key] = evidence;
-            if (wasEmpty)
-            {
-                _singleEpoch = true;
-                _minCachedEpoch = evidence.StreamEpoch;
-                _minCachedStart = evidence.StartSample;
-            }
-            else if (_singleEpoch && evidence.StreamEpoch == _minCachedEpoch)
-            {
-                if (evidence.StartSample < _minCachedStart)
-                    _minCachedStart = evidence.StartSample;
-            }
-            else
-            {
-                _singleEpoch = false;
-            }
-            _inFlight.Remove(key);
-            PulseLocked();
+            if (_clearGeneration != expectedClearGeneration)
+                return false;
+            StoreLocked(evidence);
+            return true;
         }
+    }
+
+    private void StoreLocked(SpeakerWindowEvidence evidence)
+    {
+        var key = new WindowKey(evidence.StreamEpoch, evidence.StartSample, evidence.EndSampleExclusive, evidence.Mode);
+        bool wasEmpty = _entries.Count == 0;
+        _entries[key] = evidence;
+        if (wasEmpty)
+        {
+            _singleEpoch = true;
+            _minCachedEpoch = evidence.StreamEpoch;
+            _minCachedStart = evidence.StartSample;
+        }
+        else if (_singleEpoch && evidence.StreamEpoch == _minCachedEpoch)
+        {
+            if (evidence.StartSample < _minCachedStart)
+                _minCachedStart = evidence.StartSample;
+        }
+        else
+        {
+            _singleEpoch = false;
+        }
+        _inFlight.Remove(key);
+        PulseLocked();
     }
 
     /// <summary>Drops entries no longer covered by the ring or belonging to another stream.</summary>
@@ -139,6 +175,7 @@ internal sealed class SpeakerEvidenceCache
     {
         lock (_lock)
         {
+            Volatile.Write(ref _clearGeneration, checked(_clearGeneration + 1));
             _entries.Clear();
             _inFlight.Clear();
             _singleEpoch = true;

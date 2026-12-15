@@ -278,6 +278,84 @@ public sealed class ControlMailboxAndLifecycleTests
         Assert.True(mailbox.HasSettledAllInterruptionAdmissions);
     }
 
+    [Fact]
+    public async Task ControlMailbox_Dispose_DoesNotHangPendingCompletionWaiters()
+    {
+        var mailbox = new ControlMailbox();
+        using var handlerGate = new ManualResetEventSlim(initialState: false);
+        var enteredFirst = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        mailbox.Bind(new DelegateMailboxHandler(_ =>
+        {
+            enteredFirst.TrySetResult(true);
+            handlerGate.Wait(TimeSpan.FromSeconds(5));
+            return new ControlVerdict(Accepted: true, StateChanged: false);
+        }));
+        mailbox.EnsureStarted();
+
+        var tasks = new List<Task<ControlVerdict>>();
+        tasks.Add(mailbox.EnqueueAsync(ControlMessage.ResponseGenerated(1, 1, "first"), CancellationToken.None).AsTask());
+        await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Fill all remaining completion slots plus overflow waiters with CancellationToken.None.
+        for (int i = 2; i <= ControlMailbox.CompletionCapacity + 6; i++)
+            tasks.Add(mailbox.EnqueueAsync(ControlMessage.ResponseGenerated(i, i, "queued"), CancellationToken.None).AsTask());
+
+        Task disposeTask = Task.Run(() =>
+        {
+            handlerGate.Set();
+            mailbox.Dispose();
+        });
+
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+        ControlVerdict[] verdicts = await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains(verdicts, static v => !v.Accepted);
+    }
+
+    [Fact]
+    public async Task StartAsync_FailureDuringConcurrentDispose_PreservesOriginalStartupException()
+    {
+        var harness = new TestAssistantHarness();
+        var startEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Record.StartEntered = startEntered;
+        harness.Record.StartGate = startGate;
+
+        Task startTask = harness.Assistant.StartAsync();
+        await startEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Task disposeTask = Task.Run(() => harness.Assistant.Dispose());
+        await Task.Delay(20);
+        startGate.TrySetException(new InvalidOperationException("Simulated audio hardware failure."));
+
+        Exception ex = await Assert.ThrowsAnyAsync<Exception>(() => startTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(ex is InvalidOperationException or OperationCanceledException, $"Unexpected exception type: {ex.GetType().FullName}");
+        Assert.IsNotType<ObjectDisposedException>(ex);
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task AssistantEventPublisher_PublishAfterFaultedWorker_DoesNotThrowInvalidOperationException()
+    {
+        var snapshots = new Runtime.Control.State.TurnStateStore();
+        await using var publisher = new Runtime.Publications.Dispatching.AssistantEventPublisher(
+            new object(),
+            snapshots,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            startWorker: true);
+
+        // Simulate publisher faulted state (e.g., worker exited after fault convergence) and verify Publish* calls do not crash control plane.
+        System.Reflection.MethodInfo reportFault = typeof(Runtime.Publications.Dispatching.AssistantEventPublisher)
+            .GetMethod("ReportFault", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        reportFault.Invoke(publisher, [new InvalidOperationException("Simulated publisher worker fault.")]);
+        Assert.True(publisher.IsFaulted);
+
+        publisher.PublishStateChanged(Api.State.AssistantState.Idle, Api.State.AssistantState.Stopped);
+        publisher.PublishWakeModeChanged(Api.Events.AssistantWakeMode.Disabled, Api.Events.AssistantWakeMode.WaitingForWakeWord);
+        publisher.PublishUserSpoke(new Api.Events.UserSpokeEventArgs { Text = "hi", SpeechDuration = TimeSpan.FromMilliseconds(100) });
+        publisher.PublishAssistantText(new Api.Events.AssistantTextEventArgs { Delta = "ok", IsThinking = false });
+    }
+
     private sealed class DelegateMailboxHandler(
         Func<ControlMessage, ControlVerdict> onMessage,
         Action<AssistantFailure>? onFault = null) : IControlMailboxHandler

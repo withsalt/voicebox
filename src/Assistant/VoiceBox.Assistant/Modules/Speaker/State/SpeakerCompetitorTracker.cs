@@ -36,7 +36,7 @@ internal sealed class SpeakerCompetitorTracker
 
     public void ObserveRender(long streamEpoch, ReadOnlySpan<float> renderAudio, float renderRms, bool playbackActive, SpeakerInferenceScheduler scheduler)
     {
-        if (!_enabled || !playbackActive || renderAudio.IsEmpty || renderRms < _renderActiveRms)
+        if (!_enabled || !playbackActive || renderAudio.IsEmpty || !(renderRms >= _renderActiveRms))
             return;
 
         float[]? snapshot = null;

@@ -55,8 +55,7 @@ internal sealed class RenderAwareDetectorMetrics
         }
 
         _lastSelectedDelayMs = selectedEstimate.HasEstimate ? selectedEstimate.DelaySamples * 1000.0 / 16000.0 : double.NaN;
-        _lastSelectedDelayWasLocal = localEstimate.HasEstimate &&
-            ((localEstimate.IsRefined && selectedEstimate.IsRefined) || Math.Abs(selectedEstimate.DelaySamples - localEstimate.DelaySamples) < 1e-9);
+        _lastSelectedDelayWasLocal = selectedEstimate.HasEstimate && !selectedEstimate.IsExternalHint && localEstimate.HasEstimate;
     }
 
     public void RecordDtdObservation(bool isNearEndSpeech, double captureRms, double renderCorrelation)

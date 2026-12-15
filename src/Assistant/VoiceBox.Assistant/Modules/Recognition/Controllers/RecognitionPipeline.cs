@@ -456,7 +456,7 @@ internal sealed class RecognitionPipeline
                 speechDuration,
                 default);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await session.BeginCancelAndDrainAsync(CleanupTimeout).ConfigureAwait(false);
             await CancelProviderSafelyAsync(sessionId).ConfigureAwait(false);

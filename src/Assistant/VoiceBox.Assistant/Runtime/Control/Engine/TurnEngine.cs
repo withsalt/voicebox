@@ -104,32 +104,55 @@ internal sealed class TurnEngine : IControlMailboxHandler
         _deps.StateStore.Publish(next);
     }
 
-    internal void CompleteTurn(long turnId, bool endConversationRequested, bool wasActiveTurn, bool suppressWakeWordReturn = false)
+    internal void CompleteTurn(long turnId, bool endConversationRequested, bool wasActiveTurn, bool suppressWakeWordReturn = false, bool openInput = true)
+    {
+        WakeupTimeoutDecision wakeDecision = CompleteTurnState(turnId, endConversationRequested, wasActiveTurn, suppressWakeWordReturn, openInput);
+        PublishTurnCompletionWakeMode(wakeDecision);
+    }
+
+    internal void CompleteTurnAndPublishIdle(long turnId, AssistantState previousState, bool endConversationRequested, bool wasActiveTurn)
+    {
+        WakeupTimeoutDecision wakeDecision = CompleteTurnState(turnId, endConversationRequested, wasActiveTurn);
+        if (previousState != AssistantState.Idle)
+            _deps.Events.PublishStateChanged(previousState, AssistantState.Idle);
+        PublishTurnCompletionWakeMode(wakeDecision);
+    }
+
+    internal WakeupTimeoutDecision CompleteTurnState(
+        long turnId,
+        bool endConversationRequested,
+        bool wasActiveTurn,
+        bool suppressWakeWordReturn = false,
+        bool openInput = true)
     {
         bool isCurrentTurn = CurrentState.TurnId == turnId;
         if (wasActiveTurn)
             _deps.StartupGuard.Clear();
 
-        bool responseCancelled = _deps.Slots.IsResponseCancelled(turnId);
         _deps.Slots.RetireTurn(turnId);
 
+        WakeupTimeoutDecision wakeDecision = default;
         if (!suppressWakeWordReturn && _deps.Wakeup is not null && CurrentState.ConversationState == AssistantState.Idle)
         {
-            WakeupTimeoutDecision wakeDecision = default;
             if (endConversationRequested && isCurrentTurn && _deps.Options.Conversation.ContinuousConversationEnabled)
                 wakeDecision = _deps.Wakeup.ReturnToWakeWord();
             else if (wasActiveTurn && !_deps.Options.Conversation.ContinuousConversationEnabled)
                 wakeDecision = _deps.Wakeup.ReturnToWakeWord();
-
-            if (wakeDecision.ModeChanged)
-                ApplyWakeModeChanged(wakeDecision.OldMode, wakeDecision.NewMode);
         }
 
         if (wasActiveTurn && _deps.Logger.IsEnabled(LogLevel.Debug))
             _deps.Logger.LogDebug(AssistantRuntimeEventIds.TurnCompleted, "Turn {TurnId} completed.", turnId);
 
-        if (wasActiveTurn && !responseCancelled && _deps.Lifecycle.CanOpenInput && IsIdleWithoutCandidate)
+        if (wasActiveTurn && openInput && _deps.Lifecycle.CanOpenInput && IsIdleWithoutCandidate)
             _deps.Gate.Open();
+
+        return wakeDecision;
+    }
+
+    internal void PublishTurnCompletionWakeMode(WakeupTimeoutDecision wakeDecision)
+    {
+        if (wakeDecision.ModeChanged)
+            ApplyWakeModeChanged(wakeDecision.OldMode, wakeDecision.NewMode);
     }
 
     internal void ApplyWakeModeChanged(AssistantWakeMode fromMode, AssistantWakeMode toMode)

@@ -24,8 +24,14 @@ internal static class ToolExecutionPreferenceSchema
                 {
                     writer.WritePropertyName("properties");
                     writer.WriteStartObject();
-                    foreach (JsonProperty inner in property.Value.EnumerateObject())
-                        inner.WriteTo(writer);
+                    if (property.Value.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (JsonProperty inner in property.Value.EnumerateObject())
+                        {
+                            if (!inner.NameEquals(PropertyName))
+                                inner.WriteTo(writer);
+                        }
+                    }
                     WritePreferenceProperty(writer, policy);
                     writer.WriteEndObject();
                     wroteProperties = true;

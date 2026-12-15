@@ -151,6 +151,48 @@ public sealed class SpeakerEnrollmentTests
     }
 
     [Fact]
+    public async Task SpeakerProfileStore_Decode_ThrowsInvalidDataException_OnOverflowingOrNonPositiveEmbeddingSize()
+    {
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
+        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
+        var options = new SpeakerEnrollmentOptions();
+        var builder = new SpeakerProfileBuilder(service, options);
+        var assembler = new SpeakerEnrollmentProfileAssembler(service, descriptor, options, builder, 0.65f, NullLogger.Instance);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-overflow-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            (string FileName, int EmbeddingSize, string CentroidBase64)[] cases =
+            [
+                ("overflow-4b.json", 0x40000001, "AAAAAA=="),
+                ("overflow-0b.json", 0x40000000, ""),
+                ("negative.json", -1, ""),
+                ("zero.json", 0, ""),
+            ];
+
+            foreach ((string fileName, int embeddingSize, string centroid) in cases)
+            {
+                string path = Path.Combine(tempDir, fileName);
+                string providerJson = $"{{\"serviceId\":\"FakeSpeakerService\",\"serviceType\":\"{service.GetType().FullName}\","
+                    + $"\"sampleRate\":16000,\"embeddingSize\":{embeddingSize},\"windowSamples\":4000,\"hopSamples\":2000}}";
+                string docJson = $"{{\"formatVersion\":6,\"schema\":\"owner-speaker-profile-v2\",\"speakerId\":\"owner\",\"provider\":{providerJson},"
+                    + $"\"variants\":[{{\"variantId\":\"v1\",\"frontendFingerprint\":\"fp\",\"tapId\":\"t\","
+                    + $"\"banks\":{{\"cleanNearEnd\":{{\"centroid\":\"{centroid}\",\"prototypes\":[]}}}}}}]}}";
+                await File.WriteAllTextAsync(path, docJson);
+
+                Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, path));
+                Assert.False(assembler.HasUsableProfile(path, requireDoubleTalkBank: false));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void SpeakerEnrollmentProfileAssembler_EvaluateMultiPrototypeWindow_AppliesConsensusRule()
     {
         using var service = new FakeSpeakerService(embeddingSize: 4, threshold: 0.65f);

@@ -191,10 +191,11 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         if (candidateId.IsNone)
             return 0;
 
-        List<QueuedJob>? removed = null;
+        int removedCount;
         lock (_lock)
         {
             _candidateWindows.Remove(candidateId);
+            List<QueuedJob>? removed = null;
             foreach (QueuedJob queued in _queue)
             {
                 if (queued.Job.CandidateId == candidateId && !queued.Job.IsPrefetch &&
@@ -207,12 +208,15 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             if (removed is null)
                 return 0;
             foreach (QueuedJob queued in removed)
+            {
                 _queue.Remove(queued);
+                _cache.Release(queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive, notify: false, mode: queued.Job.Mode);
+            }
+            removedCount = removed.Count;
         }
 
-        foreach (QueuedJob queued in removed)
-            _cache.Release(queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive, mode: queued.Job.Mode);
-        return removed.Count;
+        _cache.Pulse();
+        return removedCount;
     }
 
     public async Task StopAsync()
@@ -392,27 +396,36 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             long started = Stopwatch.GetTimestamp();
             long completedAt;
             long embeddingTicks = 0;
+            long cacheGeneration = _cache.ClearGeneration;
             SpeakerWindowEvidence? evidence = null;
             bool stored = false;
             try
             {
                 evidence = _executor.ExecuteJob(queued.Job, scratch, out embeddingTicks);
-                _cache.Store(evidence);
+                _ = _cache.TryStore(evidence, cacheGeneration);
                 stored = true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 evidence = _executor.CreateUnexpectedFailureEvidence(queued.Job, ex);
-                _cache.Store(evidence);
+                _ = _cache.TryStore(evidence, cacheGeneration);
                 stored = true;
             }
             finally
             {
                 if (!stored)
-                    _cache.Release(queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive, notify: false, mode: queued.Job.Mode);
+                {
+                    _cache.Release(
+                        queued.Job.StreamEpoch,
+                        queued.Job.StartSample,
+                        queued.Job.EndSampleExclusive,
+                        cacheGeneration,
+                        notify: false,
+                        mode: queued.Job.Mode);
+                }
                 completedAt = Stopwatch.GetTimestamp();
                 _diagnostics?.RecordInferenceCompleted(completedAt - started);
-                RemoveCompletedCandidateWindows(queued.Job);
+                RemoveCompletedCandidateWindows(queued.Job, cacheGeneration);
                 _cache.Pulse();
             }
 
@@ -421,10 +434,12 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         }
     }
 
-    private void RemoveCompletedCandidateWindows(in SpeakerInferenceJob job)
+    private void RemoveCompletedCandidateWindows(in SpeakerInferenceJob job, long expectedClearGeneration)
     {
         lock (_lock)
         {
+            if (_cache.ClearGeneration != expectedClearGeneration)
+                return;
             var key = (job.StreamEpoch, job.StartSample, job.EndSampleExclusive, job.Mode);
             _candidateRemovalScratch.Clear();
             foreach (KeyValuePair<SpeakerCandidateId, (long Epoch, long Start, long End, SpeakerInferenceMode Mode)> pair in _candidateWindows)

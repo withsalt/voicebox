@@ -1,12 +1,16 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
+using VoiceBox.Assistant.Modules.Speaker.Buffering;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
+using VoiceBox.Assistant.Modules.Speaker.Evidence;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.Speaker.State;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService.Models;
+using VoiceBox.Core.Services.SpeakerService;
+using VoiceBox.Core.Services.SpeakerService.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
@@ -410,6 +414,285 @@ public sealed class SpeakerScoringAndVerifierTests
         Assert.True(wakeStart >= timeline.WakeDetectorStartCaptureSample);
         Assert.True(candidateStart >= timeline.WakeDetectorStartCaptureSample);
         Assert.True(candidateStart < 9000);
+    }
+
+    [Fact]
+    public async Task SpeakerVerifier_SameEpochBackwardTimelineJump_InvalidatesCachedOwnerEmbeddingAndPrior()
+    {
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+        service.SetCaptureEmbedding(OwnerBase);
+
+        SpeakerCaptureDescriptor descriptor = CreateDescriptor();
+        var options = new VoiceAssistantSpeakerOptions();
+        options.Confirmation.Enable = true;
+        options.Confirmation.WindowCount = 1;
+        options.Confirmation.RequiredMatches = 1;
+        options.Confirmation.MinimumSpeechMs = 150;
+        options.Confirmation.Threshold = 0.65f;
+        options.Confirmation.HighConfidenceThreshold = 0.80f;
+
+        var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: true, SingleTalk: false);
+        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, purposes);
+        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+
+        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        verifier.Start();
+        try
+        {
+            float[] speech = CreateSpeechSamples(4000, amplitude: 0.25f);
+            verifier.OnSpeakerCapture(CreateFrame(streamEpoch: 1, startSample: 0, speech, descriptor.FrontendFingerprint));
+
+            var ownerQuery = new SpeakerEvidenceQuery(
+                SpeakerVerificationPurpose.BargeInCommand,
+                StreamEpoch: 1,
+                CandidateStartSample: 0,
+                CandidateEndSampleExclusive: 4000,
+                InputComplete: true,
+                CandidateId: verifier.NewCandidateId());
+            SpeakerVerificationResult firstResult = await verifier.WaitForDecisionAsync(ownerQuery, TimeSpan.FromSeconds(2));
+            Assert.Equal(SpeakerVerificationStatus.Match, firstResult.Status);
+            Assert.True(verifier.Cache.TryGet(1, 0, 4000, out _));
+
+            long preResetGeneration = verifier.Cache.ClearGeneration;
+
+            // Same stream epoch jumps backward to sample 0 with impostor audio; cached owner embedding must be cleared.
+            service.SetCaptureEmbedding(Impostor);
+            verifier.OnSpeakerCapture(CreateFrame(streamEpoch: 1, startSample: 0, speech, descriptor.FrontendFingerprint));
+            Assert.True(verifier.Cache.ClearGeneration > preResetGeneration);
+
+            // Stale pre-reset worker store must not poison the reset cache or clear a new in-flight reservation.
+            Assert.True(verifier.Cache.TryReserve(1, 4000, 8000));
+            var staleEvidence = new SpeakerWindowEvidence(
+                1,
+                4000,
+                8000,
+                SpeakerWindowEvidenceKind.Scored,
+                SpeakerVerificationReason.None,
+                default,
+                embedding: OwnerBase);
+            Assert.False(verifier.Cache.TryStore(staleEvidence, preResetGeneration));
+            Assert.True(verifier.Cache.IsInFlight(1, 4000, 8000));
+            verifier.Cache.Release(1, 4000, 8000, preResetGeneration);
+            Assert.True(verifier.Cache.IsInFlight(1, 4000, 8000));
+            verifier.Cache.Release(1, 4000, 8000);
+
+            var impostorQuery = new SpeakerEvidenceQuery(
+                SpeakerVerificationPurpose.BargeInCommand,
+                StreamEpoch: 1,
+                CandidateStartSample: 0,
+                CandidateEndSampleExclusive: 4000,
+                InputComplete: true,
+                CandidateId: verifier.NewCandidateId());
+            SpeakerVerificationResult afterReset = await verifier.WaitForDecisionAsync(impostorQuery, TimeSpan.FromSeconds(2));
+            Assert.Equal(SpeakerVerificationStatus.Mismatch, afterReset.Status);
+            Assert.False(afterReset.UsedRecentOwnerPrior);
+        }
+        finally
+        {
+            await verifier.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task SpeakerInferenceScheduler_Cancel_AtomicallyReleasesInFlightReservationBeforeUnlock()
+    {
+        using var blocker = new BlockingSpeakerService();
+        var options = new VoiceAssistantSpeakerOptions();
+        options.Confirmation.Enable = true;
+        var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: true, SingleTalk: false);
+        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(blocker, options, 16000, 1, purposes);
+
+        var timeline = new SpeakerAudioTimelineBuffer(capacitySamples: 16000, sampleRate: 16000);
+        float[] speech = CreateSpeechSamples(8000, amplitude: 0.25f);
+        Assert.True(timeline.Append(CreateFrame(streamEpoch: 1, startSample: 0, speech, "fp")));
+
+        var cache = new SpeakerEvidenceCache();
+        var quality = new SpeakerWindowQualityEvaluator(policy.MinFrameRms, policy.SampleRate);
+        var competitors = new SpeakerCompetitorBank(maxPrototypes: 2);
+        var executor = new SpeakerInferenceExecutor(blocker, timeline, cache, quality, policy, competitors, NullLogger.Instance);
+        using var scheduler = new SpeakerInferenceScheduler(executor, cache, scratchLength: 16000, capacity: 8);
+        scheduler.Start();
+        try
+        {
+            for (int iter = 0; iter < 50; iter++)
+            {
+                long blockerStart = 0;
+                long targetStart = 2000;
+                cache.Clear();
+
+                blocker.ArmBlockOnNextExtract();
+                var blockerJob = new SpeakerInferenceJob(
+                    1,
+                    blockerStart,
+                    blockerStart + 4000,
+                    SpeakerInferencePriority.BargeInCommandCandidate,
+                    new SpeakerCandidateId(iter * 3 + 1),
+                    false);
+                Assert.Equal(SpeakerScheduleResult.Queued, scheduler.TrySchedule(in blockerJob).Result);
+                Assert.True(blocker.WaitForExtractEntered(TimeSpan.FromSeconds(2)));
+
+                var candidateA = new SpeakerCandidateId(iter * 3 + 2);
+                var candidateB = new SpeakerCandidateId(iter * 3 + 3);
+                var jobA = new SpeakerInferenceJob(1, targetStart, targetStart + 4000, SpeakerInferencePriority.WakeupCandidate, candidateA, false);
+                var jobB = new SpeakerInferenceJob(1, targetStart, targetStart + 4000, SpeakerInferencePriority.WakeupCandidate, candidateB, false);
+                Assert.Equal(SpeakerScheduleResult.Queued, scheduler.TrySchedule(in jobA).Result);
+
+                using var startGate = new ManualResetEventSlim(false);
+                SpeakerScheduleReceipt receiptB = default;
+                Task cancelTask = Task.Run(() =>
+                {
+                    startGate.Wait();
+                    scheduler.Cancel(candidateA);
+                });
+                Task scheduleTask = Task.Run(() =>
+                {
+                    startGate.Wait();
+                    receiptB = scheduler.TrySchedule(in jobB);
+                });
+
+                startGate.Set();
+                await Task.WhenAll(cancelTask, scheduleTask);
+                blocker.ReleaseExtract();
+
+                Assert.True(
+                    receiptB.Result is SpeakerScheduleResult.Queued or SpeakerScheduleResult.AlreadyKnown,
+                    $"Unexpected schedule result on iteration {iter}: {receiptB.Result}");
+
+                // Every receipt that claims the target window is queued or already in-flight must actually execute and publish to cache.
+                DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+                while (true)
+                {
+                    Task update = cache.UpdateSignal;
+                    if (cache.TryGet(1, targetStart, targetStart + 4000, out _))
+                        break;
+
+                    TimeSpan remaining = deadline - DateTime.UtcNow;
+                    Assert.True(
+                        remaining > TimeSpan.Zero,
+                        $"Target window was lost after concurrent Cancel/TrySchedule on iteration {iter} (receipt={receiptB.Result}).");
+                    await update.WaitAsync(remaining);
+                }
+            }
+        }
+        finally
+        {
+            blocker.ReleaseExtract();
+            await scheduler.StopAsync();
+        }
+    }
+
+    [Fact]
+    public void SpeakerEmbeddingMath_TryNormalizeInPlace_HandlesSubnormalAndLargeFiniteVectors()
+    {
+        float[] tiny = [1e-40f, 0f, 0f, 0f];
+        Assert.True(SpeakerEmbeddingMath.TryNormalizeInPlace(tiny));
+        Assert.All(tiny, static v => Assert.True(float.IsFinite(v)));
+        Assert.Equal(1f, SpeakerEmbeddingMath.CosineSimilarity(tiny, [1f, 0f, 0f, 0f]), tolerance: 1e-6f);
+        Assert.Equal(1f, tiny[0], tolerance: 1e-6f);
+        Assert.Equal(0f, tiny[1]);
+
+        float[] huge = [3e38f, 3e38f, 0f, 0f];
+        Assert.True(SpeakerEmbeddingMath.TryNormalizeInPlace(huge));
+        Assert.All(huge, static v => Assert.True(float.IsFinite(v)));
+        float expected = 1f / MathF.Sqrt(2f);
+        Assert.Equal(expected, huge[0], tolerance: 1e-5f);
+        Assert.Equal(expected, huge[1], tolerance: 1e-5f);
+    }
+
+    [Fact]
+    public async Task SpeakerCompetitorTracker_ObserveRender_IgnoresNonFiniteRenderRms()
+    {
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
+        var options = new VoiceAssistantSpeakerOptions();
+        options.Confirmation.Enable = true;
+        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, true, false));
+        var timeline = new SpeakerAudioTimelineBuffer(capacitySamples: 16000, sampleRate: 16000);
+        var cache = new SpeakerEvidenceCache();
+        var quality = new SpeakerWindowQualityEvaluator(policy.MinFrameRms, policy.SampleRate);
+        var competitors = new SpeakerCompetitorBank(maxPrototypes: 2);
+        var executor = new SpeakerInferenceExecutor(service, timeline, cache, quality, policy, competitors, NullLogger.Instance);
+        using var scheduler = new SpeakerInferenceScheduler(executor, cache, scratchLength: 16000, capacity: 4);
+        scheduler.Start();
+        try
+        {
+            var tracker = new SpeakerCompetitorTracker(sampleRate: 16000, captureWindowSamples: 8000, renderActiveRms: 0.02f, maxPrototypes: 2);
+            float[] renderChunk = CreateSpeechSamples(8000, amplitude: 0.25f);
+
+            tracker.ObserveRender(streamEpoch: 1, renderChunk, renderRms: float.NaN, playbackActive: true, scheduler);
+            tracker.ObserveRender(streamEpoch: 1, renderChunk, renderRms: float.NaN, playbackActive: true, scheduler);
+            Assert.Equal(0, scheduler.QueueDepth);
+            Assert.Equal(0, service.ExtractCallCount);
+
+            tracker.ObserveRender(streamEpoch: 1, renderChunk, renderRms: 0.15f, playbackActive: true, scheduler);
+            DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+            while (true)
+            {
+                Task update = cache.UpdateSignal;
+                if (service.ExtractCallCount > 0)
+                    break;
+
+                TimeSpan remaining = deadline - DateTime.UtcNow;
+                Assert.True(remaining > TimeSpan.Zero, "Expected competitor embedding extraction for valid finite renderRms.");
+                await update.WaitAsync(remaining);
+            }
+        }
+        finally
+        {
+            await scheduler.StopAsync();
+        }
+    }
+
+    private sealed class BlockingSpeakerService : ISpeakerService
+    {
+        private readonly ManualResetEventSlim _entered = new(false);
+        private readonly ManualResetEventSlim _release = new(true);
+        private int _blockNext;
+
+        public int EmbeddingSize => 4;
+        public int SampleRate => 16000;
+        public float Threshold => 0.65f;
+        public int StreamingWindowSamples => 4000;
+        public int StreamingHopSamples => 2000;
+        public IReadOnlyCollection<string> EnrolledSpeakers => Array.Empty<string>();
+        public event EventHandler<SpeakerEventArgs>? OnResult;
+
+        public void ArmBlockOnNextExtract()
+        {
+            _entered.Reset();
+            _release.Reset();
+            Volatile.Write(ref _blockNext, 1);
+        }
+
+        public bool WaitForExtractEntered(TimeSpan timeout) => _entered.Wait(timeout);
+
+        public void ReleaseExtract() => _release.Set();
+
+        public float[] ExtractEmbedding(ReadOnlySpan<float> samples)
+        {
+            if (Interlocked.Exchange(ref _blockNext, 0) != 0)
+            {
+                _entered.Set();
+                _release.Wait();
+            }
+
+            return (float[])OwnerBase.Clone();
+        }
+
+        public float CompareEmbeddings(ReadOnlySpan<float> embedding1, ReadOnlySpan<float> embedding2)
+            => SpeakerEmbeddingMath.CosineSimilarity(embedding1, embedding2);
+
+        public float Verify(ReadOnlySpan<float> samples1, ReadOnlySpan<float> samples2) => 1f;
+        public void Enroll(string speakerName, ReadOnlySpan<float> samples) { }
+        public bool Unenroll(string speakerName) => false;
+        public void FeedAudio(ReadOnlySpan<float> samples) => _ = OnResult;
+        public void Reset() { }
+
+        public void Dispose()
+        {
+            _release.Set();
+            _entered.Dispose();
+            _release.Dispose();
+        }
     }
 
     private static SpeakerPrototypeBank CreateOwnerBank()

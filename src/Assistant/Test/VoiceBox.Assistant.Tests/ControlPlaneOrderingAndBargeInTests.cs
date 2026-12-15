@@ -153,6 +153,229 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         Assert.Contains(loggerFactory.Categories, static name => name.Contains("RenderAwarePlaybackBargeInDetector", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task CancelledResponse_OnNonBargeInAssistant_ReopensInputGateAndAllowsNextTurn()
+    {
+        var record = new FakeAudioRecordService();
+        var play = new FakeAudioPlayService();
+        var vad = new FakeVadService();
+        var asr = new FakeAsrService { ResultText = "第一句" };
+        var conversation = new CancelFirstTurnConversationSession();
+        var tts = new FakeTtsService();
+
+        var firstIdle = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondReply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool sawThinking = false;
+
+        using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
+            .UseOptions(o =>
+            {
+                o.Listening.MinDurationMs = 0;
+                o.Listening.MinRms = 0;
+            })
+            .UseAudio(record, play)
+            .UseVad(vad)
+            .UseAsr(asr)
+            .UseConversation(conversation)
+            .UseTts(tts)
+            .Build();
+
+        assistant.StateChanged += (_, e) =>
+        {
+            if (e.To == AssistantState.Thinking)
+                sawThinking = true;
+            if (sawThinking && e.From == AssistantState.Thinking && e.To == AssistantState.Idle)
+                firstIdle.TrySetResult(true);
+        };
+        assistant.AssistantReplied += (_, e) => secondReply.TrySetResult(e.Text);
+
+        await assistant.StartAsync();
+
+        // Turn 1: ends in OperationCanceledException inside ConversationSession while InputGate is closed.
+        float[] voiced = new float[1600];
+        Array.Fill(voiced, 0.2f);
+        vad.EmitSpeechStarted();
+        vad.EmitSpeaking(voiced);
+        vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(100));
+
+        await firstIdle.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Verify InputGate reopened by driving Turn 2 audio through the capture pipeline (InputGate -> VAD).
+        int vadFeedBefore = vad.PredictCount;
+        record.EmitData(voiced);
+        Assert.True(vad.PredictCount > vadFeedBefore, "InputGate remained closed after cancelled response returned to Idle.");
+
+        asr.ResultText = "第二句";
+        vad.EmitSpeechStarted();
+        vad.EmitSpeaking(voiced);
+        vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(100));
+
+        string reply = await secondReply.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("恢复正常。", reply);
+        await assistant.StopAsync();
+    }
+
+    [Fact]
+    public async Task BackgroundResponse_OnNonBargeInAssistant_ClosesInputGateDuringPlaybackAndReopensOnIdle()
+    {
+        var record = new FakeAudioRecordService();
+        var play = new FakeAudioPlayService();
+        var vad = new FakeVadService();
+        var asr = new FakeAsrService();
+        var conversation = new BackgroundMessageConversationSession();
+        var tts = new GatedTtsService();
+
+        var enteredSpeaking = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var returnedIdle = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replied = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
+            .UseAudio(record, play)
+            .UseVad(vad)
+            .UseAsr(asr)
+            .UseConversation(conversation)
+            .UseTts(tts)
+            .Build();
+
+        assistant.StateChanged += (_, e) =>
+        {
+            if (e.To == AssistantState.Speaking)
+                enteredSpeaking.TrySetResult(true);
+            if (e.From == AssistantState.Speaking && e.To == AssistantState.Idle)
+                returnedIdle.TrySetResult(true);
+        };
+        assistant.AssistantReplied += (_, e) => replied.TrySetResult(e.Text);
+
+        await assistant.StartAsync();
+
+        conversation.PublishBackground("后台任务已完成。");
+        await enteredSpeaking.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await tts.SynthesisStarted.WaitAsync(TimeSpan.FromSeconds(5));
+
+        float[] voiced = new float[1600];
+        Array.Fill(voiced, 0.2f);
+        int vadFeedDuringSpeaking = vad.PredictCount;
+        record.EmitData(voiced);
+        Assert.Equal(vadFeedDuringSpeaking, vad.PredictCount);
+
+        tts.ReleaseSynthesis();
+        string reply = await replied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("后台任务已完成。", reply);
+        await returnedIdle.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        int vadFeedAfterIdle = vad.PredictCount;
+        record.EmitData(voiced);
+        Assert.True(vad.PredictCount > vadFeedAfterIdle, "InputGate should reopen after background playback returns to Idle.");
+        await assistant.StopAsync();
+    }
+
+    private sealed class BackgroundMessageConversationSession
+        : Conversation.Abstractions.IConversationSession,
+          Conversation.Abstractions.IConversationBackgroundOutput
+    {
+        private readonly System.Threading.Channels.Channel<Conversation.Abstractions.ConversationBackgroundMessage> _channel =
+            System.Threading.Channels.Channel.CreateUnbounded<Conversation.Abstractions.ConversationBackgroundMessage>();
+
+        public string ConversationId => "bg-gate-test";
+
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task StopAsync()
+        {
+            _channel.Writer.TryComplete();
+            return Task.CompletedTask;
+        }
+
+        public void PublishBackground(string text)
+            => _channel.Writer.TryWrite(new Conversation.Abstractions.ConversationBackgroundMessage(Guid.NewGuid(), ConversationId, Guid.NewGuid(), text));
+
+        public async IAsyncEnumerable<Conversation.Abstractions.ConversationEvent> StreamAsync(
+            Conversation.Abstractions.ConversationRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            yield return new Conversation.Abstractions.ConversationCompleted(string.Empty);
+        }
+
+        public IAsyncEnumerable<Conversation.Abstractions.ConversationBackgroundMessage> ReadBackgroundMessagesAsync(
+            CancellationToken cancellationToken = default) => _channel.Reader.ReadAllAsync(cancellationToken);
+
+        public ValueTask DisposeAsync()
+        {
+            _channel.Writer.TryComplete();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class GatedTtsService : VoiceBox.Core.Services.TTSService.IStreamTTSService
+    {
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int OutputSampleRate => 16000;
+        public int OutputChannels => 1;
+        public Task SynthesisStarted => _started.Task;
+
+        public void ReleaseSynthesis() => _release.TrySetResult();
+
+        public IReadOnlyList<VoiceBox.Core.Services.TTSService.Models.TtsVoice> ListVoices() =>
+            [new VoiceBox.Core.Services.TTSService.Models.TtsVoice { Name = "test" }];
+
+        public VoiceBox.Core.Services.TTSService.Models.TtsVoice? GetDefaultVoice() => new VoiceBox.Core.Services.TTSService.Models.TtsVoice { Name = "test" };
+
+        public Task<VoiceBox.Core.Services.TTSService.Models.TtsResult> GetAudioAsync(
+            string text,
+            VoiceBox.Core.Services.TTSService.Models.TtsSynthesisOptions? options = null,
+            CancellationToken ct = default) => Task.FromResult(new VoiceBox.Core.Services.TTSService.Models.TtsResult
+        {
+            Samples = new float[320],
+            SampleRate = OutputSampleRate,
+            Channels = OutputChannels,
+            Voice = "test",
+        });
+
+        public async IAsyncEnumerable<VoiceBox.Core.Services.TTSService.Models.TtsAudioChunk> GetStreamAudioAsync(
+            string text,
+            VoiceBox.Core.Services.TTSService.Models.TtsSynthesisOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+        {
+            _started.TrySetResult();
+            await _release.Task.WaitAsync(ct).ConfigureAwait(false);
+            float[] samples = new float[320];
+            yield return new VoiceBox.Core.Services.TTSService.Models.TtsAudioChunk
+            {
+                Samples = samples,
+                SampleRate = OutputSampleRate,
+                Channels = OutputChannels,
+                IsFinal = true,
+                EmittedSeconds = samples.Length / (double)OutputSampleRate,
+            };
+        }
+
+        public void Dispose() { }
+    }
+
+    private sealed class CancelFirstTurnConversationSession : Conversation.Abstractions.IConversationSession
+    {
+        private int _turnCount;
+
+        public string ConversationId => "cancel-first";
+
+        public async IAsyncEnumerable<Conversation.Abstractions.ConversationEvent> StreamAsync(
+            Conversation.Abstractions.ConversationRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            if (Interlocked.Increment(ref _turnCount) == 1)
+                throw new OperationCanceledException("Simulated provider cancellation.");
+
+            yield return new Conversation.Abstractions.ConversationTextDelta("恢复正常。");
+            yield return new Conversation.Abstractions.ConversationCompleted("恢复正常。");
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
     private sealed class FailingStartAsrService : IStreamASRService
     {
         public Task<SessionInfo> StartSessionAsync(CancellationToken ct = default) => throw new InvalidOperationException("Simulated ASR startup failure.");

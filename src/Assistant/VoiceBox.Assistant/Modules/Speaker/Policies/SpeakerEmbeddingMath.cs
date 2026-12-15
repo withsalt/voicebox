@@ -21,7 +21,15 @@ public static class SpeakerEmbeddingMath
         double sumSq = SumOfSquares(embedding);
         if (!(sumSq > 0) || !double.IsFinite(sumSq))
             return false;
-        float inv = (float)(1d / Math.Sqrt(sumSq));
+        double invDouble = 1d / Math.Sqrt(sumSq);
+        float inv = (float)invDouble;
+        if (!float.IsNormal(inv))
+        {
+            for (int j = 0; j < embedding.Length; j++)
+                embedding[j] = (float)(embedding[j] * invDouble);
+            return true;
+        }
+
         int i = 0;
         int len = embedding.Length;
         ref float dstRef = ref MemoryMarshal.GetReference(embedding);
