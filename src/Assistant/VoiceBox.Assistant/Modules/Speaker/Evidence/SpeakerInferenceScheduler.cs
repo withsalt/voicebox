@@ -27,6 +27,8 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
     private long _sequence;
     private bool _started;
     private bool _stopping;
+    private int _isRunning;
+    private int _signalPending;
     private bool _disposed;
     private long _overloadCount;
     private int _queuedPrefetchCount;
@@ -59,10 +61,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         get { lock (_lock) return _queue.Count; }
     }
 
-    public bool IsStarted
-    {
-        get { lock (_lock) return _started && !_stopping; }
-    }
+    public bool IsStarted => Volatile.Read(ref _isRunning) != 0;
 
     public void Start()
     {
@@ -74,6 +73,8 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
 
             _started = true;
             _stopping = false;
+            Volatile.Write(ref _isRunning, 1);
+            Volatile.Write(ref _signalPending, _available.CurrentCount > 0 ? 1 : 0);
             _candidateWindows.Clear();
             _queuedPrefetchCount = 0;
             _competitorQueued = false;
@@ -224,6 +225,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             if (!_started)
                 return;
             _stopping = true;
+            Volatile.Write(ref _isRunning, 0);
             worker = _worker;
             stop = _stopSource;
             pending = [.. _queue];
@@ -255,6 +257,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                 _stopSource = null;
                 _started = false;
                 _stopping = false;
+                Volatile.Write(ref _isRunning, 0);
                 _candidateWindows.Clear();
                 _queuedPrefetchCount = 0;
                 _competitorQueued = false;
@@ -284,6 +287,9 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
 
     private void SignalWorker()
     {
+        if (Interlocked.Exchange(ref _signalPending, 1) != 0)
+            return;
+
         try { _available.Release(); }
         catch (SemaphoreFullException) { }
         catch (ObjectDisposedException) { }
@@ -370,6 +376,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             {
                 try { _available.Wait(cancellationToken); }
                 catch (OperationCanceledException) { return; }
+                Interlocked.Exchange(ref _signalPending, 0);
                 continue;
             }
 

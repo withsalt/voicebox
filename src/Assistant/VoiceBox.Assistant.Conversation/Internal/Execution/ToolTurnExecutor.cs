@@ -164,8 +164,8 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                 // The next request repeats what the model already said in this round, so it continues from there
                 // instead of saying it again. The persisted exchange keeps the calls only: spoken text is
                 // committed once, as part of the turn's answer.
-                ChatMessage callMessage = CreateToolCallMessage(calls);
-                transcript.Add(spoken.Length == 0 ? callMessage : CreateToolCallMessage(calls, spoken.ToString()));
+                ChatMessage? callMessage = spoken.Length == 0 ? CreateToolCallMessage(calls) : null;
+                transcript.Add(callMessage ?? CreateToolCallMessage(calls, spoken.ToString()));
                 if (spoken.Length > 0)
                     separatorPending = !char.IsWhiteSpace(spoken[^1]);
 
@@ -209,7 +209,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                 ToolOutcome[] outcomes = await _batches
                     .ExecuteAsync(context.TurnId, calls, blocklist, cancellationToken)
                     .ConfigureAwait(false);
-                toolTranscript.Add(callMessage);
+                toolTranscript.Add(callMessage ?? CreateToolCallMessage(calls));
                 for (int index = 0; index < calls.Count; index++)
                 {
                     ChatMessage resultMessage = CreateToolResultMessage(calls[index], outcomes[index]);
@@ -443,11 +443,16 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
         return separate ? SegmentSeparator + text : text;
     }
 
-    private static string? FindCustomBackgroundExecutionPrompt(IEnumerable<ToolCall> calls)
-        => calls
-            .Where(static call => call.ExecutionPreference == ConversationToolExecutionPreference.Background)
-            .Select(static call => call.Tool.Descriptor.ExecutionPrompt)
-            .FirstOrDefault(static prompt => !string.IsNullOrWhiteSpace(prompt));
+    private static string? FindCustomBackgroundExecutionPrompt(IReadOnlyList<ToolCall> calls)
+    {
+        for (int i = 0; i < calls.Count; i++)
+        {
+            ToolCall call = calls[i];
+            if (call.ExecutionPreference == ConversationToolExecutionPreference.Background && !string.IsNullOrWhiteSpace(call.Tool.Descriptor.ExecutionPrompt))
+                return call.Tool.Descriptor.ExecutionPrompt;
+        }
+        return null;
+    }
 
     private static ChatMessage CreateToolCallMessage(IReadOnlyList<ToolCall> calls, string? spokenText = null)
     {

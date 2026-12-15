@@ -24,21 +24,27 @@ internal sealed class BoundedPlaybackWriter
         _onPlaybackStarted = onPlaybackStarted;
     }
 
-    public async ValueTask EnqueueAsync(float[] buffer, int count, CancellationToken cancellationToken)
+    public ValueTask EnqueueAsync(float[] buffer, int count, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+            return ValueTask.FromCanceled(cancellationToken);
+
+        if (_playback.TryEnqueue(buffer.AsSpan(0, count), out int droppedSamples))
+        {
+            NotifyPlaybackStartedIfNeeded();
+            return ValueTask.CompletedTask;
+        }
+
+        return EnqueueSlowAsync(buffer, count, droppedSamples, cancellationToken);
+    }
+
+    private async ValueTask EnqueueSlowAsync(float[] buffer, int count, int droppedSamples, CancellationToken cancellationToken)
     {
         long firstFailureTicks = 0;
         long lastLogTicks = 0;
 
         while (true)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (_playback.TryEnqueue(buffer.AsSpan(0, count), out int droppedSamples))
-            {
-                if (_ownerTurnId is { } turnId && Interlocked.Exchange(ref _playbackStartedNotified, 1) == 0)
-                    _onPlaybackStarted?.Invoke(turnId);
-                return;
-            }
-
             if (_playback.State != AudioServiceState.Active)
                 throw new InvalidOperationException($"播放服务当前状态为 {_playback.State.ToString()}, 无法入队 {count} 个样本。");
 
@@ -65,6 +71,18 @@ internal sealed class BoundedPlaybackWriter
             }
 
             await Task.Delay(EnqueueRetryDelayMs, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_playback.TryEnqueue(buffer.AsSpan(0, count), out droppedSamples))
+            {
+                NotifyPlaybackStartedIfNeeded();
+                return;
+            }
         }
+    }
+
+    private void NotifyPlaybackStartedIfNeeded()
+    {
+        if (_ownerTurnId is { } turnId && Volatile.Read(ref _playbackStartedNotified) == 0 && Interlocked.Exchange(ref _playbackStartedNotified, 1) == 0)
+            _onPlaybackStarted?.Invoke(turnId);
     }
 }

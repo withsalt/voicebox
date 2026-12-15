@@ -37,6 +37,7 @@ internal sealed class ConversationResponseAdapter
         var boundary = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _pendingForeground[requestId] = boundary;
         bool completed = false;
+        string completedText = string.Empty;
         var visible = new StringBuilder();
         try
         {
@@ -67,11 +68,11 @@ internal sealed class ConversationResponseAdapter
                         if (completed)
                             throw new ConversationProtocolException("The conversation emitted more than one completed update.");
                         completed = true;
-                        string accumulated = visible.ToString();
-                        if (!string.Equals(accumulated, completion.Text, StringComparison.Ordinal))
+                        if (!EqualsStringBuilder(visible, completion.Text))
                         {
                             throw new ConversationProtocolException("The conversation completed update does not match its visible text.");
                         }
+                        completedText = completion.Text;
                         break;
                     default:
                         throw new ConversationProtocolException($"Unsupported conversation update '{update?.GetType().Name ?? "null"}'.");
@@ -83,7 +84,7 @@ internal sealed class ConversationResponseAdapter
                 throw new ConversationProtocolException("The conversation ended without a completed update.");
             }
 
-            yield return new ConversationTurnCompleted(requestId);
+            yield return new ConversationTurnCompleted(requestId, completedText);
         }
         finally
         {
@@ -91,6 +92,23 @@ internal sealed class ConversationResponseAdapter
             boundary.TrySetResult();
             _pendingForeground.TryRemove(requestId, out _);
         }
+    }
+
+    private static bool EqualsStringBuilder(StringBuilder builder, string? expected)
+    {
+        if (expected is null || builder.Length != expected.Length)
+            return false;
+
+        ReadOnlySpan<char> expectedSpan = expected.AsSpan();
+        int offset = 0;
+        foreach (ReadOnlyMemory<char> chunk in builder.GetChunks())
+        {
+            if (!chunk.Span.SequenceEqual(expectedSpan.Slice(offset, chunk.Length)))
+                return false;
+            offset += chunk.Length;
+        }
+
+        return offset == expectedSpan.Length;
     }
 
     /// <summary>

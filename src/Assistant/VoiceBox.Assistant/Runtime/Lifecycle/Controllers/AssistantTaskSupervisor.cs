@@ -19,6 +19,8 @@ internal sealed class AssistantTaskSupervisor : IRuntimeTaskTracker
     {
         ArgumentNullException.ThrowIfNull(task);
         ArgumentException.ThrowIfNullOrWhiteSpace(taskName);
+        if (task.IsCompletedSuccessfully)
+            return task;
 
         var registration = new TaskRegistration(taskName, ownerTurnId);
         if (awaitOnStop)

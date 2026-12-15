@@ -80,12 +80,12 @@ internal static class ToolExecutionPreferenceSchema
     /// Removes the preference from the model's arguments. Arguments that are not a JSON object are returned
     /// unchanged; argument validation reports them to the model.
     /// </summary>
-    public static (JsonElement Arguments, ConversationToolExecutionPreference Preference) Extract(
+    public static (JsonElement Arguments, ConversationToolExecutionPreference Preference, bool IsCloned) Extract(
         JsonElement arguments,
         ConversationToolExecutionPolicy policy)
     {
         if (arguments.ValueKind != JsonValueKind.Object || !arguments.TryGetProperty(PropertyName, out JsonElement preferenceElement))
-            return (arguments, DefaultPreference(policy));
+            return (arguments, DefaultPreference(policy), false);
 
         string strippedJson = ModelJson.Write(writer =>
         {
@@ -100,10 +100,10 @@ internal static class ToolExecutionPreferenceSchema
         using JsonDocument stripped = JsonDocument.Parse(strippedJson);
 
         ConversationToolExecutionPreference preference = preferenceElement.ValueKind == JsonValueKind.String &&
-            string.Equals(preferenceElement.GetString(), "background", StringComparison.Ordinal)
+            preferenceElement.ValueEquals("background"u8)
                 ? ConversationToolExecutionPreference.Background
                 : ConversationToolExecutionPreference.Foreground;
-        return (stripped.RootElement.Clone(), Coerce(preference, policy));
+        return (stripped.RootElement.Clone(), Coerce(preference, policy), true);
     }
 
     private static ConversationToolExecutionPreference DefaultPreference(ConversationToolExecutionPolicy policy) => policy switch

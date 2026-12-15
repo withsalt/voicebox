@@ -32,6 +32,8 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
     private long _nextOperationId;
     private int _consumerThreadId;
     private int _pendingInterruptionAdmissions;
+    private int _acceptingSignals = 1;
+    private bool _consumerWaiting;
     private bool _barrierLatched;
     private bool _barrierPassed;
     private bool _signalsFailed;
@@ -51,10 +53,7 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
         get { lock (_gate) return _terminalFault is not null; }
     }
 
-    public bool CanAcceptSignals
-    {
-        get { lock (_gate) return CanAcceptSignalsLocked(); }
-    }
+    public bool CanAcceptSignals => Volatile.Read(ref _acceptingSignals) != 0;
 
     public bool HasSettledAllInterruptionAdmissions => Volatile.Read(ref _pendingInterruptionAdmissions) == 0;
 
@@ -130,7 +129,7 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
                 Interlocked.Increment(ref _pendingInterruptionAdmissions);
 
             _critical.Enqueue(new CriticalItem(message, trackInterruptionAdmission));
-            Monitor.Pulse(_gate);
+            PulseConsumerIfWaitingLocked();
             return true;
         }
     }
@@ -165,7 +164,7 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
                 completion = new TaskCompletionSource<ControlVerdict>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _normal.Enqueue(NormalItem.ForMessage(message, completion));
                 enqueued = true;
-                Monitor.Pulse(_gate);
+                PulseConsumerIfWaitingLocked();
             }
         }
         finally
@@ -189,6 +188,7 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
         lock (_gate)
         {
             _barrierLatched = true;
+            Volatile.Write(ref _acceptingSignals, 0);
             if (!_started || _loopTask.IsCompleted || _barrierPassed)
                 return;
 
@@ -206,7 +206,7 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
                 {
                     _barrierCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     _normal.Enqueue(NormalItem.ForBarrier(_barrierCompletion));
-                    Monitor.Pulse(_gate);
+                    PulseConsumerIfWaitingLocked();
                 }
 
                 waitTask = _barrierCompletion.Task;
@@ -246,6 +246,7 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
         lock (_gate)
         {
             _signalsFailed = true;
+            Volatile.Write(ref _acceptingSignals, 0);
             int count = _normal.Count;
             for (int i = 0; i < count; i++)
             {
@@ -291,6 +292,7 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
         lock (_gate)
         {
             _stopRequested = true;
+            _consumerWaiting = false;
             Monitor.PulseAll(_gate);
         }
     }
@@ -320,7 +322,9 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
             _disposed = true;
             _barrierLatched = true;
             _stopRequested = true;
+            Volatile.Write(ref _acceptingSignals, 0);
             loopTask = _loopTask;
+            _consumerWaiting = false;
             Monitor.PulseAll(_gate);
         }
 
@@ -394,7 +398,15 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
                     }
 
                     consecutiveCritical = 0;
-                    Monitor.Wait(_gate);
+                    _consumerWaiting = true;
+                    try
+                    {
+                        Monitor.Wait(_gate);
+                    }
+                    finally
+                    {
+                        _consumerWaiting = false;
+                    }
                 }
             }
 
@@ -481,6 +493,7 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
 
             var failure = new AssistantFailure("VBX-CTRL-010", "handler", "ControlMailbox", exception.GetType().Name);
             _terminalFault ??= failure;
+            Volatile.Write(ref _acceptingSignals, 0);
             _terminalConsumed = true;
             faultToConverge = _terminalFault.Value;
         }
@@ -492,7 +505,10 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
     private void ConvergeTerminalFault(AssistantFailure fault)
     {
         lock (_gate)
+        {
             _terminated = true;
+            Volatile.Write(ref _acceptingSignals, 0);
+        }
 
         DrainAndAbandonRemaining();
         _handler!.HandleTerminalFault(fault);
@@ -507,6 +523,7 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
         lock (_gate)
         {
             _signalsFailed = true;
+            Volatile.Write(ref _acceptingSignals, 0);
 
             while (_critical.Count > 0)
             {
@@ -545,8 +562,19 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
             return false;
 
         _terminalFault = failure;
+        Volatile.Write(ref _acceptingSignals, 0);
+        _consumerWaiting = false;
         Monitor.PulseAll(_gate);
         return true;
+    }
+
+    private void PulseConsumerIfWaitingLocked()
+    {
+        if (_consumerWaiting)
+        {
+            _consumerWaiting = false;
+            Monitor.Pulse(_gate);
+        }
     }
 
     private bool CanAcceptCriticalLocked() => !_disposed && _terminalFault is null && !_barrierLatched && !_terminated;

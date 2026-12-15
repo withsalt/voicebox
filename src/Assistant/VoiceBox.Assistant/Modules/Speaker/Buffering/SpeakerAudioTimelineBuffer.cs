@@ -44,13 +44,17 @@ internal sealed class SpeakerAudioTimelineBuffer
 
     public int GapGeneration => Volatile.Read(ref _gapGeneration);
 
-    public bool Append(in SpeakerCaptureFrame frame)
+    public bool Append(in SpeakerCaptureFrame frame) => Append(in frame, out _, out _);
+
+    public bool Append(in SpeakerCaptureFrame frame, out long streamEpoch, out long retainedStart)
     {
         if (!frame.IsValid || frame.SampleRate != _sampleRate || frame.Channels != 1)
         {
             lock (_lock)
                 MarkGapLocked();
             _diagnostics?.RecordInvalidFrame();
+            streamEpoch = 0;
+            retainedStart = 0;
             return false;
         }
 
@@ -109,6 +113,8 @@ internal sealed class SpeakerAudioTimelineBuffer
             _qualityRing.StampRender(writtenStart, _end, renderRms);
             _qualityRing.ApplyPending(_streamEpoch, _retainedStart, _end);
             _diagnostics?.RecordAppendedFrame();
+            streamEpoch = _streamEpoch;
+            retainedStart = _retainedStart;
             return true;
         }
     }
@@ -403,7 +409,9 @@ internal sealed class SpeakerAudioTimelineBuffer
     private void CopyIn(ReadOnlySpan<float> audio, long startSample)
     {
         int capacity = _ring.Length;
-        int offset = (int)(((startSample % capacity) + capacity) % capacity);
+        int offset = (int)(startSample % capacity);
+        if (offset < 0)
+            offset += capacity;
         int first = Math.Min(audio.Length, capacity - offset);
         audio.Slice(0, first).CopyTo(_ring.AsSpan(offset, first));
         if (first < audio.Length)
@@ -413,7 +421,9 @@ internal sealed class SpeakerAudioTimelineBuffer
     private void CopyOut(Span<float> destination, long startSample)
     {
         int capacity = _ring.Length;
-        int offset = (int)(((startSample % capacity) + capacity) % capacity);
+        int offset = (int)(startSample % capacity);
+        if (offset < 0)
+            offset += capacity;
         int first = Math.Min(destination.Length, capacity - offset);
         _ring.AsSpan(offset, first).CopyTo(destination.Slice(0, first));
         if (first < destination.Length)

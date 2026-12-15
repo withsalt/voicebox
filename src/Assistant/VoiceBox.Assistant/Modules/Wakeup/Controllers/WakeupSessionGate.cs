@@ -242,7 +242,7 @@ internal sealed class WakeupSessionGate : IDisposable
 
     public WakeupTimeoutDecision CheckIdleTimeout()
     {
-        if (_idleTimeout == TimeSpan.Zero)
+        if (_idleTimeout == TimeSpan.Zero || !_modeState.CouldIdleTimeoutBeElapsed(_idleTimeout))
             return default;
 
         WakeupTimeoutDecision decision;

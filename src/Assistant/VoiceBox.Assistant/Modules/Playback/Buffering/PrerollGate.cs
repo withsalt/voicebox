@@ -1,3 +1,4 @@
+using System.Buffers;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 
 namespace VoiceBox.Assistant.Modules.Playback.Buffering;
@@ -6,11 +7,11 @@ namespace VoiceBox.Assistant.Modules.Playback.Buffering;
 /// 播放预缓冲门 (抖动缓冲)。开播前先攒够阈值样本再一次性灌入播放队列，之后直通逐块入队。
 /// 每个回合新建一个实例，不跨回合复用。
 /// </summary>
-internal sealed class PrerollGate
+internal sealed class PrerollGate : IDisposable
 {
     private readonly int _thresholdSamples;
     private readonly BoundedPlaybackWriter _playbackWriter;
-    private readonly List<float[]> _buffered = [];
+    private readonly List<(float[] Buffer, int Count)> _buffered = [];
     private long _bufferedSamples;
     private bool _released;
 
@@ -21,34 +22,59 @@ internal sealed class PrerollGate
         _released = thresholdSamples <= 0;
     }
 
-    public async Task EnqueueAsync(float[] buffer, int count, CancellationToken ct)
+    public ValueTask EnqueueAsync(float[] buffer, int count, CancellationToken ct)
     {
         if (count <= 0)
-            return;
+            return ValueTask.CompletedTask;
 
         if (_released)
-        {
-            await _playbackWriter.EnqueueAsync(buffer, count, ct).ConfigureAwait(false);
-            return;
-        }
+            return _playbackWriter.EnqueueAsync(buffer, count, ct);
 
-        _buffered.Add(buffer.AsSpan(0, count).ToArray());
+        float[] rented = ArrayPool<float>.Shared.Rent(count);
+        buffer.AsSpan(0, count).CopyTo(rented);
+        _buffered.Add((rented, count));
         _bufferedSamples += count;
-        if (_bufferedSamples >= _thresholdSamples)
-            await ReleaseAsync(ct).ConfigureAwait(false);
+        return _bufferedSamples >= _thresholdSamples ? ReleaseAsync(ct) : ValueTask.CompletedTask;
     }
 
-    public async Task FlushAsync(CancellationToken ct)
-    {
-        if (!_released)
-            await ReleaseAsync(ct).ConfigureAwait(false);
-    }
+    public ValueTask FlushAsync(CancellationToken ct)
+        => _released ? ValueTask.CompletedTask : ReleaseAsync(ct);
 
-    private async Task ReleaseAsync(CancellationToken ct)
+    public void Dispose() => ReturnBufferedArrays();
+
+    private async ValueTask ReleaseAsync(CancellationToken ct)
     {
         _released = true;
-        foreach (float[] block in _buffered)
-            await _playbackWriter.EnqueueAsync(block, block.Length, ct).ConfigureAwait(false);
+        try
+        {
+            for (int i = 0; i < _buffered.Count; i++)
+            {
+                (float[] block, int count) = _buffered[i];
+                try
+                {
+                    await _playbackWriter.EnqueueAsync(block, count, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(block);
+                    _buffered[i] = default;
+                }
+            }
+        }
+        finally
+        {
+            ReturnBufferedArrays();
+        }
+    }
+
+    private void ReturnBufferedArrays()
+    {
+        for (int i = 0; i < _buffered.Count; i++)
+        {
+            if (_buffered[i].Buffer is { } block)
+                ArrayPool<float>.Shared.Return(block);
+        }
+
         _buffered.Clear();
         _bufferedSamples = 0;
     }

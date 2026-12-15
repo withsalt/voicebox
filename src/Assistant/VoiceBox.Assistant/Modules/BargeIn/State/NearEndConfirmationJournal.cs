@@ -13,6 +13,7 @@ internal sealed class NearEndConfirmationJournal
 {
     private NearEndConfirmationLease? _pending;
     private NearEndConfirmationLease? _taken;
+    private int _hasQueued;
     private long _resumedSpeechEpoch;
     private long _resumedSpeechEndSample;
 
@@ -53,6 +54,8 @@ internal sealed class NearEndConfirmationJournal
 
     public bool HasQueued => _pending.HasValue || _taken.HasValue;
 
+    public bool HasQueuedVolatile => Volatile.Read(ref _hasQueued) != 0;
+
     /// <summary>Queues one confirmation. At most one may be pending or taken at a time.</summary>
     public bool TryQueue(in NearEndConfirmationLease lease)
     {
@@ -61,6 +64,7 @@ internal sealed class NearEndConfirmationJournal
 
         ClearTransactionMetadata();
         _pending = lease;
+        Volatile.Write(ref _hasQueued, 1);
         return true;
     }
 
@@ -104,6 +108,7 @@ internal sealed class NearEndConfirmationJournal
         if (_pending is { } pending && pending.OperationId == operationId)
         {
             _pending = null;
+            Volatile.Write(ref _hasQueued, _taken.HasValue ? 1 : 0);
             ClearTransactionMetadata();
             return true;
         }
@@ -124,6 +129,7 @@ internal sealed class NearEndConfirmationJournal
         locatedVadStart = LocatedVadStart;
         resumedSpeechEndSample = _resumedSpeechEpoch == lease.Selection.StreamEpoch ? _resumedSpeechEndSample : 0;
         _taken = null;
+        Volatile.Write(ref _hasQueued, _pending.HasValue ? 1 : 0);
         ClearTransactionMetadata();
         return true;
     }
@@ -137,6 +143,7 @@ internal sealed class NearEndConfirmationJournal
         }
 
         _taken = null;
+        Volatile.Write(ref _hasQueued, _pending.HasValue ? 1 : 0);
         ClearTransactionMetadata();
         return true;
     }
@@ -145,6 +152,7 @@ internal sealed class NearEndConfirmationJournal
     {
         _pending = null;
         _taken = null;
+        Volatile.Write(ref _hasQueued, 0);
         ClearTransactionMetadata();
     }
 

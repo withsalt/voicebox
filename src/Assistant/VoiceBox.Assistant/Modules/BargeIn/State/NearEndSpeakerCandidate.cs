@@ -11,8 +11,11 @@ namespace VoiceBox.Assistant.Modules.BargeIn.State;
 /// </summary>
 internal sealed class NearEndSpeakerCandidate
 {
-    public long BoundGeneration { get; private set; }
-    public bool Active => BoundGeneration != 0;
+    private long _boundGeneration;
+
+    public long BoundGeneration => _boundGeneration;
+    public bool Active => _boundGeneration != 0;
+    public bool IsActiveVolatile => Volatile.Read(ref _boundGeneration) != 0;
     public bool Authorized { get; private set; }
     public BargeInDecision Decision { get; private set; }
     public BargeInDecision AuthorizedDecision { get; private set; }
@@ -22,7 +25,7 @@ internal sealed class NearEndSpeakerCandidate
 
     public void Begin(long generation, in BargeInDecision decision)
     {
-        BoundGeneration = generation;
+        Volatile.Write(ref _boundGeneration, generation);
         Authorized = false;
         Decision = decision;
         AuthorizedDecision = default;
@@ -31,7 +34,7 @@ internal sealed class NearEndSpeakerCandidate
 
     public void Clear()
     {
-        BoundGeneration = 0;
+        Volatile.Write(ref _boundGeneration, 0);
         Authorized = false;
         Decision = default;
         AuthorizedDecision = default;

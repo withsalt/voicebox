@@ -36,12 +36,15 @@ internal static class SpeakerScoringBackend
         if (!bank.IsUsable)
             throw new InvalidOperationException("Speaker prototype bank needs at least two prototypes and a centroid.");
 
+        int prototypeCount = bank.Prototypes.Count;
+        Span<float> rawProtoScores = prototypeCount <= 64 ? stackalloc float[prototypeCount] : new float[prototypeCount];
         float rawCentroid = SpeakerEmbeddingMath.CosineSimilarity(embedding, bank.Centroid);
         float rawBest = float.NegativeInfinity;
         float rawSecond = float.NegativeInfinity;
-        for (int i = 0; i < bank.Prototypes.Count; i++)
+        for (int i = 0; i < prototypeCount; i++)
         {
             float score = SpeakerEmbeddingMath.CosineSimilarity(embedding, bank.Prototypes[i].Embedding);
+            rawProtoScores[i] = score;
             if (score > rawBest)
             {
                 rawSecond = rawBest;
@@ -79,10 +82,10 @@ internal static class SpeakerScoringBackend
                 float orthoCentroid = SpeakerEmbeddingMath.RegularizedOrthogonalCosine(rawCentroid, bestTts, rCentroidTts, scoring.TtsOrthogonalFloor);
                 float orthoBest = float.NegativeInfinity;
                 float orthoSecond = float.NegativeInfinity;
-                for (int i = 0; i < bank.Prototypes.Count; i++)
+                for (int i = 0; i < prototypeCount; i++)
                 {
                     float[] proto = bank.Prototypes[i].Embedding;
-                    float protoScore = SpeakerEmbeddingMath.CosineSimilarity(embedding, proto);
+                    float protoScore = rawProtoScores[i];
                     float rProtoTts = SpeakerEmbeddingMath.CosineSimilarity(proto, closestCompetitor);
                     float ortho = SpeakerEmbeddingMath.RegularizedOrthogonalCosine(protoScore, bestTts, rProtoTts, scoring.TtsOrthogonalFloor);
                     if (ortho > orthoBest)

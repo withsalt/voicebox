@@ -1,3 +1,5 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.RenderAware.Timeline;
@@ -69,6 +71,44 @@ internal sealed class TimelineMonoResampler
             throw new InvalidOperationException("Buffered audio timeline is discontinuous.");
         }
 
+        ReadOnlySpan<float> validSpan = valid.Span;
+        if (sampleRate == 16000 && channels == 1)
+        {
+            long targetSourceFrame = checked(originFrame + _nextTargetSample);
+            if (targetSourceFrame == sourceStartFrame - 1 && _hasPrevious && sourceStartFrame < sourceEndFrame)
+            {
+                destination.Append(_previous, _nextTargetSample);
+                _nextTargetSample = checked(_nextTargetSample + 1);
+                targetSourceFrame = sourceStartFrame;
+            }
+
+            long lastEmittableExclusive = sourceEndFrame - 1;
+            if (targetSourceFrame < lastEmittableExclusive)
+            {
+                int startIdx = checked((int)(targetSourceFrame - sourceStartFrame));
+                int take = checked((int)(lastEmittableExclusive - targetSourceFrame));
+                ReadOnlySpan<float> slice = validSpan.Slice(startIdx, take);
+                if (AllFinite(slice))
+                {
+                    destination.Append(slice, _nextTargetSample);
+                }
+                else
+                {
+                    for (int i = 0; i < take; i++)
+                    {
+                        float s = slice[i];
+                        destination.Append(float.IsFinite(s) ? s : 0f, checked(_nextTargetSample + i));
+                    }
+                }
+                _nextTargetSample = checked(_nextTargetSample + take);
+            }
+
+            _previous = ReadMono(validSpan, sourceEndFrame - 1, sourceStartFrame, channels: 1);
+            _hasPrevious = true;
+            _expectedSourceFrame = sourceEndFrame;
+            return;
+        }
+
         double sourceStep = sampleRate / 16000.0;
         while (true)
         {
@@ -78,13 +118,13 @@ internal sealed class TimelineMonoResampler
 
             long firstFrame = (long)Math.Floor(sourcePosition);
             double fraction = sourcePosition - firstFrame;
-            float first = ReadMono(valid.Span, firstFrame, sourceStartFrame, channels);
-            float second = ReadMono(valid.Span, checked(firstFrame + 1), sourceStartFrame, channels);
+            float first = ReadMono(validSpan, firstFrame, sourceStartFrame, channels);
+            float second = ReadMono(validSpan, checked(firstFrame + 1), sourceStartFrame, channels);
             destination.Append(first + (second - first) * (float)fraction, _nextTargetSample);
             _nextTargetSample = checked(_nextTargetSample + 1);
         }
 
-        _previous = ReadMono(valid.Span, sourceEndFrame - 1, sourceStartFrame, channels);
+        _previous = ReadMono(validSpan, sourceEndFrame - 1, sourceStartFrame, channels);
         _hasPrevious = true;
         _expectedSourceFrame = sourceEndFrame;
     }
@@ -126,5 +166,29 @@ internal sealed class TimelineMonoResampler
         }
 
         return (float)(sum / channels);
+    }
+
+    private static bool AllFinite(ReadOnlySpan<float> samples)
+    {
+        ReadOnlySpan<int> bits = MemoryMarshal.Cast<float, int>(samples);
+        int i = 0;
+        if (Vector.IsHardwareAccelerated && bits.Length >= Vector<int>.Count)
+        {
+            int step = Vector<int>.Count;
+            Vector<int> expMask = new(0x7F800000);
+            int limit = bits.Length - step;
+            for (; i <= limit; i += step)
+            {
+                Vector<int> v = new(bits.Slice(i, step));
+                if (Vector.EqualsAny(v & expMask, expMask))
+                    return false;
+            }
+        }
+        for (; i < bits.Length; i++)
+        {
+            if ((bits[i] & 0x7F800000) == 0x7F800000)
+                return false;
+        }
+        return true;
     }
 }

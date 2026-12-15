@@ -12,12 +12,40 @@ internal sealed class SpeakerEvidenceCache
     private readonly object _lock = new();
     private readonly Dictionary<WindowKey, SpeakerWindowEvidence> _entries = new();
     private readonly HashSet<WindowKey> _inFlight = new();
+    private readonly List<WindowKey> _trimScratch = [];
     private TaskCompletionSource<bool>? _updateSignal;
+    private long _minCachedStart = long.MaxValue;
+    private long _minCachedEpoch;
+    private bool _singleEpoch = true;
 
     public bool TryGet(long streamEpoch, long start, long end, out SpeakerWindowEvidence evidence, SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
     {
         lock (_lock)
             return _entries.TryGetValue(new WindowKey(streamEpoch, start, end, mode), out evidence!);
+    }
+
+    /// <summary>Looks up a contiguous sequence of raw hop-aligned windows under one lock acquisition.</summary>
+    public void LookupRawWindows(long streamEpoch, long earliestStart, int hopSamples, int windowSamples, Span<SpeakerWindowEvidence?> results)
+    {
+        if (results.IsEmpty)
+            return;
+
+        lock (_lock)
+        {
+            if (_entries.Count == 0)
+            {
+                results.Clear();
+                return;
+            }
+
+            for (int i = 0; i < results.Length; i++)
+            {
+                long start = checked(earliestStart + (long)i * hopSamples);
+                long end = checked(start + windowSamples);
+                var key = new WindowKey(streamEpoch, start, end, SpeakerInferenceMode.RawWindow);
+                results[i] = _entries.TryGetValue(key, out SpeakerWindowEvidence? found) ? found : null;
+            }
+        }
     }
 
     public bool IsInFlight(long streamEpoch, long start, long end, SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
@@ -55,7 +83,23 @@ internal sealed class SpeakerEvidenceCache
         lock (_lock)
         {
             var key = new WindowKey(evidence.StreamEpoch, evidence.StartSample, evidence.EndSampleExclusive, evidence.Mode);
+            bool wasEmpty = _entries.Count == 0;
             _entries[key] = evidence;
+            if (wasEmpty)
+            {
+                _singleEpoch = true;
+                _minCachedEpoch = evidence.StreamEpoch;
+                _minCachedStart = evidence.StartSample;
+            }
+            else if (_singleEpoch && evidence.StreamEpoch == _minCachedEpoch)
+            {
+                if (evidence.StartSample < _minCachedStart)
+                    _minCachedStart = evidence.StartSample;
+            }
+            else
+            {
+                _singleEpoch = false;
+            }
             _inFlight.Remove(key);
             PulseLocked();
         }
@@ -68,16 +112,26 @@ internal sealed class SpeakerEvidenceCache
         {
             if (_entries.Count == 0)
                 return;
-            List<WindowKey>? expired = null;
+            if (_singleEpoch && _minCachedEpoch == streamEpoch && _minCachedStart >= retainedStart)
+                return;
+
+            _trimScratch.Clear();
+            long nextMinStart = long.MaxValue;
             foreach (WindowKey key in _entries.Keys)
             {
                 if (key.StreamEpoch != streamEpoch || key.Start < retainedStart)
-                    (expired ??= []).Add(key);
+                    _trimScratch.Add(key);
+                else if (key.Start < nextMinStart)
+                    nextMinStart = key.Start;
             }
-            if (expired is null)
-                return;
-            foreach (WindowKey key in expired)
-                _entries.Remove(key);
+
+            for (int i = 0; i < _trimScratch.Count; i++)
+                _entries.Remove(_trimScratch[i]);
+            _trimScratch.Clear();
+
+            _singleEpoch = true;
+            _minCachedEpoch = _entries.Count > 0 ? streamEpoch : 0;
+            _minCachedStart = nextMinStart;
         }
     }
 
@@ -87,6 +141,9 @@ internal sealed class SpeakerEvidenceCache
         {
             _entries.Clear();
             _inFlight.Clear();
+            _singleEpoch = true;
+            _minCachedEpoch = 0;
+            _minCachedStart = long.MaxValue;
             PulseLocked();
         }
     }
@@ -99,13 +156,29 @@ internal sealed class SpeakerEvidenceCache
     /// <summary>Task completed on the next cache change; captured atomically with a read.</summary>
     public Task UpdateSignal
     {
-        get { lock (_lock) return (_updateSignal ??= NewSignal()).Task; }
+        get
+        {
+            lock (_lock)
+            {
+                TaskCompletionSource<bool>? signal = _updateSignal;
+                if (signal is null)
+                {
+                    signal = NewSignal();
+                    Volatile.Write(ref _updateSignal, signal);
+                }
+                return signal.Task;
+            }
+        }
     }
 
     public void NotifyAudioAvailable() => Pulse();
 
     public void Pulse()
     {
+        Interlocked.MemoryBarrier();
+        if (Volatile.Read(ref _updateSignal) is null)
+            return;
+
         lock (_lock)
             PulseLocked();
     }
@@ -113,8 +186,10 @@ internal sealed class SpeakerEvidenceCache
     private void PulseLocked()
     {
         TaskCompletionSource<bool>? previous = _updateSignal;
-        _updateSignal = null;
-        previous?.TrySetResult(true);
+        if (previous is null)
+            return;
+        Volatile.Write(ref _updateSignal, null);
+        previous.TrySetResult(true);
     }
 
     private static TaskCompletionSource<bool> NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);

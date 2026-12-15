@@ -17,16 +17,16 @@ internal sealed class CausalEchoCoherenceAnalyzer
     private const int DefaultMicrophoneWindowSamples = 960; // 60 ms @ 16 kHz
     private const int DefaultPreLagSamples = 32;            // -2 ms
     private const int DefaultPostLagSamples = 128;          // +8 ms
+    private const int CompactFftSize = 1024;
     private const int FftSize = 2048;
 
+    private readonly Radix2Fft _fftCompact = new(CompactFftSize);
     private readonly Radix2Fft _fft = new(FftSize);
     private readonly float[] _micRing = new float[DefaultMicrophoneWindowSamples];
     private readonly float[] _micLinear = new float[DefaultMicrophoneWindowSamples];
     private readonly float[] _renderSlice = new float[FftSize];
     private readonly double[] _targetReal = new double[FftSize];
-    private readonly double[] _targetImag = new double[FftSize];
     private readonly double[] _renderReal = new double[FftSize];
-    private readonly double[] _renderImag = new double[FftSize];
     private readonly double[] _crossReal = new double[FftSize];
     private readonly double[] _crossImag = new double[FftSize];
     private readonly double[] _prefixRenderSq = new double[FftSize + 1];
@@ -49,33 +49,44 @@ internal sealed class CausalEchoCoherenceAnalyzer
 
         double rawEnergy = 0;
         int capacity = _micRing.Length;
-        for (int i = 0; i < rawMicrophoneHop.Length; i++)
+        int writeIndex = _micWriteIndex;
+        int startIndex = 0;
+        if (!_micHpInitialized)
+        {
+            float raw0 = rawMicrophoneHop[0];
+            float finite0 = float.IsFinite(raw0) ? raw0 : 0f;
+            rawEnergy += (double)(finite0 * finite0);
+            _micHpInitialized = true;
+            _micHpPrevIn = finite0;
+            _micHpPrevOut = 0.0;
+            _micRing[writeIndex] = 0f;
+            if (++writeIndex == capacity)
+                writeIndex = 0;
+            startIndex = 1;
+        }
+
+        double prevIn = _micHpPrevIn;
+        double prevOut = _micHpPrevOut;
+        float[] micRing = _micRing;
+        for (int i = startIndex; i < rawMicrophoneHop.Length; i++)
         {
             float raw = rawMicrophoneHop[i];
             float finite = float.IsFinite(raw) ? raw : 0f;
             rawEnergy += (double)(finite * finite);
             double sample = finite;
-            double filtered;
-            if (!_micHpInitialized)
-            {
-                _micHpInitialized = true;
-                _micHpPrevIn = sample;
-                _micHpPrevOut = 0.0;
-                filtered = 0.0;
-            }
-            else
-            {
-                filtered = HighPassAlpha * (_micHpPrevOut + sample - _micHpPrevIn);
-                _micHpPrevIn = sample;
-                _micHpPrevOut = filtered;
-            }
+            double filtered = HighPassAlpha * (prevOut + sample - prevIn);
+            prevIn = sample;
+            prevOut = filtered;
 
-            _micRing[_micWriteIndex] = (float)filtered;
-            if (++_micWriteIndex == capacity)
-                _micWriteIndex = 0;
-            if (_micCount < capacity)
-                _micCount++;
+            micRing[writeIndex] = (float)filtered;
+            if (++writeIndex == capacity)
+                writeIndex = 0;
         }
+
+        _micHpPrevIn = prevIn;
+        _micHpPrevOut = prevOut;
+        _micWriteIndex = writeIndex;
+        _micCount = Math.Min(capacity, _micCount + rawMicrophoneHop.Length);
 
         rawRms = Math.Sqrt(rawEnergy / rawMicrophoneHop.Length);
     }
@@ -172,11 +183,6 @@ internal sealed class CausalEchoCoherenceAnalyzer
         int wPe = w - 1;
         int rPe = rLen - 1;
 
-        Array.Clear(_targetReal);
-        Array.Clear(_targetImag);
-        Array.Clear(_renderReal);
-        Array.Clear(_renderImag);
-
         double targetEnergy = 0;
         double prevTarget = float.IsFinite(targetWindow[0]) ? targetWindow[0] : 0.0;
         for (int i = 0; i < wPe; i++)
@@ -215,21 +221,35 @@ internal sealed class CausalEchoCoherenceAnalyzer
             return denom > 1e-12 ? Math.Clamp(dot / denom, -1.0, 1.0) : 0;
         }
 
-        _fft.Forward(_targetReal, _targetImag);
-        _fft.Forward(_renderReal, _renderImag);
+        // For non-circular correlation lags k in [0, rPe - wPe], any FFT size N >= rPe has zero aliasing.
+        Radix2Fft fft = rPe <= CompactFftSize ? _fftCompact : _fft;
+        int n = fft.Size;
+        int half = n >> 1;
+        if (wPe < n)
+            Array.Clear(_targetReal, wPe, n - wPe);
+        if (rPe < n)
+            Array.Clear(_renderReal, rPe, n - rPe);
 
-        // conj(Target) * Render => IFFT[k] = sum_i peTarget[i] * peRender[i + k].
-        for (int m = 0; m < FftSize; m++)
+        // Pack both real signals into z = target + i * render and compute ONE complex FFT instead of two.
+        fft.Forward(_targetReal, _renderReal);
+
+        // Extract conj(FFT(target)) * FFT(render) for bins [0 .. half] directly from Z[m] and Z[n - m].
+        _crossReal[0] = _targetReal[0] * _renderReal[0];
+        _crossImag[0] = 0.0;
+        _crossReal[half] = _targetReal[half] * _renderReal[half];
+        _crossImag[half] = 0.0;
+        for (int m = 1; m < half; m++)
         {
-            double tr = _targetReal[m];
-            double ti = _targetImag[m];
-            double rr = _renderReal[m];
-            double ri = _renderImag[m];
-            _crossReal[m] = tr * rr + ti * ri;
-            _crossImag[m] = tr * ri - ti * rr;
+            int mirror = n - m;
+            double a = _targetReal[m];
+            double b = _renderReal[m];
+            double c = _targetReal[mirror];
+            double d = _renderReal[mirror];
+            _crossReal[m] = 0.5 * (a * d + b * c);
+            _crossImag[m] = 0.25 * ((c * c + d * d) - (a * a + b * b));
         }
 
-        _fft.Inverse(_crossReal, _crossImag);
+        fft.InverseHermitianReal(_crossReal.AsSpan(0, half + 1), _crossImag.AsSpan(0, half + 1), _targetReal, _renderReal, _crossReal.AsSpan(0, lagCount));
 
         double bestSigned = 0;
         double bestAbs = 0;

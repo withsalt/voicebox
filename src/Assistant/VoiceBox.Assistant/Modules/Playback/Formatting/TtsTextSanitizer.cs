@@ -1,4 +1,4 @@
-using System.Text;
+using System.Buffers;
 
 namespace VoiceBox.Assistant.Modules.Playback.Formatting
 {
@@ -9,45 +9,98 @@ namespace VoiceBox.Assistant.Modules.Playback.Formatting
     /// </summary>
     internal static class TtsTextSanitizer
     {
+        private const int StackCharLimit = 256;
+
         public static string Clean(string text)
         {
-            if (string.IsNullOrEmpty(text)) return text;
+            if (string.IsNullOrEmpty(text))
+                return text;
 
             // 多数 chunk 都不含被屏蔽的字符, 快速路径直接返回原串。
-            bool needsClean = false;
-            foreach (var rune in text.EnumerateRunes())
-            {
-                if (IsBlocked(rune.Value)) { needsClean = true; break; }
-            }
-            if (!needsClean) return text;
+            ReadOnlySpan<char> span = text.AsSpan();
+            int firstBlocked = FindFirstBlockedOrSurrogate(span);
+            if (firstBlocked < 0)
+                return text;
 
-            var sb = new StringBuilder(text.Length);
-            Span<char> encodedRune = stackalloc char[2];
-            foreach (var rune in text.EnumerateRunes())
+            char[]? rented = null;
+            Span<char> buffer = span.Length <= StackCharLimit ? stackalloc char[StackCharLimit] : (rented = ArrayPool<char>.Shared.Rent(span.Length));
+            try
             {
-                if (IsBlocked(rune.Value)) continue;
-                int length = rune.EncodeToUtf16(encodedRune);
-                sb.Append(encodedRune[..length]);
+                span[..firstBlocked].CopyTo(buffer);
+                int written = firstBlocked;
+                for (int i = firstBlocked; i < span.Length; i++)
+                {
+                    char c = span[i];
+                    if (!char.IsSurrogate(c))
+                    {
+                        if (!IsBlockedBmp(c))
+                            buffer[written++] = c;
+                        continue;
+                    }
+
+                    if (i + 1 < span.Length && char.IsSurrogatePair(c, span[i + 1]))
+                    {
+                        int cp = char.ConvertToUtf32(c, span[i + 1]);
+                        if (!IsBlockedSupplementary(cp))
+                        {
+                            buffer[written++] = c;
+                            buffer[written++] = span[i + 1];
+                        }
+
+                        i++;
+                    }
+                    else
+                    {
+                        buffer[written++] = '\uFFFD';
+                    }
+                }
+
+                return written == 0 ? string.Empty : new string(buffer[..written]);
             }
-            return sb.ToString();
+            finally
+            {
+                if (rented is not null)
+                    ArrayPool<char>.Shared.Return(rented);
+            }
         }
 
-        private static bool IsBlocked(int cp)
+        private static int FindFirstBlockedOrSurrogate(ReadOnlySpan<char> span)
         {
-            // Emoji & symbol planes
-            if (cp >= 0x1F000 && cp <= 0x1FFFF) return true;   // Emoticons / Misc Symbols and Pictographs / Transport / Supplemental Symbols
-            if (cp >= 0x2600 && cp <= 0x27BF) return true;     // Misc Symbols + Dingbats
-            if (cp >= 0x2300 && cp <= 0x23FF) return true;     // Misc Technical (含 ⌚⌛ 等)
-            if (cp >= 0x2B00 && cp <= 0x2BFF) return true;     // Misc Symbols and Arrows
-            if (cp >= 0xE000 && cp <= 0xF8FF) return true;     // Private Use Area
+            int firstUnpairedSurrogate = -1;
+            for (int i = 0; i < span.Length; i++)
+            {
+                char c = span[i];
+                if (!char.IsSurrogate(c))
+                {
+                    if (IsBlockedBmp(c))
+                        return firstUnpairedSurrogate >= 0 ? firstUnpairedSurrogate : i;
+                    continue;
+                }
 
-            // 零宽 / 变体选择符: 即使 emoji 本体被删, ZWJ/VS 残留也会让后续字符渲染异常
-            if (cp == 0x200B || cp == 0x200C || cp == 0x200D || cp == 0xFE0E || cp == 0xFE0F) return true;
+                if (i + 1 < span.Length && char.IsSurrogatePair(c, span[i + 1]))
+                {
+                    if (IsBlockedSupplementary(char.ConvertToUtf32(c, span[i + 1])))
+                        return firstUnpairedSurrogate >= 0 ? firstUnpairedSurrogate : i;
+                    i++;
+                }
+                else if (firstUnpairedSurrogate < 0)
+                {
+                    firstUnpairedSurrogate = i;
+                }
+            }
 
-            // Markdown 常见格式字符: 朗读无意义且常成对出现破坏分句
-            if (cp == '*' || cp == '`' || cp == '~') return true;
+            return -1;
+        }
 
-            return false;
+        private static bool IsBlockedSupplementary(int cp) => cp >= 0x1F000 && cp <= 0x1FFFF;
+
+        private static bool IsBlockedBmp(char c)
+        {
+            if (c < 0x200B)
+                return c is '*' or '`' or '~';
+
+            return c is (>= '\u2600' and <= '\u27BF') or (>= '\u2300' and <= '\u23FF') or (>= '\u2B00' and <= '\u2BFF') or (>= '\uE000' and <= '\uF8FF')
+                or '\u200B' or '\u200C' or '\u200D' or '\uFE0E' or '\uFE0F';
         }
     }
 }

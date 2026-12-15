@@ -1,3 +1,6 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Policies;
@@ -68,9 +71,44 @@ public sealed class SpeakerWindowQualityEvaluator
         double sum = 0;
         double peak = 0;
         int clipped = 0;
-        for (int i = 0; i < window.Length; i++)
+        int i = 0;
+        int len = window.Length;
+        ref float srcRef = ref MemoryMarshal.GetReference(window);
+        if (Vector.IsHardwareAccelerated && len >= Vector<float>.Count)
         {
-            float value = window[i];
+            int step = Vector<float>.Count;
+            int limit = len - step;
+            Vector<double> energyLo = Vector<double>.Zero, energyHi = Vector<double>.Zero;
+            Vector<double> sumLo = Vector<double>.Zero, sumHi = Vector<double>.Zero;
+            Vector<float> vPeak = Vector<float>.Zero;
+            Vector<float> vClipLevel = new(ClippingLevel);
+            Vector<int> vClippedNeg = Vector<int>.Zero;
+            for (; i <= limit; i += step)
+            {
+                Vector<float> v = Vector.LoadUnsafe(ref srcRef, (nuint)i);
+                Vector<float> vAbs = Vector.Abs(v);
+                vPeak = Vector.Max(vPeak, vAbs);
+                vClippedNeg += Vector.GreaterThanOrEqual(vAbs, vClipLevel);
+                Vector.Widen(v, out Vector<double> lo, out Vector<double> hi);
+                energyLo += lo * lo;
+                energyHi += hi * hi;
+                sumLo += lo;
+                sumHi += hi;
+            }
+            energy = Vector.Sum(energyLo + energyHi);
+            sum = Vector.Sum(sumLo + sumHi);
+            clipped = -Vector.Sum(vClippedNeg);
+            for (int lane = 0; lane < step; lane++)
+            {
+                float lanePeak = vPeak[lane];
+                if (lanePeak > peak)
+                    peak = lanePeak;
+            }
+        }
+
+        for (; i < len; i++)
+        {
+            float value = Unsafe.Add(ref srcRef, i);
             if (!float.IsFinite(value))
                 return SpeakerWindowQuality.Invalid;
             double abs = Math.Abs(value);
@@ -82,15 +120,18 @@ public sealed class SpeakerWindowQualityEvaluator
             sum += value;
         }
 
+        if (!double.IsFinite(energy))
+            return SpeakerWindowQuality.Invalid;
+
         return new SpeakerWindowQuality(
             AllFinite: true,
-            Rms: Math.Sqrt(energy / window.Length),
+            Rms: Math.Sqrt(energy / len),
             Peak: peak,
-            ClippingRatio: clipped / (double)window.Length,
-            DcOffset: Math.Abs(sum / window.Length),
+            ClippingRatio: clipped / (double)len,
+            DcOffset: Math.Abs(sum / len),
             SpeechRatio: 0,
             SpeechSamples: 0,
-            SampleCount: window.Length);
+            SampleCount: len);
     }
 
     /// <summary>Samples that belong to 10ms frames whose RMS reaches the energy gate.</summary>
@@ -101,13 +142,7 @@ public sealed class SpeakerWindowQualityEvaluator
         for (int start = 0; start < audio.Length; start += _frameSamples)
         {
             int length = Math.Min(_frameSamples, audio.Length - start);
-            double energy = 0;
-            for (int i = 0; i < length; i++)
-            {
-                float value = audio[start + i];
-                if (float.IsFinite(value))
-                    energy += (double)value * value;
-            }
+            double energy = SumFiniteSquares(audio.Slice(start, length));
             if (energy / length >= minEnergy)
                 speech += length;
         }
@@ -138,13 +173,46 @@ public sealed class SpeakerWindowQualityEvaluator
     {
         if (audio.IsEmpty)
             return false;
+        double energy = SumFiniteSquares(audio);
+        return energy / audio.Length >= (double)_minFrameRms * _minFrameRms;
+    }
+
+    private static double SumFiniteSquares(ReadOnlySpan<float> samples)
+    {
         double energy = 0;
-        for (int i = 0; i < audio.Length; i++)
+        int i = 0;
+        int len = samples.Length;
+        ref float srcRef = ref MemoryMarshal.GetReference(samples);
+        if (Vector.IsHardwareAccelerated && len >= Vector<float>.Count)
         {
-            float value = audio[i];
+            Vector<double> accLo = Vector<double>.Zero;
+            Vector<double> accHi = Vector<double>.Zero;
+            int step = Vector<float>.Count;
+            int limit = len - step;
+            for (; i <= limit; i += step)
+            {
+                Vector<float> v = Vector.LoadUnsafe(ref srcRef, (nuint)i);
+                Vector.Widen(v, out Vector<double> lo, out Vector<double> hi);
+                accLo += lo * lo;
+                accHi += hi * hi;
+            }
+            energy = Vector.Sum(accLo + accHi);
+        }
+        for (; i < len; i++)
+        {
+            double value = Unsafe.Add(ref srcRef, i);
+            energy += value * value;
+        }
+        if (double.IsFinite(energy))
+            return energy;
+
+        energy = 0;
+        for (int j = 0; j < len; j++)
+        {
+            float value = samples[j];
             if (float.IsFinite(value))
                 energy += (double)value * value;
         }
-        return energy / audio.Length >= (double)_minFrameRms * _minFrameRms;
+        return energy;
     }
 }

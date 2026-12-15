@@ -31,11 +31,12 @@ internal sealed class CompositeRenderDelayEstimator : IRenderDelayEstimator
     private readonly double _minimumCorrelationConfidence;
     private readonly Radix2Fft? _fft;
     private readonly double[] _captureReal;
-    private readonly double[] _captureImag;
     private readonly double[] _renderReal;
-    private readonly double[] _renderImag;
     private readonly double[] _crossReal;
     private readonly double[] _crossImag;
+    private readonly double[] _binMagnitudes;
+    private double[] _hannWindow = [];
+    private int _hannWindowLength;
 
     private int _writeIndex;
     private int _count;
@@ -70,20 +71,18 @@ internal sealed class CompositeRenderDelayEstimator : IRenderDelayEstimator
             int fftSize = Radix2Fft.NextPowerOfTwo(checked(maxWindowDownsampled + maxDelayDownsampled + 1));
             _fft = new Radix2Fft(fftSize);
             _captureReal = new double[fftSize];
-            _captureImag = new double[fftSize];
             _renderReal = new double[fftSize];
-            _renderImag = new double[fftSize];
             _crossReal = new double[fftSize];
             _crossImag = new double[fftSize];
+            _binMagnitudes = new double[(fftSize >> 1) + 1];
         }
         else
         {
             _captureReal = [];
-            _captureImag = [];
             _renderReal = [];
-            _renderImag = [];
             _crossReal = [];
             _crossImag = [];
+            _binMagnitudes = [];
         }
     }
 
@@ -179,40 +178,18 @@ internal sealed class CompositeRenderDelayEstimator : IRenderDelayEstimator
             return default;
 
         long renderSearchStart = captureStart - (long)availableMaxDelayDownsampled * DownsampleFactor;
-        Array.Clear(_captureReal);
-        Array.Clear(_captureImag);
-        Array.Clear(_renderReal);
-        Array.Clear(_renderImag);
 
         double captureMean = FillDownsampled(_captureHistory, captureStart, windowDownsampled, _captureReal);
         double renderMean = FillDownsampled(_renderHistory, renderSearchStart, renderLengthDownsampled, _renderReal);
 
-        // Remove DC and apply a Hann window to the capture segment to suppress spectral leakage.
+        // Remove DC and apply a cached Hann window to the capture segment to suppress spectral leakage.
+        double[] hann = GetHannWindow(windowDownsampled);
         double captureEnergy = 0;
-        double angleStep = 2.0 * Math.PI / Math.Max(1, windowDownsampled - 1);
-        double cosStep = Math.Cos(angleStep);
-        double cosPrev = 1.0;
-        double cosCurr = cosStep;
         for (int i = 0; i < windowDownsampled; i++)
         {
-            double c;
-            if (i == 0)
-            {
-                c = 1.0;
-            }
-            else if (i == 1)
-            {
-                c = cosStep;
-            }
-            else
-            {
-                c = 2.0 * cosStep * cosCurr - cosPrev;
-                cosPrev = cosCurr;
-                cosCurr = c;
-            }
             double centered = _captureReal[i] - captureMean;
             captureEnergy += centered * centered;
-            _captureReal[i] = centered * 0.5 * (1.0 - c);
+            _captureReal[i] = centered * hann[i];
         }
 
         double renderEnergy = 0;
@@ -226,30 +203,40 @@ internal sealed class CompositeRenderDelayEstimator : IRenderDelayEstimator
         if (captureEnergy < MinSignalRms * MinSignalRms * windowDownsampled || renderEnergy < MinSignalRms * MinSignalRms * renderLengthDownsampled)
             return default;
 
-        _fft.Forward(_captureReal, _captureImag);
-        _fft.Forward(_renderReal, _renderImag);
+        if (windowDownsampled < n)
+            Array.Clear(_captureReal, windowDownsampled, n - windowDownsampled);
+        if (renderLengthDownsampled < n)
+            Array.Clear(_renderReal, renderLengthDownsampled, n - renderLengthDownsampled);
 
-        Array.Clear(_crossReal);
-        Array.Clear(_crossImag);
+        // Pack both real signals into z = capture + i * render and compute ONE complex FFT instead of two.
+        _fft.Forward(_captureReal, _renderReal);
 
         int half = n >> 1;
         int minBin = Math.Max(1, (int)Math.Ceiling(100.0 * n / DownsampledRateHz));
         int maxBin = Math.Min(half - 1, (int)Math.Floor(1850.0 * n / DownsampledRateHz));
 
+        Array.Clear(_crossReal, 0, minBin);
+        Array.Clear(_crossImag, 0, minBin);
+        Array.Clear(_crossReal, maxBin + 1, half - maxBin);
+        Array.Clear(_crossImag, maxBin + 1, half - maxBin);
+
         double magSum = 0;
         int binCount = maxBin - minBin + 1;
         for (int m = minBin; m <= maxBin; m++)
         {
-            double ar = _captureReal[m];
-            double ai = _captureImag[m];
-            double br = _renderReal[m];
-            double bi = _renderImag[m];
+            int mirror = n - m;
+            double a = _captureReal[m];
+            double b = _renderReal[m];
+            double c = _captureReal[mirror];
+            double d = _renderReal[mirror];
             // conj(A) * B => IFFT index k equals lag d = availableMaxDelayDownsampled - k.
-            double cr = ar * br + ai * bi;
-            double ci = ar * bi - ai * br;
+            double cr = 0.5 * (a * d + b * c);
+            double ci = 0.25 * ((c * c + d * d) - (a * a + b * b));
             _crossReal[m] = cr;
             _crossImag[m] = ci;
-            magSum += Math.Sqrt(cr * cr + ci * ci);
+            double mag = Math.Sqrt(cr * cr + ci * ci);
+            _binMagnitudes[m] = mag;
+            magSum += mag;
         }
 
         double meanMag = binCount > 0 ? magSum / binCount : 0;
@@ -259,22 +246,15 @@ internal sealed class CompositeRenderDelayEstimator : IRenderDelayEstimator
         double floor = Math.Max(1e-12, meanMag * PhatFloorFraction);
         for (int m = minBin; m <= maxBin; m++)
         {
-            double cr = _crossReal[m];
-            double ci = _crossImag[m];
-            double mag = Math.Sqrt(cr * cr + ci * ci);
-            double weight = 1.0 / Math.Pow(mag + floor, PhatCompressionExponent);
-            double wr = cr * weight;
-            double wi = ci * weight;
-            _crossReal[m] = wr;
-            _crossImag[m] = wi;
-            int mirror = n - m;
-            _crossReal[mirror] = wr;
-            _crossImag[mirror] = -wi;
+            // PhatCompressionExponent == 0.75: x^0.75 = sqrt(x) * sqrt(sqrt(x)), avoiding costly Math.Pow.
+            double s = Math.Sqrt(_binMagnitudes[m] + floor);
+            double weight = 1.0 / (s * Math.Sqrt(s));
+            _crossReal[m] *= weight;
+            _crossImag[m] *= weight;
         }
 
-        _fft.Inverse(_crossReal, _crossImag);
-
         int lagCount = availableMaxDelayDownsampled + 1;
+        _fft.InverseHermitianReal(_crossReal.AsSpan(0, half + 1), _crossImag.AsSpan(0, half + 1), _captureReal, _renderReal, _crossReal.AsSpan(0, lagCount));
         int peakIndex = 0;
         double peakValue = 0;
         for (int k = 0; k < lagCount; k++)
@@ -375,29 +355,44 @@ internal sealed class CompositeRenderDelayEstimator : IRenderDelayEstimator
         int spanLength = checked((countDownsampled - 1) * DownsampleFactor + 2 * AntiAliasRadius16k + 1);
         if (countDownsampled > 0 && TryResolveWindow(startSample16k - AntiAliasRadius16k, spanLength, out int baseIndex))
         {
-            for (int i = 0; i < countDownsampled; i++)
+            if (baseIndex + spanLength <= capacity)
             {
                 int idx = baseIndex;
-                double s0 = ring[idx];
-                if (++idx == capacity) idx = 0;
-                double s1 = ring[idx];
-                if (++idx == capacity) idx = 0;
-                double s2 = ring[idx];
-                if (++idx == capacity) idx = 0;
-                double s3 = ring[idx];
-                if (++idx == capacity) idx = 0;
-                double s4 = ring[idx];
-                if (++idx == capacity) idx = 0;
-                double s5 = ring[idx];
-                if (++idx == capacity) idx = 0;
-                double s6 = ring[idx];
-                // Symmetric 7-tap Bartlett anti-aliasing kernel [1, 2, 3, 4, 3, 2, 1] / 16 (zero phase bias).
-                double avg = (s0 + 2.0 * s1 + 3.0 * s2 + 4.0 * s3 + 3.0 * s4 + 2.0 * s5 + s6) * (1.0 / 16.0);
-                destination[i] = avg;
-                sum += avg;
-                baseIndex += DownsampleFactor;
-                if (baseIndex >= capacity)
-                    baseIndex -= capacity;
+                for (int i = 0; i < countDownsampled; i++)
+                {
+                    double avg = (ring[idx] + 2.0 * ring[idx + 1] + 3.0 * ring[idx + 2] + 4.0 * ring[idx + 3] +
+                        3.0 * ring[idx + 4] + 2.0 * ring[idx + 5] + ring[idx + 6]) * (1.0 / 16.0);
+                    destination[i] = avg;
+                    sum += avg;
+                    idx += DownsampleFactor;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < countDownsampled; i++)
+                {
+                    int idx = baseIndex;
+                    double s0 = ring[idx];
+                    if (++idx == capacity) idx = 0;
+                    double s1 = ring[idx];
+                    if (++idx == capacity) idx = 0;
+                    double s2 = ring[idx];
+                    if (++idx == capacity) idx = 0;
+                    double s3 = ring[idx];
+                    if (++idx == capacity) idx = 0;
+                    double s4 = ring[idx];
+                    if (++idx == capacity) idx = 0;
+                    double s5 = ring[idx];
+                    if (++idx == capacity) idx = 0;
+                    double s6 = ring[idx];
+                    // Symmetric 7-tap Bartlett anti-aliasing kernel [1, 2, 3, 4, 3, 2, 1] / 16 (zero phase bias).
+                    double avg = (s0 + 2.0 * s1 + 3.0 * s2 + 4.0 * s3 + 3.0 * s4 + 2.0 * s5 + s6) * (1.0 / 16.0);
+                    destination[i] = avg;
+                    sum += avg;
+                    baseIndex += DownsampleFactor;
+                    if (baseIndex >= capacity)
+                        baseIndex -= capacity;
+                }
             }
         }
         else
@@ -412,6 +407,22 @@ internal sealed class CompositeRenderDelayEstimator : IRenderDelayEstimator
             }
         }
         return countDownsampled > 0 ? sum / countDownsampled : 0;
+    }
+
+    private double[] GetHannWindow(int length)
+    {
+        if (_hannWindowLength == length)
+            return _hannWindow;
+
+        if (_hannWindow.Length < length)
+            _hannWindow = new double[length];
+
+        double angleStep = 2.0 * Math.PI / Math.Max(1, length - 1);
+        for (int i = 0; i < length; i++)
+            _hannWindow[i] = 0.5 * (1.0 - Math.Cos(angleStep * i));
+
+        _hannWindowLength = length;
+        return _hannWindow;
     }
 
     private bool TryPromoteCorrelation(in RenderDelayEstimate correlation, out RenderDelayEstimate promoted)

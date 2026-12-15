@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Realtime.Timeline
@@ -79,38 +80,62 @@ namespace VoiceBox.Assistant.Realtime.Timeline
             streamEpoch = 0;
             startSample = 0;
             endSample = 0;
-            if (audio.IsEmpty)
+            if (audio.IsEmpty || !_hasTimeline || audio.Length > _count || _buffer.Length == 0)
                 return false;
 
-            if (!_hasTimeline || audio.Length > _count || _buffer.Length == 0)
-                return false;
-
+            ReadOnlySpan<int> needle = MemoryMarshal.Cast<float, int>(audio);
             int oldestIndex = (_writeIndex - _count + _buffer.Length) % _buffer.Length;
-            for (int offset = _count - audio.Length; offset >= 0; offset--)
+            int firstLen = Math.Min(_count, _buffer.Length - oldestIndex);
+            int secondLen = _count - firstLen;
+            ReadOnlySpan<int> firstSeg = MemoryMarshal.Cast<float, int>(_buffer.AsSpan(oldestIndex, firstLen));
+
+            int foundOffset = -1;
+            if (secondLen == 0)
             {
-                if (!SamplesEqual(GetSample(oldestIndex, offset), audio[0]) || !SamplesEqual(GetSample(oldestIndex, offset + audio.Length - 1), audio[^1]))
+                foundOffset = LastIndexOfSequence(firstSeg, needle);
+            }
+            else
+            {
+                ReadOnlySpan<int> secondSeg = MemoryMarshal.Cast<float, int>(_buffer.AsSpan(0, secondLen));
+                if (secondLen >= needle.Length)
                 {
-                    continue;
+                    int tailPos = LastIndexOfSequence(secondSeg, needle);
+                    if (tailPos >= 0)
+                        foundOffset = firstLen + tailPos;
                 }
 
-                bool matches = true;
-                for (int i = 1; i < audio.Length - 1; i++)
+                if (foundOffset < 0)
                 {
-                    if (!SamplesEqual(GetSample(oldestIndex, offset + i), audio[i]))
+                    int maxCrossOffset = Math.Min(firstLen - 1, _count - needle.Length);
+                    int minCrossOffset = Math.Max(0, firstLen - needle.Length + 1);
+                    int firstNeedle = needle[0];
+                    int lastNeedle = needle[^1];
+                    for (int offset = maxCrossOffset; offset >= minCrossOffset; offset--)
                     {
-                        matches = false;
-                        break;
+                        int leftLen = firstLen - offset;
+                        int rightLen = needle.Length - leftLen;
+                        if (firstSeg[offset] == firstNeedle &&
+                            secondSeg[rightLen - 1] == lastNeedle &&
+                            firstSeg.Slice(offset, leftLen).SequenceEqual(needle.Slice(0, leftLen)) &&
+                            secondSeg.Slice(0, rightLen).SequenceEqual(needle.Slice(leftLen)))
+                        {
+                            foundOffset = offset;
+                            break;
+                        }
                     }
                 }
-                if (!matches)
-                    continue;
 
-                streamEpoch = _streamEpoch;
-                startSample = _endSample - _count + offset;
-                endSample = startSample + audio.Length;
-                return true;
+                if (foundOffset < 0 && firstLen >= needle.Length)
+                    foundOffset = LastIndexOfSequence(firstSeg, needle);
             }
-            return false;
+
+            if (foundOffset < 0)
+                return false;
+
+            streamEpoch = _streamEpoch;
+            startSample = _endSample - _count + foundOffset;
+            endSample = startSample + audio.Length;
+            return true;
         }
 
         public IReadOnlyList<float[]> SnapshotLast(int maxSamples)
@@ -195,8 +220,24 @@ namespace VoiceBox.Assistant.Realtime.Timeline
             _hasTimeline = false;
         }
 
-        private float GetSample(int oldestIndex, int offset) => _buffer[(oldestIndex + offset) % _buffer.Length];
+        private static int LastIndexOfSequence(ReadOnlySpan<int> haystack, ReadOnlySpan<int> needle)
+        {
+            if (needle.Length == 1)
+                return haystack.LastIndexOf(needle[0]);
 
-        private static bool SamplesEqual(float left, float right) => BitConverter.SingleToInt32Bits(left) == BitConverter.SingleToInt32Bits(right);
+            int anchorIdx = needle[0] != 0 ? 0 : (needle[^1] != 0 ? needle.Length - 1 : needle.Length >> 1);
+            int anchorVal = needle[anchorIdx];
+            int limit = haystack.Length - needle.Length + 1;
+            while (limit > 0)
+            {
+                int relPos = haystack.Slice(anchorIdx, limit).LastIndexOf(anchorVal);
+                if (relPos < 0)
+                    return -1;
+                if (haystack.Slice(relPos, needle.Length).SequenceEqual(needle))
+                    return relPos;
+                limit = relPos;
+            }
+            return -1;
+        }
     }
 }

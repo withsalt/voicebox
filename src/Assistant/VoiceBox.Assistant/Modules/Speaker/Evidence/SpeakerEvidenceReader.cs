@@ -198,7 +198,7 @@ internal sealed class SpeakerEvidenceReader
         SpeakerSampleRange nextMissingWindow = SpeakerSampleRange.Empty;
         SpeakerVerificationReason latestFailure = SpeakerVerificationReason.None;
 
-        float[]?[]? fusedEmbeddings = selectedWindows.Length >= 2 ? new float[selectedWindows.Length][] : null;
+        float[]?[]? rentedFusedEmbeddings = selectedWindows.Length >= 2 ? ArrayPool<float[]?>.Shared.Rent(selectedWindows.Length) : null;
         Span<float> fusedWeights = stackalloc float[Math.Max(1, selectedWindows.Length)];
         int fusedCount = 0;
         double fusedNearEndSum = 0;
@@ -210,132 +210,151 @@ internal sealed class SpeakerEvidenceReader
         float windowLlrSum = 0f;
         int scoredWindowOrdinal = 0;
 
-        for (int i = 0; i < selectedWindows.Length; i++)
-        {
-            SpeakerEvidenceWindowSelector.SelectedWindow selected = selectedWindows[i];
-            SpeakerSampleRange range = selected.Range;
-            if (!selected.HasCachedEvidence || selected.CachedEvidence is not { } evidence)
-            {
-                if (recordCacheDiagnostics)
-                    _diagnostics.RecordCacheMiss();
-                missing++;
-                if (!nextMissingWindow.IsValid)
-                    nextMissingWindow = range;
-                continue;
-            }
-
-            if (recordCacheDiagnostics)
-                _diagnostics.RecordCacheHit();
-
-            switch (evidence.Kind)
-            {
-                case SpeakerWindowEvidenceKind.Scored when TryScoreEvidence(evidence, bankKind, bank, policy, competitors, out SpeakerWindowScore score):
-                    hasLatestScored = true;
-                    latestScoredRange = range;
-                    latestScoredMatched = false;
-                    latestScoredHighConfidence = false;
-                    if (score.IsEchoDominated)
-                        hasEchoDominated = true;
-                    if (!hasBestScore || score.Reported > bestWindowScore.Reported)
-                    {
-                        hasBestScore = true;
-                        bestWindowScore = score;
-                    }
-
-                    windowLlrSum += scoredWindowOrdinal == 0 ? score.LogLikelihoodRatio : overlapRatio * score.LogLikelihoodRatio;
-                    scoredWindowOrdinal++;
-
-                    if (fusedEmbeddings is not null && evidence.Embedding is { Length: > 0 } emb)
-                    {
-                        fusedEmbeddings[fusedCount] = emb;
-                        fusedWeights[fusedCount] = Math.Max(0.1f, score.QualityWeight);
-                        fusedCount++;
-                        fusedMinStart = Math.Min(fusedMinStart, range.StartSample);
-                        fusedMaxEnd = Math.Max(fusedMaxEnd, range.EndSampleExclusive);
-                        if (evidence.CompactedStats.HasNearEndProbability)
-                        {
-                            fusedNearEndSum += evidence.CompactedStats.MeanNearEndProbability;
-                            fusedNearEndCount++;
-                        }
-                        if (evidence.CompactedStats.RenderActiveRatio > 0.1f)
-                            fusedDoubleTalk = true;
-                    }
-
-                    if (score.IsMatch(policy.Threshold))
-                    {
-                        matched++;
-                        if (!firstMatchedRange.IsValid)
-                            firstMatchedRange = range;
-                        latestMatchedRange = range;
-                        latestScoredMatched = true;
-                        latestScoredHighConfidence = score.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold);
-                    }
-                    else if (score.IsRejected(policy.Threshold, policy.IndeterminateScoreMargin))
-                    {
-                        rejected++;
-                        if (!firstRejectedRange.IsValid)
-                            firstRejectedRange = range;
-                        latestRejectedRange = range;
-                    }
-                    else
-                    {
-                        ambiguous++;
-                    }
-                    break;
-
-                case SpeakerWindowEvidenceKind.Scored:
-                    failed++;
-                    latestFailure = SpeakerVerificationReason.InvalidEmbedding;
-                    break;
-
-                case SpeakerWindowEvidenceKind.Ineligible:
-                    ineligible++;
-                    break;
-
-                default:
-                    failed++;
-                    latestFailure = evidence.Reason;
-                    break;
-            }
-        }
-
-        // Quality-weighted embedding fusion across >= 2 distinct scored windows (zero ONNX cost).
         bool hasFusedScore = false;
         SpeakerWindowScore fusedScore = default;
         bool fusedIsMatch = false;
         bool fusedIsHighConfidence = false;
-        if (fusedEmbeddings is not null && fusedCount >= 2)
+        try
         {
-            float[] fused = SpeakerEmbeddingMath.WeightedNormalizedMean(fusedEmbeddings.AsSpan(0, fusedCount)!, fusedWeights.Slice(0, fusedCount));
-            if (fused.Length > 0)
+            for (int i = 0; i < selectedWindows.Length; i++)
             {
-                long coveredSamples = Math.Min(_policy.Scoring.MaxEvaluationWindowSamples, Math.Max(_policy.WindowSamples, fusedMaxEnd - fusedMinStart));
-                float fusedDurationSec = coveredSamples / (float)_policy.SampleRate;
-                float fusedNearEnd = fusedNearEndCount > 0 ? (float)(fusedNearEndSum / fusedNearEndCount) : float.NaN;
-                fusedScore = SpeakerScoringBackend.Score(
-                    fused,
-                    bank,
-                    policy.Threshold,
-                    policy.IndeterminateScoreMargin,
-                    _policy.Scoring,
-                    competitors,
-                    fusedDurationSec,
-                    fusedNearEnd,
-                    fusedDoubleTalk);
-                hasFusedScore = fusedScore.IsFinite;
-                if (hasFusedScore)
+                SpeakerEvidenceWindowSelector.SelectedWindow selected = selectedWindows[i];
+                SpeakerSampleRange range = selected.Range;
+                if (!selected.HasCachedEvidence || selected.CachedEvidence is not { } evidence)
                 {
-                    fusedIsMatch = fusedScore.IsMatch(policy.Threshold);
-                    fusedIsHighConfidence = fusedScore.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold);
-                    if (fusedScore.IsEchoDominated)
-                        hasEchoDominated = true;
-                    if (!hasBestScore || fusedScore.Reported > bestWindowScore.Reported)
-                    {
-                        hasBestScore = true;
-                        bestWindowScore = fusedScore;
-                    }
+                    if (recordCacheDiagnostics)
+                        _diagnostics.RecordCacheMiss();
+                    missing++;
+                    if (!nextMissingWindow.IsValid)
+                        nextMissingWindow = range;
+                    continue;
+                }
+
+                if (recordCacheDiagnostics)
+                    _diagnostics.RecordCacheHit();
+
+                switch (evidence.Kind)
+                {
+                    case SpeakerWindowEvidenceKind.Scored when TryScoreEvidence(evidence, bankKind, bank, policy, competitors, out SpeakerWindowScore score):
+                        hasLatestScored = true;
+                        latestScoredRange = range;
+                        latestScoredMatched = false;
+                        latestScoredHighConfidence = false;
+                        if (score.IsEchoDominated)
+                            hasEchoDominated = true;
+                        if (!hasBestScore || score.Reported > bestWindowScore.Reported)
+                        {
+                            hasBestScore = true;
+                            bestWindowScore = score;
+                        }
+
+                        windowLlrSum += scoredWindowOrdinal == 0 ? score.LogLikelihoodRatio : overlapRatio * score.LogLikelihoodRatio;
+                        scoredWindowOrdinal++;
+
+                        if (rentedFusedEmbeddings is not null && evidence.Embedding is { Length: > 0 } emb)
+                        {
+                            rentedFusedEmbeddings[fusedCount] = emb;
+                            fusedWeights[fusedCount] = Math.Max(0.1f, score.QualityWeight);
+                            fusedCount++;
+                            fusedMinStart = Math.Min(fusedMinStart, range.StartSample);
+                            fusedMaxEnd = Math.Max(fusedMaxEnd, range.EndSampleExclusive);
+                            if (evidence.CompactedStats.HasNearEndProbability)
+                            {
+                                fusedNearEndSum += evidence.CompactedStats.MeanNearEndProbability;
+                                fusedNearEndCount++;
+                            }
+                            if (evidence.CompactedStats.RenderActiveRatio > 0.1f)
+                                fusedDoubleTalk = true;
+                        }
+
+                        if (score.IsMatch(policy.Threshold))
+                        {
+                            matched++;
+                            if (!firstMatchedRange.IsValid)
+                                firstMatchedRange = range;
+                            latestMatchedRange = range;
+                            latestScoredMatched = true;
+                            latestScoredHighConfidence = score.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold);
+                        }
+                        else if (score.IsRejected(policy.Threshold, policy.IndeterminateScoreMargin))
+                        {
+                            rejected++;
+                            if (!firstRejectedRange.IsValid)
+                                firstRejectedRange = range;
+                            latestRejectedRange = range;
+                        }
+                        else
+                        {
+                            ambiguous++;
+                        }
+                        break;
+
+                    case SpeakerWindowEvidenceKind.Scored:
+                        failed++;
+                        latestFailure = SpeakerVerificationReason.InvalidEmbedding;
+                        break;
+
+                    case SpeakerWindowEvidenceKind.Ineligible:
+                        ineligible++;
+                        break;
+
+                    default:
+                        failed++;
+                        latestFailure = evidence.Reason;
+                        break;
                 }
             }
+
+            // Quality-weighted embedding fusion across >= 2 distinct scored windows (zero ONNX & zero heap cost).
+            if (rentedFusedEmbeddings is not null && fusedCount >= 2 && rentedFusedEmbeddings[0] is { Length: > 0 } firstEmb)
+            {
+                int dim = firstEmb.Length;
+                float[]? rentedFusedBuf = dim > 512 ? ArrayPool<float>.Shared.Rent(dim) : null;
+                Span<float> fused = rentedFusedBuf is not null ? rentedFusedBuf.AsSpan(0, dim) : stackalloc float[dim];
+                try
+                {
+                    if (SpeakerEmbeddingMath.TryWeightedNormalizedMean(rentedFusedEmbeddings.AsSpan(0, fusedCount)!, fusedWeights.Slice(0, fusedCount), fused))
+                    {
+                        long spanSamples = Math.Max(_policy.WindowSamples, fusedMaxEnd - fusedMinStart);
+                        long coveredSamples = Math.Min(_policy.Scoring.MaxEvaluationWindowSamples, spanSamples);
+                        float fusedDurationSec = coveredSamples / (float)_policy.SampleRate;
+                        float fusedNearEnd = fusedNearEndCount > 0 ? (float)(fusedNearEndSum / fusedNearEndCount) : float.NaN;
+                        fusedScore = SpeakerScoringBackend.Score(
+                            fused,
+                            bank,
+                            policy.Threshold,
+                            policy.IndeterminateScoreMargin,
+                            _policy.Scoring,
+                            competitors,
+                            fusedDurationSec,
+                            fusedNearEnd,
+                            fusedDoubleTalk);
+                        hasFusedScore = fusedScore.IsFinite;
+                        if (hasFusedScore)
+                        {
+                            fusedIsMatch = fusedScore.IsMatch(policy.Threshold);
+                            fusedIsHighConfidence = fusedScore.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold);
+                            if (fusedScore.IsEchoDominated)
+                                hasEchoDominated = true;
+                            if (!hasBestScore || fusedScore.Reported > bestWindowScore.Reported)
+                            {
+                                hasBestScore = true;
+                                bestWindowScore = fusedScore;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    if (rentedFusedBuf is not null)
+                        ArrayPool<float>.Shared.Return(rentedFusedBuf);
+                }
+            }
+        }
+        finally
+        {
+            if (rentedFusedEmbeddings is not null)
+                ArrayPool<float[]?>.Shared.Return(rentedFusedEmbeddings, clearArray: true);
         }
 
         // Compacted growing-window / short-utterance / echo-masked observation.

@@ -10,6 +10,7 @@ namespace VoiceBox.Assistant.Diagnostics.Metrics;
 internal sealed class AecMetricsSampler
 {
     private const int SampleIntervalMs = 20;
+    private static readonly TimeSpan SampleInterval = TimeSpan.FromMilliseconds(SampleIntervalMs);
 
     private readonly IAcousticProcessingMetricsSource? _source;
     private readonly TimeProvider _timeProvider;
@@ -35,7 +36,7 @@ internal sealed class AecMetricsSampler
 
         long now = observationTimestampTicks > 0 ? observationTimestampTicks : _timeProvider.GetTimestamp();
         long last = Volatile.Read(ref _lastSampleTicks);
-        if (Volatile.Read(ref _hasSampled) != 0 && _timeProvider.GetElapsedTime(last, now) < TimeSpan.FromMilliseconds(SampleIntervalMs))
+        if (Volatile.Read(ref _hasSampled) != 0 && _timeProvider.GetElapsedTime(last, now) < SampleInterval)
             return;
         if (Interlocked.CompareExchange(ref _lastSampleTicks, now, last) != last)
             return;
@@ -54,6 +55,12 @@ internal sealed class AecMetricsSampler
 
     public bool TryGetLatest(out AcousticProcessingMetrics metrics)
     {
+        if (_source is null)
+        {
+            metrics = default;
+            return false;
+        }
+
         lock (_lock)
         {
             metrics = _latest;
@@ -63,6 +70,9 @@ internal sealed class AecMetricsSampler
 
     public void Reset()
     {
+        if (_source is null)
+            return;
+
         Volatile.Write(ref _lastSampleTicks, 0);
         Volatile.Write(ref _hasSampled, 0);
         lock (_lock)

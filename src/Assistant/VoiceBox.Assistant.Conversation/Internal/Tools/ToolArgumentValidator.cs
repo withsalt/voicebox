@@ -28,7 +28,7 @@ internal sealed class ToolArgumentValidator(bool validateSchema = true)
         if (!validateSchema)
             return null;
 
-        JsonSchema? schema = _schemas.GetOrAdd(tool.Id, _ => TryCompile(tool.Descriptor.InputSchemaJson));
+        JsonSchema? schema = _schemas.GetOrAdd(tool.Id, static (_, schemaJson) => TryCompile(schemaJson), tool.Descriptor.InputSchemaJson);
         if (schema is null)
             return null;
 

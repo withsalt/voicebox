@@ -24,10 +24,13 @@ namespace VoiceBox.Assistant.Runtime.Pipelines;
 /// </summary>
 internal sealed class RenderReferencePipeline
 {
+    private static readonly TimeSpan DiagnosticLogInterval = TimeSpan.FromSeconds(1);
+
     private readonly IPlaybackBargeInDetector _detector;
     private readonly AecMetricsSampler _aecMetrics;
     private readonly PlaybackStartupGuard _playbackStartupGuard;
     private readonly VoiceAssistantBargeInOptions _bargeInOptions;
+    private readonly TimeSpan _activeNearEndWindow;
     private readonly ActiveNearEndConversationView _conversation;
     private readonly NearEndCoordinator _nearEnd;
     private readonly VoiceAssistantBenchmarkProbe? _benchmarkProbe;
@@ -59,6 +62,7 @@ internal sealed class RenderReferencePipeline
         _aecMetrics = aecMetrics ?? throw new ArgumentNullException(nameof(aecMetrics));
         _playbackStartupGuard = playbackStartupGuard ?? throw new ArgumentNullException(nameof(playbackStartupGuard));
         _bargeInOptions = bargeInOptions ?? throw new ArgumentNullException(nameof(bargeInOptions));
+        _activeNearEndWindow = TimeSpan.FromMilliseconds(_bargeInOptions.ActiveNearEndWindowMs);
         _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
         _nearEnd = nearEnd ?? throw new ArgumentNullException(nameof(nearEnd));
         _benchmarkProbe = benchmarkProbe;
@@ -76,11 +80,12 @@ internal sealed class RenderReferencePipeline
             return;
 
         DtdProcessBatch batch;
-        RenderAwareBargeInSnapshot snapshot;
+        RenderAwareBargeInSnapshot snapshot = default;
         bool startupGuardActive;
         bool playbackTransportActive = false;
         bool decisionEnabled = false;
         bool echoLearningEnabled = false;
+        bool debugLogDue = false;
         ActiveNearEndProcessingState processingState = default;
         try
         {
@@ -112,7 +117,10 @@ internal sealed class RenderReferencePipeline
                 !processingState.HasActiveCapture &&
                 !processingState.HasPendingCandidate;
             batch = _detector.Push(in frame, delayHint, decisionEnabled, echoLearningEnabled);
-            snapshot = _detector.GetSnapshot();
+            debugLogDue = _logger.IsEnabled(LogLevel.Debug) && IsNearEndDiagnosticLogDue();
+            bool needSnapshot = (_speaker is not null && batch.HasObservation) || debugLogDue || _benchmarkProbe is not null;
+            if (needSnapshot)
+                snapshot = _detector.GetSnapshot();
             if (_speaker is not null && batch.HasObservation && snapshot.HasObservation && snapshot.LastEndSampleExclusive > snapshot.LastStartSample)
             {
                 _speaker.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(
@@ -158,14 +166,13 @@ internal sealed class RenderReferencePipeline
 
         // The diagnostic snapshot takes the near-end coordinator lock. Both consumers read
         // the same instant, so take it once, and skip it entirely when neither debug
-        // logging nor a benchmark probe will read it.
-        bool debugEnabled = _logger.IsEnabled(LogLevel.Debug);
-        if ((debugEnabled || _benchmarkProbe is not null) && !decisionEvaluated)
+        // logging (when due) nor a benchmark probe will read it.
+        bool needDiagnostics = debugLogDue || _benchmarkProbe is not null;
+        if (needDiagnostics && !decisionEvaluated)
         {
             try
             {
-                TimeSpan decisionWindow = TimeSpan.FromMilliseconds(_bargeInOptions.ActiveNearEndWindowMs);
-                decision = _detector.GetRecentDecision(decisionWindow, _bargeInOptions.MinDurationMs, _bargeInOptions.MinRms);
+                decision = _detector.GetRecentDecision(_activeNearEndWindow, _bargeInOptions.MinDurationMs, _bargeInOptions.MinRms);
             }
             catch (ObjectDisposedException ex) when (_runtime.IsStopping)
             {
@@ -179,11 +186,8 @@ internal sealed class RenderReferencePipeline
             }
         }
 
-        ActiveNearEndDiagnosticSnapshot nearEndDiagnostic =
-            debugEnabled || _benchmarkProbe is not null
-                ? _nearEnd.GetDiagnosticSnapshot()
-                : default;
-        if (debugEnabled)
+        ActiveNearEndDiagnosticSnapshot nearEndDiagnostic = needDiagnostics ? _nearEnd.GetDiagnosticSnapshot() : default;
+        if (debugLogDue)
         {
             LogNearEndDecisionDiagnosticsIfDue(
                 batch,
@@ -204,6 +208,14 @@ internal sealed class RenderReferencePipeline
             nearEndDiagnostic,
             _conversation.ConversationState,
             _conversation.IsSpeakingWithoutPendingCandidate);
+    }
+
+    private bool IsNearEndDiagnosticLogDue()
+    {
+        if (Volatile.Read(ref _nearEndDiagnosticLogged) == 0)
+            return true;
+        long last = Volatile.Read(ref _lastNearEndDiagnosticTimestamp);
+        return _timeProvider.GetElapsedTime(last, _timeProvider.GetTimestamp()) >= DiagnosticLogInterval;
     }
 
     private void LogNearEndDecisionDiagnosticsIfDue(
@@ -236,7 +248,7 @@ internal sealed class RenderReferencePipeline
         else
         {
             long last = Volatile.Read(ref _lastNearEndDiagnosticTimestamp);
-            if (_timeProvider.GetElapsedTime(last, now) < TimeSpan.FromSeconds(1) ||
+            if (_timeProvider.GetElapsedTime(last, now) < DiagnosticLogInterval ||
                 Interlocked.CompareExchange(ref _lastNearEndDiagnosticTimestamp, now, last) != last)
             {
                 return;

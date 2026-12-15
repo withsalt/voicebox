@@ -11,11 +11,16 @@ internal sealed class ToolCall
 {
     private string? _argumentsHash;
 
-    public ToolCall(string callId, ToolCatalogEntry tool, JsonElement arguments, ConversationToolExecutionPreference executionPreference)
+    public ToolCall(
+        string callId,
+        ToolCatalogEntry tool,
+        JsonElement arguments,
+        ConversationToolExecutionPreference executionPreference,
+        bool cloneArguments = true)
     {
         CallId = callId;
         Tool = tool;
-        Arguments = arguments.Clone();
+        Arguments = cloneArguments ? arguments.Clone() : arguments;
         ArgumentsJson = ModelJson.Canonicalize(Arguments);
         ExecutionPreference = executionPreference;
     }

@@ -1,3 +1,6 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
 
@@ -30,14 +33,21 @@ internal static class SpeakerSpeechCompactor
         double minEnergy = (double)minFrameRms * minFrameRms;
         int totalFrames = flags.Length;
         bool hasDtdMask = false;
+        int capacity = ring.Length;
+        int frameOffset = (int)(start % capacity);
+        if (frameOffset < 0)
+            frameOffset += capacity;
 
         for (int f = 0; f < totalFrames; f++)
         {
             long frameStart = start + (long)f * frameSamples;
             int frameLen = (int)Math.Min(frameSamples, end - frameStart);
             byte flag = 0;
-            if (CountRingFrameSpeechSamples(ring, frameStart, frameLen, minEnergy) > 0)
+            if (CountRingFrameSpeechSamplesAtOffset(ring, frameOffset, frameLen, minEnergy) > 0)
                 flag |= FrameFlagActive;
+            frameOffset += frameLen;
+            if (frameOffset >= capacity)
+                frameOffset -= capacity;
             if (useNearEndMask &&
                 qualityRing.TryGetFrameMeta(frameStart + frameLen / 2, out NearEndQualityRing.FrameMeta meta) &&
                 NearEndQualityRing.HasDtd(in meta))
@@ -114,15 +124,64 @@ internal static class SpeakerSpeechCompactor
     public static int CountRingFrameSpeechSamples(float[] ring, long start, int length, double minEnergy)
     {
         int capacity = ring.Length;
-        int offset = (int)(((start % capacity) + capacity) % capacity);
-        int firstLength = Math.Min(length, capacity - offset);
-        (double energy, int count) = MeasureEnergy(ring.AsSpan(offset, firstLength), 0);
-        (double totalEnergy, int remainingCount) = MeasureEnergy(ring.AsSpan(0, length - firstLength), energy);
-        int totalCount = count + remainingCount;
-        return totalCount > 0 && totalEnergy / totalCount >= minEnergy ? totalCount : 0;
+        int offset = (int)(start % capacity);
+        if (offset < 0)
+            offset += capacity;
+        return CountRingFrameSpeechSamplesAtOffset(ring, offset, length, minEnergy);
     }
 
-    private static (double Energy, int Count) MeasureEnergy(ReadOnlySpan<float> samples, double energy)
+    private static int CountRingFrameSpeechSamplesAtOffset(float[] ring, int offset, int length, double minEnergy)
+    {
+        int capacity = ring.Length;
+        int firstLength = Math.Min(length, capacity - offset);
+        (double energy, int count) = MeasureEnergy(ring.AsSpan(offset, firstLength), 0);
+        if (firstLength < length)
+        {
+            (double secondEnergy, int remainingCount) = MeasureEnergy(ring.AsSpan(0, length - firstLength), energy);
+            energy = secondEnergy;
+            count += remainingCount;
+        }
+        return count > 0 && energy / count >= minEnergy ? count : 0;
+    }
+
+    private static (double Energy, int Count) MeasureEnergy(ReadOnlySpan<float> samples, double initialEnergy)
+    {
+        if (samples.IsEmpty)
+            return (initialEnergy, 0);
+
+        double sum = 0;
+        int i = 0;
+        int len = samples.Length;
+        ref float srcRef = ref MemoryMarshal.GetReference(samples);
+        if (Vector.IsHardwareAccelerated && len >= Vector<float>.Count)
+        {
+            Vector<double> accLo = Vector<double>.Zero;
+            Vector<double> accHi = Vector<double>.Zero;
+            int step = Vector<float>.Count;
+            int limit = len - step;
+            for (; i <= limit; i += step)
+            {
+                Vector<float> v = Vector.LoadUnsafe(ref srcRef, (nuint)i);
+                Vector.Widen(v, out Vector<double> lo, out Vector<double> hi);
+                accLo += lo * lo;
+                accHi += hi * hi;
+            }
+            sum = Vector.Sum(accLo + accHi);
+        }
+
+        for (; i < len; i++)
+        {
+            double value = Unsafe.Add(ref srcRef, i);
+            sum += value * value;
+        }
+
+        if (double.IsFinite(sum))
+            return (initialEnergy + sum, len);
+
+        return MeasureEnergySkippingNonFinite(samples, initialEnergy);
+    }
+
+    private static (double Energy, int Count) MeasureEnergySkippingNonFinite(ReadOnlySpan<float> samples, double energy)
     {
         int count = 0;
         foreach (float value in samples)

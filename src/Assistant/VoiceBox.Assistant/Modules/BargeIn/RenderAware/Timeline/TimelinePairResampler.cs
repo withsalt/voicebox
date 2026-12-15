@@ -30,6 +30,41 @@ internal sealed class TimelinePairResampler
 
         int frameCount = microphone.Length / (int)channels;
         long inputEnd = checked(_inputPosition + frameCount);
+        if (sampleRate == 16000 && channels == 1)
+        {
+            if (frameCount > 0)
+            {
+                long nextPos = (long)_nextOutputPosition;
+                if (nextPos == _inputPosition - 1 && _hasPrevious)
+                {
+                    handler(_previousMicrophone, _previousRender);
+                    nextPos = _inputPosition;
+                }
+
+                int emitCount = frameCount - 1;
+                int startIdx = checked((int)(nextPos - _inputPosition));
+                for (int i = startIdx; i < emitCount; i++)
+                {
+                    float mic = microphone[i];
+                    float ren = render[i];
+                    handler(float.IsFinite(mic) ? mic : 0f, float.IsFinite(ren) ? ren : 0f);
+                }
+
+                if (startIdx < emitCount)
+                    nextPos = checked(_inputPosition + emitCount);
+                _nextOutputPosition = nextPos;
+
+                float lastMic = microphone[frameCount - 1];
+                float lastRen = render[frameCount - 1];
+                _previousMicrophone = float.IsFinite(lastMic) ? lastMic : 0f;
+                _previousRender = float.IsFinite(lastRen) ? lastRen : 0f;
+                _hasPrevious = true;
+            }
+
+            _inputPosition = inputEnd;
+            return;
+        }
+
         double sourceStep = (double)sampleRate / 16000.0;
         while (_nextOutputPosition + 1.0 < (double)inputEnd)
         {

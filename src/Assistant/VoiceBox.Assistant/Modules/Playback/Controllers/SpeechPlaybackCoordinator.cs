@@ -30,6 +30,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
     private readonly ILogger _logger;
     private readonly VoiceAssistantOptions _options;
     private readonly AudioResampleService _resampler;
+    private float[] _resampleScratch = new float[4096];
     private readonly Action<long>? _onPlaybackStarted;
     private readonly Action<long, string>? _onSpeechScheduled;
     private CancellationTokenSource? _runCancellation;
@@ -355,8 +356,16 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             _resampler,
             request.OwnerTurnId,
             _onPlaybackStarted,
-            _onSpeechScheduled);
-        return await pump.RunAsync(request.Text, cancellationToken).ConfigureAwait(false);
+            _onSpeechScheduled,
+            _resampleScratch);
+        try
+        {
+            return await pump.RunAsync(request.Text, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _resampleScratch = pump.ScratchBuffer;
+        }
     }
 
     private static async IAsyncEnumerable<SpeakableTextDelta> ToTextStream(string text, [EnumeratorCancellation] CancellationToken cancellationToken)

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 
@@ -17,6 +18,7 @@ internal sealed class PlaybackTextEchoGuard
 
     private readonly object _lock = new();
     private readonly StringBuilder _scheduledSpeech = new();
+    private string? _cachedScheduled;
     private long _turnId;
 
     public void BeginResponse(long turnId)
@@ -25,6 +27,7 @@ internal sealed class PlaybackTextEchoGuard
         {
             _turnId = turnId;
             _scheduledSpeech.Clear();
+            _cachedScheduled = null;
         }
     }
 
@@ -47,6 +50,7 @@ internal sealed class PlaybackTextEchoGuard
             {
                 _scheduledSpeech.Remove(0, _scheduledSpeech.Length - MaxRememberedCharacters);
             }
+            _cachedScheduled = null;
         }
     }
 
@@ -58,7 +62,7 @@ internal sealed class PlaybackTextEchoGuard
 
         string scheduled;
         lock (_lock)
-            scheduled = _scheduledSpeech.ToString();
+            scheduled = _cachedScheduled ??= _scheduledSpeech.ToString();
 
         if (scheduled.Length < MinimumExactMatchCharacters)
             return NoMatch("no-playback-text");
@@ -83,36 +87,93 @@ internal sealed class PlaybackTextEchoGuard
 
     private static string Normalize(string text)
     {
-        var normalized = new StringBuilder(text.Length);
-        foreach (Rune rune in text.EnumerateRunes())
-        {
-            if (Rune.IsLetterOrDigit(rune))
-                normalized.Append(Rune.ToLowerInvariant(rune));
-        }
+        if (text.Length == 0)
+            return string.Empty;
 
-        return normalized.ToString();
+        int maxChars = text.Length;
+        char[]? rented = maxChars > 256 ? ArrayPool<char>.Shared.Rent(maxChars) : null;
+        Span<char> dest = rented is not null ? rented.AsSpan(0, maxChars) : stackalloc char[maxChars];
+        try
+        {
+            int written = 0;
+            foreach (Rune rune in text.EnumerateRunes())
+            {
+                if (!Rune.IsLetterOrDigit(rune))
+                    continue;
+
+                Rune lowered = Rune.ToLowerInvariant(rune);
+                if (written + lowered.Utf16SequenceLength > dest.Length)
+                {
+                    // Rare case where lowercasing expands UTF-16 length: fall back to StringBuilder.
+                    var fallback = new StringBuilder(text.Length);
+                    foreach (Rune r in text.EnumerateRunes())
+                    {
+                        if (Rune.IsLetterOrDigit(r))
+                            fallback.Append(Rune.ToLowerInvariant(r));
+                    }
+                    return fallback.ToString();
+                }
+
+                written += lowered.EncodeToUtf16(dest.Slice(written));
+            }
+
+            return written == 0 ? string.Empty : new string(dest.Slice(0, written));
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
     private static int LongestCommonSubstringLength(string left, string right)
     {
-        var previous = new int[right.Length + 1];
-        var current = new int[right.Length + 1];
-        int longest = 0;
-
-        for (int i = 1; i <= left.Length; i++)
+        // Keep the DP row sized to the shorter string (typically recognized text, ~10-50 chars)
+        // instead of scheduled history (up to 8,192 chars) so it stays L1-resident and zero-alloc.
+        string shorter = left.Length <= right.Length ? left : right;
+        string longer = left.Length <= right.Length ? right : left;
+        int cols = shorter.Length + 1;
+        int[]? rented = cols > 256 ? ArrayPool<int>.Shared.Rent(cols * 2) : null;
+        Span<int> previous = rented is not null ? rented.AsSpan(0, cols) : stackalloc int[cols];
+        Span<int> current = rented is not null ? rented.AsSpan(cols, cols) : stackalloc int[cols];
+        previous.Clear();
+        current[0] = 0;
+        try
         {
-            for (int j = 1; j <= right.Length; j++)
+            int longest = 0;
+            ReadOnlySpan<char> shorterSpan = shorter.AsSpan();
+            ReadOnlySpan<char> longerSpan = longer.AsSpan();
+            for (int i = 0; i < longerSpan.Length; i++)
             {
-                int length = left[i - 1] == right[j - 1] ? previous[j - 1] + 1 : 0;
-                current[j] = length;
-                longest = Math.Max(longest, length);
+                char lc = longerSpan[i];
+                for (int j = 0; j < shorterSpan.Length; j++)
+                {
+                    if (lc == shorterSpan[j])
+                    {
+                        int length = previous[j] + 1;
+                        current[j + 1] = length;
+                        if (length > longest)
+                            longest = length;
+                    }
+                    else
+                    {
+                        current[j + 1] = 0;
+                    }
+                }
+
+                Span<int> tmp = previous;
+                previous = current;
+                current = tmp;
+                current[0] = 0;
             }
 
-            (previous, current) = (current, previous);
-            Array.Clear(current);
+            return longest;
         }
-
-        return longest;
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<int>.Shared.Return(rented);
+        }
     }
 
     private static double BigramCoverage(string recognized, string scheduled)
@@ -120,12 +181,25 @@ internal sealed class PlaybackTextEchoGuard
         if (recognized.Length < 2 || scheduled.Length < 2)
             return 0;
 
-        var scheduledBigrams = new HashSet<int>();
+        int total = recognized.Length - 1;
+        int matched = 0;
+        if (recognized.Length <= 64)
+        {
+            ReadOnlySpan<char> scheduledSpan = scheduled.AsSpan();
+            ReadOnlySpan<char> recognizedSpan = recognized.AsSpan();
+            for (int i = 0; i < total; i++)
+            {
+                if (scheduledSpan.IndexOf(recognizedSpan.Slice(i, 2)) >= 0)
+                    matched++;
+            }
+
+            return matched / (double)total;
+        }
+
+        var scheduledBigrams = new HashSet<int>(scheduled.Length);
         for (int i = 1; i < scheduled.Length; i++)
             scheduledBigrams.Add(Bigram(scheduled[i - 1], scheduled[i]));
 
-        int matched = 0;
-        int total = recognized.Length - 1;
         for (int i = 1; i < recognized.Length; i++)
         {
             if (scheduledBigrams.Contains(Bigram(recognized[i - 1], recognized[i])))

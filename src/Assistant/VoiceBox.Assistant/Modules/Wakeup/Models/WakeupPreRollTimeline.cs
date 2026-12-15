@@ -72,7 +72,54 @@ internal sealed class WakeupPreRollTimeline
     public void Clear() => ClearBuffer();
 
     public float[] TakeReplayAudio(ReadOnlySpan<float> trailingAudio, WakeupEventArgs wakeup, WakeupTriggerKind triggerKind)
-        => SliceReplayAudio(AppendTrailingAudio(SnapshotAndClearBuffer(), trailingAudio), wakeup, triggerKind);
+    {
+        int bufferedCount = _count;
+        int totalLength = bufferedCount + trailingAudio.Length;
+        if (totalLength == 0)
+        {
+            ClearBuffer();
+            return [];
+        }
+
+        long replayStartMs = triggerKind == WakeupTriggerKind.InSessionWakeup ? wakeup.StartTimeMs : wakeup.StartTimeMs - _replayLeadInMs;
+        long wakeStartSample = WakeDetectorStartCaptureSample + replayStartMs * _sampleRate * _channels / 1000;
+        long offset = wakeStartSample - PreRollStartCaptureSample;
+        if (offset >= totalLength)
+        {
+            ClearBuffer();
+            return [];
+        }
+
+        int startOffset = offset <= 0 ? 0 : (int)offset;
+        var result = new float[totalLength - startOffset];
+        if (startOffset < bufferedCount)
+        {
+            int bufferedToCopy = bufferedCount - startOffset;
+            int ringOrigin = _writeIndex - bufferedCount;
+            if (ringOrigin < 0)
+                ringOrigin += _buffer.Length;
+
+            int ringStart = ringOrigin + startOffset;
+            if (ringStart >= _buffer.Length)
+                ringStart -= _buffer.Length;
+
+            int first = Math.Min(bufferedToCopy, _buffer.Length - ringStart);
+            _buffer.AsSpan(ringStart, first).CopyTo(result.AsSpan(0, first));
+            int remaining = bufferedToCopy - first;
+            if (remaining > 0)
+                _buffer.AsSpan(0, remaining).CopyTo(result.AsSpan(first, remaining));
+
+            if (!trailingAudio.IsEmpty)
+                trailingAudio.CopyTo(result.AsSpan(bufferedToCopy));
+        }
+        else
+        {
+            trailingAudio.Slice(startOffset - bufferedCount).CopyTo(result);
+        }
+
+        ClearBuffer();
+        return result;
+    }
 
     public long ComputeWakeStartCaptureSample(WakeupEventArgs wakeup)
         => checked(WakeDetectorStartCaptureSample + wakeup.StartTimeMs * _sampleRate * _channels / 1000);
@@ -82,21 +129,6 @@ internal sealed class WakeupPreRollTimeline
 
     public long ComputeCandidateStartCaptureSample(long wakeStartSample)
         => Math.Max(WakeDetectorStartCaptureSample, wakeStartSample - (long)_replayLeadInMs * _sampleRate * _channels / 1000);
-
-    private float[] SliceReplayAudio(float[] audio, WakeupEventArgs wakeup, WakeupTriggerKind triggerKind)
-    {
-        if (audio.Length == 0)
-            return audio;
-
-        long replayStartMs = triggerKind == WakeupTriggerKind.InSessionWakeup ? wakeup.StartTimeMs : wakeup.StartTimeMs - _replayLeadInMs;
-        long wakeStartSample = WakeDetectorStartCaptureSample + replayStartMs * _sampleRate * _channels / 1000;
-        long offset = wakeStartSample - PreRollStartCaptureSample;
-        if (offset <= 0)
-            return audio;
-        if (offset >= audio.Length)
-            return [];
-        return audio.AsSpan((int)offset).ToArray();
-    }
 
     private void AppendBuffer(ReadOnlySpan<float> audio)
     {
@@ -117,43 +149,14 @@ internal sealed class WakeupPreRollTimeline
         if (remaining > 0)
             audio.Slice(first, remaining).CopyTo(_buffer.AsSpan(0, remaining));
 
-        _writeIndex = (_writeIndex + audio.Length) % _buffer.Length;
+        int nextWrite = _writeIndex + audio.Length;
+        _writeIndex = nextWrite >= _buffer.Length ? nextWrite - _buffer.Length : nextWrite;
         _count = Math.Min(_buffer.Length, _count + audio.Length);
-    }
-
-    private float[] SnapshotAndClearBuffer()
-    {
-        if (_count == 0)
-            return [];
-
-        var result = new float[_count];
-        int start = (_writeIndex - _count + _buffer.Length) % _buffer.Length;
-        int first = Math.Min(_count, _buffer.Length - start);
-        Array.Copy(_buffer, start, result, 0, first);
-        int remaining = _count - first;
-        if (remaining > 0)
-            Array.Copy(_buffer, 0, result, first, remaining);
-
-        ClearBuffer();
-        return result;
     }
 
     private void ClearBuffer()
     {
         _writeIndex = 0;
         _count = 0;
-    }
-
-    private static float[] AppendTrailingAudio(float[] buffered, ReadOnlySpan<float> trailing)
-    {
-        if (trailing.IsEmpty)
-            return buffered;
-        if (buffered.Length == 0)
-            return trailing.ToArray();
-
-        var combined = new float[buffered.Length + trailing.Length];
-        buffered.CopyTo(combined, 0);
-        trailing.CopyTo(combined.AsSpan(buffered.Length));
-        return combined;
     }
 }

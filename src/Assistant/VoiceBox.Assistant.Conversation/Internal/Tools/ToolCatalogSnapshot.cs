@@ -65,9 +65,22 @@ internal sealed class ToolCatalogSnapshot
 
     private static string Sanitize(string value)
     {
-        var result = new StringBuilder(value.Length);
-        foreach (char character in value)
-            result.Append(char.IsAsciiLetterOrDigit(character) || character == '_' ? character : '_');
-        return result.ToString();
+        for (int i = 0; i < value.Length; i++)
+        {
+            char character = value[i];
+            if (!char.IsAsciiLetterOrDigit(character) && character != '_')
+            {
+                var result = new StringBuilder(value.Length);
+                result.Append(value, 0, i);
+                result.Append('_');
+                for (int j = i + 1; j < value.Length; j++)
+                {
+                    char c = value[j];
+                    result.Append(char.IsAsciiLetterOrDigit(c) || c == '_' ? c : '_');
+                }
+                return result.ToString();
+            }
+        }
+        return value;
     }
 }

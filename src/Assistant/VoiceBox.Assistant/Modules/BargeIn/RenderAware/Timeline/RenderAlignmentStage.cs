@@ -9,7 +9,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.RenderAware.Timeline;
 internal sealed class RenderAlignmentStage
 {
     private readonly TimeProvider _timeProvider;
-    private readonly int _delayHintMaxAgeMs;
+    private readonly TimeSpan _delayHintMaxAge;
     private readonly long _refinedEstimateHoldoverSamples;
     private RenderDelayHint? _delayHint;
     private long _lastRefinedEstimateSample = -1;
@@ -18,7 +18,7 @@ internal sealed class RenderAlignmentStage
     public RenderAlignmentStage(TimeProvider timeProvider, int delayHintMaxAgeMs, long refinedEstimateHoldoverSamples)
     {
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        _delayHintMaxAgeMs = delayHintMaxAgeMs;
+        _delayHintMaxAge = TimeSpan.FromMilliseconds(delayHintMaxAgeMs);
         _refinedEstimateHoldoverSamples = refinedEstimateHoldoverSamples;
     }
 
@@ -46,7 +46,7 @@ internal sealed class RenderAlignmentStage
             return false;
 
         TimeSpan elapsed = _timeProvider.GetElapsedTime(value.TimestampTicks, frameTimestampTicks);
-        return elapsed >= TimeSpan.Zero && elapsed <= TimeSpan.FromMilliseconds(_delayHintMaxAgeMs);
+        return elapsed >= TimeSpan.Zero && elapsed <= _delayHintMaxAge;
     }
 
     public bool HasRecentRefinedEstimate(long samplePosition)

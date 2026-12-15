@@ -11,15 +11,20 @@ namespace VoiceBox.Assistant.Modules.Wakeup.Models;
 internal sealed class WakeupModeState
 {
     private readonly TimeProvider _timeProvider;
+    private int _mode = (int)AssistantWakeMode.WaitingForWakeWord;
     private long _lastActivityTimestamp;
 
     public WakeupModeState(TimeProvider timeProvider)
     {
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        _lastActivityTimestamp = _timeProvider.GetTimestamp();
+        Volatile.Write(ref _lastActivityTimestamp, _timeProvider.GetTimestamp());
     }
 
-    public AssistantWakeMode Mode { get; private set; } = AssistantWakeMode.WaitingForWakeWord;
+    public AssistantWakeMode Mode
+    {
+        get => (AssistantWakeMode)Volatile.Read(ref _mode);
+        private set => Volatile.Write(ref _mode, (int)value);
+    }
 
     public bool IsListeningForWakeWordOrInSession
         => Mode is AssistantWakeMode.WaitingForWakeWord or AssistantWakeMode.ContinuousConversation;
@@ -51,9 +56,17 @@ internal sealed class WakeupModeState
 
     public bool IsIdleTimeoutElapsed(TimeSpan idleTimeout)
         => Mode == AssistantWakeMode.ContinuousConversation &&
-            _timeProvider.GetElapsedTime(_lastActivityTimestamp, _timeProvider.GetTimestamp()) >= idleTimeout;
+            _timeProvider.GetElapsedTime(Volatile.Read(ref _lastActivityTimestamp), _timeProvider.GetTimestamp()) >= idleTimeout;
 
-    public void TouchActivity() => _lastActivityTimestamp = _timeProvider.GetTimestamp();
+    /// <summary>
+    /// Lock-free fast-path pre-check for <see cref="WakeupSessionGate.CheckIdleTimeout"/>. Callers must
+    /// re-verify <see cref="IsIdleTimeoutElapsed"/> under the gate lock before transitioning modes.
+    /// </summary>
+    public bool CouldIdleTimeoutBeElapsed(TimeSpan idleTimeout)
+        => Mode == AssistantWakeMode.ContinuousConversation &&
+            _timeProvider.GetElapsedTime(Volatile.Read(ref _lastActivityTimestamp), _timeProvider.GetTimestamp()) >= idleTimeout;
+
+    public void TouchActivity() => Volatile.Write(ref _lastActivityTimestamp, _timeProvider.GetTimestamp());
 
     public void TouchActivityIfInConversation()
     {

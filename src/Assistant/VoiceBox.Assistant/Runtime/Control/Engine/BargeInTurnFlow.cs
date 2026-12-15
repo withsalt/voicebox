@@ -112,15 +112,18 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.Candidates.Clear();
         ObserveBenchmarkProgress();
 
-        long preRollSamples = 0;
-        for (int i = 0; i < lease.InitialAudio.Count; i++)
-            preRollSamples += lease.InitialAudio[i].Length;
-        deps.Logger.LogDebug(
-            "播放期 barge-in 单步接受: turnId={TurnId}, interruptedTurnId={InterruptedTurnId}, reason={Reason}, samples={Samples}.",
-            newTurnId,
-            ownerTurnId,
-            reason,
-            preRollSamples);
+        if (deps.Logger.IsEnabled(LogLevel.Debug))
+        {
+            long preRollSamples = 0;
+            for (int i = 0; i < lease.InitialAudio.Count; i++)
+                preRollSamples += lease.InitialAudio[i].Length;
+            deps.Logger.LogDebug(
+                "播放期 barge-in 单步接受: turnId={TurnId}, interruptedTurnId={InterruptedTurnId}, reason={Reason}, samples={Samples}.",
+                newTurnId,
+                ownerTurnId,
+                reason,
+                preRollSamples);
+        }
         return new ControlVerdict(Accepted: true, StateChanged: true);
     }
 
@@ -172,11 +175,14 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
             return;
 
         long interruptedTurnId = current.TurnId;
-        deps.Logger.LogDebug(
-            "会话内唤醒词命中, 打断当前回合: keyword={Keyword}, oldState={OldState}, interruptedTurnId={InterruptedTurnId}.",
-            decision.Wakeup?.Keyword,
-            current.ConversationState,
-            interruptedTurnId);
+        if (deps.Logger.IsEnabled(LogLevel.Debug))
+        {
+            deps.Logger.LogDebug(
+                "会话内唤醒词命中, 打断当前回合: keyword={Keyword}, oldState={OldState}, interruptedTurnId={InterruptedTurnId}.",
+                decision.Wakeup?.Keyword,
+                current.ConversationState,
+                interruptedTurnId);
+        }
 
         // Reset ingress admission epoch BEFORE playback/cancel effects become visible.
         deps.SpeechIngress.ResetAfterWakeupInterrupt();

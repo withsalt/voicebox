@@ -14,17 +14,39 @@ namespace VoiceBox.Assistant.Conversation.Internal;
 /// </summary>
 internal static class ModelJson
 {
+    private const int MaxCachedBufferCapacity = 65_536;
+    private const int StackHashBytesLimit = 256;
+
     private static readonly JavaScriptEncoder Encoder = JavaScriptEncoder.Create(UnicodeRanges.All);
     private static readonly JsonWriterOptions WriterOptions = new() { Encoder = Encoder };
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? s_cachedBuffer;
 
     public static JsonSerializerOptions SerializerOptions { get; } = new() { Encoder = Encoder };
 
     public static string Write(Action<Utf8JsonWriter> write)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
-            write(writer);
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        ArrayBufferWriter<byte>? buffer = s_cachedBuffer;
+        if (buffer is not null)
+            s_cachedBuffer = null;
+        else
+            buffer = new ArrayBufferWriter<byte>(256);
+
+        try
+        {
+            using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+                write(writer);
+            return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        }
+        finally
+        {
+            if (buffer.Capacity <= MaxCachedBufferCapacity)
+            {
+                buffer.ResetWrittenCount();
+                s_cachedBuffer = buffer;
+            }
+        }
     }
 
     /// <summary>
@@ -45,13 +67,26 @@ internal static class ModelJson
     {
         const ulong offsetBasis = 14695981039346656037UL;
         const ulong prime = 1099511628211UL;
-        ulong hash = offsetBasis;
-        foreach (byte valueByte in Encoding.UTF8.GetBytes(value))
+
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
+        byte[]? rented = null;
+        Span<byte> utf8 = maxBytes <= StackHashBytesLimit ? stackalloc byte[StackHashBytesLimit] : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
+        try
         {
-            hash ^= valueByte;
-            hash *= prime;
+            int length = Encoding.UTF8.GetBytes(value.AsSpan(), utf8);
+            ulong hash = offsetBasis;
+            for (int i = 0; i < length; i++)
+            {
+                hash ^= utf8[i];
+                hash *= prime;
+            }
+            return hash.ToString("x16", CultureInfo.InvariantCulture);
         }
-        return hash.ToString("x16", CultureInfo.InvariantCulture);
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private static void WriteCanonical(Utf8JsonWriter writer, JsonElement value)
@@ -59,13 +94,7 @@ internal static class ModelJson
         switch (value.ValueKind)
         {
             case JsonValueKind.Object:
-                writer.WriteStartObject();
-                foreach (JsonProperty property in value.EnumerateObject().OrderBy(static property => property.Name, StringComparer.Ordinal))
-                {
-                    writer.WritePropertyName(property.Name);
-                    WriteCanonical(writer, property.Value);
-                }
-                writer.WriteEndObject();
+                WriteCanonicalObject(writer, value);
                 break;
             case JsonValueKind.Array:
                 writer.WriteStartArray();
@@ -91,5 +120,86 @@ internal static class ModelJson
             default:
                 throw new ArgumentException($"Unsupported JSON value kind '{value.ValueKind}'.", nameof(value));
         }
+    }
+
+    private static void WriteCanonicalObject(Utf8JsonWriter writer, JsonElement value)
+    {
+        writer.WriteStartObject();
+        JsonElement.ObjectEnumerator enumerator = value.EnumerateObject();
+        if (!enumerator.MoveNext())
+        {
+            writer.WriteEndObject();
+            return;
+        }
+
+        JsonProperty first = enumerator.Current;
+        if (!enumerator.MoveNext())
+        {
+            writer.WritePropertyName(first.Name);
+            WriteCanonical(writer, first.Value);
+            writer.WriteEndObject();
+            return;
+        }
+
+        (string Name, JsonElement Value)[] rented = ArrayPool<(string, JsonElement)>.Shared.Rent(8);
+        int count = 0;
+        bool sorted = true;
+        try
+        {
+            string prevName = first.Name;
+            rented[count++] = (prevName, first.Value);
+            string secondName = enumerator.Current.Name;
+            if (StringComparer.Ordinal.Compare(prevName, secondName) > 0)
+                sorted = false;
+            prevName = secondName;
+            rented[count++] = (secondName, enumerator.Current.Value);
+
+            while (enumerator.MoveNext())
+            {
+                if (count == rented.Length)
+                {
+                    (string, JsonElement)[] larger = ArrayPool<(string, JsonElement)>.Shared.Rent(rented.Length * 2);
+                    Array.Copy(rented, larger, count);
+                    Array.Clear(rented, 0, count);
+                    ArrayPool<(string, JsonElement)>.Shared.Return(rented);
+                    rented = larger;
+                }
+
+                string name = enumerator.Current.Name;
+                if (sorted && StringComparer.Ordinal.Compare(prevName, name) > 0)
+                    sorted = false;
+                prevName = name;
+                rented[count++] = (name, enumerator.Current.Value);
+            }
+
+            if (!sorted)
+            {
+                // Stable insertion sort preserves duplicate-key ordering identically to LINQ OrderBy.
+                for (int i = 1; i < count; i++)
+                {
+                    (string Name, JsonElement Value) key = rented[i];
+                    int j = i - 1;
+                    while (j >= 0 && StringComparer.Ordinal.Compare(rented[j].Name, key.Name) > 0)
+                    {
+                        rented[j + 1] = rented[j];
+                        j--;
+                    }
+                    rented[j + 1] = key;
+                }
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                writer.WritePropertyName(rented[i].Name);
+                WriteCanonical(writer, rented[i].Value);
+            }
+        }
+        finally
+        {
+            Array.Clear(rented, 0, count);
+            ArrayPool<(string, JsonElement)>.Shared.Return(rented);
+        }
+
+        writer.WriteEndObject();
     }
 }

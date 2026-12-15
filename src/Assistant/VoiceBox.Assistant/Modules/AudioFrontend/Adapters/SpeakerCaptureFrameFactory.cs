@@ -1,3 +1,4 @@
+using System.Numerics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Core.Services.AudioService.Models;
 
@@ -45,6 +46,39 @@ public sealed class SpeakerCaptureFrameFactory
     {
         if (samples.IsEmpty)
             return 0f;
+
+        double energy = 0;
+        int i = 0;
+        if (Vector.IsHardwareAccelerated && samples.Length >= Vector<float>.Count)
+        {
+            Vector<double> accLo = Vector<double>.Zero;
+            Vector<double> accHi = Vector<double>.Zero;
+            int step = Vector<float>.Count;
+            int limit = samples.Length - step;
+            for (; i <= limit; i += step)
+            {
+                Vector<float> v = new(samples.Slice(i, step));
+                Vector.Widen(v, out Vector<double> lo, out Vector<double> hi);
+                accLo += lo * lo;
+                accHi += hi * hi;
+            }
+            energy = Vector.Sum(accLo + accHi);
+        }
+
+        for (; i < samples.Length; i++)
+        {
+            double value = samples[i];
+            energy += value * value;
+        }
+
+        if (double.IsFinite(energy))
+            return (float)Math.Sqrt(energy / samples.Length);
+
+        return ComputeRmsSkippingNonFinite(samples);
+    }
+
+    private static float ComputeRmsSkippingNonFinite(ReadOnlySpan<float> samples)
+    {
         double energy = 0;
         int count = 0;
         for (int i = 0; i < samples.Length; i++)

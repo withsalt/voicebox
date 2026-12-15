@@ -101,11 +101,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            requestCancellationToken,
-            enumeratorCancellationToken,
-            runCancellationToken,
-            _lifetimeCancellation.Token);
+        using var linked = CreateLinkedCancellation(requestCancellationToken, enumeratorCancellationToken, runCancellationToken, _lifetimeCancellation.Token);
         CancellationToken token = linked.Token;
         await _turnGate.WaitAsync(token).ConfigureAwait(false);
 
@@ -118,8 +114,9 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
             token.ThrowIfCancellationRequested();
             turnId = Interlocked.Increment(ref _turnOrdinal);
 
-            IReadOnlyList<ChatMessage> committedHistory = _history.GetCommittedTranscriptCopy();
-            string? additionalContext = await CollectContextAsync(request, committedHistory, token).ConfigureAwait(false);
+            string? additionalContext = _contextProviders.Length == 0
+                ? null
+                : await CollectContextAsync(request, _history.GetCommittedTranscriptCopy(), token).ConfigureAwait(false);
 
             _history.AddUserMessage(turnId, request.Text, additionalContext, out ChatMessage[] prompt);
             var executionContext = new TurnExecutionContext(
@@ -205,6 +202,14 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
         if (_contextProviders.Length == 0)
             return null;
 
+        if (_contextProviders.Length == 1)
+        {
+            string value = await _contextProviders[0]
+                .GetContextAsync(new ConversationContext(ConversationId, request, committedHistory), cancellationToken)
+                .ConfigureAwait(false);
+            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        }
+
         var segments = new List<string>(_contextProviders.Length);
         foreach (IConversationContextProvider provider in _contextProviders)
         {
@@ -216,6 +221,47 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
         }
 
         return segments.Count == 0 ? null : string.Join("\n\n", segments);
+    }
+
+    private static CancellationTokenSource CreateLinkedCancellation(
+        CancellationToken requestToken,
+        CancellationToken enumeratorToken,
+        CancellationToken runToken,
+        CancellationToken lifetimeToken)
+    {
+        CancellationToken t1 = CancellationToken.None;
+        CancellationToken t2 = CancellationToken.None;
+        CancellationToken t3 = CancellationToken.None;
+        int extra = 0;
+
+        if (runToken.CanBeCanceled && runToken != lifetimeToken)
+        {
+            t1 = runToken;
+            extra = 1;
+        }
+
+        if (requestToken.CanBeCanceled && requestToken != lifetimeToken && requestToken != runToken)
+        {
+            if (extra == 0) t1 = requestToken;
+            else t2 = requestToken;
+            extra++;
+        }
+
+        if (enumeratorToken.CanBeCanceled && enumeratorToken != lifetimeToken && enumeratorToken != runToken && enumeratorToken != requestToken)
+        {
+            if (extra == 0) t1 = enumeratorToken;
+            else if (extra == 1) t2 = enumeratorToken;
+            else t3 = enumeratorToken;
+            extra++;
+        }
+
+        return extra switch
+        {
+            0 => CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken),
+            1 => CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken, t1),
+            2 => CancellationTokenSource.CreateLinkedTokenSource([lifetimeToken, t1, t2]),
+            _ => CancellationTokenSource.CreateLinkedTokenSource([lifetimeToken, t1, t2, t3]),
+        };
     }
 
     private async Task WaitForTurnToFinishAsync()

@@ -47,6 +47,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
     private readonly TimeSpan _cooldownDuration;
+    private readonly TimeSpan _activeNearEndWindow;
 
     // 5 lock-free internal collaborators guarded solely by _stateLock.
     private readonly NearEndTimeline _timeline;
@@ -87,6 +88,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         _timeProvider = timeProvider;
         _logger = logger;
         _cooldownDuration = TimeSpan.FromMilliseconds(Math.Max(0, options.ActiveNearEndCooldownMs));
+        _activeNearEndWindow = TimeSpan.FromMilliseconds(options.ActiveNearEndWindowMs);
 
         bool identityRequired = speaker is not null;
         _timeline = new NearEndTimeline(options.ReservoirSamples);
@@ -179,6 +181,8 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 _speakerCandidate?.DtdInterruptObserved ?? false);
         }
     }
+
+    public bool HasActiveCapture => _capture.ReadActiveTurnIdVolatile() != 0;
 
     public ActiveNearEndProcessingState GetProcessingState()
     {
@@ -295,7 +299,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
     public void FeedFromRecognitionAudio(ReadOnlySpan<float> audio, MainAudioObservation observation)
     {
-        if (audio.IsEmpty)
+        if (audio.IsEmpty || _capture.ReadActiveTurnIdVolatile() == 0)
             return;
 
         NearEndCaptureState.Finalization pendingEnd = default;
@@ -303,13 +307,28 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         {
             lock (_feedGate)
             {
-                bool needsBacklog;
+                bool needsBacklog = false;
+                NearEndCaptureState.FeedDecision reserved = default;
                 lock (_stateLock)
-                    needsBacklog = _capture.ActiveTurnId != 0 && _capture.DirectFeed && (observation.StartSample != _capture.DirectFeedNextSample || observation.EndSample != _timeline.EndSample);
+                {
+                    if (_capture.ActiveTurnId == 0 || !_capture.DirectFeed)
+                        return;
+
+                    needsBacklog = observation.StartSample != _capture.DirectFeedNextSample || observation.EndSample != _timeline.EndSample;
+                    if (!needsBacklog)
+                        reserved = _capture.ReserveFeed(in observation, _timeline.Generation, _timeline.StreamEpoch);
+                }
+
                 if (needsBacklog)
+                {
                     DrainUnfedMainAudioBeforeFeed(ref pendingEnd);
-                if (!pendingEnd.Claimed)
-                    FeedFromRecognitionAudioCore(audio, observation, ref pendingEnd);
+                    if (!pendingEnd.Claimed)
+                        FeedFromRecognitionAudioCore(audio, observation, ref pendingEnd);
+                }
+                else
+                {
+                    ExecuteReservedFeed(audio, observation, in reserved, ref pendingEnd);
+                }
             }
         }
         finally
@@ -660,6 +679,9 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
     internal PlaybackDuckingPolicy.Command RestoreDucking()
     {
+        if (_duckingPolicy is null || !_duckingPolicy.IsDuckedVolatile)
+            return PlaybackDuckingPolicy.Command.None;
+
         lock (_stateLock)
             return RestoreDuckingLocked();
     }
@@ -892,6 +914,9 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
     internal void ClearCandidateOnTriggerInactive(string outcome)
     {
+        if ((_speakerCandidate is null || !_speakerCandidate.IsActiveVolatile) && (_speakerSession is null || !_speakerSession.IsActive))
+            return;
+
         NearEndCleanupIntents cleanup;
         lock (_stateLock)
         {
@@ -923,10 +948,13 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
     // ---------------------------------------------------------------------------------------
 
     private BargeInDecision GetRecentDecision()
-        => _decisions.GetRecentDecision(TimeSpan.FromMilliseconds(_options.ActiveNearEndWindowMs), _options.MinDurationMs, _options.MinRms);
+        => _decisions.GetRecentDecision(_activeNearEndWindow, _options.MinDurationMs, _options.MinRms);
 
     private bool ObserveQueuedDuplexFrame(in DuplexAudioFrame frame, bool latestNearEndSpeech)
     {
+        if (!_journal.HasQueuedVolatile)
+            return false;
+
         lock (_stateLock)
         {
             if (!_journal.TryPeekActive(out NearEndConfirmationLease queued))
@@ -1171,6 +1199,15 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         lock (_stateLock)
             feed = _capture.ReserveFeed(in observation, _timeline.Generation, _timeline.StreamEpoch);
 
+        ExecuteReservedFeed(audio, observation, in feed, ref pendingEnd);
+    }
+
+    private void ExecuteReservedFeed(
+        ReadOnlySpan<float> audio,
+        MainAudioObservation observation,
+        in NearEndCaptureState.FeedDecision feed,
+        ref NearEndCaptureState.Finalization pendingEnd)
+    {
         if (!feed.Handled)
             return;
 

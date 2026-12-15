@@ -34,6 +34,10 @@ internal sealed class RuntimeEchoProfile
     private double _trustedEchoDurationMs;
     private double _effectiveRenderEarlyEnergy;
     private double _effectiveRenderLateEnergy;
+    private double _cachedElapsedMs = double.NaN;
+    private double _cachedRetention;
+    private double _cachedEarlyDecay;
+    private double _cachedLateDecay;
 
     public double EffectiveRenderRms => Math.Sqrt(Math.Max(_effectiveRenderEarlyEnergy, _effectiveRenderLateEnergy));
 
@@ -42,7 +46,15 @@ internal sealed class RuntimeEchoProfile
         if (!double.IsFinite(elapsedMs) || elapsedMs <= 0)
             return;
 
-        double retention = Math.Pow(0.5, elapsedMs / HalfLifeMs);
+        if (elapsedMs != _cachedElapsedMs)
+        {
+            _cachedElapsedMs = elapsedMs;
+            _cachedRetention = Math.Pow(0.5, elapsedMs / HalfLifeMs);
+            _cachedEarlyDecay = Math.Exp(-elapsedMs / EarlyReverbDecayMs);
+            _cachedLateDecay = Math.Exp(-elapsedMs / LateReverbDecayMs);
+        }
+
+        double retention = _cachedRetention;
         _trustedEchoDurationMs *= retention;
         _captureGainDbPrior.Decay(retention);
         _postAecGainDbPrior.Decay(retention);
@@ -55,8 +67,8 @@ internal sealed class RuntimeEchoProfile
             _residualRatioDbByRender[i].Decay(retention);
         }
 
-        double earlyDecay = Math.Exp(-elapsedMs / EarlyReverbDecayMs);
-        double lateDecay = Math.Exp(-elapsedMs / LateReverbDecayMs);
+        double earlyDecay = _cachedEarlyDecay;
+        double lateDecay = _cachedLateDecay;
         double renderEnergy = double.IsFinite(renderRms) && renderRms > 0 ? renderRms * renderRms : 0;
         _effectiveRenderEarlyEnergy = Math.Max(renderEnergy, _effectiveRenderEarlyEnergy * earlyDecay);
         _effectiveRenderLateEnergy = Math.Max(renderEnergy * LateReverbEnergyFraction, _effectiveRenderLateEnergy * lateDecay);
@@ -232,6 +244,10 @@ internal sealed class RuntimeEchoProfile
         private readonly double _scale;
         private double _carriedScale = 1;
         private double _carriedEffectiveWeight;
+        private int _minNonZeroBin;
+        private bool _quantileCacheValid;
+        private double _cachedQuantileArg;
+        private double _cachedQuantileValue;
 
         public DecayingHistogram(int bins, double minimum, double maximum)
         {
@@ -244,6 +260,7 @@ internal sealed class RuntimeEchoProfile
             _minimum = minimum;
             _maximum = maximum;
             _scale = (bins - 1) / (maximum - minimum);
+            _minNonZeroBin = bins;
         }
 
         public double EffectiveWeight => _carriedEffectiveWeight * _carriedScale;
@@ -253,10 +270,13 @@ internal sealed class RuntimeEchoProfile
             if (!double.IsFinite(value) || !double.IsFinite(weight) || weight <= 0)
                 return;
 
-            int index = (int)Math.Round((Math.Clamp(value, _minimum, _maximum) - _minimum) * _scale);
+            int index = Math.Clamp((int)Math.Round((Math.Clamp(value, _minimum, _maximum) - _minimum) * _scale), 0, _weights.Length - 1);
             double carried = weight / _carriedScale;
-            _weights[Math.Clamp(index, 0, _weights.Length - 1)] += carried;
+            _weights[index] += carried;
             _carriedEffectiveWeight += carried;
+            if (index < _minNonZeroBin)
+                _minNonZeroBin = index;
+            _quantileCacheValid = false;
         }
 
         public void Decay(double retention)
@@ -281,10 +301,11 @@ internal sealed class RuntimeEchoProfile
         private void Rebase()
         {
             double carriedScale = _carriedScale;
-            for (int i = 0; i < _weights.Length; i++)
+            for (int i = _minNonZeroBin; i < _weights.Length; i++)
                 _weights[i] *= carriedScale;
             _carriedEffectiveWeight *= carriedScale;
             _carriedScale = 1;
+            _quantileCacheValid = false;
         }
 
         public double Quantile(double quantile)
@@ -295,15 +316,26 @@ internal sealed class RuntimeEchoProfile
             if (_carriedEffectiveWeight <= 0)
                 return _minimum;
 
+            if (_quantileCacheValid && quantile == _cachedQuantileArg)
+                return _cachedQuantileValue;
+
             double target = Math.Clamp(quantile, 0, 1) * _carriedEffectiveWeight;
             double cumulative = 0;
-            for (int i = 0; i < _weights.Length; i++)
+            double result = _maximum;
+            for (int i = _minNonZeroBin; i < _weights.Length; i++)
             {
                 cumulative += _weights[i];
                 if (cumulative >= target)
-                    return _minimum + i / _scale;
+                {
+                    result = _minimum + i / _scale;
+                    break;
+                }
             }
-            return _maximum;
+
+            _cachedQuantileArg = quantile;
+            _cachedQuantileValue = result;
+            _quantileCacheValid = true;
+            return result;
         }
 
         public void Reset()
@@ -311,6 +343,8 @@ internal sealed class RuntimeEchoProfile
             Array.Clear(_weights);
             _carriedEffectiveWeight = 0;
             _carriedScale = 1;
+            _minNonZeroBin = _weights.Length;
+            _quantileCacheValid = false;
         }
     }
 }

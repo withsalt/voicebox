@@ -164,7 +164,11 @@ internal sealed class NearEndQualityRing
         _pendingCount++;
     }
 
-    private int FrameSlot(long frameIndex) => (int)(((frameIndex % _frames.Length) + _frames.Length) % _frames.Length);
+    private int FrameSlot(long frameIndex)
+    {
+        int slot = (int)(frameIndex % _frames.Length);
+        return slot < 0 ? slot + _frames.Length : slot;
+    }
 
     internal readonly record struct FrameMeta(long FrameIndex, float RenderRms, float NearEndProbability, byte Flags);
 }

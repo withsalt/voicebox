@@ -131,7 +131,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         if (!state.IsPlaybackBargeIn && TurnStateMachine.TryRecognitionReady(state, turnId, out TurnState recognizing))
             stateChanged = engine.CommitStateAndPublish(recognizing);
 
-        deps.Logger.LogDebug("ASR 会话已启动: {SessionId}", sessionId);
+        if (deps.Logger.IsEnabled(LogLevel.Debug))
+            deps.Logger.LogDebug("ASR 会话已启动: {SessionId}", sessionId);
         if (speechAlreadyEnded)
         {
             BeginFinishRecognition(turnId, sessionId, speechDuration);
@@ -155,7 +156,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         if (state.Authorization == TurnAuthorizationStatus.PendingSpeaker)
         {
             _parkedSingleTalk = new ParkedRecognition(turnId, text, speechDuration);
-            deps.Logger.LogDebug("单讲识别结果已暂存, 等待说话人裁决: turnId={TurnId}, text=\"{Text}\"。", turnId, text);
+            if (deps.Logger.IsEnabled(LogLevel.Debug))
+                deps.Logger.LogDebug("单讲识别结果已暂存, 等待说话人裁决: turnId={TurnId}, text=\"{Text}\"。", turnId, text);
             return new ControlVerdict(Accepted: true, StateChanged: false);
         }
 
@@ -172,8 +174,11 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             PlaybackTextEchoMatch echoMatch = meaningful ? deps.EchoGuard.Match(text) : default;
             if (!meaningful || echoMatch.IsMatch)
             {
-                string reason = echoMatch.IsMatch ? "playback-echo-text" : string.IsNullOrEmpty(text) ? "empty" : "filler";
-                deps.Logger.LogDebug("播放期打断整句文本无效, 不生成新回复: turnId={TurnId}, reason={Reason}.", turnId, reason);
+                if (deps.Logger.IsEnabled(LogLevel.Debug))
+                {
+                    string reason = echoMatch.IsMatch ? "playback-echo-text" : string.IsNullOrEmpty(text) ? "empty" : "filler";
+                    deps.Logger.LogDebug("播放期打断整句文本无效, 不生成新回复: turnId={TurnId}, reason={Reason}.", turnId, reason);
+                }
                 CompleteTurnWithoutResponse(turnId);
                 return new ControlVerdict(Accepted: true, StateChanged: true);
             }
@@ -227,7 +232,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
     private void HandleSpeechStartedCore(bool endpointObservationApplied, bool wakeupReplayAuthorized, long admissionEpoch, long utteranceId)
     {
-        if (endpointObservationApplied || deps.NearEnd?.GetProcessingState().HasActiveCapture == true)
+        if (endpointObservationApplied || deps.NearEnd?.HasActiveCapture == true)
             return;
         if (IgnoreDuringPlaybackStartupGuard("OnSpeechStarted"))
             return;
@@ -242,7 +247,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                 if (wakeupReplayAuthorized)
                 {
                     _skipSingleTalkForWakeupReplay = true;
-                    deps.Logger.LogDebug("初次唤醒回放已通过 Wakeup 声纹认证，跳过 SingleTalk 身份复核: turnId={TurnId}。", decision.TurnId);
+                    if (deps.Logger.IsEnabled(LogLevel.Debug))
+                        deps.Logger.LogDebug("初次唤醒回放已通过 Wakeup 声纹认证，跳过 SingleTalk 身份复核: turnId={TurnId}。", decision.TurnId);
                 }
                 else
                 {
@@ -261,7 +267,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                 TurnAuthorizationStatus startAuth = decision.OldState == AssistantState.Idle
                     ? EnsureSingleTalkCandidate(wakeupReplayAuthorized)
                     : TurnAuthorizationStatus.NotRequired;
-                deps.Logger.LogDebug("VAD 监听到用户说话: turnId={TurnId}, 直接进入 Listening 并启动 ASR。", decision.TurnId);
+                if (deps.Logger.IsEnabled(LogLevel.Debug))
+                    deps.Logger.LogDebug("VAD 监听到用户说话: turnId={TurnId}, 直接进入 Listening 并启动 ASR。", decision.TurnId);
                 StartListeningTurn(decision.TurnId, startAuth, clearCandidates: true, initialAudio: null, admissionEpoch, utteranceId);
                 return;
         }
@@ -275,7 +282,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
     private void HandleSpeakingChunk(float[] audio)
     {
-        if (audio.Length == 0 || deps.NearEnd?.GetProcessingState().HasActiveCapture == true)
+        if (audio.Length == 0 || deps.NearEnd?.HasActiveCapture == true)
             return;
         if (IgnoreDuringPlaybackStartupGuard("OnSpeaking"))
             return;
@@ -364,7 +371,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             return;
         }
 
-        if (deps.NearEnd?.GetProcessingState().HasActiveCapture == true)
+        if (deps.NearEnd?.HasActiveCapture == true)
         {
             deps.NearEnd.ObserveEndpointSpeechEnded(captureCommittedAfterEndpoint: true);
             deps.SpeakerGate.Reset();
@@ -619,12 +626,11 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
     private bool IgnoreDuringPlaybackStartupGuard(string eventName)
     {
-        int remainingMs = deps.StartupGuard.RemainingMilliseconds;
-        if (remainingMs <= 0)
+        if (!deps.StartupGuard.IsActive)
             return false;
 
         if (deps.Logger.IsEnabled(LogLevel.Trace))
-            deps.Logger.LogTrace("播放启动保护期忽略 {EventName}: remainingMs={RemainingMs}.", eventName, remainingMs);
+            deps.Logger.LogTrace("播放启动保护期忽略 {EventName}: remainingMs={RemainingMs}.", eventName, deps.StartupGuard.RemainingMilliseconds);
         return true;
     }
 

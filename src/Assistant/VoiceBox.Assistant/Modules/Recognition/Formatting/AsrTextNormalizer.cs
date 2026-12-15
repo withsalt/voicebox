@@ -1,9 +1,10 @@
-using System.Text;
+using System.Buffers;
 
 namespace VoiceBox.Assistant.Modules.Recognition.Formatting
 {
     internal static class AsrTextNormalizer
     {
+        private const int StackCharLimit = 256;
         private const string PlaybackBargeInFillerChars = "嗯恩啊呃额哦喔噢唔哼";
         private static readonly HashSet<string> PlaybackBargeInFillerWords = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -14,33 +15,55 @@ namespace VoiceBox.Assistant.Modules.Recognition.Formatting
             "hmm",
             "mhm",
         };
+        private static readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> PlaybackBargeInFillerWordLookup
+            = PlaybackBargeInFillerWords.GetAlternateLookup<ReadOnlySpan<char>>();
 
         /// <summary>
         /// 去掉 ASR 输出里残留的特殊标记 (如 &lt;sil&gt; / &lt;noise&gt; / &lt;laughter&gt; 等)。
         /// </summary>
         public static string Sanitize(string? text)
         {
-            if (string.IsNullOrEmpty(text)) return string.Empty;
+            if (string.IsNullOrEmpty(text))
+                return string.Empty;
 
-            var sb = new StringBuilder(text.Length);
-            int i = 0;
-            while (i < text.Length)
+            int firstTag = text.IndexOf('<');
+            if (firstTag < 0)
+                return text.Trim();
+
+            char[]? rented = null;
+            Span<char> buffer = text.Length <= StackCharLimit ? stackalloc char[StackCharLimit] : (rented = ArrayPool<char>.Shared.Rent(text.Length));
+            try
             {
-                if (text[i] == '<')
+                text.AsSpan(0, firstTag).CopyTo(buffer);
+                int written = firstTag;
+                int i = firstTag;
+                while (i < text.Length)
                 {
-                    int end = text.IndexOf('>', i + 1);
-                    if (end > i && end - i <= 32)
+                    if (text[i] == '<')
                     {
-                        i = end + 1;
-                        continue;
+                        int end = text.IndexOf('>', i + 1);
+                        if (end > i && end - i <= 32)
+                        {
+                            i = end + 1;
+                            continue;
+                        }
                     }
+
+                    buffer[written++] = text[i];
+                    i++;
                 }
 
-                sb.Append(text[i]);
-                i++;
-            }
+                if (written == text.Length)
+                    return text.Trim();
 
-            return sb.ToString().Trim();
+                ReadOnlySpan<char> trimmed = buffer[..written].Trim();
+                return trimmed.IsEmpty ? string.Empty : new string(trimmed);
+            }
+            finally
+            {
+                if (rented is not null)
+                    ArrayPool<char>.Shared.Return(rented);
+            }
         }
 
         /// <summary>
@@ -65,18 +88,58 @@ namespace VoiceBox.Assistant.Modules.Recognition.Formatting
             if (string.IsNullOrWhiteSpace(text) || phrases is null)
                 return false;
 
-            string normalizedText = CompactLettersAndDigits(text);
-            if (normalizedText.Length == 0)
+            char[]? rentedText = null;
+            Span<char> textBuf = text.Length <= StackCharLimit ? stackalloc char[StackCharLimit] : (rentedText = ArrayPool<char>.Shared.Rent(text.Length));
+            try
+            {
+                int textLen = CompactLettersAndDigits(text.AsSpan(), textBuf);
+                if (textLen == 0)
+                    return false;
+
+                ReadOnlySpan<char> normalizedText = textBuf[..textLen];
+                Span<char> phraseStackBuf = stackalloc char[StackCharLimit];
+                if (phrases is IReadOnlyList<string> list)
+                {
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        if (MatchesCompactPhrase(normalizedText, list[i], phraseStackBuf))
+                            return true;
+                    }
+                    return false;
+                }
+
+                foreach (string? phrase in phrases)
+                {
+                    if (MatchesCompactPhrase(normalizedText, phrase, phraseStackBuf))
+                        return true;
+                }
+
+                return false;
+            }
+            finally
+            {
+                if (rentedText is not null)
+                    ArrayPool<char>.Shared.Return(rentedText);
+            }
+        }
+
+        private static bool MatchesCompactPhrase(ReadOnlySpan<char> normalizedText, string? phrase, Span<char> phraseStackBuf)
+        {
+            if (string.IsNullOrEmpty(phrase))
                 return false;
 
-            foreach (string? phrase in phrases)
+            char[]? rentedPhrase = null;
+            Span<char> phraseBuf = phrase.Length <= StackCharLimit ? phraseStackBuf : (rentedPhrase = ArrayPool<char>.Shared.Rent(phrase.Length));
+            try
             {
-                string normalizedPhrase = CompactLettersAndDigits(phrase ?? string.Empty);
-                if (normalizedPhrase.Length > 0 && normalizedText.Contains(normalizedPhrase, StringComparison.Ordinal))
-                    return true;
+                int phraseLen = CompactLettersAndDigits(phrase.AsSpan(), phraseBuf);
+                return phraseLen > 0 && normalizedText.Contains(phraseBuf[..phraseLen], StringComparison.Ordinal);
             }
-
-            return false;
+            finally
+            {
+                if (rentedPhrase is not null)
+                    ArrayPool<char>.Shared.Return(rentedPhrase);
+            }
         }
 
         /// <summary>
@@ -85,20 +148,34 @@ namespace VoiceBox.Assistant.Modules.Recognition.Formatting
         /// </summary>
         public static bool IsMeaningfulPlaybackBargeInText(string text)
         {
-            if (string.IsNullOrWhiteSpace(text) || !HasMeaningfulCharacters(text))
+            if (string.IsNullOrWhiteSpace(text))
                 return false;
 
-            string compact = CompactLettersAndDigits(text);
-            if (compact.Length == 0)
+            Span<char> compact = stackalloc char[4];
+            int count = 0;
+            foreach (char c in text)
+            {
+                if (!char.IsLetterOrDigit(c))
+                    continue;
+
+                // All filler words have length <= 3 and all filler-char checks apply only to length <= 2.
+                if (count >= 3)
+                    return true;
+
+                compact[count++] = char.ToLowerInvariant(c);
+            }
+
+            if (count == 0)
                 return false;
 
-            if (PlaybackBargeInFillerWords.Contains(compact))
+            ReadOnlySpan<char> compactSpan = compact[..count];
+            if (PlaybackBargeInFillerWordLookup.Contains(compactSpan))
                 return false;
 
-            if (compact.Length <= 2)
+            if (count <= 2)
             {
                 bool allFillers = true;
-                foreach (char c in compact)
+                foreach (char c in compactSpan)
                 {
                     if (!PlaybackBargeInFillerChars.Contains(c))
                     {
@@ -114,16 +191,16 @@ namespace VoiceBox.Assistant.Modules.Recognition.Formatting
             return true;
         }
 
-        private static string CompactLettersAndDigits(string text)
+        private static int CompactLettersAndDigits(ReadOnlySpan<char> text, Span<char> destination)
         {
-            var sb = new StringBuilder(text.Length);
+            int written = 0;
             foreach (char c in text)
             {
                 if (char.IsLetterOrDigit(c))
-                    sb.Append(char.ToLowerInvariant(c));
+                    destination[written++] = char.ToLowerInvariant(c);
             }
 
-            return sb.ToString();
+            return written;
         }
     }
 }

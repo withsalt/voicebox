@@ -123,15 +123,16 @@ internal sealed class SpeakerEvidenceWindowSelector
         latestEvaluatedWindowStart = -1;
         int windowSamples = _policy.WindowSamples;
         int hopSamples = _policy.HopSamples;
+        cache.LookupRawWindows(query.StreamEpoch, geometry.EarliestWindowStart, hopSamples, windowSamples, cachedEvidence);
         for (int i = 0; i < candidates.Length; i++)
         {
             long start = checked(geometry.EarliestWindowStart + (long)i * hopSamples);
             long end = checked(start + windowSamples);
-            bool cachedHit = cache.TryGet(query.StreamEpoch, start, end, out SpeakerWindowEvidence cached);
-            cachedEvidence[i] = cachedHit ? cached : null;
+            SpeakerWindowEvidence? cached = cachedEvidence[i];
+            bool cachedHit = cached is not null;
             if (cachedHit)
                 latestEvaluatedWindowStart = start;
-            bool knownIneligible = cachedHit && cached.Kind == SpeakerWindowEvidenceKind.Ineligible;
+            bool knownIneligible = cachedHit && cached!.Kind == SpeakerWindowEvidenceKind.Ineligible;
             if (!computeSpeechCoverage)
             {
                 candidates[i] = new WindowCandidate(i, start, end, 0, knownIneligible, false);
@@ -140,7 +141,7 @@ internal sealed class SpeakerEvidenceWindowSelector
 
             if (cachedHit)
             {
-                candidates[i] = new WindowCandidate(i, start, end, cached.Quality.SpeechRatio, knownIneligible, true);
+                candidates[i] = new WindowCandidate(i, start, end, cached!.Quality.SpeechRatio, knownIneligible, true);
                 continue;
             }
 

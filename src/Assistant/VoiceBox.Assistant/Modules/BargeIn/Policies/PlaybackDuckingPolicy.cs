@@ -39,6 +39,8 @@ internal sealed class PlaybackDuckingPolicy
 
     public bool IsDucked => _duckedOwnerTurnId != 0;
 
+    public bool IsDuckedVolatile => Volatile.Read(ref _duckedOwnerTurnId) != 0;
+
     public CommandBatch Update(
         in DuplexAudioFrame frame,
         in BargeInDecision decision,
@@ -81,7 +83,7 @@ internal sealed class PlaybackDuckingPolicy
                     return new CommandBatch(first, Command.None);
 
                 long sequence = checked(++_sequence);
-                _duckedOwnerTurnId = ownerTurnId;
+                Volatile.Write(ref _duckedOwnerTurnId, ownerTurnId);
                 _duckedStreamEpoch = frame.StreamEpoch;
                 _lastSpeechEndSample = decision.EndSampleExclusive;
                 return new CommandBatch(first, new Command(Kind.Duck, sequence, ownerTurnId, duckGain, frame.PlaybackGain));
@@ -107,7 +109,7 @@ internal sealed class PlaybackDuckingPolicy
 
         long sequence = checked(++_sequence);
         var command = new Command(Kind.Restore, sequence, _duckedOwnerTurnId, 0, 0);
-        _duckedOwnerTurnId = 0;
+        Volatile.Write(ref _duckedOwnerTurnId, 0);
         _duckedStreamEpoch = 0;
         _lastSpeechEndSample = 0;
         return command;
@@ -122,7 +124,7 @@ internal sealed class PlaybackDuckingPolicy
         if (_sequence != sequence)
             return;
 
-        _duckedOwnerTurnId = 0;
+        Volatile.Write(ref _duckedOwnerTurnId, 0);
         _duckedStreamEpoch = 0;
         _lastSpeechEndSample = 0;
     }

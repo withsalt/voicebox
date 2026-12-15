@@ -48,8 +48,8 @@ internal sealed class StructuredLlmTurnClient(IToolCallingStreamLLMService servi
             throw new InvalidOperationException($"The model requested unknown tool '{call.ToolName}'.");
 
         using JsonDocument document = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
-        (JsonElement arguments, ConversationToolExecutionPreference preference) =
+        (JsonElement arguments, ConversationToolExecutionPreference preference, bool isCloned) =
             ToolExecutionPreferenceSchema.Extract(document.RootElement, tool.Descriptor.ExecutionPolicy);
-        return new ToolCall(call.CallId, tool, arguments, preference);
+        return new ToolCall(call.CallId, tool, arguments, preference, cloneArguments: !isCloned);
     }
 }

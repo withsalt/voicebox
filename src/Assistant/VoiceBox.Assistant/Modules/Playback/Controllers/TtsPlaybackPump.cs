@@ -25,7 +25,7 @@ internal sealed class TtsPlaybackPump
     private readonly IAudioResampleService _resampler;
     private readonly long? _ownerTurnId;
     private readonly Action<long, string>? _onSpeechScheduled;
-    private float[] _scratch = new float[4096];
+    private float[] _scratch;
 
     public TtsPlaybackPump(
         IStreamTTSService tts,
@@ -38,7 +38,8 @@ internal sealed class TtsPlaybackPump
         IAudioResampleService resampler,
         long? ownerTurnId,
         Action<long>? onPlaybackStarted,
-        Action<long, string>? onSpeechScheduled)
+        Action<long, string>? onSpeechScheduled,
+        float[]? scratchBuffer = null)
     {
         _tts = tts ?? throw new ArgumentNullException(nameof(tts));
         _ttsOptions = ttsOptions;
@@ -49,7 +50,10 @@ internal sealed class TtsPlaybackPump
         _resampler = resampler ?? throw new ArgumentNullException(nameof(resampler));
         _ownerTurnId = ownerTurnId;
         _onSpeechScheduled = onSpeechScheduled;
+        _scratch = scratchBuffer is { Length: > 0 } ? scratchBuffer : new float[4096];
     }
+
+    internal float[] ScratchBuffer => _scratch;
 
     public async Task<string> RunAsync(IAsyncEnumerable<SpeakableTextDelta> textStream, CancellationToken ct)
     {
@@ -62,7 +66,7 @@ internal sealed class TtsPlaybackPump
         int playbackSampleRate = _resampler.TargetSampleRate;
         int playbackChannels = _resampler.TargetChannels;
 
-        var preroll = new PrerollGate(ComputePrerollThresholdSamples(playbackSampleRate, playbackChannels), _playbackWriter);
+        using var preroll = new PrerollGate(ComputePrerollThresholdSamples(playbackSampleRate, playbackChannels), _playbackWriter);
         Task<long> synthesisTask = RunSynthesisAsync();
 
         async Task<long> RunSynthesisAsync()

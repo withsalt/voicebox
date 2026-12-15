@@ -10,11 +10,12 @@ internal sealed class PlaybackStartupGuard
 
     public PlaybackStartupGuard(TimeProvider? timeProvider = null) => _timeProvider = timeProvider ?? TimeProvider.System;
 
-    public bool IsActive => GetRemainingMilliseconds() > 0;
+    public bool IsActive => Volatile.Read(ref _suppressionUntilTicks) > _timeProvider.GetTimestamp();
 
     public int RemainingMilliseconds => GetRemainingMilliseconds();
 
-    public bool IsActiveAt(long timestampTicks) => GetRemainingMillisecondsAt(timestampTicks > 0 ? timestampTicks : _timeProvider.GetTimestamp()) > 0;
+    public bool IsActiveAt(long timestampTicks)
+        => Volatile.Read(ref _suppressionUntilTicks) > (timestampTicks > 0 ? timestampTicks : _timeProvider.GetTimestamp());
 
     public void Start(int durationMs)
     {

@@ -141,22 +141,19 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         if (Volatile.Read(ref _disposed) != 0 || !_scheduler.IsStarted)
             return;
 
-        if (!_timeline.Append(in frame))
+        if (!_timeline.Append(in frame, out long epoch, out long retainedStart))
             return;
 
         if (!frame.RenderAudio.IsEmpty)
             _competitorTracker.ObserveRender(frame.SourceRange.StreamEpoch, frame.RenderAudio.Span, frame.RenderRms, _playbackActive, _scheduler);
 
-        if (_timeline.TryGetBounds(out long epoch, out _, out long retainedStart, out _))
+        if (epoch != _lastTrimEpoch)
+            _recentOwnerMatch.ObserveStreamEpoch(epoch);
+        if (epoch != _lastTrimEpoch || _lastTrimStart == long.MinValue || retainedStart - _lastTrimStart >= _policy.HopSamples)
         {
-            if (epoch != _lastTrimEpoch)
-                _recentOwnerMatch.ObserveStreamEpoch(epoch);
-            if (epoch != _lastTrimEpoch || _lastTrimStart == long.MinValue || retainedStart - _lastTrimStart >= _policy.HopSamples)
-            {
-                _lastTrimEpoch = epoch;
-                _lastTrimStart = retainedStart;
-                _cache.Trim(epoch, retainedStart);
-            }
+            _lastTrimEpoch = epoch;
+            _lastTrimStart = retainedStart;
+            _cache.Trim(epoch, retainedStart);
         }
 
         _prefetch.Observe(in frame);

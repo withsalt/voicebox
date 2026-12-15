@@ -524,8 +524,11 @@ internal sealed class RecognitionSession
                             continue;
 
                         provider.FeedAudio(sessionId, chunk.Span);
-                        lock (_stateLock)
-                            _capturedAudio?.Write(chunk.Span);
+                        if (Volatile.Read(ref _capturedAudio) is not null)
+                        {
+                            lock (_stateLock)
+                                _capturedAudio?.Write(chunk.Span);
+                        }
                     }
                     finally
                     {

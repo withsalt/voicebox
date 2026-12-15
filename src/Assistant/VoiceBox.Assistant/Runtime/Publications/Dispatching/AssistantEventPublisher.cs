@@ -218,22 +218,26 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
         {
             case PublicationEventKind.StateChanged:
             {
-                var args = new AssistantStateChangedEventArgs
+                if (StateChanged is { } handler)
                 {
-                    From = (AssistantState)item.FromValue,
-                    To = (AssistantState)item.ToValue,
-                };
-                Raise(StateChanged, args, nameof(StateChanged));
+                    Raise(handler, new AssistantStateChangedEventArgs
+                    {
+                        From = (AssistantState)item.FromValue,
+                        To = (AssistantState)item.ToValue,
+                    }, nameof(StateChanged));
+                }
                 break;
             }
             case PublicationEventKind.WakeModeChanged:
             {
-                var args = new AssistantWakeModeChangedEventArgs
+                if (WakeModeChanged is { } handler)
                 {
-                    From = (AssistantWakeMode)item.FromValue,
-                    To = (AssistantWakeMode)item.ToValue,
-                };
-                Raise(WakeModeChanged, args, nameof(WakeModeChanged));
+                    Raise(handler, new AssistantWakeModeChangedEventArgs
+                    {
+                        From = (AssistantWakeMode)item.FromValue,
+                        To = (AssistantWakeMode)item.ToValue,
+                    }, nameof(WakeModeChanged));
+                }
                 break;
             }
             case PublicationEventKind.WakeupDetected:

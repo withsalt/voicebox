@@ -15,6 +15,12 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
 
         private readonly NearEndFrameDecision[] _frames;
         private int _writeIndex;
+        private bool _cacheValid;
+        private double _cachedWindowMs;
+        private double _cachedRequiredDurationMs;
+        private float _cachedMinRms;
+        private BargeInDecisionParameters _cachedParameters;
+        private BargeInDecision _cachedDecision;
 
         public BargeInDecisionAccumulator(int capacity)
         {
@@ -28,14 +34,17 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
             Array.Clear(_frames);
             _writeIndex = 0;
             Count = 0;
+            _cacheValid = false;
         }
 
         public void Add(NearEndFrameDecision frame)
         {
             _frames[_writeIndex] = frame;
-            _writeIndex = (_writeIndex + 1) % _frames.Length;
+            if (++_writeIndex == _frames.Length)
+                _writeIndex = 0;
             if (Count < _frames.Length)
                 Count++;
+            _cacheValid = false;
         }
 
         public BargeInDecision AggregateRecent(
@@ -44,25 +53,40 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
             float minRms,
             BargeInDecisionParameters parameters)
         {
+            if (_cacheValid &&
+                windowMs == _cachedWindowMs &&
+                requiredDurationMs == _cachedRequiredDurationMs &&
+                minRms == _cachedMinRms &&
+                parameters.MinNearendFraction == _cachedParameters.MinNearendFraction &&
+                parameters.MaxEchoFraction == _cachedParameters.MaxEchoFraction &&
+                parameters.MinContiguousNearendFraction == _cachedParameters.MinContiguousNearendFraction)
+            {
+                return _cachedDecision;
+            }
+
             int length = _frames.Length;
             int scanned = 0;
             int included = 0;
             double selectedDurationMs = 0;
-            if (windowMs > 0)
+            int oldestScannedIndex = 0;
+            if (windowMs > 0 && Count > 0)
             {
                 double accumulatedMs = 0;
+                int index = _writeIndex == 0 ? length - 1 : _writeIndex - 1;
                 for (int i = 0; i < Count; i++)
                 {
-                    int index = (_writeIndex - 1 - i + length) % length;
+                    oldestScannedIndex = index;
                     scanned = i + 1;
                     double frameDurationMs = _frames[index].DurationMs;
-                    if (frameDurationMs <= 0)
-                        continue;
-
-                    accumulatedMs += frameDurationMs;
-                    included++;
-                    if (accumulatedMs >= windowMs)
-                        break;
+                    if (frameDurationMs > 0)
+                    {
+                        accumulatedMs += frameDurationMs;
+                        included++;
+                        if (accumulatedMs >= windowMs)
+                            break;
+                    }
+                    if (--index < 0)
+                        index = length - 1;
                 }
 
                 selectedDurationMs = accumulatedMs;
@@ -70,7 +94,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
 
             if (included == 0)
             {
-                return new BargeInDecision(
+                BargeInDecision empty = new(
                     BargeInAction.Continue,
                     0,
                     0,
@@ -86,6 +110,8 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                     0,
                     0,
                     "no-recent-frames");
+                StoreCache(windowMs, requiredDurationMs, minRms, parameters, in empty);
+                return empty;
             }
 
             int acceptedFrames = 0;
@@ -128,10 +154,12 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
 
             // Replay selected frames from oldest to newest so duration scoring and
             // capture-timeline validation have deterministic order.
-            for (int i = scanned - 1; i >= 0; i--)
+            int replayIndex = oldestScannedIndex;
+            for (int i = 0; i < scanned; i++)
             {
-                int index = (_writeIndex - 1 - i + length) % length;
-                NearEndFrameDecision frame = _frames[index];
+                ref readonly NearEndFrameDecision frame = ref _frames[replayIndex];
+                if (++replayIndex == length)
+                    replayIndex = 0;
                 double durationMs = frame.DurationMs;
                 if (durationMs <= 0)
                     continue;
@@ -312,7 +340,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
             else if (!tailStillNearEnd)
                 reason = "insufficient-recent-nearend-evidence";
 
-            return new BargeInDecision(
+            var decision = new BargeInDecision(
                 shouldInterrupt ? BargeInAction.Interrupt : BargeInAction.Continue,
                 included,
                 acceptedFrames,
@@ -346,6 +374,18 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                     ? postAecRenderCorrelationSum / postAecRenderCorrelationCount
                     : double.NaN,
                 firstAcceptedStartSample);
+            StoreCache(windowMs, requiredDurationMs, minRms, parameters, in decision);
+            return decision;
+        }
+
+        private void StoreCache(double windowMs, double requiredDurationMs, float minRms, BargeInDecisionParameters parameters, in BargeInDecision decision)
+        {
+            _cachedWindowMs = windowMs;
+            _cachedRequiredDurationMs = requiredDurationMs;
+            _cachedMinRms = minRms;
+            _cachedParameters = parameters;
+            _cachedDecision = decision;
+            _cacheValid = true;
         }
     }
 }

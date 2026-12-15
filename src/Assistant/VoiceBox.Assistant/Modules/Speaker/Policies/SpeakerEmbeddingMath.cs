@@ -1,3 +1,7 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 
 /// <summary>
@@ -8,31 +12,29 @@ public static class SpeakerEmbeddingMath
 {
     public static bool IsFiniteNonZero(ReadOnlySpan<float> embedding)
     {
-        double sumSq = 0;
-        for (int i = 0; i < embedding.Length; i++)
-        {
-            if (!float.IsFinite(embedding[i]))
-                return false;
-            sumSq += (double)embedding[i] * embedding[i];
-        }
-        return sumSq > 0;
+        double sumSq = SumOfSquares(embedding);
+        return double.IsFinite(sumSq) && sumSq > 0;
     }
 
     public static bool TryNormalizeInPlace(Span<float> embedding)
     {
-        double sumSq = 0;
-        for (int i = 0; i < embedding.Length; i++)
-        {
-            float value = embedding[i];
-            if (!float.IsFinite(value))
-                return false;
-            sumSq += (double)value * value;
-        }
+        double sumSq = SumOfSquares(embedding);
         if (!(sumSq > 0) || !double.IsFinite(sumSq))
             return false;
         float inv = (float)(1d / Math.Sqrt(sumSq));
-        for (int i = 0; i < embedding.Length; i++)
-            embedding[i] *= inv;
+        int i = 0;
+        int len = embedding.Length;
+        ref float dstRef = ref MemoryMarshal.GetReference(embedding);
+        if (Vector.IsHardwareAccelerated && len >= Vector<float>.Count)
+        {
+            int step = Vector<float>.Count;
+            Vector<float> vInv = new(inv);
+            int limit = len - step;
+            for (; i <= limit; i += step)
+                Vector.StoreUnsafe(Vector.LoadUnsafe(ref dstRef, (nuint)i) * vInv, ref dstRef, (nuint)i);
+        }
+        for (; i < len; i++)
+            Unsafe.Add(ref dstRef, i) *= inv;
         return true;
     }
 
@@ -40,11 +42,41 @@ public static class SpeakerEmbeddingMath
     {
         if (embedding1.Length == 0 || embedding1.Length != embedding2.Length)
             throw new ArgumentException($"Embedding dimensions mismatch: {embedding1.Length} vs {embedding2.Length}.");
+
         double dot = 0, norm1 = 0, norm2 = 0;
-        for (int i = 0; i < embedding1.Length; i++)
+        int i = 0;
+        int len = embedding1.Length;
+        ref float ref1 = ref MemoryMarshal.GetReference(embedding1);
+        ref float ref2 = ref MemoryMarshal.GetReference(embedding2);
+        if (Vector.IsHardwareAccelerated && len >= Vector<float>.Count)
         {
-            double a = embedding1[i];
-            double b = embedding2[i];
+            Vector<double> dotLo = Vector<double>.Zero, dotHi = Vector<double>.Zero;
+            Vector<double> n1Lo = Vector<double>.Zero, n1Hi = Vector<double>.Zero;
+            Vector<double> n2Lo = Vector<double>.Zero, n2Hi = Vector<double>.Zero;
+            int step = Vector<float>.Count;
+            int limit = len - step;
+            for (; i <= limit; i += step)
+            {
+                Vector<float> v1 = Vector.LoadUnsafe(ref ref1, (nuint)i);
+                Vector<float> v2 = Vector.LoadUnsafe(ref ref2, (nuint)i);
+                Vector.Widen(v1, out Vector<double> aLo, out Vector<double> aHi);
+                Vector.Widen(v2, out Vector<double> bLo, out Vector<double> bHi);
+                dotLo += aLo * bLo;
+                dotHi += aHi * bHi;
+                n1Lo += aLo * aLo;
+                n1Hi += aHi * aHi;
+                n2Lo += bLo * bLo;
+                n2Hi += bHi * bHi;
+            }
+            dot = Vector.Sum(dotLo + dotHi);
+            norm1 = Vector.Sum(n1Lo + n1Hi);
+            norm2 = Vector.Sum(n2Lo + n2Hi);
+        }
+
+        for (; i < len; i++)
+        {
+            double a = Unsafe.Add(ref ref1, i);
+            double b = Unsafe.Add(ref ref2, i);
             dot += a * b;
             norm1 += a * a;
             norm2 += b * b;
@@ -94,19 +126,20 @@ public static class SpeakerEmbeddingMath
     /// <summary>Quality-weighted L2-normalized embedding fusion across multiple observations.</summary>
     public static float[] WeightedNormalizedMean(ReadOnlySpan<float[]> embeddings, ReadOnlySpan<float> weights)
     {
-        if (embeddings.IsEmpty || embeddings.Length != weights.Length)
-            return [];
-        int size = 0;
-        for (int idx = 0; idx < embeddings.Length; idx++)
-        {
-            if (embeddings[idx] is { Length: > 0 } first)
-            {
-                size = first.Length;
-                break;
-            }
-        }
+        int size = ResolveEmbeddingSize(embeddings, weights);
         if (size <= 0)
             return [];
+        var result = new float[size];
+        return TryWeightedNormalizedMean(embeddings, weights, result) ? result : [];
+    }
+
+    /// <summary>Zero-allocation quality-weighted L2-normalized embedding fusion into <paramref name="destination"/>.</summary>
+    internal static bool TryWeightedNormalizedMean(ReadOnlySpan<float[]> embeddings, ReadOnlySpan<float> weights, Span<float> destination)
+    {
+        int size = destination.Length;
+        if (size <= 0 || embeddings.IsEmpty || embeddings.Length != weights.Length)
+            return false;
+
         Span<double> accumulated = size <= 512 ? stackalloc double[size] : new double[size];
         accumulated.Clear();
         double totalWeight = 0;
@@ -121,21 +154,68 @@ public static class SpeakerEmbeddingMath
                 accumulated[i] += (double)embedding[i] * weight;
         }
         if (totalWeight <= 0)
-            return [];
-        return FinalizeNormalized(accumulated);
+            return false;
+
+        return TryFinalizeNormalized(accumulated, destination);
+    }
+
+    private static int ResolveEmbeddingSize(ReadOnlySpan<float[]> embeddings, ReadOnlySpan<float> weights)
+    {
+        if (embeddings.IsEmpty || embeddings.Length != weights.Length)
+            return 0;
+        for (int idx = 0; idx < embeddings.Length; idx++)
+        {
+            if (embeddings[idx] is { Length: > 0 } first)
+                return first.Length;
+        }
+        return 0;
+    }
+
+    private static double SumOfSquares(ReadOnlySpan<float> values)
+    {
+        double sumSq = 0;
+        int i = 0;
+        int len = values.Length;
+        ref float srcRef = ref MemoryMarshal.GetReference(values);
+        if (Vector.IsHardwareAccelerated && len >= Vector<float>.Count)
+        {
+            Vector<double> accLo = Vector<double>.Zero;
+            Vector<double> accHi = Vector<double>.Zero;
+            int step = Vector<float>.Count;
+            int limit = len - step;
+            for (; i <= limit; i += step)
+            {
+                Vector<float> v = Vector.LoadUnsafe(ref srcRef, (nuint)i);
+                Vector.Widen(v, out Vector<double> lo, out Vector<double> hi);
+                accLo += lo * lo;
+                accHi += hi * hi;
+            }
+            sumSq = Vector.Sum(accLo + accHi);
+        }
+        for (; i < len; i++)
+        {
+            double value = Unsafe.Add(ref srcRef, i);
+            sumSq += value * value;
+        }
+        return sumSq;
     }
 
     private static float[] FinalizeNormalized(ReadOnlySpan<double> accumulated)
+    {
+        var result = new float[accumulated.Length];
+        return TryFinalizeNormalized(accumulated, result) ? result : [];
+    }
+
+    private static bool TryFinalizeNormalized(ReadOnlySpan<double> accumulated, Span<float> destination)
     {
         double sumSq = 0;
         for (int i = 0; i < accumulated.Length; i++)
             sumSq += accumulated[i] * accumulated[i];
         if (!(sumSq > 0) || !double.IsFinite(sumSq))
-            return [];
+            return false;
         double inverseNorm = 1d / Math.Sqrt(sumSq);
-        var result = new float[accumulated.Length];
         for (int i = 0; i < accumulated.Length; i++)
-            result[i] = (float)(accumulated[i] * inverseNorm);
-        return result;
+            destination[i] = (float)(accumulated[i] * inverseNorm);
+        return true;
     }
 }

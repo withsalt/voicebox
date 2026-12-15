@@ -1,3 +1,7 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace VoiceBox.Assistant.Modules.BargeIn.RenderAware.Timeline;
 
 internal sealed class BoundedFractionalRenderBuffer
@@ -36,25 +40,37 @@ internal sealed class BoundedFractionalRenderBuffer
             _writeIndex = 0;
         }
 
-        int i = 0;
-        if (samples.Length > _samples.Length)
+        int capacity = _samples.Length;
+        if (samples.Length >= capacity)
         {
-            i = samples.Length - _samples.Length;
-            Reset();
-            _startSample = checked(startSample + i);
-            _endSampleExclusive = _startSample;
+            int skip = samples.Length - capacity;
+            samples.Slice(skip, capacity).CopyTo(_samples);
+            _writeIndex = 0;
+            _count = capacity;
+            _startSample = checked(startSample + skip);
+            _endSampleExclusive = checked(startSample + samples.Length);
+            return;
         }
 
-        for (; i < samples.Length; i++)
+        int first = Math.Min(samples.Length, capacity - _writeIndex);
+        samples.Slice(0, first).CopyTo(_samples.AsSpan(_writeIndex, first));
+        int remaining = samples.Length - first;
+        if (remaining > 0)
+            samples.Slice(first, remaining).CopyTo(_samples.AsSpan(0, remaining));
+        _writeIndex += samples.Length;
+        if (_writeIndex >= capacity)
+            _writeIndex -= capacity;
+        int overflow = _count + samples.Length - capacity;
+        if (overflow > 0)
         {
-            _samples[_writeIndex] = samples[i];
-            _writeIndex = (_writeIndex + 1) % _samples.Length;
-            if (_count < _samples.Length)
-                _count++;
-            else
-                _startSample++;
-            _endSampleExclusive++;
+            _count = capacity;
+            _startSample = checked(_startSample + overflow);
         }
+        else
+        {
+            _count += samples.Length;
+        }
+        _endSampleExclusive = checked(_endSampleExclusive + samples.Length);
     }
 
     public void Append(float sample, long startSample)
@@ -105,15 +121,56 @@ internal sealed class BoundedFractionalRenderBuffer
 
         bool interpolate = fraction > 1E-09;
         float[] samples = _samples;
-        for (int i = 0; i < destination.Length; i++)
+        if (!interpolate)
         {
-            int next = index + 1 == capacity ? 0 : index + 1;
-            float current = samples[index];
-            destination[i] = interpolate ? current + (samples[next] - current) * (float)fraction : current;
-            index = next;
+            int first = Math.Min(destination.Length, capacity - index);
+            samples.AsSpan(index, first).CopyTo(destination);
+            if (first < destination.Length)
+                samples.AsSpan(0, destination.Length - first).CopyTo(destination.Slice(first));
+            return true;
+        }
+
+        float frac = (float)fraction;
+        int beforeWrap = Math.Min(destination.Length, capacity - 1 - index);
+        if (beforeWrap > 0)
+            InterpolateContiguous(samples.AsSpan(index, beforeWrap + 1), destination.Slice(0, beforeWrap), frac);
+
+        if (beforeWrap < destination.Length)
+        {
+            float lastSample = samples[capacity - 1];
+            destination[beforeWrap] = lastSample + (samples[0] - lastSample) * frac;
+            int written = beforeWrap + 1;
+            int afterWrap = destination.Length - written;
+            if (afterWrap > 0)
+                InterpolateContiguous(samples.AsSpan(0, afterWrap + 1), destination.Slice(written, afterWrap), frac);
         }
 
         return true;
+    }
+
+    private static void InterpolateContiguous(ReadOnlySpan<float> src, Span<float> dst, float frac)
+    {
+        int i = 0;
+        int len = dst.Length;
+        ref float srcRef = ref MemoryMarshal.GetReference(src);
+        ref float dstRef = ref MemoryMarshal.GetReference(dst);
+        if (Vector.IsHardwareAccelerated && len >= Vector<float>.Count)
+        {
+            int step = Vector<float>.Count;
+            Vector<float> vFrac = new(frac);
+            int limit = len - step;
+            for (; i <= limit; i += step)
+            {
+                Vector<float> v0 = Vector.LoadUnsafe(ref srcRef, (nuint)i);
+                Vector<float> v1 = Vector.LoadUnsafe(ref srcRef, (nuint)(i + 1));
+                Vector.StoreUnsafe(v0 + (v1 - v0) * vFrac, ref dstRef, (nuint)i);
+            }
+        }
+        for (; i < len; i++)
+        {
+            float c = Unsafe.Add(ref srcRef, i);
+            Unsafe.Add(ref dstRef, i) = c + (Unsafe.Add(ref srcRef, i + 1) - c) * frac;
+        }
     }
 
     public void Reset()

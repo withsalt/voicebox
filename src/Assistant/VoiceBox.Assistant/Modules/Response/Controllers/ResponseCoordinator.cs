@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using System.Text;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Kernel.Signals;
@@ -198,7 +197,7 @@ internal sealed class ResponseCoordinator : IDisposable
         lock (_operationLock)
         {
             operation = _currentOperation;
-            _currentOperation = null;
+            Volatile.Write(ref _currentOperation, null);
         }
 
         // Cancel only; EndOperation's finally releases/disposes the CTS once the active task exits.
@@ -215,14 +214,14 @@ internal sealed class ResponseCoordinator : IDisposable
         _playbackStartupGuard.Clear();
         OpenInputForBargeInIfEnabled(operation.TurnId);
 
-        var roundSw = Stopwatch.StartNew();
+        long roundStartTicks = Stopwatch.GetTimestamp();
         string spokenText = await _playbackSessions.PlayAsync(operation.TurnId, speakableText, ct).ConfigureAwait(false);
 
         if (!ct.IsCancellationRequested && IsCurrentOperation(operation))
         {
             _bargeInDecisionReset.ResetDecisionState();
             _ = await _mailbox.EnqueueAsync(
-                ControlMessage.PlaybackCompleted(operation.TurnId, operation.OperationId, spokenText, roundSw.Elapsed),
+                ControlMessage.PlaybackCompleted(operation.TurnId, operation.OperationId, spokenText, Stopwatch.GetElapsedTime(roundStartTicks)),
                 ct).ConfigureAwait(false);
         }
     }
@@ -233,7 +232,6 @@ internal sealed class ResponseCoordinator : IDisposable
         ReadOnlyMemory<float> audio,
         [EnumeratorCancellation] CancellationToken streamCancellation = default)
     {
-        var visible = new StringBuilder();
         bool transitionedToSpeaking = false;
         bool responseGenerated = false;
 
@@ -261,7 +259,6 @@ internal sealed class ResponseCoordinator : IDisposable
                             throw new OperationCanceledException(streamCancellation);
                     }
 
-                    visible.Append(textDelta.Text);
                     _textStream.PublishAssistantText(new AssistantTextEventArgs
                     {
                         Delta = textDelta.Text,
@@ -276,11 +273,10 @@ internal sealed class ResponseCoordinator : IDisposable
                     if (!responseGenerated)
                     {
                         responseGenerated = true;
-                        string generated = visible.ToString();
                         if (IsCurrentOperation(operation))
                         {
                             _ = await _mailbox.EnqueueAsync(
-                                ControlMessage.ResponseGenerated(operation.TurnId, operation.OperationId, generated),
+                                ControlMessage.ResponseGenerated(operation.TurnId, operation.OperationId, completion.Text),
                                 streamCancellation).ConfigureAwait(false);
                         }
                     }
@@ -317,7 +313,7 @@ internal sealed class ResponseCoordinator : IDisposable
                 throw new ResponseOperationAdmissionRejectedException();
             }
 
-            _currentOperation = operation;
+            Volatile.Write(ref _currentOperation, operation);
         }
 
         return operation;
@@ -328,17 +324,14 @@ internal sealed class ResponseCoordinator : IDisposable
         lock (_operationLock)
         {
             if (ReferenceEquals(_currentOperation, operation))
-                _currentOperation = null;
+                Volatile.Write(ref _currentOperation, null);
         }
 
         _slots.ReleaseResponseCts(operation.TurnId, operation.Cancellation);
     }
 
     private bool IsCurrentOperation(ResponseOperation operation)
-    {
-        lock (_operationLock)
-            return ReferenceEquals(_currentOperation, operation) && _turnState.IsCurrentTurn(operation.TurnId);
-    }
+        => ReferenceEquals(Volatile.Read(ref _currentOperation), operation) && _turnState.IsCurrentTurn(operation.TurnId);
 
     private async ValueTask<bool> TryTransitionToSpeakingAsync(ResponseOperation operation, CancellationToken cancellationToken)
     {

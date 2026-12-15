@@ -100,10 +100,10 @@ internal sealed class ConversationHistoryStore
         if (!_committedResponseTurnIds.Add(turnId))
             return false;
 
-        if (_history.FindIndex(m => ReferenceEquals(m, userMessage)) == -1)
+        if (!ContainsReferenceLocked(userMessage))
             _history.Add(userMessage);
 
-        int turnRecordIndex = _turnRecords.FindIndex(record => record.TurnId == turnId && ReferenceEquals(record.UserMessage, userMessage));
+        int turnRecordIndex = FindTurnRecordIndexLocked(turnId, userMessage);
         if (turnRecordIndex >= 0)
             AppendToolMessagesLocked(_turnRecords[turnRecordIndex].ToolMessages);
 
@@ -146,7 +146,7 @@ internal sealed class ConversationHistoryStore
             if (!_turnUserMessages.TryGetValue(turnId, out ChatMessage? userMessage))
                 return;
 
-            _history.RemoveAll(message => ReferenceEquals(message, userMessage));
+            RemoveReferenceLocked(userMessage);
             _turnUserMessages.Remove(turnId);
             RemovePendingTurnRecordLocked(turnId, userMessage);
         }
@@ -154,9 +154,10 @@ internal sealed class ConversationHistoryStore
 
     private void AppendToolMessagesLocked(IReadOnlyList<ChatMessage> toolMessages)
     {
-        foreach (ChatMessage message in toolMessages)
+        for (int i = 0; i < toolMessages.Count; i++)
         {
-            if (!_history.Any(value => ReferenceEquals(value, message)))
+            ChatMessage message = toolMessages[i];
+            if (!ContainsReferenceLocked(message))
                 _history.Add(message);
         }
     }
@@ -170,25 +171,46 @@ internal sealed class ConversationHistoryStore
         ArgumentException.ThrowIfNullOrWhiteSpace(callId);
         lock (_lock)
         {
-            int index = _turnRecords.FindLastIndex(record => record.TurnId == turnId);
+            int index = FindLastTurnRecordIndexLocked(turnId);
             if (index < 0)
                 return;
 
             ConversationTurnRecord record = _turnRecords[index];
-            var activity = record.ToolActivity.ToList();
             var entry = new ToolAuditRecord(turnId, callId, toolId, kind);
-            int existing = activity.FindIndex(value => string.Equals(value.CallId, callId, StringComparison.Ordinal));
+            IReadOnlyList<ToolAuditRecord> existingList = record.ToolActivity;
+            int existing = -1;
+            for (int i = 0; i < existingList.Count; i++)
+            {
+                if (string.Equals(existingList[i].CallId, callId, StringComparison.Ordinal))
+                {
+                    existing = i;
+                    break;
+                }
+            }
+
+            ToolAuditRecord[] updated;
             if (existing < 0)
             {
-                activity.Add(entry);
+                updated = new ToolAuditRecord[existingList.Count + 1];
+                for (int i = 0; i < existingList.Count; i++)
+                    updated[i] = existingList[i];
+                updated[existingList.Count] = entry;
             }
-            else if (kind != ConversationToolResultKind.Accepted || activity[existing].ResultKind == ConversationToolResultKind.Accepted)
+            else if (kind != ConversationToolResultKind.Accepted || existingList[existing].ResultKind == ConversationToolResultKind.Accepted)
             {
                 // A delayed acknowledgement must never overwrite the terminal outcome of a fast
                 // background execution.
-                activity[existing] = entry;
+                updated = new ToolAuditRecord[existingList.Count];
+                for (int i = 0; i < existingList.Count; i++)
+                    updated[i] = existingList[i];
+                updated[existing] = entry;
             }
-            _turnRecords[index] = record with { ToolActivity = activity.ToArray() };
+            else
+            {
+                return;
+            }
+
+            _turnRecords[index] = record with { ToolActivity = updated };
         }
     }
 
@@ -205,32 +227,37 @@ internal sealed class ConversationHistoryStore
 
         lock (_lock)
         {
-            int index = _turnRecords.FindLastIndex(record => record.TurnId == turnId);
+            int index = FindLastTurnRecordIndexLocked(turnId);
             if (index < 0)
                 return;
 
             ConversationTurnRecord record = _turnRecords[index];
-            var retained = new List<ChatMessage>(record.ToolMessages);
-            foreach (ChatMessage message in toolMessages)
-                retained.Add(TruncateToolResultIfNeeded(message));
-            _turnRecords[index] = record with { ToolMessages = retained.ToArray() };
+            IReadOnlyList<ChatMessage> existing = record.ToolMessages;
+            var retained = new ChatMessage[existing.Count + toolMessages.Count];
+            for (int i = 0; i < existing.Count; i++)
+                retained[i] = existing[i];
+            for (int i = 0; i < toolMessages.Count; i++)
+                retained[existing.Count + i] = TruncateToolResultIfNeeded(toolMessages[i]);
+            _turnRecords[index] = record with { ToolMessages = retained };
         }
     }
 
     private ChatMessage TruncateToolResultIfNeeded(ChatMessage message)
     {
-        if (message.Role != ChatRole.Tool ||
-            message.Content.Count != 1 ||
-            message.Content[0] is not ToolResultContent result ||
-            Encoding.UTF8.GetByteCount(result.ResultJson) <= _maxPersistedToolResultBytes)
-        {
+        if (message.Role != ChatRole.Tool || message.Content.Count != 1 || message.Content[0] is not ToolResultContent result)
             return message;
-        }
+
+        if ((long)result.ResultJson.Length * 3 <= _maxPersistedToolResultBytes)
+            return message;
+
+        int byteCount = Encoding.UTF8.GetByteCount(result.ResultJson);
+        if (byteCount <= _maxPersistedToolResultBytes)
+            return message;
 
         string replacement = JsonSerializer.Serialize(new
         {
             __truncated = true,
-            __originalBytes = Encoding.UTF8.GetByteCount(result.ResultJson),
+            __originalBytes = byteCount,
             note = "This tool result was truncated for context retention. Call the tool again if the full payload is required.",
         });
         return ChatMessage.ToolResult(result.CallId, replacement, result.IsError);
@@ -249,19 +276,36 @@ internal sealed class ConversationHistoryStore
 
         lock (_lock)
         {
-            int index = _turnRecords.FindLastIndex(record => record.TurnId == turnId);
+            int index = FindLastTurnRecordIndexLocked(turnId);
             if (index < 0 || !_committedResponseTurnIds.Contains(turnId))
                 return false;
 
             ConversationTurnRecord record = _turnRecords[index];
-            ChatMessage[] retained = _toolTranscriptRetentionTurns == 0 ? [] : toolMessages.Select(TruncateToolResultIfNeeded).ToArray();
+            ChatMessage[] retained;
+            if (_toolTranscriptRetentionTurns == 0 || toolMessages.Count == 0)
+            {
+                retained = [];
+            }
+            else
+            {
+                retained = new ChatMessage[toolMessages.Count];
+                for (int i = 0; i < toolMessages.Count; i++)
+                    retained[i] = TruncateToolResultIfNeeded(toolMessages[i]);
+            }
+
             var message = ChatMessage.Assistant(assistantText);
+            ChatMessage[] combinedTools = retained.Length == 0
+                ? (record.ToolMessages is ChatMessage[] arr ? arr : [.. record.ToolMessages])
+                : CombineMessages(record.ToolMessages, retained);
+            var combinedBackground = new ChatMessage[record.BackgroundAssistantMessages.Count + 1];
+            for (int i = 0; i < record.BackgroundAssistantMessages.Count; i++)
+                combinedBackground[i] = record.BackgroundAssistantMessages[i];
+            combinedBackground[^1] = message;
+
             _turnRecords[index] = record with
             {
-                ToolMessages = record.ToolMessages.Concat(retained).ToArray(),
-                BackgroundAssistantMessages = record.BackgroundAssistantMessages
-                    .Append(message)
-                    .ToArray(),
+                ToolMessages = combinedTools,
+                BackgroundAssistantMessages = combinedBackground,
             };
 
             AppendToolMessagesLocked(retained);
@@ -297,8 +341,17 @@ internal sealed class ConversationHistoryStore
     {
         ChatMessage[] snapshot;
         lock (_lock)
-            snapshot = _history.Skip(1).ToArray();
-        return Array.AsReadOnly(snapshot.Select(CopyMessage).ToArray());
+        {
+            int count = _history.Count - 1;
+            if (count <= 0)
+                return Array.Empty<ChatMessage>();
+            snapshot = new ChatMessage[count];
+            _history.CopyTo(1, snapshot, 0, count);
+        }
+
+        for (int i = 0; i < snapshot.Length; i++)
+            snapshot[i] = CopyMessage(snapshot[i]);
+        return Array.AsReadOnly(snapshot);
     }
 
     /// <summary>
@@ -306,14 +359,34 @@ internal sealed class ConversationHistoryStore
     /// </summary>
     public ChatMessage[] GetUserConversationHistorySnapshot()
     {
-        ChatMessage[] snapshot;
+        List<ChatMessage>? visible = null;
         lock (_lock)
-            snapshot = _history.Skip(1).Where(IsUserVisible).ToArray();
-        return snapshot.Select(CopyMessage).ToArray();
+        {
+            for (int i = 1; i < _history.Count; i++)
+            {
+                ChatMessage message = _history[i];
+                if (IsUserVisible(message))
+                    (visible ??= new List<ChatMessage>(_history.Count - 1)).Add(message);
+            }
+        }
+
+        if (visible is null)
+            return [];
+
+        var copied = new ChatMessage[visible.Count];
+        for (int i = 0; i < visible.Count; i++)
+            copied[i] = CopyMessage(visible[i]);
+        return copied;
     }
 
     private static ChatMessage CopyMessage(ChatMessage message)
-        => new(message.Role, message.Content.Select(CopyContent).ToArray());
+    {
+        IReadOnlyList<ChatContent> content = message.Content;
+        var copied = new ChatContent[content.Count];
+        for (int i = 0; i < content.Count; i++)
+            copied[i] = CopyContent(content[i]);
+        return new ChatMessage(message.Role, copied);
+    }
 
     private static ChatContent CopyContent(ChatContent content) => content switch
     {
@@ -331,7 +404,14 @@ internal sealed class ConversationHistoryStore
     {
         if (message.Role == ChatRole.Tool)
             return false;
-        return !message.Content.Any(static content => content is ToolCallContent);
+
+        IReadOnlyList<ChatContent> content = message.Content;
+        for (int i = 0; i < content.Count; i++)
+        {
+            if (content[i] is ToolCallContent)
+                return false;
+        }
+        return true;
     }
 
     /// <summary>
@@ -368,14 +448,21 @@ internal sealed class ConversationHistoryStore
         if (_history[1].Role != ChatRole.User)
             _history.RemoveAt(1);
 
-        _turnRecords.RemoveAll(record => !_history.Any(message => ReferenceEquals(message, record.UserMessage)));
-        TrimCommittedResponseTurnIdsLocked();
+        for (int i = _turnRecords.Count - 1; i >= 0; i--)
+        {
+            if (!ContainsReferenceLocked(_turnRecords[i].UserMessage))
+            {
+                _committedResponseTurnIds.Remove(_turnRecords[i].TurnId);
+                _turnRecords.RemoveAt(i);
+            }
+        }
     }
 
     private bool HasToolCorrelatedRecordsLocked()
     {
-        foreach (ConversationTurnRecord record in _turnRecords)
+        for (int i = 0; i < _turnRecords.Count; i++)
         {
+            ConversationTurnRecord record = _turnRecords[i];
             if (record.ToolActivity.Count > 0 || record.ToolMessages.Count > 0)
                 return true;
         }
@@ -390,11 +477,17 @@ internal sealed class ConversationHistoryStore
             ConversationTurnRecord oldest = _turnRecords[0];
             _turnRecords.RemoveAt(0);
             _committedResponseTurnIds.Remove(oldest.TurnId);
-            _history.RemoveAll(message =>
-                ReferenceEquals(message, oldest.UserMessage) ||
-                (oldest.AssistantMessage is not null && ReferenceEquals(message, oldest.AssistantMessage)) ||
-                oldest.BackgroundAssistantMessages.Any(background => ReferenceEquals(message, background)) ||
-                oldest.ToolMessages.Any(tool => ReferenceEquals(message, tool)));
+            for (int i = _history.Count - 1; i >= 1; i--)
+            {
+                ChatMessage message = _history[i];
+                if (ReferenceEquals(message, oldest.UserMessage) ||
+                    (oldest.AssistantMessage is not null && ReferenceEquals(message, oldest.AssistantMessage)) ||
+                    ContainsReference(oldest.BackgroundAssistantMessages, message) ||
+                    ContainsReference(oldest.ToolMessages, message))
+                {
+                    _history.RemoveAt(i);
+                }
+            }
         }
     }
 
@@ -416,7 +509,11 @@ internal sealed class ConversationHistoryStore
             if (record.ToolMessages.Count == 0)
                 continue;
 
-            _history.RemoveAll(message => record.ToolMessages.Any(tool => ReferenceEquals(message, tool)));
+            for (int i = _history.Count - 1; i >= 1; i--)
+            {
+                if (ContainsReference(record.ToolMessages, _history[i]))
+                    _history.RemoveAt(i);
+            }
             _turnRecords[index] = record with { ToolMessages = Array.Empty<ChatMessage>() };
             dropCount--;
         }
@@ -446,8 +543,62 @@ internal sealed class ConversationHistoryStore
         }
     }
 
-    private void TrimCommittedResponseTurnIdsLocked()
+    private bool ContainsReferenceLocked(ChatMessage target)
     {
-        _committedResponseTurnIds.RemoveWhere(turnId => !_turnRecords.Exists(record => record.TurnId == turnId));
+        for (int i = _history.Count - 1; i >= 0; i--)
+        {
+            if (ReferenceEquals(_history[i], target))
+                return true;
+        }
+        return false;
+    }
+
+    private void RemoveReferenceLocked(ChatMessage target)
+    {
+        for (int i = _history.Count - 1; i >= 0; i--)
+        {
+            if (ReferenceEquals(_history[i], target))
+                _history.RemoveAt(i);
+        }
+    }
+
+    private int FindTurnRecordIndexLocked(long turnId, ChatMessage userMessage)
+    {
+        for (int i = _turnRecords.Count - 1; i >= 0; i--)
+        {
+            ConversationTurnRecord record = _turnRecords[i];
+            if (record.TurnId == turnId && ReferenceEquals(record.UserMessage, userMessage))
+                return i;
+        }
+        return -1;
+    }
+
+    private int FindLastTurnRecordIndexLocked(long turnId)
+    {
+        for (int i = _turnRecords.Count - 1; i >= 0; i--)
+        {
+            if (_turnRecords[i].TurnId == turnId)
+                return i;
+        }
+        return -1;
+    }
+
+    private static bool ContainsReference(IReadOnlyList<ChatMessage> list, ChatMessage target)
+    {
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (ReferenceEquals(list[i], target))
+                return true;
+        }
+        return false;
+    }
+
+    private static ChatMessage[] CombineMessages(IReadOnlyList<ChatMessage> existing, ChatMessage[] added)
+    {
+        var combined = new ChatMessage[existing.Count + added.Length];
+        for (int i = 0; i < existing.Count; i++)
+            combined[i] = existing[i];
+        Array.Copy(added, 0, combined, existing.Count, added.Length);
+        return combined;
     }
 }

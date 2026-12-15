@@ -83,7 +83,7 @@ internal sealed class SpeechBoundaryIngress
         }
 
         AssistantState currentState = _turnState.ConversationState;
-        bool activeCapture = _nearEnd?.GetProcessingState().HasActiveCapture == true;
+        bool activeCapture = _nearEnd?.HasActiveCapture == true;
         if (currentState == AssistantState.Speaking || activeCapture)
             _nearEnd?.ObserveEndpointSpeechStarted();
 
@@ -98,7 +98,7 @@ internal sealed class SpeechBoundaryIngress
         if (audio.Length == 0)
             return;
 
-        bool activeNearEndCapture = _nearEnd?.GetProcessingState().HasActiveCapture == true;
+        bool activeNearEndCapture = _nearEnd?.HasActiveCapture == true;
         if (_turnState.ConversationState == AssistantState.Speaking || activeNearEndCapture)
             _nearEnd?.ObserveEndpointSpeechAudio(audio);
 
@@ -160,7 +160,7 @@ internal sealed class SpeechBoundaryIngress
             _directSession = null;
         }
 
-        bool endpointObservationApplied = _nearEnd?.GetProcessingState().HasActiveCapture == true;
+        bool endpointObservationApplied = _nearEnd?.HasActiveCapture == true;
         if (endpointObservationApplied)
         {
             _nearEnd!.ObserveEndpointSpeechEnded();
