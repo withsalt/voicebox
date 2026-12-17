@@ -16,9 +16,12 @@ internal sealed class StructuredLlmTurnClient(IToolCallingStreamLLMService servi
         IReadOnlyList<ChatMessage> transcript,
         ToolCatalogSnapshot catalog,
         ModelGenerationOptions options,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken,
+        LlmToolChoice? choice = null)
     {
-        var request = new LlmToolTurnRequest(transcript, catalog.ModelDefinitions, options.ToProviderOptions());
+        var request = new LlmToolTurnRequest(transcript, catalog.ModelDefinitions, options.ToProviderOptions(), choice);
+        List<VisibleTextDelta>? pending = null;
+        bool called = false;
         await foreach (LlmTurnEvent turnEvent in _service
             .StreamTurnAsync(request, cancellationToken)
             .WithCancellation(cancellationToken)
@@ -29,11 +32,25 @@ internal sealed class StructuredLlmTurnClient(IToolCallingStreamLLMService servi
                 case LlmTurnTextDelta { Kind: LlmChunkKind.Thinking } thinking:
                     yield return new ThinkingDelta(thinking.Text);
                     break;
+                case LlmTurnTextDelta text when request.ToolChoice.MustCall && !called:
+                    // Don't speak an unverified answer if a provider ignores a required call.
+                    (pending ??= []).Add(new VisibleTextDelta(text.Text));
+                    break;
                 case LlmTurnTextDelta text:
                     yield return new VisibleTextDelta(text.Text);
                     break;
                 case LlmToolCallEvent call:
-                    yield return new ModelTurnToolCall(Resolve(call, catalog));
+                    if (!request.ToolChoice.Allows(call.ToolName))
+                        throw new InvalidOperationException("The provider violated the tool selection policy.");
+                    ToolCall resolved = Resolve(call, catalog);
+                    called = true;
+                    if (pending is not null)
+                    {
+                        foreach (var delta in pending)
+                            yield return delta;
+                        pending = null;
+                    }
+                    yield return new ModelTurnToolCall(resolved);
                     break;
                 case LlmTurnCompletedEvent:
                     break;
@@ -41,6 +58,8 @@ internal sealed class StructuredLlmTurnClient(IToolCallingStreamLLMService servi
                     throw new InvalidOperationException($"Unsupported provider turn event '{turnEvent.GetType().Name}'.");
             }
         }
+        if (request.ToolChoice.MustCall && !called)
+            throw new InvalidOperationException("The provider omitted a required tool call.");
     }
 
     private static ToolCall Resolve(LlmToolCallEvent call, ToolCatalogSnapshot catalog)

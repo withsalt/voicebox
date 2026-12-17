@@ -15,9 +15,18 @@ namespace VoiceBox.LLM.LLamaSharp.Internal
             LlamaModelSession session,
             IReadOnlyList<ChatMessage> messages,
             bool addGenerationPrompt,
-            bool enableThinking)
+            bool enableThinking,
+            LlamaToolProtocol? protocol = null)
         {
             var flat = Flatten(messages);
+            if (protocol == LlamaToolProtocol.Llama3)
+            {
+                for (int i = 0; i < flat.Count; i++)
+                {
+                    if (flat[i].Role == "tool")
+                        flat[i] = new LlamaChatMessage("ipython", flat[i].Text);
+                }
+            }
             string prompt = session.Profile.BuildPrompt(session.Weights, flat, addGenerationPrompt, enableThinking);
             if (string.IsNullOrEmpty(prompt))
             {

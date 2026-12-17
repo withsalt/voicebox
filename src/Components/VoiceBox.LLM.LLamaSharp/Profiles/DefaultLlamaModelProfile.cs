@@ -20,6 +20,8 @@ namespace VoiceBox.LLM.LLamaSharp
 
         public virtual string Name => "default";
 
+        public virtual LlamaToolProtocol ToolProtocol => LlamaToolProtocol.Json;
+
         public virtual bool Matches(LlamaModelInfo info) => true;
 
         public virtual string BuildPrompt(

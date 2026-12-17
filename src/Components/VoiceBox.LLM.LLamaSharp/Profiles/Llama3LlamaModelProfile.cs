@@ -13,6 +13,8 @@ namespace VoiceBox.LLM.LLamaSharp
 
         public override string Name => "llama3";
 
+        public override LlamaToolProtocol ToolProtocol => LlamaToolProtocol.Llama3;
+
         public override bool Matches(LlamaModelInfo info) =>
             Contains(info.ChatTemplate, "<|start_header_id|>") ||
             Contains(info.Name, "Llama 3") || Contains(info.Name, "Llama-3");

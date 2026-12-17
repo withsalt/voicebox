@@ -89,9 +89,32 @@ finally
 - 后台工具结果通过 `IConversationBackgroundOutput` 发布；消息在入队前已经写入会话历史。通道有界（容量 64）并使用
   Wait 背压，`StopAsync` 会取消阻塞写入；下一次 `StartAsync` 创建新通道，不重放上一运行的残留消息。
 
+### 工具选择与严格参数
+
+在 `UseTools` 中通过 `tools.UseOptions` 配置。以下示例适合只处理库存查询的会话。
+
+```csharp
+using VoiceBox.Core.Services.LLMService.Models;
+
+tools.UseOptions(options =>
+{
+    options.ToolChoice = LlmToolChoice.Specific("local__get_stock");
+    options.StrictToolArguments = true;
+});
+```
+
+默认 `Auto` 允许直接回答。需要实时数据时可设置 `Required` 要求至少一次工具调用，或用 `Specific` 指定模型可见名称。
+`None` 禁止调用。若同一会话也要闲聊，可实现 `IConversationToolChoicePolicy.Select(userText, tools)`，
+并赋给 `options.ToolChoicePolicy`。策略按用户请求执行一次，返回 null 时使用会话的 `ToolChoice`。
+本地工具的暴露名通常为 `local__工具名`，外部工具可按 `tools` 中的实际名称选择。
+强制选择仅应用于首次推理，回传结果后恢复 `Auto`，避免强制重复调用。
+
+`StrictToolArguments` 默认关闭，开启后向模型提供方传递严格 Schema 要求，执行前的 `ValidateToolArguments` 仍默认开启。
+本地推理的协议选择、参数范围及测试方式见 [LLamaSharp 工具调用](../../Components/VoiceBox.LLM.LLamaSharp/README.md)。
+
 ### 流式输出
 
-工具会话与基础文字会话一样，模型每产生一段可见文字就立即输出，不等整轮生成结束。
+工具会话增量转发可见文字。要求必须调用工具时，首次推理中调用前的文字暂存到首个合法调用出现，避免朗读跳过调用的回答。
 
 - 模型在发起工具调用之前说出的文字（例如“我查一下。”）照常输出，并计入 `ConversationCompleted.Text` 和会话历史。
   工具执行之后的文字另起一行（以 `\n` 分隔），不与之前的文字粘连。

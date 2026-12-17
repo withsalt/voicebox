@@ -16,6 +16,7 @@ internal sealed class ConversationToolRuntime : IAsyncDisposable
     private readonly IConversationToolProvider[] _providers;
     private readonly IConversationToolApprovalPolicy? _approvalPolicy;
     private readonly ToolArgumentValidator _argumentValidator;
+    private readonly bool _strict;
     private readonly ILogger _logger;
     private readonly List<IConversationToolProvider> _startedProviders = [];
     // Replaced as a whole and never mutated once published: a call that outlives its turn may still read it.
@@ -28,12 +29,14 @@ internal sealed class ConversationToolRuntime : IAsyncDisposable
         IReadOnlyList<IConversationToolProvider> providers,
         IConversationToolApprovalPolicy? approvalPolicy,
         bool validateArguments,
-        ILogger logger)
+        ILogger logger,
+        bool strict = false)
     {
         _localTools = localTools.ToArray();
         _providers = providers.ToArray();
         _approvalPolicy = approvalPolicy;
         _argumentValidator = new ToolArgumentValidator(validateArguments);
+        _strict = strict;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -72,7 +75,7 @@ internal sealed class ConversationToolRuntime : IAsyncDisposable
                 definitions.AddRange(tools);
             }
 
-            var catalog = new ToolCatalogSnapshot(definitions);
+            var catalog = new ToolCatalogSnapshot(definitions, _strict);
             if (catalog.IsEmpty)
                 throw new InvalidOperationException("UseTools did not expose any tools.");
 

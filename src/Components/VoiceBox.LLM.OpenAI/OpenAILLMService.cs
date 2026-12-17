@@ -149,6 +149,12 @@ namespace VoiceBox.LLM.OpenAI
             {
                 List<OAIChatMessage> messages = OpenAIMessageConverter.Convert(request.Messages);
                 ChatCompletionOptions options = OpenAIChatOptionsFactory.Build(_options, request.Options);
+                if (request.ToolChoice.ToolName is string name)
+                    options.ToolChoice = ChatToolChoice.CreateFunctionChoice(name);
+                else if (request.ToolChoice.MustCall)
+                    options.ToolChoice = ChatToolChoice.CreateRequiredChoice();
+                else if (!request.ToolChoice.AllowTools && request.Tools.Count > 0)
+                    options.ToolChoice = ChatToolChoice.CreateNoneChoice();
                 foreach (LlmToolDefinition definition in request.Tools)
                 {
                     options.Tools.Add(ChatTool.CreateFunctionTool(

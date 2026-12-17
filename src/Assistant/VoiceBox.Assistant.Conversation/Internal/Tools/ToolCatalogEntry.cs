@@ -9,7 +9,7 @@ namespace VoiceBox.Assistant.Conversation.Internal.Tools
     /// <summary>One tool of a started run, with everything derived from its definition computed once.</summary>
     internal sealed class ToolCatalogEntry
     {
-        public ToolCatalogEntry(ConversationToolDefinition definition, string exposedName)
+        public ToolCatalogEntry(ConversationToolDefinition definition, string exposedName, bool strict = false)
         {
             Definition = definition;
             ExposedName = exposedName;
@@ -17,7 +17,7 @@ namespace VoiceBox.Assistant.Conversation.Internal.Tools
             string modelSchema = ToolExecutionPreferenceSchema.AddTo(
                 ModelJson.Canonicalize(definition.Descriptor.InputSchemaJson),
                 definition.Descriptor.ExecutionPolicy);
-            ModelDefinition = new LlmToolDefinition(exposedName, definition.Descriptor.Description, modelSchema, strict: false);
+            ModelDefinition = new LlmToolDefinition(exposedName, definition.Descriptor.Description, modelSchema, strict);
         }
 
         public ConversationToolDefinition Definition { get; }

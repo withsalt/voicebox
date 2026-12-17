@@ -10,7 +10,7 @@ internal sealed class ToolCatalogSnapshot
 {
     private readonly Dictionary<string, ToolCatalogEntry> _byExposedName = new(StringComparer.Ordinal);
 
-    public ToolCatalogSnapshot(IEnumerable<ConversationToolDefinition> definitions)
+    public ToolCatalogSnapshot(IEnumerable<ConversationToolDefinition> definitions, bool strict = false)
     {
         ArgumentNullException.ThrowIfNull(definitions);
         ConversationToolDefinition[] sorted = definitions.ToArray();
@@ -32,13 +32,13 @@ internal sealed class ToolCatalogSnapshot
                     $"Tool identities '{existing.Id}' and '{definition.Id}' map to the same exposed name '{exposedName}'.");
             }
 
-            var entry = new ToolCatalogEntry(definition, exposedName);
+            var entry = new ToolCatalogEntry(definition, exposedName, strict);
             _byExposedName.Add(exposedName, entry);
             tools.Add(entry);
         }
 
         Tools = tools.AsReadOnly();
-        ModelDefinitions = tools.Select(static tool => tool.ModelDefinition).ToArray();
+        ModelDefinitions = Array.AsReadOnly(tools.Select(static tool => tool.ModelDefinition).ToArray());
     }
 
     public IReadOnlyList<ToolCatalogEntry> Tools { get; }

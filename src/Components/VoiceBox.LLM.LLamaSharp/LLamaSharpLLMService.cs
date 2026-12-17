@@ -61,7 +61,11 @@ namespace VoiceBox.LLM.LLamaSharp
             try { _session.Warmup(); }
             catch (Exception ex) { _logger.LogWarning(ex, "LLamaSharp model warmup failed; first request may be slower."); }
 
-            _logger.LogDebug("LLamaSharpLLMService initialized: model={ModelPath}, profile={Profile}, ctx={CtxSize}", _options.ModelPath, _session.Profile.Name, _session.SharedContext.ContextSize);
+            _logger.LogDebug(
+                "LLamaSharpLLMService initialized: model={ModelPath}, profile={Profile}, ctx={CtxSize}",
+                _options.ModelPath,
+                _session.Profile.Name,
+                _session.SharedContext.ContextSize);
         }
 
         public async Task<LlmCompletionResult> CompleteAsync(
@@ -172,62 +176,63 @@ namespace VoiceBox.LLM.LLamaSharp
             EnsureNotDisposed();
             ValidateMessages(request.Messages);
 
-            LlamaToolCallCatalog catalog = LlamaToolCallCatalog.Create(request.Tools);
-            IReadOnlyList<ChatMessage> promptMessages = LlamaToolPromptBuilder.AddToolInstructions(request.Messages, catalog);
-            var linked = LlamaCancellation.LinkIfNeeded(cancellationToken, _shutdownCts.Token, out CancellationToken token);
-            var response = new StringBuilder();
-            GenerationStats stats;
-            try
+            var protocol = _options.ToolProtocol ?? _session.Profile.ToolProtocol;
+            var catalog = LlamaToolCallCatalog.Create(request.Tools, request.ToolChoice, protocol);
+            var messages = LlamaToolPromptBuilder.AddToolInstructions(request.Messages, catalog);
+            using var linked = LlamaCancellation.CreateLinkedSource(cancellationToken, _shutdownCts.Token);
+            CancellationToken token = linked.Token;
+            var decoder = new LlamaToolStreamDecoder(catalog);
+            var channel = LlamaGeneration.CreateChannel(_options.StreamChannelCapacity);
+            Task<GenerationStats> generation = Task.Run(async () =>
             {
-                await _gate.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    stats = await Task.Run(
-                        () => LlamaGeneration.RunStatelessAsync(
-                            _session,
-                            _options,
-                            promptMessages,
-                            request.Options,
-                            onChunk: chunk =>
-                            {
-                                if (chunk.Kind == LlmChunkKind.Text)
-                                    response.Append(chunk.Text);
-                                return ValueTask.CompletedTask;
-                            },
-                            _logger,
-                            token,
-                            catalog.Grammar),
-                        token).ConfigureAwait(false);
+                    return await GenerateAsync(
+                        messages,
+                        request.Options,
+                        chunk => channel.Writer.WriteAsync(chunk, token),
+                        token,
+                        catalog).ConfigureAwait(false);
                 }
                 finally
                 {
-                    _gate.Release();
+                    channel.Writer.TryComplete();
                 }
+            });
+
+            GenerationStats stats;
+            try
+            {
+                await foreach (var chunk in channel.Reader.ReadAllAsync(token).ConfigureAwait(false))
+                {
+                    token.ThrowIfCancellationRequested();
+                    string delta = decoder.Feed(chunk.Text);
+                    if (delta.Length > 0)
+                        yield return new LlmTurnTextDelta(delta);
+                }
+                stats = await generation.ConfigureAwait(false);
             }
             finally
             {
-                linked?.Dispose();
+                // A consumer may stop mid-answer while the producer waits on a full channel.
+                if (!generation.IsCompleted)
+                    linked.Cancel();
+                await ((Task)generation).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
 
             token.ThrowIfCancellationRequested();
-            LlamaToolCallOutcome outcome = LlamaToolCallEnvelopeParser.Parse(response.ToString(), catalog);
-            switch (outcome)
+            if (decoder.Complete() is LlamaToolCallOutcome.ToolCalls calls)
             {
-                case LlamaToolCallOutcome.Final final:
-                    yield return new LlmTurnTextDelta(final.Text);
-                    break;
-                case LlamaToolCallOutcome.ToolCalls calls:
-                    string correlation = Guid.NewGuid().ToString("N");
-                    for (int index = 0; index < calls.Calls.Count; index++)
-                    {
-                        LlamaToolCall call = calls.Calls[index];
-                        yield return new LlmToolCallEvent($"llama_{correlation}_{index}", call.ToolName, call.ArgumentsJson);
-                    }
-                    break;
-                default:
-                    throw new InvalidOperationException("The structured response parser returned an unsupported result.");
+                string correlation = Guid.NewGuid().ToString("N");
+                for (int index = 0; index < calls.Calls.Count; index++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    LlamaToolCall call = calls.Calls[index];
+                    yield return new LlmToolCallEvent($"llama_{correlation}_{index}", call.ToolName, call.ArgumentsJson);
+                }
             }
 
+            token.ThrowIfCancellationRequested();
             yield return new LlmTurnCompletedEvent(
                 PromptTokens: stats.TotalTokens - stats.NewTokens,
                 CompletionTokens: stats.NewTokens,
@@ -242,13 +247,13 @@ namespace VoiceBox.LLM.LLamaSharp
             IReadOnlyList<ChatMessage> messages,
             LlmCompleteOptions? options,
             Func<LlmTextChunk, ValueTask> onChunk,
-            CancellationToken ct)
+            CancellationToken ct,
+            LlamaToolCallCatalog? catalog = null)
         {
             await _gate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await LlamaGeneration.RunStatelessAsync(
-                    _session, _options, messages, options, onChunk, _logger, ct).ConfigureAwait(false);
+                return await LlamaGeneration.RunStatelessAsync(_session, _options, messages, options, onChunk, _logger, ct, catalog).ConfigureAwait(false);
             }
             finally
             {

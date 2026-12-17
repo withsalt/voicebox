@@ -1,3 +1,5 @@
+using VoiceBox.Core.Services.LLMService.Models;
+
 namespace VoiceBox.Assistant.Conversation;
 
 /// <summary>
@@ -5,6 +7,15 @@ namespace VoiceBox.Assistant.Conversation;
 /// </summary>
 public sealed class ConversationToolOptions
 {
+    /// <summary>用户每轮首次推理的策略。工具结果回传后恢复自动选择。指定工具时使用暴露名，例如 local__get_stock。</summary>
+    public LlmToolChoice ToolChoice { get; set; } = LlmToolChoice.Auto;
+
+    /// <summary>可按用户输入决定哪些请求必须查询工具。只在本轮首次推理前调用。</summary>
+    public IConversationToolChoicePolicy? ToolChoicePolicy { get; set; }
+
+    /// <summary>要求模型提供方按输入 Schema 生成参数。独立于执行前的 ValidateToolArguments。</summary>
+    public bool StrictToolArguments { get; set; }
+
     /// <summary>
     /// 最近多少轮对话在模型 prompt 中保留 tool call / tool result 消息。更早的轮次退化为
     /// 纯 user/assistant 文本。取 0 表示完全不持久化工具消息。
@@ -47,6 +58,9 @@ public sealed class ConversationToolOptions
     {
         var clone = new ConversationToolOptions
         {
+            ToolChoice = ToolChoice ?? throw new ArgumentNullException(nameof(ToolChoice)),
+            ToolChoicePolicy = ToolChoicePolicy,
+            StrictToolArguments = StrictToolArguments,
             ToolTranscriptRetentionTurns = ToolTranscriptRetentionTurns,
             MaxPersistedToolResultBytes = MaxPersistedToolResultBytes,
             MaxParallelToolCalls = MaxParallelToolCalls,

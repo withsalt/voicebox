@@ -47,7 +47,8 @@ public sealed class LlmToolConversationSession : IConversationSession, IConversa
             tools.Providers,
             tools.ApprovalPolicy,
             tools.Options.ValidateToolArguments,
-            logger);
+            logger,
+            tools.Options.StrictToolArguments);
         _executor = new ToolTurnExecutor(new StructuredLlmTurnClient(service), runtime, history, this, tools.Options, logger);
         _core = new ConversationSessionCore(conversationId, history, options, contextProviders, _executor, logger);
     }

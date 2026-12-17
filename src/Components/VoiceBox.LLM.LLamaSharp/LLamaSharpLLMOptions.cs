@@ -128,6 +128,9 @@ namespace VoiceBox.LLM.LLamaSharp
         /// </summary>
         public ILlamaModelProfile? ModelProfile { get; set; }
 
+        /// <summary>默认使用模型 profile 的工具协议。指定 Json 可强制使用通用结构化输出。</summary>
+        public LlamaToolProtocol? ToolProtocol { get; set; }
+
         /// <summary>
         /// 自定义模型兼容适配器。自适应解析时按添加顺序优先于内置适配器匹配；
         /// <see cref="ModelProfile"/> 非空时仍作为强制选择，优先级最高。

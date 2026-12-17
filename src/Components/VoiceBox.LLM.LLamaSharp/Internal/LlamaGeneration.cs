@@ -171,7 +171,16 @@ namespace VoiceBox.LLM.LLamaSharp.Internal
 
                     tokenDecoder.Add(token);
                     string raw = tokenDecoder.Read();
-                    if (!string.IsNullOrEmpty(raw))
+                    // Structured output is decoded by the protocol parser. Markers inside argument strings are data.
+                    if (grammar is not null && raw.Length > 0)
+                    {
+                        await onChunk(new LlmTextChunk
+                        {
+                            Text = raw,
+                            Kind = LlmChunkKind.Text,
+                        }).ConfigureAwait(false);
+                    }
+                    else if (!string.IsNullOrEmpty(raw))
                     {
                         streamDecoder.Feed(raw, out string visible, out string thinking);
                         if (thinking.Length > 0)
@@ -219,10 +228,10 @@ namespace VoiceBox.LLM.LLamaSharp.Internal
             Func<LlmTextChunk, ValueTask> onChunk,
             ILogger logger,
             CancellationToken ct,
-            string? grammar = null)
+            LlamaToolCallCatalog? catalog = null)
         {
-            bool enableThinking = grammar is null && (options?.EnableThinking ?? false);
-            string prompt = LlamaPromptBuilder.Build(session, messages, addGenerationPrompt: true, enableThinking);
+            bool enableThinking = catalog is null && (options?.EnableThinking ?? false);
+            string prompt = LlamaPromptBuilder.Build(session, messages, addGenerationPrompt: true, enableThinking, catalog?.Protocol);
             LLamaToken[] tokens = LlamaTokenUtils.TokenizePrompt(session.Weights, prompt, session.Encoding);
             if (tokens.Length == 0)
                 throw new InvalidOperationException("Prompt tokenized to zero tokens.");
@@ -230,14 +239,18 @@ namespace VoiceBox.LLM.LLamaSharp.Internal
             session.SharedContext.NativeHandle.MemoryClear(true);
 
             return RunAsync(
-                session, session.SharedContext, tokens,
+                session,
+                session.SharedContext,
+                tokens,
                 reusedTokens: 0,
                 startsInsideThinking: session.Profile.StartsInsideThinking(enableThinking),
                 LlamaSamplingOptions.Resolve(defaults, options),
                 options?.MaxTokens ?? defaults.MaxTokens,
                 onChunk,
                 idTracker: null,
-                logger, ct, grammar);
+                logger,
+                ct,
+                catalog?.Grammar);
         }
 
         /// <summary>decode 一个 batch 并把非 Ok 结果转成明确的异常。</summary>

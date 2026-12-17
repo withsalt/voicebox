@@ -26,6 +26,8 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
     private static readonly TimeSpan LeftBehindCallGracePeriod = TimeSpan.FromSeconds(2);
 
     private readonly StructuredLlmTurnClient _client;
+    private readonly LlmToolChoice _toolChoice;
+    private readonly IConversationToolChoicePolicy? _choicePolicy;
     private readonly ConversationToolRuntime _runtime;
     private readonly ToolBatchExecutor _batches;
     private readonly ConversationHistoryStore _history;
@@ -54,6 +56,8 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
         _backgroundOutput = backgroundOutput ?? throw new ArgumentNullException(nameof(backgroundOutput));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _announcements = options.Announcements;
+        _toolChoice = options.ToolChoice;
+        _choicePolicy = options.ToolChoicePolicy;
         _batches = new ToolBatchExecutor(runtime, history, options, logger);
     }
 
@@ -95,6 +99,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
 
         TurnCommitGate? pendingGate = null;
         var transcript = context.Prompt.ToList();
+        LlmToolChoice firstChoice = _choicePolicy?.Select(context.UserText, catalog.ModelDefinitions) ?? _toolChoice;
         var blocklist = new UnknownOutcomeBlocklist();
         // Provider transcript slice this turn produced, reported so a later turn can still observe
         // structured tool results instead of only the spoken answer.
@@ -116,7 +121,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                 // ahead of its tool calls has said nothing.
                 StringBuilder? leadingWhitespace = null;
                 await foreach (ModelTurnEvent modelEvent in _client
-                    .RunAsync(transcript, catalog, context.Options, cancellationToken)
+                    .RunAsync(transcript, catalog, context.Options, cancellationToken, round == 0 ? firstChoice : LlmToolChoice.Auto)
                     .ConfigureAwait(false))
                 {
                     switch (modelEvent)

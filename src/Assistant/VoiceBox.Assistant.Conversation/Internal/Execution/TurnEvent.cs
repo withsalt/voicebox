@@ -18,5 +18,6 @@ internal sealed record TurnExecutionContext(
     long TurnId,
     Guid RequestId,
     string ConversationId,
+    string UserText,
     IReadOnlyList<VoiceBox.Core.Services.LLMService.Models.ChatMessage> Prompt,
     ModelGenerationOptions Options);

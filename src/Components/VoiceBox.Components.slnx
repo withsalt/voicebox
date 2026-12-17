@@ -39,6 +39,7 @@
     <Project Path="Test/VoiceBox.ASR.Qwen3.Benchmark/VoiceBox.ASR.Qwen3.Benchmark.csproj" />
     <Project Path="Test/VoiceBox.DNR.Benchmark/VoiceBox.DNR.Benchmark.csproj" />
     <Project Path="Test/VoiceBox.DNR.GRENet.Tests/VoiceBox.DNR.GRENet.Tests.csproj" />
+    <Project Path="Test/VoiceBox.LLM.LLamaSharp.Tests/VoiceBox.LLM.LLamaSharp.Tests.csproj" />
     <Project Path="Test/VoiceBox.Wakeup.FsmnKws.Tests/VoiceBox.Wakeup.FsmnKws.Tests.csproj" />
   </Folder>
   <Folder Name="/Thirdparty/">

@@ -10,6 +10,8 @@ namespace VoiceBox.LLM.LLamaSharp
     {
         public override string Name => "qwen3";
 
+        public override LlamaToolProtocol ToolProtocol => LlamaToolProtocol.Qwen3;
+
         public override bool Matches(LlamaModelInfo info) =>
             info.Architecture.Equals("qwen3", StringComparison.OrdinalIgnoreCase) ||
             Contains(info.Name, "Qwen3") || Contains(info.Name, "Qwen-3");

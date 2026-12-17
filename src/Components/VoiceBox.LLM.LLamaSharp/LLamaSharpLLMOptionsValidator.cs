@@ -30,6 +30,7 @@ namespace VoiceBox.LLM.LLamaSharp
             if (options.Threads is < 1) return "Threads must be >= 1 (or null for auto).";
             if (options.BatchSize < 1) return "BatchSize must be >= 1.";
             if (!Enum.IsDefined(options.LoadMode)) return "LoadMode must be a defined LLamaLoadMode value.";
+            if (options.ToolProtocol is { } protocol && !Enum.IsDefined(protocol)) return "Unknown tool protocol.";
             // llama.cpp context 不是线程安全的: 无状态推理路径复用单个 SharedContext,
             // MaxConcurrentRequests > 1 会导致多个请求并发读写同一 context 的 KV-cache。
             // 多用户场景请通过 IConversationalLLMService.CreateConversation() 实现

@@ -47,6 +47,9 @@ namespace VoiceBox.LLM.LLamaSharp
         /// <summary>profile 名称 (诊断日志用)。</summary>
         string Name { get; }
 
+        /// <summary>工具调用协议。自定义 profile 默认沿用通用 JSON 协议。</summary>
+        LlamaToolProtocol ToolProtocol => LlamaToolProtocol.Json;
+
         /// <summary>本 profile 是否适用于给定模型。仅在自动匹配时被调用。</summary>
         bool Matches(LlamaModelInfo info);
 

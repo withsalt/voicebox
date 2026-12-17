@@ -125,6 +125,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
                 turnId,
                 request.RequestId,
                 ConversationId,
+                request.Text,
                 prompt,
                 new ModelGenerationOptions(_options.MaxResponseTokens, _options.EnableThinking));
 

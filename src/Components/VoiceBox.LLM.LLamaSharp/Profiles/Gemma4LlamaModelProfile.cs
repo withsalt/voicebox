@@ -18,6 +18,8 @@ namespace VoiceBox.LLM.LLamaSharp
 
         public override string Name => "gemma4";
 
+        public override LlamaToolProtocol ToolProtocol => LlamaToolProtocol.Gemma4;
+
         public override bool Matches(LlamaModelInfo info) =>
             info.Architecture.Equals("gemma4", StringComparison.OrdinalIgnoreCase) ||
             Contains(info.ChatTemplate, "Google Gemma 4") ||
@@ -47,15 +49,25 @@ namespace VoiceBox.LLM.LLamaSharp
                 prompt.Append("<turn|>\n");
             }
 
+            bool continuing = false;
             for (int i = messageStart; i < messages.Count; i++)
             {
                 LlamaChatMessage message = messages[i];
                 string role = message.Role == "assistant" ? "model" : message.Role;
                 string text = role == "model" ? StripThinkingChannels(message.Text) : message.Text.Trim();
-                prompt.Append("<|turn>").Append(role).Append('\n')
-                    .Append(text).Append("<turn|>\n");
+                bool response = role == "tool" && text.StartsWith("<|tool_response>", StringComparison.Ordinal);
+                if (!continuing)
+                    prompt.Append("<|turn>").Append(role).Append('\n');
+                prompt.Append(text);
+
+                // A native call, its tool responses and the following model text share one Gemma model turn.
+                bool nextResponse = i + 1 < messages.Count && messages[i + 1].Role == "tool" &&
+                    messages[i + 1].Text.StartsWith("<|tool_response>", StringComparison.Ordinal);
+                continuing = nextResponse || response && (i + 1 == messages.Count || messages[i + 1].Role == "assistant");
+                if (!continuing)
+                    prompt.Append("<turn|>\n");
             }
-            if (addGenerationPrompt)
+            if (addGenerationPrompt && !continuing)
                 prompt.Append("<|turn>model\n");
             return prompt.ToString();
         }
