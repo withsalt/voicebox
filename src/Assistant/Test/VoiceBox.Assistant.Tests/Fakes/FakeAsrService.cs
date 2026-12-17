@@ -15,6 +15,8 @@ internal sealed class FakeAsrService : IStreamASRService
     public TaskCompletionSource<bool>? StreamPreviewEmitted { get; set; }
     public TaskCompletionSource<bool>? StartSessionEntered { get; set; }
     public TaskCompletionSource<bool>? StartSessionGate { get; set; }
+    public TaskCompletionSource<bool>? FinishSessionEntered { get; set; }
+    public TaskCompletionSource<bool>? FinishSessionGate { get; set; }
     public int StartCount { get; private set; }
     public int FinishCount { get; private set; }
     public int CancelCount { get; private set; }
@@ -60,11 +62,14 @@ internal sealed class FakeAsrService : IStreamASRService
         StreamPreviewEmitted?.TrySetResult(true);
     }
 
-    public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
+    public async Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        FinishSessionEntered?.TrySetResult(true);
+        if (FinishSessionGate is { } gate)
+            await gate.Task.WaitAsync(ct).ConfigureAwait(false);
         FinishCount++;
-        return Task.FromResult<AsrResult?>(new AsrResult { Text = ResultText });
+        return new AsrResult { Text = ResultText };
     }
 
     public Task CancelSessionAsync(string sessionId, CancellationToken ct = default)

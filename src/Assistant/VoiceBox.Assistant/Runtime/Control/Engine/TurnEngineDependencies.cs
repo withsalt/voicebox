@@ -12,8 +12,8 @@ using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
+using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
-using VoiceBox.Core.Services.VadService;
 
 namespace VoiceBox.Assistant.Runtime.Control.Engine;
 
@@ -33,7 +33,7 @@ internal sealed class TurnEngineDependencies
     public required PlaybackTextEchoGuard EchoGuard { get; init; }
     public required SpeechCandidateOwner Candidates { get; init; }
     public required SpeechBoundaryIngress SpeechIngress { get; init; }
-    public required IVoiceActivityDetectService TurnBoundary { get; init; }
+    public required CaptureConversationPipeline CapturePipeline { get; init; }
     public required VadSpeakerGate SpeakerGate { get; init; }
     public required BargeInDataPlaneController BargeInDataPlane { get; init; }
     public required BargeInDecisionJournal Journal { get; init; }

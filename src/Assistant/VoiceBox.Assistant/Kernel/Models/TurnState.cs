@@ -24,7 +24,10 @@ internal sealed record TurnState
     public TurnOnceFlags CompletedFlags { get; init; } = TurnOnceFlags.None;
 
     public bool AllowsSpeakingPreview(long turnId)
-        => turnId > 0 && TurnId == turnId && ConversationState is AssistantState.Listening or AssistantState.Recognizing;
+        => turnId > 0 &&
+           TurnId == turnId &&
+           ConversationState is AssistantState.Listening or AssistantState.Recognizing &&
+           Authorization is TurnAuthorizationStatus.NotRequired or TurnAuthorizationStatus.Authorized;
 
     public static TurnState Initial { get; } = new();
 }

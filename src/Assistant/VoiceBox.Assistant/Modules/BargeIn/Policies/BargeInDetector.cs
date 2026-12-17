@@ -8,19 +8,30 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies;
 /// </summary>
 internal sealed class BargeInDetector
 {
-    private readonly List<float[]> _pendingAudio = [];
+    private const int DefaultMaxPendingDurationSeconds = 30;
+    private const long FallbackMaxPendingSamples = 16000L * DefaultMaxPendingDurationSeconds;
+
+    private readonly Queue<PendingChunk> _pendingAudio = new();
     private readonly int _sampleRate;
     private readonly int _channels;
+    private readonly long _baseMaxPendingSamples;
+    private long _maxPendingSamples;
     private long _minSamples;
     private float _minRms;
     private long _samples;
     private double _energy;
+    private int _headOffset;
     private bool _confirmationMet;
 
-    public BargeInDetector(int minDurationMs, float minRms, int sampleRate, int channels)
+    public BargeInDetector(int minDurationMs, float minRms, int sampleRate, int channels, long maxPendingSamples = 0)
     {
         _sampleRate = sampleRate;
         _channels = channels;
+        _baseMaxPendingSamples = maxPendingSamples > 0
+            ? maxPendingSamples
+            : _sampleRate > 0 && _channels > 0
+                ? (long)_sampleRate * _channels * DefaultMaxPendingDurationSeconds
+                : FallbackMaxPendingSamples;
         ApplySettings(new BargeInConfirmationSettings(minDurationMs, minRms));
     }
 
@@ -45,14 +56,22 @@ internal sealed class BargeInDetector
         if (!IsCandidateActive || audio.IsEmpty)
             return false;
 
-        _pendingAudio.Add(audio.ToArray());
-        for (int i = 0; i < audio.Length; i++)
+        if (audio.Length >= _maxPendingSamples)
         {
-            float sample = audio[i];
-            _energy += (double)sample * sample;
+            _pendingAudio.Clear();
+            _samples = 0;
+            _energy = 0;
+            _headOffset = 0;
+            int keep = (int)_maxPendingSamples;
+            audio = audio.Slice(audio.Length - keep, keep);
         }
 
+        double chunkEnergy = ComputeEnergy(audio);
+        _pendingAudio.Enqueue(new PendingChunk(audio.ToArray(), chunkEnergy));
+        _energy += chunkEnergy;
         _samples += audio.Length;
+        TrimToMaxPendingSamples();
+
         if (_confirmationMet)
             return true;
 
@@ -67,7 +86,27 @@ internal sealed class BargeInDetector
 
     public List<float[]> TakePendingAudioAndClear()
     {
-        List<float[]> chunks = _pendingAudio.Count > 0 ? [.. _pendingAudio] : [];
+        if (_pendingAudio.Count == 0)
+        {
+            Clear();
+            return [];
+        }
+
+        var chunks = new List<float[]>(_pendingAudio.Count);
+        bool first = true;
+        while (_pendingAudio.TryDequeue(out PendingChunk chunk))
+        {
+            if (first && _headOffset > 0)
+            {
+                chunks.Add(chunk.Samples.AsSpan(_headOffset).ToArray());
+            }
+            else
+            {
+                chunks.Add(chunk.Samples);
+            }
+            first = false;
+        }
+
         Clear();
         return chunks;
     }
@@ -78,15 +117,61 @@ internal sealed class BargeInDetector
         IsCandidateActive = false;
         _samples = 0;
         _energy = 0;
+        _headOffset = 0;
         _confirmationMet = false;
         InterruptedTurnId = 0;
     }
 
-    public double ComputeRms() => _samples <= 0 ? 0 : Math.Sqrt(_energy / _samples);
+    public double ComputeRms() => _samples <= 0 ? 0 : Math.Sqrt(Math.Max(0, _energy) / _samples);
 
     private void ApplySettings(BargeInConfirmationSettings settings)
     {
         _minSamples = _sampleRate > 0 && _channels > 0 ? (long)settings.MinDurationMs * _sampleRate * _channels / 1000 : 0;
+        _maxPendingSamples = Math.Max(_baseMaxPendingSamples, _minSamples);
         _minRms = settings.MinRms;
     }
+
+    private void TrimToMaxPendingSamples()
+    {
+        long excess = _samples - _maxPendingSamples;
+        while (excess > 0 && _pendingAudio.Count > 0)
+        {
+            PendingChunk head = _pendingAudio.Peek();
+            int available = head.Samples.Length - _headOffset;
+            if (available <= excess)
+            {
+                _ = _pendingAudio.Dequeue();
+                double removedEnergy = _headOffset == 0 ? head.Energy : ComputeEnergy(head.Samples.AsSpan(_headOffset, available));
+                _energy = Math.Max(0, _energy - removedEnergy);
+                _samples -= available;
+                excess -= available;
+                _headOffset = 0;
+            }
+            else
+            {
+                int trim = (int)excess;
+                double removedEnergy = ComputeEnergy(head.Samples.AsSpan(_headOffset, trim));
+                _energy = Math.Max(0, _energy - removedEnergy);
+                _samples -= trim;
+                _headOffset += trim;
+                excess = 0;
+            }
+        }
+
+        if (_samples <= 0)
+            _energy = 0;
+    }
+
+    private static double ComputeEnergy(ReadOnlySpan<float> audio)
+    {
+        double energy = 0;
+        for (int i = 0; i < audio.Length; i++)
+        {
+            float sample = audio[i];
+            energy += (double)sample * sample;
+        }
+        return energy;
+    }
+
+    private readonly record struct PendingChunk(float[] Samples, double Energy);
 }

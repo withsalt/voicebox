@@ -70,7 +70,10 @@ internal readonly record struct ControlMessage
             value: admissionEpoch,
             flag: endpointObservationApplied);
 
-    public static ControlMessage WakeupObserved(WakeupAudioDecision decision) => new(ControlMessageKind.WakeupObserved, payload: decision);
+    public static ControlMessage CaptureDiscontinuity() => new(ControlMessageKind.CaptureDiscontinuity);
+
+    public static ControlMessage WakeupObserved(WakeupAudioDecision decision, long wakeupSequence = 0)
+        => new(ControlMessageKind.WakeupObserved, operationId: wakeupSequence, payload: decision);
 
     public static ControlMessage WakeModeChanged(AssistantWakeMode fromMode, AssistantWakeMode toMode)
         => new(ControlMessageKind.WakeModeChanged, fromWakeMode: fromMode, toWakeMode: toMode);

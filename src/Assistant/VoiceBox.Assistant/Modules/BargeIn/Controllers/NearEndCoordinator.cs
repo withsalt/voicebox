@@ -511,7 +511,8 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                         locatedVadStart,
                         resumedSpeechEndSample,
                         _timeline.IsCurrentUnowned,
-                        _options.PreRollSamples);
+                        _options.PreRollSamples,
+                        _options.RecognitionAudioLimitSamples);
 
                     NearEndCaptureState.SpeechOrigin speechOrigin = intent.SpeechOrigin;
                     if (intent.IsPending)
@@ -545,7 +546,14 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                             : timer;
                     }
 
-                    NearEndDiagnosticsLog.LogPendingCaptureRegistered(_logger, newTurnId, lease.CapturePlan.Source, lease.CapturePlan.StartSample, mainEndSample, committedStreamEpoch, feedsInFlight);
+                    NearEndDiagnosticsLog.LogPendingCaptureRegistered(
+                        _logger,
+                        newTurnId,
+                        intent.PendingPlan.Source,
+                        intent.PendingPlan.StartSample,
+                        mainEndSample,
+                        committedStreamEpoch,
+                        feedsInFlight);
                     TryActivatePendingCaptureOrdered(ref pendingEnd, ref activationCleanup);
                 }
                 else
@@ -832,12 +840,13 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             if (!TryGetSpeakerCandidateAnchorLocked(in decision, frame.EndSampleExclusive, out long anchorSample, out trigger))
                 return false;
 
+            long maxEndSample = _options.PlaybackMaxCandidateMs > 0 ? NearEndCaptureState.SaturatingAdd(anchorSample, _options.MaxCandidateSamples) : 0;
             var anchor = new SpeakerCandidateAnchor(
                 SpeakerVerificationPurpose.BargeInCommand,
                 decision.StreamEpoch,
                 anchorSample,
                 frame.EndSampleExclusive,
-                MaxEndSampleExclusive: NearEndCaptureState.SaturatingAdd(anchorSample, _options.MaxCandidateSamples),
+                MaxEndSampleExclusive: maxEndSample,
                 StrongUpstreamEvidence: strongNearEnd,
                 OwnerTurnId: ownerTurnId);
             generation = ss.BeginDeferred(candidateId, in anchor, out retirement);
@@ -1077,7 +1086,17 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
             NearEndCapturePlan pendingPlan = pending.Plan;
             BargeInDecision pendingDecision = pending.Lease.Decision;
-            intent = NearEndCaptureState.PlanActivation(in pendingPlan, in pendingDecision, streamEpoch, retainedStart, endSample, _timeline, _options.PreRollSamples, ComputeMaxCandidateAgeSamples(), allowVadFallback);
+            intent = NearEndCaptureState.PlanActivation(
+                in pendingPlan,
+                in pendingDecision,
+                streamEpoch,
+                retainedStart,
+                endSample,
+                _timeline,
+                _options.PreRollSamples,
+                ComputeMaxCandidateAgeSamples(),
+                allowVadFallback,
+                _options.RecognitionAudioLimitSamples);
             if (!intent.CanActivate)
                 return false;
 
@@ -1401,8 +1420,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
     private PlaybackDuckingPolicy.Command RestoreDuckingLocked() => _duckingPolicy?.Restore() ?? PlaybackDuckingPolicy.Command.None;
 
-    private long ComputeMaxCandidateAgeSamples()
-        => AssistantAudioFormat.SamplesFromMilliseconds(_options.PlaybackMaxCandidateMs, _audioFormat.AudioSampleRate, _audioFormat.AudioChannels);
+    private long ComputeMaxCandidateAgeSamples() => _options.MaxCandidateAgeSamples;
 
     private readonly record struct ActiveCaptureAudioStats(string PreRollSource, int PreRollSamples, long DirectFeedSamples);
 

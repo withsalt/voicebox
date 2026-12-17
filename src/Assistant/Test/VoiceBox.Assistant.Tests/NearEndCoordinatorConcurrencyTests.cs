@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Playback;
+using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
@@ -9,6 +10,7 @@ using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
+using VoiceBox.Assistant.Modules.BargeIn.State;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Models;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
@@ -276,6 +278,383 @@ public sealed class NearEndCoordinatorConcurrencyTests
         Assert.False(rebased.Plan.PreferEndpointVadStart);
     }
 
+    [Fact]
+    public void NearEndCaptureState_PlaybackRecognitionAudioLimitMs_CapsPreConfirmationAcrossAllPathsWithoutTruncatingPostConfirmationAudio()
+    {
+        var audioFormat = new AssistantAudioFormat(new AudioRecordInputAdapter(new FakeAudioRecordService()), 16000, 1);
+        var cappedOptions = new VoiceAssistantBargeInOptions
+        {
+            Enable = true,
+            PlaybackRecognitionAudioLimitMs = 100,
+            ActiveNearEndPreRollMs = 0,
+        };
+        BargeInRuntimeOptions cappedRuntime = BargeInRuntimeOptions.From(cappedOptions, audioFormat, identityRequired: false);
+        var timeline = new Modules.BargeIn.State.NearEndTimeline(cappedRuntime.ReservoirSamples);
+        timeline.Add(new float[16000], new CaptureRange(1, 1, 1, 0, 16000, 1), hasDiscontinuity: false);
+
+        var decision = new BargeInDecision(
+            BargeInAction.Interrupt,
+            18,
+            18,
+            0,
+            0,
+            360,
+            360,
+            180,
+            360,
+            360,
+            1,
+            0,
+            0,
+            0,
+            "test",
+            1,
+            10240,
+            16000,
+            false,
+            true) with
+        {
+            FirstAcceptedStartSample = 10240,
+        };
+
+        // 1. main-timeline (pure DTD): capped at 100 ms (1600 samples) before confirmation anchor 16000.
+        Assert.True(NearEndCaptureState.TryBuildPlan(in decision, timeline, 0, -1, cappedRuntime, audioFormat, out NearEndCapturePlan dtdPlan));
+        Assert.Equal("main-timeline", dtdPlan.Source);
+        Assert.Equal(14400, dtdPlan.StartSample);
+        bool dtdSnapped = NearEndCaptureState.TrySnapshotPlan(
+            in dtdPlan,
+            in decision,
+            timeline,
+            cappedRuntime.TimelineAlignedAudioLimitSamples,
+            out ActiveNearEndPreRollSelection dtdSelection,
+            out _);
+        Assert.True(dtdSnapped);
+        Assert.Equal(1600, dtdSelection.Samples);
+
+        // 2. main-candidate (speaker anchor at 3200): also capped at 100 ms before confirmation anchor 16000.
+        bool candidateBuilt = NearEndCaptureState.TryBuildPlan(
+            in decision,
+            timeline,
+            candidateStreamEpoch: 1,
+            candidateMainStartSample: 3200,
+            cappedRuntime,
+            audioFormat,
+            out NearEndCapturePlan candidatePlan);
+        Assert.True(candidateBuilt);
+        Assert.Equal("main-candidate", candidatePlan.Source);
+        Assert.Equal(14400, candidatePlan.StartSample);
+        bool candidateSnapped = NearEndCaptureState.TrySnapshotPlan(
+            in candidatePlan,
+            in decision,
+            timeline,
+            cappedRuntime.TimelineAlignedAudioLimitSamples,
+            out ActiveNearEndPreRollSelection candidateSelection,
+            out _);
+        Assert.True(candidateSnapped);
+        Assert.Equal(1600, candidateSelection.Samples);
+
+        // 3. main-vad-timeline (located VAD start at 3200): also capped at 100 ms before confirmation anchor 16000.
+        timeline.BeginCandidate();
+        timeline.ExtendCandidate(streamEpoch: 1, startSample: 3200, endSample: 16000);
+        Assert.True(NearEndCaptureState.TryBuildPlan(in decision, timeline, 0, -1, cappedRuntime, audioFormat, out NearEndCapturePlan vadPlan));
+        Assert.Equal("main-vad-timeline", vadPlan.Source);
+        Assert.Equal(14400, vadPlan.StartSample);
+        bool vadSnapped = NearEndCaptureState.TrySnapshotPlan(
+            in vadPlan,
+            in decision,
+            timeline,
+            cappedRuntime.TimelineAlignedAudioLimitSamples,
+            out ActiveNearEndPreRollSelection vadSelection,
+            out _);
+        Assert.True(vadSnapped);
+        Assert.Equal(1600, vadSelection.Samples);
+
+        // 4. Post-confirmation live audio [16000, 19200) (200 ms) must NOT be truncated in immediate snapshot or delayed activation!
+        timeline.Add(new float[3200], new CaptureRange(1, 2, 2, 16000, 19200, 2), hasDiscontinuity: false);
+        bool postConfirmSnapped = NearEndCaptureState.TrySnapshotPlan(
+            in vadPlan,
+            in decision,
+            timeline,
+            cappedRuntime.TimelineAlignedAudioLimitSamples,
+            out ActiveNearEndPreRollSelection postConfirmSnap,
+            out _);
+        Assert.True(postConfirmSnapped);
+        Assert.Equal(14400, postConfirmSnap.SelectedStartSample);
+        Assert.Equal(19200, postConfirmSnap.SelectedEndSample);
+        Assert.Equal(4800, postConfirmSnap.Samples);
+
+        // 5. Delayed PlanCommit with late locatedVadStart=3200 must remain clamped to 14400.
+        var pendingPlan = dtdPlan with
+        {
+            PreferEndpointVadStart = true,
+            Ready = false,
+        };
+        var pendingLease = new NearEndConfirmationLease(
+            OperationId: 7,
+            CandidateId: default,
+            OwnerTurnId: 1,
+            CapturePlan: pendingPlan,
+            Selection: NearEndCaptureState.CreatePendingSelection(in pendingPlan, in decision),
+            InitialAudio: [],
+            Decision: decision,
+            EndpointVadCandidate: false,
+            IdentityRequired: false,
+            IdentityAuthorized: false,
+            SpeakerResult: default);
+        NearEndCaptureState.CommitIntent commitIntent = NearEndCaptureState.PlanCommit(
+            in pendingLease,
+            committedStreamEpoch: 1,
+            timelineGeneration: timeline.Generation,
+            timelineEndSample: 19200,
+            locatedVadStart: (timeline.Generation, 3200),
+            resumedSpeechEndSample: 0,
+            endpointUnownedObserved: false,
+            preRollSamples: 0,
+            recognitionAudioLimitSamples: cappedRuntime.RecognitionAudioLimitSamples);
+        Assert.True(commitIntent.IsPending);
+        Assert.Equal(14400, commitIntent.PendingPlan.StartSample);
+
+        // 6. Delayed PlanActivation with PreferEndpointVadStart=true (VAD at 3200) must clamp pre-confirmation to 14400 while preserving full [16000, 19200).
+        NearEndCaptureState.ActivationIntent activationIntent = NearEndCaptureState.PlanActivation(
+            in pendingPlan,
+            in decision,
+            streamEpoch: 1,
+            retainedStartSample: 0,
+            endSample: 19200,
+            timeline,
+            preRollSamples: 0,
+            maxCandidateAgeSamples: cappedRuntime.MaxCandidateAgeSamples,
+            allowVadFallback: false,
+            recognitionAudioLimitSamples: cappedRuntime.RecognitionAudioLimitSamples);
+        Assert.True(activationIntent.CanActivate);
+        Assert.True(activationIntent.LocatedVad);
+        Assert.Equal(14400, activationIntent.StartSample);
+        Assert.Equal(19200, activationIntent.EndSampleExclusive);
+
+        // 7. Unlimited (PlaybackRecognitionAudioLimitMs = 0) preserves full VAD start 3200.
+        var unlimitedLimitOptions = new VoiceAssistantBargeInOptions
+        {
+            Enable = true,
+            PlaybackRecognitionAudioLimitMs = 0,
+            ActiveNearEndPreRollMs = 0,
+        };
+        BargeInRuntimeOptions unlimitedLimitRuntime = BargeInRuntimeOptions.From(unlimitedLimitOptions, audioFormat, identityRequired: false);
+        bool unlimitedBuilt = NearEndCaptureState.TryBuildPlan(
+            in decision,
+            timeline,
+            0,
+            -1,
+            unlimitedLimitRuntime,
+            audioFormat,
+            out NearEndCapturePlan unlimitedLimitPlan);
+        Assert.True(unlimitedBuilt);
+        Assert.Equal("main-vad-timeline", unlimitedLimitPlan.Source);
+        Assert.Equal(3200, unlimitedLimitPlan.StartSample);
+
+        // 8. ActiveNearEndPreRollMs (360 ms) > PlaybackRecognitionAudioLimitMs (100 ms): pre-roll must NOT exceed recognition limit.
+        var largePreRollOptions = new VoiceAssistantBargeInOptions
+        {
+            Enable = true,
+            PlaybackRecognitionAudioLimitMs = 100,
+            ActiveNearEndPreRollMs = 360,
+        };
+        BargeInRuntimeOptions largePreRollRuntime = BargeInRuntimeOptions.From(largePreRollOptions, audioFormat, identityRequired: false);
+        Assert.True(NearEndCaptureState.TryBuildPlan(in decision, timeline, 0, -1, largePreRollRuntime, audioFormat, out NearEndCapturePlan preRollPlan));
+        Assert.Equal(14400, preRollPlan.StartSample);
+
+        // 9. PlanCommit else-if defensive clamp (without locatedVadStart) and PlanActivation with allowVadFallback=true.
+        var unclampedPendingPlan = new NearEndCapturePlan(
+            StreamEpoch: 1,
+            StartSample: 3200,
+            Source: "main-timeline",
+            EndpointVadCandidate: false,
+            PreferEndpointVadStart: true,
+            Ready: false);
+        var unclampedLease = pendingLease with
+        {
+            CapturePlan = unclampedPendingPlan,
+        };
+        NearEndCaptureState.CommitIntent clampedNoVadCommit = NearEndCaptureState.PlanCommit(
+            in unclampedLease,
+            committedStreamEpoch: 1,
+            timelineGeneration: timeline.Generation,
+            timelineEndSample: 19200,
+            locatedVadStart: null,
+            resumedSpeechEndSample: 0,
+            endpointUnownedObserved: false,
+            preRollSamples: 0,
+            recognitionAudioLimitSamples: cappedRuntime.RecognitionAudioLimitSamples);
+        Assert.True(clampedNoVadCommit.IsPending);
+        Assert.Equal(14400, clampedNoVadCommit.PendingPlan.StartSample);
+
+        timeline.RestartCandidate();
+        NearEndCaptureState.ActivationIntent fallbackActivation = NearEndCaptureState.PlanActivation(
+            in unclampedPendingPlan,
+            in decision,
+            streamEpoch: 1,
+            retainedStartSample: 0,
+            endSample: 19200,
+            timeline,
+            preRollSamples: 0,
+            maxCandidateAgeSamples: cappedRuntime.MaxCandidateAgeSamples,
+            allowVadFallback: true,
+            recognitionAudioLimitSamples: cappedRuntime.RecognitionAudioLimitSamples);
+        Assert.True(fallbackActivation.CanActivate);
+        Assert.False(fallbackActivation.LocatedVad);
+        Assert.Equal(14400, fallbackActivation.StartSample);
+        Assert.Equal(19200, fallbackActivation.EndSampleExclusive);
+    }
+
+    [Fact]
+    public void BargeInRuntimeOptions_MinDurationAndMaxCandidateMs_NormalizeDefaultAndUnlimitedConsistently()
+    {
+        var audioFormat = new AssistantAudioFormat(new AudioRecordInputAdapter(new FakeAudioRecordService()), 16000, 1);
+
+        // MinDurationMs: omitted (180), explicit 0 (-> 180), explicit positive (260).
+        var omittedOptions = new VoiceAssistantBargeInOptions
+        {
+            Enable = true,
+        };
+        var explicitZeroOptions = new VoiceAssistantBargeInOptions
+        {
+            Enable = true,
+            MinDurationMs = 0,
+            PlaybackMaxCandidateMs = 0,
+        };
+        var explicitPositiveOptions = new VoiceAssistantBargeInOptions
+        {
+            Enable = true,
+            MinDurationMs = 260,
+            PlaybackMaxCandidateMs = 500,
+        };
+        BargeInRuntimeOptions omitted = BargeInRuntimeOptions.From(omittedOptions, audioFormat, identityRequired: false);
+        BargeInRuntimeOptions explicitZero = BargeInRuntimeOptions.From(explicitZeroOptions, audioFormat, identityRequired: false);
+        BargeInRuntimeOptions explicitPositive = BargeInRuntimeOptions.From(explicitPositiveOptions, audioFormat, identityRequired: false);
+
+        Assert.Equal(180, omitted.MinDurationMs);
+        Assert.Equal(180, explicitZero.MinDurationMs);
+        Assert.Equal(260, explicitPositive.MinDurationMs);
+        Assert.Equal(19200, omitted.MaxCandidateAgeSamples);
+        Assert.Equal(long.MaxValue, explicitZero.MaxCandidateAgeSamples);
+        Assert.Equal(8000, explicitPositive.MaxCandidateAgeSamples);
+
+        // PlaybackMaxCandidateMs = 0 selects located VAD start (800 ms age and even 1500 ms age within reservoir);
+        // explicit positive 500 ms rejects 800 ms age and accepts 400 ms age.
+        var decision = new BargeInDecision(
+            BargeInAction.Interrupt,
+            18,
+            18,
+            0,
+            0,
+            360,
+            360,
+            180,
+            360,
+            360,
+            1,
+            0,
+            0,
+            0,
+            "test",
+            1,
+            10240,
+            16000,
+            false,
+            true) with
+        {
+            FirstAcceptedStartSample = 10240,
+        };
+
+        var timeline = new Modules.BargeIn.State.NearEndTimeline(explicitZero.ReservoirSamples);
+        timeline.Add(new float[16000], new CaptureRange(1, 1, 1, 0, 16000, 1), hasDiscontinuity: false);
+        timeline.BeginCandidate();
+        timeline.ExtendCandidate(streamEpoch: 1, startSample: 3200, endSample: 16000);
+
+        Assert.True(NearEndCaptureState.TryBuildPlan(in decision, timeline, 0, -1, explicitZero, audioFormat, out NearEndCapturePlan unlimitedPlan));
+        Assert.Equal("main-vad-timeline", unlimitedPlan.Source);
+        Assert.Equal(0, unlimitedPlan.StartSample);
+
+        // Also test 1500 ms age (24000 samples > default 1200 ms) with PlaybackMaxCandidateMs=0 and PlaybackRecognitionAudioLimitMs=0:
+        // must still select main-vad-timeline, bounded only by physical reservoir retention.
+        var fullyUnlimitedOptions = new VoiceAssistantBargeInOptions
+        {
+            Enable = true,
+            PlaybackMaxCandidateMs = 0,
+            PlaybackRecognitionAudioLimitMs = 0,
+            ActiveNearEndPreRollMs = 0,
+        };
+        BargeInRuntimeOptions fullyUnlimited = BargeInRuntimeOptions.From(fullyUnlimitedOptions, audioFormat, identityRequired: false);
+        var longTimeline = new NearEndTimeline(fullyUnlimited.ReservoirSamples);
+        longTimeline.Add(new float[24000], new CaptureRange(1, 1, 1, 0, 24000, 1), hasDiscontinuity: false);
+        longTimeline.BeginCandidate();
+        longTimeline.ExtendCandidate(streamEpoch: 1, startSample: 0, endSample: 24000);
+        var longDecision = decision with
+        {
+            StartSample = 18240,
+            FirstAcceptedStartSample = 18240,
+            EndSampleExclusive = 24000,
+        };
+        bool longUnlimitedBuilt = NearEndCaptureState.TryBuildPlan(
+            in longDecision,
+            longTimeline,
+            0,
+            -1,
+            fullyUnlimited,
+            audioFormat,
+            out NearEndCapturePlan longUnlimitedPlan);
+        Assert.True(longUnlimitedBuilt);
+        Assert.Equal("main-vad-timeline", longUnlimitedPlan.Source);
+        Assert.Equal(0, longUnlimitedPlan.StartSample);
+
+        bool defaultRejectedLong = NearEndCaptureState.TryBuildPlan(
+            in longDecision,
+            longTimeline,
+            0,
+            -1,
+            omitted,
+            audioFormat,
+            out NearEndCapturePlan defaultRejectedLongPlan);
+        Assert.True(defaultRejectedLong);
+        Assert.Equal("main-timeline", defaultRejectedLongPlan.Source);
+
+        Assert.True(NearEndCaptureState.TryBuildPlan(in decision, timeline, 0, -1, explicitPositive, audioFormat, out NearEndCapturePlan rejectedPlan));
+        Assert.Equal("main-timeline", rejectedPlan.Source);
+
+        timeline.RestartCandidate();
+        timeline.ExtendCandidate(streamEpoch: 1, startSample: 9600, endSample: 16000);
+        Assert.True(NearEndCaptureState.TryBuildPlan(in decision, timeline, 0, -1, explicitPositive, audioFormat, out NearEndCapturePlan acceptedShortPlan));
+        Assert.Equal("main-vad-timeline", acceptedShortPlan.Source);
+
+        // Validator still allows PlaybackMaxCandidateMs=0 without speaker confirmation, and rejects it when both speaker confirmation & barge-in are enabled.
+        var noSpeakerOptions = new VoiceAssistantOptions
+        {
+            BargeIn = new VoiceAssistantBargeInOptions
+            {
+                Enable = true,
+                PlaybackMaxCandidateMs = 0,
+                MinDurationMs = 0,
+            },
+        };
+        VoiceAssistantOptionsValidator.Validate(noSpeakerOptions, nameof(noSpeakerOptions));
+
+        var speakerAndBargeInOptions = new VoiceAssistantOptions
+        {
+            BargeIn = new VoiceAssistantBargeInOptions
+            {
+                Enable = true,
+                PlaybackMaxCandidateMs = 0,
+            },
+            Speaker = new VoiceAssistantSpeakerOptions
+            {
+                Confirmation = new SpeakerConfirmationOptions
+                {
+                    Enable = true,
+                },
+            },
+        };
+        Assert.Throws<ArgumentException>(() => VoiceAssistantOptionsValidator.Validate(speakerAndBargeInOptions, nameof(speakerAndBargeInOptions)));
+    }
+
     private static async IAsyncEnumerable<SpeakableTextDelta> HoldOpenAsync(TaskCompletionSource started, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         started.TrySetResult();
@@ -296,7 +675,12 @@ public sealed class NearEndCoordinatorConcurrencyTests
 
     private sealed class StubPlaybackBargeInDetector : IPlaybackBargeInDetector
     {
-        public DtdProcessBatch Push(in DuplexAudioFrame frame, RenderDelayHint? primaryAecDelay, bool decisionEnabled, bool echoLearningEnabled) => default;
+        public DtdProcessBatch Push(
+            in DuplexAudioFrame frame,
+            RenderDelayHint? primaryAecDelay,
+            bool decisionEnabled,
+            bool echoLearningEnabled,
+            bool qualityObservationEnabled = false) => default;
         public BargeInDecision GetRecentDecision(TimeSpan window, int minDurationMs, float minRms) => default;
         public RenderAwareBargeInSnapshot GetSnapshot() => default;
         public void ResetDecisionState() { }

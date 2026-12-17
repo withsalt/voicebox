@@ -179,7 +179,12 @@ public sealed class CompositionTests
 
     private sealed class StubBargeInDetector : IPlaybackBargeInDetector
     {
-        public DtdProcessBatch Push(in DuplexAudioFrame frame, RenderDelayHint? primaryAecDelay, bool decisionEnabled, bool echoLearningEnabled) => default;
+        public DtdProcessBatch Push(
+            in DuplexAudioFrame frame,
+            RenderDelayHint? primaryAecDelay,
+            bool decisionEnabled,
+            bool echoLearningEnabled,
+            bool qualityObservationEnabled = false) => default;
         public RenderAwareBargeInSnapshot GetSnapshot() => default;
         public BargeInDecision GetRecentDecision(TimeSpan window, int minDurationMs, float minRms) => default;
         public void ResetDecisionState() { }

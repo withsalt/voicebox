@@ -35,7 +35,7 @@ namespace VoiceBox.Assistant.Runtime.Lifecycle;
 /// run cancellation scope, fault convergence, event subscriptions, fixed module topology
 /// startup/rollback/shutdown, and assistant-owned resource disposal.
 /// </summary>
-internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
+internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IAsyncDisposable
 {
     private readonly object _lock = new();
     private readonly AssistantTaskSupervisor _tasks;
@@ -48,6 +48,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
     private CancellationToken _runToken;
     private Task _startupTask = Task.CompletedTask;
     private Task? _stopTask;
+    private Task? _disposeTask;
     private int _lifecycleState = (int)AssistantRuntimeLifecycleState.Created;
     private int _publishedState = (int)AssistantState.Idle;
     private int _stopping;
@@ -268,18 +269,38 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
 
     public void Dispose()
     {
+        RuntimeBindings? runtime = _runtime;
+        bool onDispatchThread = runtime?.Events.IsOnDispatchThread == true;
+        Task disposeTask = BeginDispose(deferAsync: onDispatchThread);
+        if (!onDispatchThread)
+        {
+            try { disposeTask.GetAwaiter().GetResult(); } catch { }
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Task disposeTask = BeginDispose(deferAsync: true);
+        return disposeTask.IsCompleted ? ValueTask.CompletedTask : new ValueTask(disposeTask);
+    }
+
+    private Task BeginDispose(bool deferAsync)
+    {
         bool neverStarted;
         Task startupTask;
         CancellationTokenSource? runCts;
         TaskCompletionSource? stopCompletion;
         Task stopTask;
+        TaskCompletionSource disposeCompletion;
 
         lock (_lock)
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
-                return;
+                return _disposeTask ?? Task.CompletedTask;
 
             Volatile.Write(ref _stopping, 1);
+            disposeCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _disposeTask = disposeCompletion.Task;
             neverStarted = State == AssistantRuntimeLifecycleState.Created;
             if (neverStarted)
             {
@@ -298,37 +319,94 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
         RuntimeBindings? runtime = _runtime;
         if (runtime is null)
         {
-            CancelRun();
-            try { Interlocked.Exchange(ref _runCts, null)?.Dispose(); } catch { }
-            return;
+            try
+            {
+                CancelRun();
+                try { Interlocked.Exchange(ref _runCts, null)?.Dispose(); } catch { }
+            }
+            finally
+            {
+                disposeCompletion.TrySetResult();
+            }
+            return disposeCompletion.Task;
         }
 
         if (neverStarted)
         {
-            // Bug #9b guarantee: disposing an unstarted instance never starts the control or event workers.
-            runtime.Mailbox.FailAllPending();
-            try { runtime.Mailbox.Dispose(); } catch { }
-            try { runtime.Events.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
-            DisposeRuntimeResources(runtime);
-            return;
+            try
+            {
+                // Bug #9b guarantee: disposing an unstarted instance never starts the control or event workers.
+                runtime.Mailbox.FailAllPending();
+                try { runtime.Mailbox.Dispose(); } catch { }
+                try { runtime.Events.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+                DisposeRuntimeResources(runtime);
+            }
+            finally
+            {
+                disposeCompletion.TrySetResult();
+            }
+            return disposeCompletion.Task;
         }
 
+        // Prevent new work immediately before either synchronous or deferred finalization.
+        runtime.Gate.Close();
         stopTask = StartPreparedStop(stopTask, startupTask, runCts, stopCompletion);
-        try { stopTask.GetAwaiter().GetResult(); } catch { }
-        runtime.Mailbox.FailPendingSignals();
-        try { runtime.Mailbox.DrainAndCloseIngressAsync().GetAwaiter().GetResult(); }
-        catch { }
 
-        runtime.Mailbox.FailAllPending();
-        runtime.Mailbox.RequestStop();
-        try { runtime.Mailbox.WaitForCompletion(); } catch { }
-        runtime.Engine.ResetSessionTracking();
-        try { runtime.Mailbox.Dispose(); } catch { }
-        try { runtime.Events.DrainAsync().GetAwaiter().GetResult(); } catch { }
-        try { runtime.Events.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
-        DisposeRuntimeResources(runtime);
-        lock (_lock)
-            Volatile.Write(ref _lifecycleState, (int)AssistantRuntimeLifecycleState.Disposed);
+        if (deferAsync)
+        {
+            _ = _tasks.Track(
+                Task.Run(() => FinalizeDisposeAsync(runtime, stopTask, disposeCompletion)),
+                "runtime.deferred-dispose",
+                ownerTurnId: null,
+                awaitOnStop: false);
+            return disposeCompletion.Task;
+        }
+
+        try
+        {
+            try { stopTask.GetAwaiter().GetResult(); } catch { }
+            runtime.Mailbox.FailPendingSignals();
+            try { runtime.Mailbox.DrainAndCloseIngressAsync().GetAwaiter().GetResult(); } catch { }
+            runtime.Mailbox.FailAllPending();
+            runtime.Mailbox.RequestStop();
+            try { runtime.Mailbox.WaitForCompletion(); } catch { }
+            runtime.Engine.ResetSessionTracking();
+            try { runtime.Mailbox.Dispose(); } catch { }
+            try { runtime.Events.DrainAsync().GetAwaiter().GetResult(); } catch { }
+            try { runtime.Events.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+            DisposeRuntimeResources(runtime);
+            lock (_lock)
+                Volatile.Write(ref _lifecycleState, (int)AssistantRuntimeLifecycleState.Disposed);
+        }
+        finally
+        {
+            disposeCompletion.TrySetResult();
+        }
+        return disposeCompletion.Task;
+    }
+
+    private async Task FinalizeDisposeAsync(RuntimeBindings runtime, Task stopTask, TaskCompletionSource disposeCompletion)
+    {
+        try
+        {
+            try { await stopTask.ConfigureAwait(false); } catch { }
+            runtime.Mailbox.FailPendingSignals();
+            try { await runtime.Mailbox.DrainAndCloseIngressAsync().ConfigureAwait(false); } catch { }
+            runtime.Mailbox.FailAllPending();
+            runtime.Mailbox.RequestStop();
+            try { await runtime.Mailbox.WaitForCompletionAsync().ConfigureAwait(false); } catch { }
+            runtime.Engine.ResetSessionTracking();
+            try { runtime.Mailbox.Dispose(); } catch { }
+            try { await runtime.Events.DrainAsync().ConfigureAwait(false); } catch { }
+            try { await runtime.Events.DisposeAsync().ConfigureAwait(false); } catch { }
+            DisposeRuntimeResources(runtime);
+            lock (_lock)
+                Volatile.Write(ref _lifecycleState, (int)AssistantRuntimeLifecycleState.Disposed);
+        }
+        finally
+        {
+            disposeCompletion.TrySetResult();
+        }
     }
 
     private void DisposeRuntimeResources(RuntimeBindings runtime)
@@ -375,11 +453,11 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable
 
         try { runCts?.Cancel(); } catch { }
         _runtime?.Mailbox.FailPendingSignals();
-        _ = _tasks.Track(
-            CompleteStopAfterStartupAsync(startupTask, runCts, stopCompletion),
-            "runtime.stop-after-startup",
-            ownerTurnId: null,
-            awaitOnStop: false);
+        bool onDispatchThread = _runtime?.Events.IsOnDispatchThread == true;
+        Task runner = onDispatchThread
+            ? Task.Run(() => CompleteStopAfterStartupAsync(startupTask, runCts, stopCompletion))
+            : CompleteStopAfterStartupAsync(startupTask, runCts, stopCompletion);
+        _ = _tasks.Track(runner, "runtime.stop-after-startup", ownerTurnId: null, awaitOnStop: false);
         return stopTask;
     }
 

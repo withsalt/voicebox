@@ -56,7 +56,7 @@ internal sealed class RecognitionPipeline
 
     /// <summary>
     /// Synchronously creates and registers a <see cref="RecognitionSession"/> for <paramref name="turnId"/>
-    /// and writes any initial pre-roll / candidate audio directly into its single channel before live frames arrive.
+    /// and attaches any sample-bounded initial pre-roll / candidate audio to be drained strictly before live channel chunks.
     /// </summary>
     public RecognitionSession? OpenSession(
         long turnId,
@@ -73,17 +73,11 @@ internal sealed class RecognitionPipeline
         capacityOverflow = false;
         var session = new RecognitionSession(turnId, operationId, captureAudio: _audioSnapshots is not null, runToken: runToken, owner: this);
 
-        if (initialAudio is { Count: > 0 })
+        if (!session.TryAttachInitialAudio(initialAudio))
         {
-            for (int i = 0; i < initialAudio.Count; i++)
-            {
-                if (!session.TryFeedOwnedAudio(initialAudio[i]))
-                {
-                    session.MarkTerminal();
-                    capacityOverflow = true;
-                    return null;
-                }
-            }
+            session.MarkTerminal();
+            capacityOverflow = true;
+            return null;
         }
 
         lock (_lock)

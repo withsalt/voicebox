@@ -16,10 +16,12 @@ internal sealed class BargeInRuntimeOptions
         int preRollSamples,
         int timelineAlignedAudioLimitSamples,
         int maxCandidateSamples,
+        long maxCandidateAgeSamples,
+        long recognitionAudioLimitSamples,
         int drainTimeoutSamples)
     {
         Enable = options.Enable;
-        MinDurationMs = options.MinDurationMs;
+        MinDurationMs = VoiceAssistantBargeInOptions.NormalizeMinDurationMs(options.MinDurationMs);
         MinRms = options.MinRms;
         ActiveNearEndWindowMs = options.ActiveNearEndWindowMs;
         PlaybackMaxCandidateMs = options.PlaybackMaxCandidateMs;
@@ -32,6 +34,8 @@ internal sealed class BargeInRuntimeOptions
         PreRollSamples = preRollSamples;
         TimelineAlignedAudioLimitSamples = timelineAlignedAudioLimitSamples;
         MaxCandidateSamples = maxCandidateSamples;
+        MaxCandidateAgeSamples = maxCandidateAgeSamples;
+        RecognitionAudioLimitSamples = recognitionAudioLimitSamples;
         DrainTimeoutSamples = drainTimeoutSamples;
     }
 
@@ -63,6 +67,10 @@ internal sealed class BargeInRuntimeOptions
 
     public int MaxCandidateSamples { get; }
 
+    public long MaxCandidateAgeSamples { get; }
+
+    public long RecognitionAudioLimitSamples { get; }
+
     public int DrainTimeoutSamples { get; }
 
     public static BargeInRuntimeOptions From(VoiceAssistantBargeInOptions options, AssistantAudioFormat audioFormat, bool identityRequired)
@@ -72,22 +80,21 @@ internal sealed class BargeInRuntimeOptions
 
         int timelineAlignedAudioLimitMs = ComputeTimelineAlignedAudioLimitMs(options, identityRequired);
         int reservoirMs = Math.Max(timelineAlignedAudioLimitMs, options.ActiveNearEndWindowMs);
+        long maxCandidateAgeSamples = options.PlaybackMaxCandidateMs > 0
+            ? AssistantAudioFormat.SamplesFromMilliseconds(options.PlaybackMaxCandidateMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels)
+            : long.MaxValue;
+        long recognitionAudioLimitSamples = options.PlaybackRecognitionAudioLimitMs > 0
+            ? AssistantAudioFormat.SamplesFromMilliseconds(options.PlaybackRecognitionAudioLimitMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels)
+            : 0;
         return new BargeInRuntimeOptions(
             options,
             audioFormat.SamplesFromMillisecondsToInt32(reservoirMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
-            audioFormat.SamplesFromMillisecondsToInt32(
-                options.ActiveNearEndPreRollMs,
-                audioFormat.AudioSampleRate,
-                audioFormat.AudioChannels),
+            audioFormat.SamplesFromMillisecondsToInt32(options.ActiveNearEndPreRollMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
             audioFormat.SamplesFromMillisecondsToInt32(timelineAlignedAudioLimitMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
-            audioFormat.SamplesFromMillisecondsToInt32(
-                options.PlaybackMaxCandidateMs,
-                audioFormat.AudioSampleRate,
-                audioFormat.AudioChannels),
-            audioFormat.SamplesFromMillisecondsToInt32(
-                options.ActiveNearEndAudioDrainTimeoutMs,
-                audioFormat.AudioSampleRate,
-                audioFormat.AudioChannels));
+            audioFormat.SamplesFromMillisecondsToInt32(options.PlaybackMaxCandidateMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
+            maxCandidateAgeSamples,
+            recognitionAudioLimitSamples,
+            audioFormat.SamplesFromMillisecondsToInt32(options.ActiveNearEndAudioDrainTimeoutMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels));
     }
 
     private static int ComputeTimelineAlignedAudioLimitMs(VoiceAssistantBargeInOptions options, bool identityRequired)
@@ -97,11 +104,10 @@ internal sealed class BargeInRuntimeOptions
         int speakerCandidateAudioLimitMs = identityRequired
             ? checked(options.ActiveNearEndPreRollMs + options.PlaybackMaxCandidateMs)
             : options.ActiveNearEndPreRollMs;
-        int candidateMs = Math.Max(
-            speakerCandidateAudioLimitMs,
-            Math.Max(
-                checked(options.PlaybackMaxCandidateMs + options.ActiveNearEndPreRollMs),
-                checked(options.ActiveNearEndWindowMs + options.ActiveNearEndPreRollMs)));
+        int candidateWindowMs = Math.Max(
+            checked(options.PlaybackMaxCandidateMs + options.ActiveNearEndPreRollMs),
+            checked(options.ActiveNearEndWindowMs + options.ActiveNearEndPreRollMs));
+        int candidateMs = Math.Max(speakerCandidateAudioLimitMs, Math.Max(candidateWindowMs, options.PlaybackRecognitionAudioLimitMs));
         return checked(candidateMs + options.ActiveNearEndAudioDrainTimeoutMs);
     }
 }

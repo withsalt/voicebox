@@ -30,6 +30,7 @@ internal sealed class RenderReferencePipeline
     private readonly AecMetricsSampler _aecMetrics;
     private readonly PlaybackStartupGuard _playbackStartupGuard;
     private readonly VoiceAssistantBargeInOptions _bargeInOptions;
+    private readonly int _bargeInMinDurationMs;
     private readonly TimeSpan _activeNearEndWindow;
     private readonly ActiveNearEndConversationView _conversation;
     private readonly NearEndCoordinator _nearEnd;
@@ -39,6 +40,7 @@ internal sealed class RenderReferencePipeline
     private readonly SpeechPlaybackCoordinator _playback;
     private readonly BargeInDataPlaneController _faults;
     private readonly ISpeakerVerifier? _speaker;
+    private readonly ResolvedNearEndQuality[]? _resolvedQualityBatch;
     private readonly TimeProvider _timeProvider;
     private long _lastNearEndDiagnosticTimestamp;
     private int _nearEndDiagnosticLogged;
@@ -62,6 +64,7 @@ internal sealed class RenderReferencePipeline
         _aecMetrics = aecMetrics ?? throw new ArgumentNullException(nameof(aecMetrics));
         _playbackStartupGuard = playbackStartupGuard ?? throw new ArgumentNullException(nameof(playbackStartupGuard));
         _bargeInOptions = bargeInOptions ?? throw new ArgumentNullException(nameof(bargeInOptions));
+        _bargeInMinDurationMs = VoiceAssistantBargeInOptions.NormalizeMinDurationMs(_bargeInOptions.MinDurationMs);
         _activeNearEndWindow = TimeSpan.FromMilliseconds(_bargeInOptions.ActiveNearEndWindowMs);
         _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
         _nearEnd = nearEnd ?? throw new ArgumentNullException(nameof(nearEnd));
@@ -71,6 +74,7 @@ internal sealed class RenderReferencePipeline
         _playback = playback ?? throw new ArgumentNullException(nameof(playback));
         _faults = faults ?? throw new ArgumentNullException(nameof(faults));
         _speaker = speaker;
+        _resolvedQualityBatch = speaker is not null ? new ResolvedNearEndQuality[32] : null;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -116,21 +120,34 @@ internal sealed class RenderReferencePipeline
                 playbackTransportActive &&
                 !processingState.HasActiveCapture &&
                 !processingState.HasPendingCandidate;
-            batch = _detector.Push(in frame, delayHint, decisionEnabled, echoLearningEnabled);
+            bool qualityObservationEnabled = _speaker is not null && playbackTransportActive;
+            batch = _detector.Push(in frame, delayHint, decisionEnabled, echoLearningEnabled, qualityObservationEnabled);
+            if (_speaker is not null && _resolvedQualityBatch is { } qualityBatch)
+            {
+                int resolvedCount;
+                while ((resolvedCount = _detector.DrainResolvedQualities(qualityBatch)) > 0)
+                {
+                    for (int i = 0; i < resolvedCount; i++)
+                    {
+                        ResolvedNearEndQuality resolved = qualityBatch[i];
+                        if (resolved.EndSampleExclusive <= resolved.StartSample)
+                            continue;
+
+                        _speaker.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(
+                            resolved.StreamEpoch,
+                            resolved.StartSample,
+                            resolved.EndSampleExclusive,
+                            resolved.NearEndProbability,
+                            resolved.IsNearEndSpeech,
+                            resolved.IsEchoLike));
+                    }
+                }
+            }
+
             debugLogDue = _logger.IsEnabled(LogLevel.Debug) && IsNearEndDiagnosticLogDue();
-            bool needSnapshot = (_speaker is not null && batch.HasObservation) || debugLogDue || _benchmarkProbe is not null;
+            bool needSnapshot = debugLogDue || _benchmarkProbe is not null;
             if (needSnapshot)
                 snapshot = _detector.GetSnapshot();
-            if (_speaker is not null && batch.HasObservation && snapshot.HasObservation && snapshot.LastEndSampleExclusive > snapshot.LastStartSample)
-            {
-                _speaker.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(
-                    snapshot.StreamEpoch,
-                    snapshot.LastStartSample,
-                    snapshot.LastEndSampleExclusive,
-                    snapshot.LatestProbability,
-                    snapshot.LatestNearEndSpeech,
-                    snapshot.LastObservationEchoLike));
-            }
         }
         catch (ObjectDisposedException ex) when (
             _runtime.IsStopping)
@@ -172,7 +189,7 @@ internal sealed class RenderReferencePipeline
         {
             try
             {
-                decision = _detector.GetRecentDecision(_activeNearEndWindow, _bargeInOptions.MinDurationMs, _bargeInOptions.MinRms);
+                decision = _detector.GetRecentDecision(_activeNearEndWindow, _bargeInMinDurationMs, _bargeInOptions.MinRms);
             }
             catch (ObjectDisposedException ex) when (_runtime.IsStopping)
             {

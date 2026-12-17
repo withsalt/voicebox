@@ -6,11 +6,18 @@ namespace VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 
 internal interface IPlaybackBargeInDetector : IDisposable
 {
-    DtdProcessBatch Push(in DuplexAudioFrame frame, RenderDelayHint? primaryAecDelay, bool decisionEnabled, bool echoLearningEnabled);
+    DtdProcessBatch Push(
+        in DuplexAudioFrame frame,
+        RenderDelayHint? primaryAecDelay,
+        bool decisionEnabled,
+        bool echoLearningEnabled,
+        bool qualityObservationEnabled = false);
 
     BargeInDecision GetRecentDecision(TimeSpan window, int minDurationMs, float minRms);
 
     RenderAwareBargeInSnapshot GetSnapshot();
+
+    int DrainResolvedQualities(Span<ResolvedNearEndQuality> destination) => 0;
 
     void ResetDecisionState();
 

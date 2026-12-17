@@ -448,23 +448,49 @@ internal sealed class NearEndCaptureState
     {
         plan = default;
         int preRollSamples = options.PreRollSamples;
-        long maxAgeSamples = AssistantAudioFormat.SamplesFromMilliseconds(options.PlaybackMaxCandidateMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
+        long maxAgeSamples = options.MaxCandidateAgeSamples;
+        long recognitionLimitSamples = options.RecognitionAudioLimitSamples;
         if (timeline.TryGetCandidateStart(in decision, maxAgeSamples, out long vadStreamEpoch, out long vadStartSample, out bool waitForLocation))
         {
-            plan = new NearEndCapturePlan(vadStreamEpoch, Math.Max(0, vadStartSample - preRollSamples), "main-vad-timeline", !timeline.IsCurrentUnowned, PreferEndpointVadStart: false, Ready: false);
+            long startSample = ClampStartToRecognitionLimit(Math.Max(0, vadStartSample - preRollSamples), in decision, vadStreamEpoch, recognitionLimitSamples);
+            plan = new NearEndCapturePlan(
+                vadStreamEpoch,
+                startSample,
+                "main-vad-timeline",
+                !timeline.IsCurrentUnowned,
+                PreferEndpointVadStart: false,
+                Ready: false);
             return true;
         }
 
         if (candidateMainStartSample >= 0)
         {
-            plan = new NearEndCapturePlan(candidateStreamEpoch, Math.Max(0, candidateMainStartSample - preRollSamples), "main-candidate", EndpointVadCandidate: false, PreferEndpointVadStart: waitForLocation, Ready: false);
+            bool hasTimelineBounds = timeline.TryGetBounds(out long timelineEpoch, out _, out long timelineEnd) && timelineEpoch == candidateStreamEpoch;
+            long fallbackEnd = hasTimelineBounds ? timelineEnd : -1;
+            long rawStart = Math.Max(0, candidateMainStartSample - preRollSamples);
+            long startSample = ClampStartToRecognitionLimit(rawStart, in decision, candidateStreamEpoch, recognitionLimitSamples, fallbackEnd);
+            plan = new NearEndCapturePlan(
+                candidateStreamEpoch,
+                startSample,
+                "main-candidate",
+                EndpointVadCandidate: false,
+                PreferEndpointVadStart: waitForLocation,
+                Ready: false);
             return true;
         }
 
         if (!NearEndDecisionRules.HasUsableTimeline(in decision))
             return false;
 
-        plan = new NearEndCapturePlan(decision.StreamEpoch, ComputeDecisionHistoryStart(in decision, options, audioFormat, preRollSamples), "main-timeline", EndpointVadCandidate: false, PreferEndpointVadStart: waitForLocation, Ready: false);
+        long historyStart = ComputeDecisionHistoryStart(in decision, options, audioFormat, preRollSamples);
+        long clampedHistoryStart = ClampStartToRecognitionLimit(historyStart, in decision, decision.StreamEpoch, recognitionLimitSamples);
+        plan = new NearEndCapturePlan(
+            decision.StreamEpoch,
+            clampedHistoryStart,
+            "main-timeline",
+            EndpointVadCandidate: false,
+            PreferEndpointVadStart: waitForLocation,
+            Ready: false);
         return true;
     }
 
@@ -509,7 +535,8 @@ internal sealed class NearEndCaptureState
         (long Generation, long StartSample)? locatedVadStart,
         long resumedSpeechEndSample,
         bool endpointUnownedObserved,
-        int preRollSamples)
+        int preRollSamples,
+        long recognitionAudioLimitSamples = 0)
     {
         BargeInDecision decision = lease.Decision;
         double speechMs = Math.Max(0, decision.AcceptedDurationMs);
@@ -527,12 +554,25 @@ internal sealed class NearEndCaptureState
             NearEndCapturePlan pendingPlan = lease.CapturePlan;
             if (pendingPlan.PreferEndpointVadStart && locatedVadStart is { } located && located.Generation == timelineGeneration)
             {
+                long candidateStart = Math.Min(pendingPlan.StartSample, Math.Max(0, located.StartSample - preRollSamples));
+                long clampedStart = ClampStartToRecognitionLimit(candidateStart, in decision, pendingPlan.StreamEpoch, recognitionAudioLimitSamples);
                 pendingPlan = pendingPlan with
                 {
-                    StartSample = Math.Min(pendingPlan.StartSample, Math.Max(0, located.StartSample - preRollSamples)),
+                    StartSample = clampedStart,
                     EndpointVadCandidate = !endpointUnownedObserved,
                     PreferEndpointVadStart = false,
                 };
+            }
+            else if (recognitionAudioLimitSamples > 0)
+            {
+                long clampedStart = ClampStartToRecognitionLimit(pendingPlan.StartSample, in decision, pendingPlan.StreamEpoch, recognitionAudioLimitSamples);
+                if (clampedStart != pendingPlan.StartSample)
+                {
+                    pendingPlan = pendingPlan with
+                    {
+                        StartSample = clampedStart,
+                    };
+                }
             }
 
             return CommitIntent.Pending(pendingPlan, speechMs, speechOrigin);
@@ -552,7 +592,8 @@ internal sealed class NearEndCaptureState
         NearEndTimeline timeline,
         int preRollSamples,
         long maxCandidateAgeSamples,
-        bool allowVadFallback)
+        bool allowVadFallback,
+        long recognitionAudioLimitSamples = 0)
     {
         bool rebased = streamEpoch != plan.StreamEpoch;
         bool locatedVad = false;
@@ -573,6 +614,7 @@ internal sealed class NearEndCaptureState
                     return ActivationIntent.NotReady;
             }
 
+            desiredStart = ClampStartToRecognitionLimit(desiredStart, in decision, plan.StreamEpoch, recognitionAudioLimitSamples);
             startSample = Math.Max(desiredStart, retainedStartSample);
             if (startSample >= endSample)
                 return ActivationIntent.NotReady;
@@ -604,13 +646,6 @@ internal sealed class NearEndCaptureState
         int candidateMs = Math.Max(options.PlaybackMaxCandidateMs, options.ActiveNearEndWindowMs);
         long candidateSamples = AssistantAudioFormat.SamplesFromMilliseconds(candidateMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
         long historySamples = SaturatingAdd(candidateSamples, preRollSamples);
-
-        if (options.PlaybackRecognitionAudioLimitMs > 0)
-        {
-            long recognitionLimitSamples = AssistantAudioFormat.SamplesFromMilliseconds(options.PlaybackRecognitionAudioLimitMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
-            historySamples = Math.Min(historySamples, recognitionLimitSamples);
-        }
-
         long historyStart = Math.Max(0, decision.EndSampleExclusive - historySamples);
         if (decision.FirstAcceptedStartSample >= 0 && decision.FirstAcceptedStartSample < decision.EndSampleExclusive)
         {
@@ -619,6 +654,37 @@ internal sealed class NearEndCaptureState
         }
 
         return historyStart;
+    }
+
+    private static long ClampStartToRecognitionLimit(
+        long startSample,
+        in BargeInDecision decision,
+        long planStreamEpoch,
+        long recognitionAudioLimitSamples,
+        long fallbackAnchorEndSample = -1)
+    {
+        long floor = ComputeRecognitionAudioFloor(in decision, planStreamEpoch, recognitionAudioLimitSamples, fallbackAnchorEndSample);
+        return Math.Max(startSample, floor);
+    }
+
+    private static long ComputeRecognitionAudioFloor(
+        in BargeInDecision decision,
+        long planStreamEpoch,
+        long recognitionAudioLimitSamples,
+        long fallbackAnchorEndSample)
+    {
+        if (recognitionAudioLimitSamples <= 0)
+            return 0;
+
+        long anchorEndSample;
+        if (NearEndDecisionRules.HasUsableTimeline(in decision) && decision.StreamEpoch == planStreamEpoch)
+            anchorEndSample = decision.EndSampleExclusive;
+        else if (fallbackAnchorEndSample > 0)
+            anchorEndSample = fallbackAnchorEndSample;
+        else
+            return 0;
+
+        return Math.Max(0, anchorEndSample - recognitionAudioLimitSamples);
     }
 
     private Finalization ClaimFinalization(long turnId)

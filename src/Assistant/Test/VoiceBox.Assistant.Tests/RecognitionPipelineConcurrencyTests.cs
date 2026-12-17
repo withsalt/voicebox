@@ -5,6 +5,8 @@ using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel;
 using VoiceBox.Assistant.Kernel.Models;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
+using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
@@ -173,18 +175,256 @@ public sealed class RecognitionPipelineConcurrencyTests
     }
 
     [Fact]
-    public void RecognitionPipeline_InitialAudioOverflow_FailsFastAndReportsCapacityOverflow()
+    public void RecognitionPipeline_InitialAudioSampleLimitOverflow_FailsFastAndReportsCapacityOverflow()
     {
         using var provider = new ControlledAsrService();
         var publisher = new RecordingRecognitionSignalPublisher();
         var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
 
-        List<float[]> oversized = Enumerable.Range(0, RecognitionSession.ChannelCapacity + 1).Select(_ => new[] { 0.1f }).ToList();
+        List<float[]> oversized =
+        [
+            new float[RecognitionSession.MaxInitialAudioSamples],
+            [0.1f],
+        ];
         RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 401, CancellationToken.None, oversized, out bool capacityOverflow);
 
         Assert.Null(session);
         Assert.True(capacityOverflow);
         Assert.Null(pipeline.GetActiveSession(1));
+    }
+
+    [Theory]
+    [InlineData(255)]
+    [InlineData(256)]
+    [InlineData(257)]
+    [InlineData(320)]
+    public async Task RecognitionPipeline_InitialAudioManyChunks_PreservesExactSequenceBeforeLiveChannel(int chunkCount)
+    {
+        using var provider = new ControlledAsrService();
+        var publisher = new RecordingRecognitionSignalPublisher();
+        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        using var runCts = new CancellationTokenSource();
+        publisher.OnStarted = (turnId, sessionId) => Assert.True(pipeline.TryAcceptStartedSession(turnId, sessionId, out _, out _));
+
+        List<float[]> initial = Enumerable.Range(0, chunkCount).Select(i => new[] { i + 1f }).ToList();
+        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 410 + chunkCount, runCts.Token, initial, out bool overflow);
+        Assert.NotNull(session);
+        Assert.False(overflow);
+
+        Assert.True(pipeline.TryFeedAudio(1, [10_000f]));
+        await pipeline.StartProviderSessionAsync(session, runCts.Token);
+        Assert.True(pipeline.TryFeedAudio(1, [20_000f]));
+        RecognitionOutcome outcome = await pipeline.FinishAsync(1, "session-1", TimeSpan.FromMilliseconds(100), runCts.Token);
+
+        Assert.Equal(RecognitionOutcomeKind.Completed, outcome.Kind);
+        float[] actual = provider.GetFedAudio("session-1").SelectMany(static c => c).ToArray();
+        float[] expected = Enumerable.Range(1, chunkCount).Select(static i => (float)i).Concat([10_000f, 20_000f]).ToArray();
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public async Task RecognitionPipeline_SamePcmDifferentInitialChunking_ProducesIdenticalSampleSequence()
+    {
+        float[] pcm = Enumerable.Range(0, 1024).Select(static i => (i + 1) * 0.001f).ToArray();
+        float[] fine = await FeedSplitAsync(chunkSize: 2);
+        float[] coarse = await FeedSplitAsync(chunkSize: 256);
+        Assert.Equal(pcm, fine);
+        Assert.Equal(pcm, coarse);
+
+        async Task<float[]> FeedSplitAsync(int chunkSize)
+        {
+            using var provider = new ControlledAsrService();
+            var publisher = new RecordingRecognitionSignalPublisher();
+            var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+            publisher.OnStarted = (turnId, sessionId) => Assert.True(pipeline.TryAcceptStartedSession(turnId, sessionId, out _, out _));
+
+            var chunks = new List<float[]>();
+            for (int offset = 0; offset < pcm.Length; offset += chunkSize)
+                chunks.Add(pcm.AsSpan(offset, Math.Min(chunkSize, pcm.Length - offset)).ToArray());
+
+            RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 450, CancellationToken.None, chunks, out bool overflow);
+            Assert.NotNull(session);
+            Assert.False(overflow);
+            await pipeline.StartProviderSessionAsync(session, CancellationToken.None);
+            RecognitionOutcome outcome = await pipeline.FinishAsync(1, "session-1", TimeSpan.FromMilliseconds(64), CancellationToken.None);
+            Assert.Equal(RecognitionOutcomeKind.Completed, outcome.Kind);
+            return provider.GetFedAudio("session-1").SelectMany(static c => c).ToArray();
+        }
+    }
+
+    [Fact]
+    public async Task ListeningWithQuietCandidateOver256ChunksThenLoud_StartsAsrWithoutFaultAndAllowsNextTurn()
+    {
+        using var harness = new TestAssistantHarness();
+        harness.Asr.ResultText = "第一轮恢复";
+        Exception? fault = null;
+        harness.Assistant.Faulted += (_, e) => Volatile.Write(ref fault, e.Exception);
+        await harness.Assistant.StartAsync();
+
+        float[] quiet = new float[512];
+        Array.Fill(quiet, 0.019f);
+        float[] loud = new float[512];
+        Array.Fill(loud, 0.2f);
+
+        harness.Vad.EmitSpeechStarted();
+        for (int i = 0; i < 256; i++)
+        {
+            harness.Vad.EmitSpeaking(quiet);
+            if ((i & 31) == 31)
+                await Task.Delay(15);
+        }
+        harness.Vad.EmitSpeaking(loud);
+        harness.Vad.EmitSpeechEnded(TimeSpan.FromSeconds(8.224));
+
+        await harness.WaitForIdleAfterReplyAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(Volatile.Read(ref fault));
+        Assert.Equal(1, harness.Asr.StartCount);
+        Assert.Contains("UserSpoke:第一轮恢复", harness.Events);
+        int expectedSamples = 257 * 512;
+        Assert.Equal(expectedSamples, harness.Asr.FedChunks.Sum(static c => c.Length));
+        Assert.Equal(0.019f, harness.Asr.FedChunks[0][0]);
+        Assert.Equal(0.2f, harness.Asr.FedChunks[^1][0]);
+
+        // Verify next turn remains fully functional.
+        harness.Asr.ResultText = "第二轮正常";
+        float[] nextSpeech = new float[4000];
+        Array.Fill(nextSpeech, 0.25f);
+        harness.Vad.EmitSpeechStarted();
+        harness.Vad.EmitSpeaking(nextSpeech);
+        harness.Vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(250));
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && !harness.Events.Contains("UserSpoke:第二轮正常"))
+            await Task.Delay(15);
+
+        Assert.Null(Volatile.Read(ref fault));
+        Assert.Equal(2, harness.Asr.StartCount);
+        Assert.Contains("UserSpoke:第二轮正常", harness.Events);
+        await harness.Assistant.StopAsync();
+    }
+
+    [Fact]
+    public void BargeInDetector_UnconfirmedCandidateExceedingMaxPendingSamples_RetainsBoundedTailAndAccurateRms()
+    {
+        var detector = new BargeInDetector(minDurationMs: 100, minRms: 0.05f, sampleRate: 16000, channels: 1, maxPendingSamples: 2000);
+        detector.BeginCandidate(interruptedTurnId: 0, new BargeInConfirmationSettings(100, 0.05f));
+
+        float[] quiet = new float[1200];
+        Array.Fill(quiet, 0.01f);
+        Assert.False(detector.AddAudio(quiet));
+        Assert.Equal(1200, detector.CandidateSamples);
+
+        // Second quiet chunk exceeds 2000-sample cap; oldest 400 samples are trimmed cleanly.
+        Assert.False(detector.AddAudio(quiet));
+        Assert.Equal(2000, detector.CandidateSamples);
+
+        // Loud chunk pushes rolling window RMS over 0.05 and trims oldest samples to keep cap at 2000.
+        float[] loud = new float[1000];
+        Array.Fill(loud, 0.1f);
+        Assert.True(detector.AddAudio(loud));
+        Assert.Equal(2000, detector.CandidateSamples);
+
+        List<float[]> audio = detector.TakePendingAudioAndClear();
+        float[] flattened = audio.SelectMany(static c => c).ToArray();
+        Assert.Equal(2000, flattened.Length);
+        Assert.Equal(0.01f, flattened[0]);
+        Assert.Equal(0.01f, flattened[999]);
+        Assert.Equal(0.1f, flattened[1000]);
+        Assert.Equal(0.1f, flattened[1999]);
+    }
+
+    [Fact]
+    public void BargeInDetector_OversizedSingleChunkAndMinSamplesExpansion_StayBoundedAndAccurate()
+    {
+        var detector = new BargeInDetector(minDurationMs: 100, minRms: 0.05f, sampleRate: 16000, channels: 1, maxPendingSamples: 1000);
+        detector.BeginCandidate(interruptedTurnId: 0, new BargeInConfirmationSettings(50, 0.05f));
+
+        // Seed partial head offset before delivering a single chunk larger than the cap.
+        float[] seed = new float[700];
+        Array.Fill(seed, 0.01f);
+        Assert.False(detector.AddAudio(seed));
+        Assert.False(detector.AddAudio(seed));
+
+        float[] giant = new float[1500];
+        Array.Fill(giant, 0.01f, 0, 500);
+        Array.Fill(giant, 0.2f, 500, 1000);
+        Assert.True(detector.AddAudio(giant));
+        Assert.Equal(1000, detector.CandidateSamples);
+        Assert.InRange(detector.ComputeRms(), 0.199, 0.201);
+        float[] kept = detector.TakePendingAudioAndClear().SelectMany(static c => c).ToArray();
+        Assert.Equal(1000, kept.Length);
+        Assert.All(kept, static sample => Assert.Equal(0.2f, sample));
+
+        // When MinDurationMs requires more samples than baseMaxPendingSamples, cap expands and later resets.
+        detector.BeginCandidate(interruptedTurnId: 0, new BargeInConfirmationSettings(200, 0.05f));
+        float[] large = new float[3200];
+        Array.Fill(large, 0.1f);
+        Assert.True(detector.AddAudio(large));
+        Assert.Equal(3200, detector.CandidateSamples);
+
+        detector.BeginCandidate(interruptedTurnId: 0, new BargeInConfirmationSettings(50, 0.05f));
+        Assert.True(detector.AddAudio(large));
+        Assert.Equal(1000, detector.CandidateSamples);
+    }
+
+    [Fact]
+    public async Task RecognitionSession_ClearPendingAudioDuringInitialDrain_AbortsRemainingInitialChunks()
+    {
+        using var provider = new ControlledAsrService();
+        using var allowFirstChunkFinish = new ManualResetEventSlim(false);
+        var firstChunkEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int feedCalls = 0;
+        provider.OnFeedAudio = _ =>
+        {
+            if (Interlocked.Increment(ref feedCalls) == 1)
+            {
+                firstChunkEntered.TrySetResult(true);
+                allowFirstChunkFinish.Wait(TimeSpan.FromSeconds(5));
+            }
+        };
+
+        var session = new RecognitionSession(turnId: 1, operationId: 1);
+        List<float[]> initial = Enumerable.Range(1, 20).Select(static i => new[] { (float)i }).ToList();
+        Assert.True(session.TryAttachInitialAudio(initial));
+        Assert.True(session.TryAttach("clear-initial-1"));
+        Assert.True(session.TryStartFeeding(provider));
+
+        await firstChunkEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        session.ClearPendingAudio();
+        allowFirstChunkFinish.Set();
+
+        // Non-cancelled session remains alive for subsequent live chunks after clearing pending audio.
+        Assert.True(session.TryFeedAudio([99f]));
+        await session.BeginFinishAndDrainAsync(provider, TimeSpan.FromSeconds(5), CancellationToken.None);
+        session.MarkTerminal();
+
+        float[] fed = provider.GetFedAudio("clear-initial-1").SelectMany(static c => c).ToArray();
+        Assert.Equal([1f, 99f], fed);
+    }
+
+    [Fact]
+    public async Task RecognitionPipeline_SpeechEndedBeforeReadyWithOver256InitialChunks_DrainsAllAudioBeforeFinish()
+    {
+        using var provider = new ControlledAsrService();
+        var publisher = new RecordingRecognitionSignalPublisher();
+        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        publisher.OnStarted = (turnId, sessionId) => Assert.True(pipeline.TryAcceptStartedSession(turnId, sessionId, out _, out _));
+
+        List<float[]> initial = Enumerable.Range(1, 260).Select(static i => new[] { (float)i }).ToList();
+        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 460, CancellationToken.None, initial, out bool overflow);
+        Assert.NotNull(session);
+        Assert.False(overflow);
+
+        Assert.True(pipeline.TryFeedAudio(1, [900f]));
+        Assert.True(pipeline.TryMarkSpeechEnded(1, TimeSpan.FromMilliseconds(500), out string? readyBeforeStart));
+        Assert.Null(readyBeforeStart);
+
+        await pipeline.StartProviderSessionAsync(session, CancellationToken.None);
+        RecognitionOutcome outcome = await pipeline.FinishAsync(1, "session-1", TimeSpan.FromMilliseconds(500), CancellationToken.None);
+
+        Assert.Equal(RecognitionOutcomeKind.Completed, outcome.Kind);
+        float[] expected = Enumerable.Range(1, 260).Select(static i => (float)i).Append(900f).ToArray();
+        Assert.Equal(expected, provider.GetFedAudio("session-1").SelectMany(static c => c).ToArray());
     }
 
     [Fact]

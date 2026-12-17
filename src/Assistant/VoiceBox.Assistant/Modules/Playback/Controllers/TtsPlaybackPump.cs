@@ -39,12 +39,14 @@ internal sealed class TtsPlaybackPump
         long? ownerTurnId,
         Action<long>? onPlaybackStarted,
         Action<long, string>? onSpeechScheduled,
-        float[]? scratchBuffer = null)
+        float[]? scratchBuffer = null,
+        SpeechPlaybackRequest? request = null,
+        TimeProvider? timeProvider = null)
     {
         _tts = tts ?? throw new ArgumentNullException(nameof(tts));
         _ttsOptions = ttsOptions;
-        _playbackWriter = new BoundedPlaybackWriter(playback, logger, ownerTurnId, onPlaybackStarted);
-        _drainWaiter = new PlaybackDrainWaiter(playback, logger, tailBufferMs);
+        _playbackWriter = new BoundedPlaybackWriter(playback, logger, ownerTurnId, onPlaybackStarted, request);
+        _drainWaiter = new PlaybackDrainWaiter(playback, logger, tailBufferMs, timeProvider);
         _minSentenceChars = minSentenceChars;
         _prerollMs = prerollMs;
         _resampler = resampler ?? throw new ArgumentNullException(nameof(resampler));

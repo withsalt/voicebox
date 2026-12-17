@@ -1,10 +1,33 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Playback;
+using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Diagnostics.Metrics;
+using VoiceBox.Assistant.Kernel.Models;
+using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
+using VoiceBox.Assistant.Modules.AudioFrontend.Models;
+using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Policies;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.State;
+using VoiceBox.Assistant.Modules.Playback.Controllers;
+using VoiceBox.Assistant.Modules.Playback.Models;
+using VoiceBox.Assistant.Modules.Recognition.Controllers;
+using VoiceBox.Assistant.Modules.Speaker.Contracts;
+using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Speaker.Policies;
+using VoiceBox.Assistant.Runtime.Control;
+using VoiceBox.Assistant.Runtime.Control.State;
+using VoiceBox.Assistant.Runtime.Lifecycle;
+using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
+using VoiceBox.Assistant.Runtime.Pipelines;
+using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Tests.Fakes;
+using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.DTD.RenderAware;
 using VoiceBox.DTD.RenderAware.Models;
@@ -202,6 +225,372 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         Assert.Equal(BargeInAction.Interrupt, decision.Action);
     }
 
+    [Fact]
+    public void RenderAwarePlaybackBargeInDetector_ResetDecisionState_SuppressesDelayedPendingDecisionsWhilePreservingLearning()
+    {
+        const int hop = 320;
+        using var dtd = new StubNearEndDtd();
+        using var detector = new RenderAwarePlaybackBargeInDetector(new VoiceAssistantRenderAwareDtdOptions(), new VoiceAssistantRenderAlignmentOptions(), dtd);
+        float[] mic = Enumerable.Repeat(0.1f, hop).ToArray();
+        float[] render = new float[hop];
+
+        for (int i = 0; i < 26; i++)
+        {
+            var raw = CreateSignalTimeline(i, hop);
+            int delayedIndex = i - 12;
+            CaptureSignalTimeline post = delayedIndex < 0 ? default : CreateSignalTimeline(delayedIndex, hop);
+            var frame = CreateDelayedFrame(i, hop, render, mic, mic, raw, post, gain: 1.0f);
+            if (i == 12)
+            {
+                detector.ResetDecisionState();
+                BargeInDecision atReset = detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0.03f);
+                Assert.Equal(0, atReset.FrameCount);
+                Assert.Equal(BargeInAction.Continue, atReset.Action);
+            }
+
+            detector.Push(in frame, new RenderDelayHint(0, i + 1, IsStable: true), decisionEnabled: i < 12, echoLearningEnabled: false);
+        }
+
+        BargeInDecision afterDelayedResolve = detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0.03f);
+        Assert.Equal(0, afterDelayedResolve.FrameCount);
+        Assert.Equal(BargeInAction.Continue, afterDelayedResolve.Action);
+
+        // Verify post-reset enabled observations still accumulate without any pre-reset pending observations ([0, 3520)) leaking in.
+        // Because TimelinePairResampler retains 1 causal interpolation sample, frames 0..11 enqueue 11 pre-reset observations
+        // covering [0, 3520); Push(i=12) after ResetDecisionState() completes the first post-reset observation [3520, 3840).
+        using var recoveryDtd = new StubNearEndDtd();
+        using var recoveryDetector = new RenderAwarePlaybackBargeInDetector(
+            new VoiceAssistantRenderAwareDtdOptions(),
+            new VoiceAssistantRenderAlignmentOptions(),
+            recoveryDtd);
+        for (int i = 0; i < 35; i++)
+        {
+            var raw = CreateSignalTimeline(i, hop);
+            int delayedIndex = i - 12;
+            CaptureSignalTimeline post = delayedIndex < 0 ? default : CreateSignalTimeline(delayedIndex, hop);
+            var frame = CreateDelayedFrame(i, hop, render, mic, mic, raw, post, gain: 1.0f);
+            if (i == 12)
+                recoveryDetector.ResetDecisionState();
+
+            recoveryDetector.Push(in frame, new RenderDelayHint(0, i + 1, IsStable: true), decisionEnabled: true, echoLearningEnabled: false);
+            if (i == 23)
+            {
+                // All 11 pre-reset pending observations ([0, 3520)) have resolved by i=23; none may enter _decisions.
+                BargeInDecision midDecision = recoveryDetector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0.03f);
+                Assert.Equal(0, midDecision.FrameCount);
+            }
+        }
+
+        // By i=34, exactly 11 post-reset observations ([3520, 7040) = 220 ms < 360 ms window) have resolved.
+        BargeInDecision recoveredDecision = recoveryDetector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0.03f);
+        Assert.Equal(BargeInAction.Interrupt, recoveredDecision.Action);
+        Assert.Equal(11, recoveredDecision.FrameCount);
+        Assert.Equal(11 * hop, recoveredDecision.StartSample);
+
+        // Verify delayed pre-reset echo frames still feed echo learning after ResetDecisionState while staying out of _decisions.
+        using var echoDtd = new AlternatingEchoSpeechDtd(echoCount: 20);
+        using var learningDetector = new RenderAwarePlaybackBargeInDetector(
+            new VoiceAssistantRenderAwareDtdOptions(),
+            new VoiceAssistantRenderAlignmentOptions(),
+            echoDtd);
+        float[] echoRender = Enumerable.Range(0, hop).Select(static k => 0.2f * MathF.Sin(k * 0.065f)).ToArray();
+        float[] cancelled = echoRender.Select(static s => 0.1f * s).ToArray();
+        for (int i = 0; i < 20; i++)
+        {
+            var raw = CreateSignalTimeline(i, hop);
+            int delayedIndex = i - 6;
+            CaptureSignalTimeline post = delayedIndex < 0 ? default : CreateSignalTimeline(delayedIndex, hop);
+            var frame = CreateDelayedFrame(i, hop, echoRender, echoRender, cancelled, raw, post, gain: 1.0f);
+            if (i == 6)
+                learningDetector.ResetDecisionState();
+
+            learningDetector.Push(in frame, new RenderDelayHint(0, i + 1, IsStable: true), decisionEnabled: i < 6, echoLearningEnabled: i < 6);
+        }
+
+        Assert.Equal(0, learningDetector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0.03f).FrameCount);
+        Assert.True(learningDetector.GetSnapshot().TrustedEchoObservationCount > 0);
+    }
+
+    [Fact]
+    public void RenderAwarePlaybackBargeInDetector_PlaybackGainChange_SuppressesDelayedPreGainPendingDecisions()
+    {
+        const int hop = 320;
+        var dtdOptions = new VoiceAssistantRenderAwareDtdOptions
+        {
+            AcousticPathChangeGuardMs = 400,
+        };
+        using var dtd = new StubNearEndDtd();
+        using var detector = new RenderAwarePlaybackBargeInDetector(dtdOptions, new VoiceAssistantRenderAlignmentOptions(), dtd);
+        float[] mic = Enumerable.Repeat(0.15f, hop).ToArray();
+        float[] render = new float[hop];
+
+        for (int i = 0; i < 16; i++)
+        {
+            var raw = CreateSignalTimeline(i, hop);
+            int delayedIndex = i - 6;
+            CaptureSignalTimeline post = delayedIndex < 0 ? default : CreateSignalTimeline(delayedIndex, hop);
+            float gain = i < 6 ? 0.25f : 1.0f;
+            var frame = CreateDelayedFrame(i, hop, render, mic, mic, raw, post, gain);
+            detector.Push(in frame, new RenderDelayHint(0, i + 1, IsStable: true), decisionEnabled: i < 6, echoLearningEnabled: false);
+        }
+
+        BargeInDecision decision = detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0.03f);
+        Assert.Equal(0, decision.FrameCount);
+        Assert.Equal(BargeInAction.Continue, decision.Action);
+
+        // Verify post-guard enabled frames still recover cleanly after the 400 ms path-change guard without leaking pre-gain (< 6*hop) frames.
+        using var recoveryDtd = new StubNearEndDtd();
+        using var recoveryDetector = new RenderAwarePlaybackBargeInDetector(dtdOptions, new VoiceAssistantRenderAlignmentOptions(), recoveryDtd);
+        for (int i = 0; i < 48; i++)
+        {
+            var raw = CreateSignalTimeline(i, hop);
+            int delayedIndex = i - 6;
+            CaptureSignalTimeline post = delayedIndex < 0 ? default : CreateSignalTimeline(delayedIndex, hop);
+            float gain = i < 6 ? 0.25f : 1.0f;
+            var frame = CreateDelayedFrame(i, hop, render, mic, mic, raw, post, gain);
+            recoveryDetector.Push(in frame, new RenderDelayHint(0, i + 1, IsStable: true), decisionEnabled: true, echoLearningEnabled: false);
+            if (i == 11)
+            {
+                // Pre-gain pending frames (0..4) resolved by i=11 and must never enter _decisions.
+                Assert.Equal(0, recoveryDetector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0.03f).FrameCount);
+            }
+        }
+
+        BargeInDecision postGuardDecision = recoveryDetector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0.03f);
+        Assert.Equal(BargeInAction.Interrupt, postGuardDecision.Action);
+        Assert.True(postGuardDecision.StartSample >= 6 * hop);
+    }
+
+    [Fact]
+    public async Task RenderAwarePlaybackBargeInDetector_DrainResolvedQualities_AlignsEchoVerdictAcrossDelayedZeroDelayAndMultiHopCallbacks()
+    {
+        const int hop = 320;
+        float[] signal = Enumerable.Range(0, hop).Select(static k => 0.2f * MathF.Sin(k * 0.065f)).ToArray();
+        float[] cancelled = signal.Select(static s => 0.1f * s).ToArray();
+
+        // 1. Delayed AEC (40 ms = 2 hops): echo on [0, 640), high-confidence near-end speech on [640, 2240).
+        using (var delayedDetector = new RenderAwarePlaybackBargeInDetector(new(), new(), new AlternatingEchoSpeechDtd(echoCount: 2)))
+        {
+            var drained = new List<ResolvedNearEndQuality>();
+            var batch = new ResolvedNearEndQuality[16];
+            for (int i = 0; i < 8; i++)
+            {
+                var raw = CreateSignalTimeline(i, hop);
+                int delayedIndex = i - 2;
+                CaptureSignalTimeline post = delayedIndex < 0 ? default : CreateSignalTimeline(delayedIndex, hop);
+                float[] postAudio = delayedIndex < 2 ? cancelled : signal;
+                var frame = CreateDelayedFrame(i, hop, signal, signal, postAudio, raw, post, gain: 1.0f);
+                delayedDetector.Push(in frame, new RenderDelayHint(0, i + 1, IsStable: true), decisionEnabled: true, echoLearningEnabled: true);
+
+                int count = delayedDetector.DrainResolvedQualities(batch);
+                for (int k = 0; k < count; k++)
+                    drained.Add(batch[k]);
+            }
+
+            // 5 hops resolved (0..4); frames 0..1 are echo, frames 2..4 are near-end speech with no echo mis-tag.
+            Assert.Equal(5, drained.Count);
+            Assert.Equal(new ResolvedNearEndQuality(1, 0, 320, 0.05f, false, true), drained[0]);
+            Assert.Equal(new ResolvedNearEndQuality(1, 320, 640, 0.05f, false, true), drained[1]);
+            Assert.Equal(new ResolvedNearEndQuality(1, 640, 960, 0.99f, true, false), drained[2]);
+            Assert.Equal(new ResolvedNearEndQuality(1, 960, 1280, 0.99f, true, false), drained[3]);
+            Assert.Equal(new ResolvedNearEndQuality(1, 1280, 1600, 0.99f, true, false), drained[4]);
+            Assert.Equal(0, delayedDetector.DrainResolvedQualities(batch));
+        }
+
+        // 2. Zero-delay multi-hop callback (4 x 20 ms -> 3 complete hops in one Push) through RenderReferencePipeline -> ISpeakerVerifier.
+        using var multiDetector = new RenderAwarePlaybackBargeInDetector(new(), new(), new AlternatingEchoSpeechDtd(echoCount: 1));
+        var recordingSpeaker = new RecordingSpeakerVerifier();
+        var record = new FakeAudioRecordService();
+        var play = new FakeAudioPlayService
+        {
+            AutoCompletePlayback = false,
+        };
+        using var frontend = new SplitAssistantAudioFrontend(record, play);
+        var audioFormat = new AssistantAudioFormat(frontend.Input, 16000, 1);
+        var options = new VoiceAssistantOptions
+        {
+            MinSentenceChars = 1,
+            PlaybackPrerollMs = 0,
+            PlaybackTailBufferMs = 0,
+            BargeIn = new VoiceAssistantBargeInOptions
+            {
+                Enable = true,
+                MinDurationMs = 0,
+                PlaybackStartupGuardMs = 0,
+            },
+        };
+        var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
+        using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
+        using var mailbox = new ControlMailbox();
+        using var slots = new TurnSlots();
+        var snapshots = new TurnStateStore();
+        await using var events = new AssistantEventPublisher(this, snapshots, NullLogger.Instance, startWorker: false);
+        var startupGuard = new PlaybackStartupGuard();
+        using var playback = new SpeechPlaybackCoordinator(new FakeTtsService(), frontend.Output, startupGuard, NullLogger.Instance, options, 16000, 1);
+        using var playbackCts = new CancellationTokenSource();
+        Task playbackWorker = playback.Start(playbackCts.Token);
+        var candidates = new SpeechCandidateOwner(new BargeInDetector(180, 0.03f, 16000, 1), new BargeInConfirmationSettings(180, 0.03f), null, snapshots);
+        var conversationView = new ActiveNearEndConversationView(snapshots, candidates);
+        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance, slots, tasks, events);
+        var nearEnd = NearEndCoordinator.Create(
+            options.BargeIn,
+            conversationView,
+            multiDetector,
+            audioFormat,
+            mailbox,
+            recognition,
+            playback,
+            lifecycle,
+            NullLogger.Instance);
+        var faults = new BargeInDataPlaneController(multiDetector, mailbox, lifecycle);
+        var metricsSource = new FixedDelayMetricsSource();
+        var aecMetrics = new AecMetricsSampler(metricsSource, NullLogger.Instance);
+        var pipeline = new RenderReferencePipeline(
+            multiDetector,
+            aecMetrics,
+            startupGuard,
+            options.BargeIn,
+            conversationView,
+            nearEnd,
+            benchmarkProbe: null,
+            NullLogger.Instance,
+            lifecycle,
+            playback,
+            faults,
+            recordingSpeaker);
+
+        // Simulate active playback + Speaking state so decisionEnabled=true, then push one 80 ms (4-hop) callback.
+        snapshots.Publish(TurnState.Initial with
+        {
+            ConversationState = AssistantState.Speaking,
+            TurnId = 1,
+        });
+        var playbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        SpeechEnqueueResult playbackResult = await playback.EnqueueAsync(ownerTurnId: 1, EmitOneSentenceThenHoldAsync(playbackStarted), CancellationToken.None);
+        await playbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(SpinWait.SpinUntil(() => playback.IsPlaybackActive, TimeSpan.FromSeconds(5)));
+
+        var multiRender = new float[hop * 4];
+        var multiPost = new float[hop * 4];
+        for (int h = 0; h < 4; h++)
+        {
+            Array.Copy(signal, 0, multiRender, h * hop, hop);
+            Array.Copy(h == 0 ? cancelled : signal, 0, multiPost, h * hop, hop);
+        }
+
+        // First callback holds back 1 causal interpolation sample, so 4 x 20 ms = 1280 samples yields 3 complete hops in one Push.
+        long baseTicks = TimeProvider.System.GetTimestamp();
+        metricsSource.TimestampTicks = baseTicks;
+        var multiRaw = new CaptureSignalTimeline(new CaptureRange(1, 1, 1, 0, hop * 4, baseTicks), 0, hop * 4);
+        var multiFrame = new DuplexAudioFrame(
+            1,
+            baseTicks,
+            16000,
+            1,
+            hop * 4,
+            true,
+            multiRender,
+            multiRender,
+            multiRender,
+            multiPost,
+            1,
+            0,
+            false,
+            new DuplexCaptureTimeline(multiRaw, multiRaw, multiRaw));
+        pipeline.OnRenderReference(in multiFrame);
+
+        Assert.Equal(3, recordingSpeaker.Observed.Count);
+        Assert.Equal(new SpeakerNearEndFrameQuality(1, 0, 320, 0.05f, false, true), recordingSpeaker.Observed[0]);
+        Assert.Equal(new SpeakerNearEndFrameQuality(1, 320, 640, 0.99f, true, false), recordingSpeaker.Observed[1]);
+        Assert.Equal(new SpeakerNearEndFrameQuality(1, 640, 960, 0.99f, true, false), recordingSpeaker.Observed[2]);
+
+        // Steady-state zero allocation check across subsequent 20 ms callbacks.
+        long beforeBytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int f = 4; f < 14; f++)
+        {
+            long start = f * hop;
+            long stepTicks = baseTicks + f * TimeSpan.TicksPerMillisecond * 20;
+            metricsSource.TimestampTicks = stepTicks;
+            var stepTimeline = new CaptureSignalTimeline(new CaptureRange(1, f, f, start, start + hop, stepTicks), 0, hop);
+            var stepFrame = new DuplexAudioFrame(
+                f,
+                stepTicks,
+                16000,
+                1,
+                hop,
+                true,
+                signal,
+                signal,
+                signal,
+                signal,
+                1,
+                start,
+                false,
+                new DuplexCaptureTimeline(stepTimeline, stepTimeline, stepTimeline));
+            pipeline.OnRenderReference(in stepFrame);
+        }
+        long afterBytes = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(13, recordingSpeaker.Observed.Count);
+        Assert.Equal(0L, afterBytes - beforeBytes);
+
+        // 3. During PlaybackStartupGuard with an active endpoint-VAD pending candidate (decisionEnabled=false AND echoLearningEnabled=false),
+        //    qualityObservationEnabled must still resolve and deliver speaker near-end qualities without silent loss.
+        startupGuard.Start(500);
+        nearEnd.ObserveEndpointSpeechStarted();
+        Assert.True(nearEnd.GetProcessingState().HasPendingCandidate);
+        int countBeforeGuard = recordingSpeaker.Observed.Count;
+        for (int f = 14; f < 17; f++)
+        {
+            long start = f * hop;
+            long stepTicks = baseTicks + f * TimeSpan.TicksPerMillisecond * 20;
+            metricsSource.TimestampTicks = stepTicks;
+            var stepTimeline = new CaptureSignalTimeline(new CaptureRange(1, f, f, start, start + hop, stepTicks), 0, hop);
+            var stepFrame = new DuplexAudioFrame(
+                f,
+                stepTicks,
+                16000,
+                1,
+                hop,
+                true,
+                signal,
+                signal,
+                signal,
+                cancelled,
+                1,
+                start,
+                false,
+                new DuplexCaptureTimeline(stepTimeline, stepTimeline, stepTimeline));
+            pipeline.OnRenderReference(in stepFrame);
+        }
+
+        Assert.Equal(countBeforeGuard + 3, recordingSpeaker.Observed.Count);
+        Assert.Equal(13 * hop, recordingSpeaker.Observed[countBeforeGuard].StartSample);
+        Assert.Equal(16 * hop, recordingSpeaker.Observed[^1].EndSampleExclusive);
+
+        Assert.True(playback.StopOwnedPlayback(1));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => playbackResult.Completion);
+        playbackCts.Cancel();
+        try { await playbackWorker; } catch (OperationCanceledException) { }
+    }
+
+    [Fact]
+    public void RenderAwarePlaybackBargeInDetector_MinDurationMsZero_FallsBackToDefault180Ms()
+    {
+        using var dtd = new StubNearEndDtd();
+        using var detector = new RenderAwarePlaybackBargeInDetector(new VoiceAssistantRenderAwareDtdOptions(), new VoiceAssistantRenderAlignmentOptions(), dtd);
+        float[] mic = Enumerable.Repeat(0.2f, 320).ToArray();
+        float[] render = new float[320];
+        for (int i = 0; i < 3; i++)
+        {
+            var frame = new DuplexAudioFrame(i + 1, (i + 1) * TimeSpan.TicksPerMillisecond * 20, 16000, 1, 320, true, render, mic, mic, mic, 1, i * 320);
+            detector.Push(in frame, new RenderDelayHint(0, frame.TimestampTicks, IsStable: true), decisionEnabled: true);
+        }
+
+        Assert.Equal(180, new VoiceAssistantBargeInOptions().MinDurationMs);
+        Assert.Equal(180, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 0, minRms: 0f).RequiredDurationMs);
+        Assert.Equal(240, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 240, minRms: 0f).RequiredDurationMs);
+    }
+
     private static DuplexAudioFrame CreateFrame(long seq, long startSample)
     {
         var silence = new float[320];
@@ -261,6 +650,106 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         }
 
         public void Reset() => _frameIndex = 0;
+        public void Dispose() { }
+    }
+
+    private sealed class AlternatingEchoSpeechDtd(int echoCount) : IRenderAwareDtdService
+    {
+        private long _frameIndex;
+        public int HopLength => 320;
+        public int WindowLength => 640;
+        public uint SampleRate => 16000;
+        public uint ChannelCount => 1;
+
+        public RenderAwareDtdObservation? Process(ReadOnlySpan<float> microphone, ReadOnlySpan<float> render, uint channels, uint sampleRate)
+        {
+            bool isEcho = _frameIndex < echoCount;
+            float prob = isEcho ? 0.05f : 0.99f;
+            long idx = _frameIndex++;
+            return new RenderAwareDtdObservation(prob, prob, !isEcho, idx, TimeSpan.FromMilliseconds(idx * 20), TimeSpan.FromMilliseconds(20));
+        }
+
+        public void Reset() => _frameIndex = 0;
+        public void Dispose() { }
+    }
+
+    private static CaptureSignalTimeline CreateSignalTimeline(int index, int hop)
+        => new(new CaptureRange(1, index, index, index * hop, (index + 1) * hop, index + 1), 0, hop);
+
+    private static DuplexAudioFrame CreateDelayedFrame(
+        int index,
+        int hop,
+        float[] render,
+        float[] mic,
+        float[] postAudio,
+        in CaptureSignalTimeline raw,
+        in CaptureSignalTimeline post,
+        float gain)
+        => new(
+            index,
+            index + 1,
+            16000,
+            1,
+            (uint)hop,
+            true,
+            render,
+            mic,
+            mic,
+            postAudio,
+            1,
+            index * hop,
+            false,
+            new DuplexCaptureTimeline(raw, raw, post),
+            PlaybackGain: gain);
+
+    private static async IAsyncEnumerable<SpeakableTextDelta> EmitOneSentenceThenHoldAsync(
+        TaskCompletionSource started,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        yield return new SpeakableTextDelta("测试。");
+        started.TrySetResult();
+        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+    }
+
+    private sealed class FixedDelayMetricsSource : IAcousticProcessingMetricsSource
+    {
+        public long TimestampTicks { get; set; }
+
+        public bool TryGetLatestMetrics(out AcousticProcessingMetrics metrics)
+        {
+            metrics = new AcousticProcessingMetrics(
+                HasEchoReturnLoss: false,
+                EchoReturnLoss: 0,
+                HasEchoReturnLossEnhancement: false,
+                EchoReturnLossEnhancement: 0,
+                HasDelayMs: true,
+                DelayMs: 0,
+                HasDelayMedianMs: true,
+                DelayMedianMs: 0,
+                HasResidualEchoLikelihood: false,
+                ResidualEchoLikelihood: 0,
+                TimestampTicks: TimestampTicks);
+            return true;
+        }
+    }
+
+    private sealed class RecordingSpeakerVerifier : ISpeakerVerifier
+    {
+        public SpeakerCaptureDescriptor Descriptor { get; } = new("test", 16000, 1, "none", "none", "none", "test");
+        public SpeakerVerificationPolicy Policy => throw new NotSupportedException();
+        public List<SpeakerNearEndFrameQuality> Observed { get; } = new(32);
+
+        public void OnSpeakerCapture(in SpeakerCaptureFrame frame) { }
+        public void Start() { }
+        public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public void SetPlaybackActive(bool active) { }
+        public void ObserveNearEndQuality(in SpeakerNearEndFrameQuality quality) => Observed.Add(quality);
+        public SpeakerCandidateId NewCandidateId() => default;
+        public SpeakerVerificationResult Evaluate(in SpeakerEvidenceQuery query) => default;
+        public Task<SpeakerVerificationResult> WaitForDecisionAsync(SpeakerEvidenceQuery query, TimeSpan timeout, CancellationToken cancellationToken = default)
+            => Task.FromResult(default(SpeakerVerificationResult));
+        public void Cancel(SpeakerCandidateId candidateId) { }
+        public TimeSpan GetInferenceTimeout(SpeakerVerificationPurpose purpose) => TimeSpan.Zero;
         public void Dispose() { }
     }
 }

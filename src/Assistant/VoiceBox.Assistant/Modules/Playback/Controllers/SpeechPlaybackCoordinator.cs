@@ -33,6 +33,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
     private float[] _resampleScratch = new float[4096];
     private readonly Action<long>? _onPlaybackStarted;
     private readonly Action<long, string>? _onSpeechScheduled;
+    private readonly TimeProvider _timeProvider;
     private CancellationTokenSource? _runCancellation;
     private Task? _worker;
     private SpeechPlaybackRequest? _active;
@@ -51,7 +52,8 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         int targetSampleRate,
         int targetChannels,
         Action<long>? onPlaybackStarted = null,
-        Action<long, string>? onSpeechScheduled = null)
+        Action<long, string>? onSpeechScheduled = null,
+        TimeProvider? timeProvider = null)
     {
         _tts = tts ?? throw new ArgumentNullException(nameof(tts));
         _audioOutput = audioOutput ?? throw new ArgumentNullException(nameof(audioOutput));
@@ -77,6 +79,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         });
         _onPlaybackStarted = onPlaybackStarted;
         _onSpeechScheduled = onSpeechScheduled;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public bool IsPlaybackActive => _audioOutput.IsPlaying || _audioOutput.CurrentQueueSize > 0;
@@ -237,6 +240,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
                 return PlaybackStopOutcome.AlreadyStopped;
 
             active.StopIssued = true;
+            active.CloseWrites();
             completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _activeStopCompletion = completion;
         }
@@ -264,7 +268,10 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
     {
         SpeechPlaybackRequest? active;
         lock (_gate)
+        {
             active = _active;
+            active?.CloseWrites();
+        }
 
         if (active is not null)
         {
@@ -357,7 +364,9 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             request.OwnerTurnId,
             _onPlaybackStarted,
             _onSpeechScheduled,
-            _resampleScratch);
+            _resampleScratch,
+            request,
+            _timeProvider);
         try
         {
             return await pump.RunAsync(request.Text, cancellationToken).ConfigureAwait(false);
@@ -394,17 +403,18 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
                 bool cancelled = false;
                 try
                 {
-                    if (request.Cancellation.IsCancellationRequested)
+                    if (request.Cancellation.IsCancellationRequested || request.IsWriteClosed)
                     {
                         cancelled = true;
                     }
                     else
                     {
                         result = await ExecuteAsync(request, request.Cancellation.Token).ConfigureAwait(false);
-                        request.Cancellation.Token.ThrowIfCancellationRequested();
+                        if (request.Cancellation.IsCancellationRequested || request.IsWriteClosed)
+                            cancelled = true;
                     }
                 }
-                catch (OperationCanceledException) when (request.Cancellation.IsCancellationRequested)
+                catch (OperationCanceledException) when (request.Cancellation.IsCancellationRequested || request.IsWriteClosed)
                 {
                     cancelled = true;
                 }
@@ -420,14 +430,18 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
                         {
                             try
                             {
-                                await ClearActive(request, cancelled).ConfigureAwait(false);
+                                await ClearActiveAsync(request, cancelled, failure).ConfigureAwait(false);
                             }
                             finally
                             {
                                 if (request.RestoreGain is { } gain)
                                 {
-                                    _audioOutput.SetGain(gain);
                                     request.RestoreGain = null;
+                                    try { _audioOutput.SetGain(gain); }
+                                    catch (Exception gainEx)
+                                    {
+                                        _logger.LogWarning(gainEx, "播放结束后恢复播放增益失败 (requestId={RequestId}, gain={Gain})。", request.RequestId, gain);
+                                    }
                                 }
                             }
                         }
@@ -439,7 +453,10 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
                     }
                     catch (Exception exception)
                     {
-                        request.TrySetException(exception);
+                        if (failure is null)
+                            request.TrySetException(exception);
+                        else
+                            request.TrySetException(failure);
                         throw;
                     }
                 }
@@ -470,7 +487,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         }
     }
 
-    private Task ClearActive(SpeechPlaybackRequest request, bool cancelled)
+    private async Task ClearActiveAsync(SpeechPlaybackRequest request, bool cancelled, Exception? failure)
     {
         bool clearDevice;
         Task barrier;
@@ -478,17 +495,49 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         {
             if (ReferenceEquals(_active, request))
                 _active = null;
+            request.CloseWrites();
             barrier = _activeStopCompletion?.Task ?? Task.CompletedTask;
             _activeStopCompletion = null;
-            clearDevice = cancelled && !request.StopIssued;
-            if (clearDevice)
+            bool aborted = cancelled || failure is not null;
+            bool clearAfterOverlappingWrite = request.StopIssued && request.WriteOverlappedClose;
+            clearDevice = (aborted && !request.StopIssued) || clearAfterOverlappingWrite;
+            if (aborted && !request.StopIssued)
                 request.StopIssued = true;
             if (request.StopIssued && request.OwnerTurnId is > 0)
                 _lastStoppedOwnerTurnId = request.OwnerTurnId.Value;
         }
 
+        Exception? cleanupFailure = null;
+        try
+        {
+            await barrier.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            cleanupFailure = exception;
+        }
+
         if (clearDevice)
-            _audioOutput.ClearQueue();
-        return barrier;
+        {
+            try
+            {
+                _audioOutput.ClearQueue();
+            }
+            catch (Exception exception)
+            {
+                cleanupFailure = cleanupFailure is null ? exception : new AggregateException(cleanupFailure, exception);
+            }
+        }
+
+        if (cleanupFailure is not null)
+        {
+            _logger.LogWarning(
+                cleanupFailure,
+                "播放请求结束后的设备队列清理失败 (requestId={RequestId}, ownerTurnId={OwnerTurnId}, cancelled={Cancelled}, hasFailure={HasFailure})。",
+                request.RequestId,
+                request.OwnerTurnId,
+                cancelled,
+                failure is not null);
+        }
     }
 }

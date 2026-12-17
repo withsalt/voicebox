@@ -33,6 +33,7 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     private int _disposed;
     private int _faultReported;
     private int _faulted;
+    private int _dispatchThreadId;
 
     public AssistantEventPublisher(object sender, ITurnStateView turnState, ILogger logger, ControlMailbox? faults = null, bool startWorker = false)
     {
@@ -66,6 +67,8 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     }
 
     public bool IsFaulted => Volatile.Read(ref _faulted) != 0;
+
+    public bool IsOnDispatchThread => Volatile.Read(ref _dispatchThreadId) == Environment.CurrentManagedThreadId;
 
     public void Start()
     {
@@ -276,16 +279,24 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
         if (handler is null)
             return;
 
-        foreach (Delegate subscriber in Delegate.EnumerateInvocationList(handler))
+        int previousThreadId = Interlocked.Exchange(ref _dispatchThreadId, Environment.CurrentManagedThreadId);
+        try
         {
-            try
+            foreach (Delegate subscriber in Delegate.EnumerateInvocationList(handler))
             {
-                ((EventHandler<TArgs>)subscriber).Invoke(_sender, args);
+                try
+                {
+                    ((EventHandler<TArgs>)subscriber).Invoke(_sender, args);
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogError(exception, "{EventName} event handler threw.", eventName);
+                }
             }
-            catch (Exception exception)
-            {
-                _logger.LogError(exception, "{EventName} event handler threw.", eventName);
-            }
+        }
+        finally
+        {
+            Volatile.Write(ref _dispatchThreadId, previousThreadId);
         }
     }
 

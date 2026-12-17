@@ -26,8 +26,9 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
             return ControlVerdict.Rejected;
 
         deps.SpeechIngress.ClearDirectSession();
+        engine.ClearCandidateAuthorizationState();
         deps.BargeInDataPlane.ResetDecisionState();
-        deps.TurnBoundary.Reset();
+        deps.CapturePipeline.ResetVad();
         deps.NearEnd?.ClearAudioReservoirs(turnId);
         if (deps.Options.BargeIn.PlaybackStartupGuardMs > 0)
             deps.StartupGuard.Start(deps.Options.BargeIn.PlaybackStartupGuardMs);
@@ -154,27 +155,30 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         return engine.StartRecognitionTurn(decision.TurnId, initialAudio);
     }
 
-    public void HandleInSessionWakeupInterrupt(WakeupAudioDecision decision)
+    public void HandleInSessionWakeupInterrupt(WakeupAudioDecision decision, long wakeupSequence)
     {
         TurnState current = engine.CurrentState;
         if (current.ConversationState == AssistantState.Idle)
         {
-            deps.SpeechIngress.ResetAfterWakeupInterrupt();
+            long idleReplayToken = deps.SpeechIngress.ResetAfterWakeupInterrupt(muteUntilWakeupReplay: true);
             deps.Candidates.Clear();
             deps.SpeakerGate.Reset();
-            deps.TurnBoundary.Reset();
+            engine.ClearCandidateAuthorizationState();
             deps.BargeInDataPlane.ResetDecisionState();
             deps.NearEnd?.Reset();
             deps.Wakeup?.MarkUserActivity();
-            ReplayWakeupAudio(decision.ReplayAudio);
             if (deps.Lifecycle.CanOpenInput)
                 deps.Gate.Open();
+            deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplayAudio, idleReplayToken);
             return;
         }
 
         long nextTurnId = current.NextTurnOrdinal;
         if (!TurnStateMachine.TryWakeupInterrupt(current, current.TurnId, nextTurnId, out TurnState idle, out bool hadActivePlayback))
+        {
+            deps.CapturePipeline.CancelPendingInSessionWakeup(wakeupSequence);
             return;
+        }
 
         long interruptedTurnId = current.TurnId;
         if (deps.Logger.IsEnabled(LogLevel.Debug))
@@ -186,8 +190,8 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
                 interruptedTurnId);
         }
 
-        // Reset ingress admission epoch BEFORE playback/cancel effects become visible.
-        deps.SpeechIngress.ResetAfterWakeupInterrupt();
+        // Reset ingress admission epoch and mute stale VAD work BEFORE playback/cancel effects become visible.
+        long replayToken = deps.SpeechIngress.ResetAfterWakeupInterrupt(muteUntilWakeupReplay: true);
 
         if (hadActivePlayback)
             deps.Playback.StopOwnedPlayback(interruptedTurnId);
@@ -196,7 +200,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         string? abandonedAsr = deps.Recognition.AbandonTurn(interruptedTurnId);
         deps.Candidates.Clear();
         deps.SpeakerGate.Reset();
-        deps.TurnBoundary.Reset();
+        engine.ClearCandidateAuthorizationState();
         deps.BargeInDataPlane.ResetDecisionState();
         deps.NearEnd?.Reset();
         deps.Wakeup?.MarkUserActivity();
@@ -209,26 +213,10 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         if (abandonedAsr is not null)
             _ = deps.Tasks.Track(deps.Recognition.CancelSessionAsync(abandonedAsr), "recognition.cleanup-abandoned-session", interruptedTurnId);
 
-        ReplayWakeupAudio(decision.ReplayAudio);
-
         if (deps.Lifecycle.CanOpenInput)
             deps.Gate.Open();
-    }
 
-    private void ReplayWakeupAudio(float[]? replay)
-    {
-        if (replay is not { Length: > 0 })
-            return;
-
-        deps.SpeechIngress.BeginWakeupReplay();
-        try
-        {
-            deps.TurnBoundary.Predict(replay);
-        }
-        finally
-        {
-            deps.SpeechIngress.EndWakeupReplay();
-        }
+        deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplayAudio, replayToken);
     }
 
     private void PublishBargeInValidation(BargeInValidationKind kind, string? reason, BargeInTriggerSource source, in BargeInDecisionDiagnostics diagnostics)

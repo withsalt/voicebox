@@ -30,6 +30,7 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
 
         deps.Candidates.Clear();
         deps.SpeakerGate.Reset();
+        engine.ClearCandidateAuthorizationState();
         if (deps.NearEnd is null)
             deps.Gate.Close();
         deps.Slots.BeginTurn(turnId);

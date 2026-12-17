@@ -17,6 +17,7 @@ namespace VoiceBox.Assistant.Modules.Recognition.Controllers;
 internal sealed class RecognitionSession
 {
     public const int ChannelCapacity = 256;
+    public const int MaxInitialAudioSamples = 48_000 * 2 * 60;
 
     private readonly object _stateLock = new();
     private readonly object _previewLock = new();
@@ -31,6 +32,7 @@ internal sealed class RecognitionSession
 
     private SessionPhase _phase = SessionPhase.Opening;
     private ArrayBufferWriter<float>? _capturedAudio;
+    private float[][]? _initialAudio;
     private string? _providerSessionId;
     private Task _feedTask = Task.CompletedTask;
     private Exception? _audioFeedFailure;
@@ -49,6 +51,7 @@ internal sealed class RecognitionSession
     private int _admissionClosed;
     private int _cancelRequested;
     private int _inFlightWriters;
+    private int _pendingClearGeneration;
     private bool _previewOpen;
     private bool _previewClosed;
 
@@ -212,8 +215,54 @@ internal sealed class RecognitionSession
         }
 
         _channel.Writer.TryComplete();
+        Interlocked.Exchange(ref _initialAudio, null);
         DrainAndReleaseChannel();
         return null;
+    }
+
+    /// <summary>
+    /// Attaches initial pre-roll / candidate audio governed by total sample count rather than live channel
+    /// chunk slots. The feed task drains this snapshot in FIFO order before reading live channel chunks.
+    /// </summary>
+    internal bool TryAttachInitialAudio(IReadOnlyList<float[]>? initialAudio, int maxInitialAudioSamples = MaxInitialAudioSamples)
+    {
+        if (initialAudio is not { Count: > 0 })
+            return true;
+
+        long totalSamples = 0;
+        int nonEmptyChunks = 0;
+        for (int i = 0; i < initialAudio.Count; i++)
+        {
+            float[] chunk = initialAudio[i];
+            if (chunk is null || chunk.Length == 0)
+                continue;
+
+            totalSamples += chunk.Length;
+            if (totalSamples > maxInitialAudioSamples)
+                return false;
+            nonEmptyChunks++;
+        }
+
+        if (nonEmptyChunks == 0)
+            return true;
+
+        var snapshot = new float[nonEmptyChunks][];
+        int index = 0;
+        for (int i = 0; i < initialAudio.Count; i++)
+        {
+            float[] chunk = initialAudio[i];
+            if (chunk is { Length: > 0 })
+                snapshot[index++] = chunk;
+        }
+
+        lock (_stateLock)
+        {
+            if (_feedStarted || IsClosing || _initialAudio is not null)
+                return false;
+
+            Volatile.Write(ref _initialAudio, snapshot);
+            return true;
+        }
     }
 
     /// <summary>
@@ -316,6 +365,7 @@ internal sealed class RecognitionSession
         ClosePreviewPermanently();
 
         Volatile.Write(ref _cancelRequested, 1);
+        Interlocked.Exchange(ref _initialAudio, null);
         Task quiesceTask = CloseAdmissionAndQuiesceWritersAsync(quiescenceTimeout);
         lock (_stateLock)
         {
@@ -349,7 +399,10 @@ internal sealed class RecognitionSession
 
             _previewOpen = true;
             if (_latestPreview is { } pending)
+            {
+                _latestPreview = null;
                 TryPublishPreviewLocked(in pending, events);
+            }
         }
     }
 
@@ -364,6 +417,9 @@ internal sealed class RecognitionSession
         var snapshot = new PreviewSnapshot(raw.Text ?? string.Empty, raw.CommittedText, raw.UncommittedText, raw.Language ?? string.Empty);
         lock (_previewLock)
         {
+            if (_previewClosed)
+                return;
+
             _latestPreview = snapshot;
             TryPublishPreviewLocked(in snapshot, events);
         }
@@ -399,7 +455,12 @@ internal sealed class RecognitionSession
         }
     }
 
-    internal void ClearPendingAudio() => DrainAndReleaseChannel();
+    internal void ClearPendingAudio()
+    {
+        Interlocked.Exchange(ref _initialAudio, null);
+        Interlocked.Increment(ref _pendingClearGeneration);
+        DrainAndReleaseChannel();
+    }
 
     internal ReadOnlyMemory<float> TakeAudioSnapshot()
     {
@@ -481,6 +542,7 @@ internal sealed class RecognitionSession
 
         Volatile.Write(ref _admissionClosed, 1);
         Volatile.Write(ref _cancelRequested, 1);
+        Interlocked.Exchange(ref _initialAudio, null);
         _channel.Writer.TryComplete();
 
         lock (_stateLock)
@@ -506,6 +568,7 @@ internal sealed class RecognitionSession
         {
             _previewOpen = false;
             _previewClosed = true;
+            _latestPreview = null;
         }
     }
 
@@ -514,6 +577,21 @@ internal sealed class RecognitionSession
         ChannelReader<PooledAudioChunk> reader = _channel.Reader;
         try
         {
+            int clearGeneration = Volatile.Read(ref _pendingClearGeneration);
+            float[][]? initialAudio = Interlocked.Exchange(ref _initialAudio, null);
+            if (initialAudio is not null)
+            {
+                for (int i = 0; i < initialAudio.Length; i++)
+                {
+                    if (IsCancelled)
+                        return;
+                    if (Volatile.Read(ref _pendingClearGeneration) != clearGeneration)
+                        break;
+
+                    FeedChunkToProvider(provider, sessionId, initialAudio[i]);
+                }
+            }
+
             while (await reader.WaitToReadAsync().ConfigureAwait(false))
             {
                 while (reader.TryRead(out PooledAudioChunk chunk))
@@ -523,12 +601,7 @@ internal sealed class RecognitionSession
                         if (IsCancelled)
                             continue;
 
-                        provider.FeedAudio(sessionId, chunk.Span);
-                        if (Volatile.Read(ref _capturedAudio) is not null)
-                        {
-                            lock (_stateLock)
-                                _capturedAudio?.Write(chunk.Span);
-                        }
+                        FeedChunkToProvider(provider, sessionId, chunk.Span);
                     }
                     finally
                     {
@@ -545,7 +618,18 @@ internal sealed class RecognitionSession
         }
         finally
         {
+            Interlocked.Exchange(ref _initialAudio, null);
             DrainAndReleaseChannel();
+        }
+    }
+
+    private void FeedChunkToProvider(IStreamASRService provider, string sessionId, ReadOnlySpan<float> samples)
+    {
+        provider.FeedAudio(sessionId, samples);
+        if (Volatile.Read(ref _capturedAudio) is not null)
+        {
+            lock (_stateLock)
+                _capturedAudio?.Write(samples);
         }
     }
 

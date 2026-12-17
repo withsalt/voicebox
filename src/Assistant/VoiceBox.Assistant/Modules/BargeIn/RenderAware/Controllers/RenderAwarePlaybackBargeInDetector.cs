@@ -33,7 +33,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         long StartSourceSample,
         long EndSourceSampleExclusive,
         bool HasDiscontinuity,
-        double DelaySamples);
+        double DelaySamples,
+        long DecisionGeneration);
 
     private const int TargetSampleRate = 16000;
     private const int MaxRenderGapMs = 120;
@@ -70,6 +71,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private readonly float[] _postAecHop = new float[320];
     private readonly float[] _postAecWindow = new float[640];
     private readonly PendingDtdObservation[] _pendingObservations;
+    private readonly ResolvedNearEndQuality[] _resolvedQualities;
     private readonly ILogger _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -96,6 +98,9 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private bool _hasObservation;
     private int _pendingObservationHead;
     private int _pendingObservationCount;
+    private int _resolvedQualityHead;
+    private int _resolvedQualityCount;
+    private long _decisionGeneration;
     private bool _postAecTimelineSeen;
     private float _probability;
     private float _smoothedProbability;
@@ -109,6 +114,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private bool _pushStateReset;
     private bool _pushDecisionEnabled;
     private bool _pushEchoLearningEnabled;
+    private bool _pushQualityObservationEnabled;
     private bool _decisionDiscontinuityPending;
     private RenderSignalTimeline _lastRenderTimeline;
     private int _unalignedSearchedActiveHops;
@@ -147,6 +153,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _decisions = new BargeInDecisionAccumulator(capacity);
         _evidencePolicy = new RenderAwareDtdEvidencePolicy(dtdOptions.Model.Threshold);
         _pendingObservations = new PendingDtdObservation[Math.Max(16, (int)Math.Ceiling((alignmentOptions.MaxTrackedDelayMs + 500) / 20.0) + 16)];
+        _resolvedQualities = new ResolvedNearEndQuality[Math.Max(32, _pendingObservations.Length * 2)];
         _resampledPairHandler = OnResampledPair;
         _logger = logger ?? NullLogger.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -158,7 +165,12 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _pathChangeGuard = new AcousticPathChangeGuard(checked((long)dtdOptions.AcousticPathChangeGuardMs * 16));
     }
 
-    public DtdProcessBatch Push(in DuplexAudioFrame frame, RenderDelayHint? primaryAecDelay, bool decisionEnabled, bool echoLearningEnabled = true)
+    public DtdProcessBatch Push(
+        in DuplexAudioFrame frame,
+        RenderDelayHint? primaryAecDelay,
+        bool decisionEnabled,
+        bool echoLearningEnabled = true,
+        bool qualityObservationEnabled = false)
     {
         lock (_sync)
         {
@@ -176,6 +188,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             {
                 _pushDecisionEnabled = decisionEnabled;
                 _pushEchoLearningEnabled = echoLearningEnabled;
+                _pushQualityObservationEnabled = qualityObservationEnabled;
                 CaptureSignalTimeline microphoneTimeline = frame.CaptureBeforeAecTimeline;
                 ReadOnlyMemory<float> microphone = frame.CaptureBeforeAecValid;
                 if (!microphoneTimeline.IsValid || microphone.IsEmpty)
@@ -224,7 +237,10 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
 
                 _renderStatus = renderStatus;
                 if (_pathChangeGuard.ObservePlaybackGain(frame.PlaybackGain, _nextTargetSample))
+                {
+                    _decisionGeneration++;
                     _decisions.Reset();
+                }
 
                 checked
                 {
@@ -259,9 +275,32 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return window <= TimeSpan.Zero
-                ? default
-                : _decisions.AggregateRecent(window.TotalMilliseconds, minDurationMs > 0 ? minDurationMs : 280, minRms, BargeInDecisionParameters.Default);
+            if (window <= TimeSpan.Zero)
+                return default;
+
+            int requiredDurationMs = VoiceAssistantBargeInOptions.NormalizeMinDurationMs(minDurationMs);
+            return _decisions.AggregateRecent(window.TotalMilliseconds, requiredDurationMs, minRms, BargeInDecisionParameters.Default);
+        }
+    }
+
+    public int DrainResolvedQualities(Span<ResolvedNearEndQuality> destination)
+    {
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (destination.IsEmpty || _resolvedQualityCount == 0)
+                return 0;
+
+            int count = Math.Min(destination.Length, _resolvedQualityCount);
+            for (int i = 0; i < count; i++)
+            {
+                destination[i] = _resolvedQualities[_resolvedQualityHead];
+                _resolvedQualities[_resolvedQualityHead] = default;
+                _resolvedQualityHead = (_resolvedQualityHead + 1) % _resolvedQualities.Length;
+            }
+
+            _resolvedQualityCount -= count;
+            return count;
         }
     }
 
@@ -292,6 +331,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            _decisionGeneration++;
             _decisions.Reset();
         }
     }
@@ -316,6 +356,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 _dtd.Dispose();
                 _renderBuffer.Reset();
                 _decisions.Reset();
+                ClearPendingObservations();
+                ClearResolvedQualities();
                 ResetEchoProfile();
             }
         }
@@ -493,7 +535,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         long endSourceSample = MapTargetToSource(hopStartSample + 320);
         _lastStartSample = startSourceSample;
         _lastEndSample = endSourceSample;
-        if (_pushDecisionEnabled || _pushEchoLearningEnabled)
+        if (_pushDecisionEnabled || _pushEchoLearningEnabled || _pushQualityObservationEnabled)
         {
             bool decisionDiscontinuityPending = _pushDecisionEnabled && _decisionDiscontinuityPending;
             if (_pushDecisionEnabled)
@@ -514,7 +556,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 startSourceSample,
                 endSourceSample,
                 decisionDiscontinuityPending,
-                effectiveDelaySamples));
+                effectiveDelaySamples,
+                _decisionGeneration));
             ResolvePendingObservations(forceFallback: false);
         }
     }
@@ -616,8 +659,18 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         if (_pathChangeGuard.ObservePolicyDecision(evidenceDecision.AcousticPathChange, observation.StartSample, out bool pathChangeGuarded))
             _decisions.Reset();
         _metrics.RecordEvidenceDecision(evidenceDecision.EchoLike, evidenceDecision.PreservedNearEnd);
+        if (observation.EndSourceSampleExclusive > observation.StartSourceSample)
+        {
+            EnqueueResolvedQuality(new ResolvedNearEndQuality(
+                observation.StreamEpoch,
+                observation.StartSourceSample,
+                observation.EndSourceSampleExclusive,
+                observation.Probability,
+                observation.IsNearEndSpeech,
+                evidenceDecision.EchoLike));
+        }
 
-        if (observation.DecisionEnabled)
+        if (observation.DecisionEnabled && observation.DecisionGeneration == _decisionGeneration)
         {
             string reason = pathChangeGuarded
                 ? "acoustic-path-change-guard"
@@ -687,6 +740,26 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _pendingObservationCount = 0;
     }
 
+    private void EnqueueResolvedQuality(in ResolvedNearEndQuality quality)
+    {
+        if (_resolvedQualityCount == _resolvedQualities.Length)
+        {
+            _resolvedQualityHead = (_resolvedQualityHead + 1) % _resolvedQualities.Length;
+            _resolvedQualityCount--;
+        }
+
+        int index = (_resolvedQualityHead + _resolvedQualityCount) % _resolvedQualities.Length;
+        _resolvedQualities[index] = quality;
+        _resolvedQualityCount++;
+    }
+
+    private void ClearResolvedQualities()
+    {
+        Array.Clear(_resolvedQualities);
+        _resolvedQualityHead = 0;
+        _resolvedQualityCount = 0;
+    }
+
     private void MarkFaulted(Exception exception)
     {
         _faulted = true;
@@ -705,6 +778,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _heldDelaySamples = null;
         _usedUnalignedFallback = false;
         _dtd.Reset();
+        _decisionGeneration++;
         _decisions.Reset();
         ClearPendingObservations();
         ResetEchoProfile();
@@ -728,8 +802,10 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _postAecBuffer.Reset();
         _postAecResampler.Reset();
         _resampler.Reset();
+        _decisionGeneration++;
         _decisions.Reset();
         ClearPendingObservations();
+        ClearResolvedQualities();
         _echoProfile.Reset();
         _coherenceAnalyzer.Reset();
         _postAecNoiseFloor.Reset();
@@ -767,6 +843,11 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _metrics.ResetEchoStats();
     }
 
-    DtdProcessBatch IPlaybackBargeInDetector.Push(in DuplexAudioFrame frame, RenderDelayHint? primaryAecDelay, bool decisionEnabled, bool echoLearningEnabled)
-        => Push(in frame, primaryAecDelay, decisionEnabled, echoLearningEnabled);
+    DtdProcessBatch IPlaybackBargeInDetector.Push(
+        in DuplexAudioFrame frame,
+        RenderDelayHint? primaryAecDelay,
+        bool decisionEnabled,
+        bool echoLearningEnabled,
+        bool qualityObservationEnabled)
+        => Push(in frame, primaryAecDelay, decisionEnabled, echoLearningEnabled, qualityObservationEnabled);
 }

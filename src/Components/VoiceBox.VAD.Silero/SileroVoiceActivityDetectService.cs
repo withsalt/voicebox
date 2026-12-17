@@ -26,6 +26,7 @@ namespace VoiceBox.VAD.Silero
         private bool _isSpeaking = false;
         private int _silenceFrameCount = 0;
         private long _frameCount;
+        private long _resetVersion;
         private readonly List<float> _speechBuffer;
 
         private ISileroVadRunner? _vadOnnxRunner;
@@ -86,12 +87,35 @@ namespace VoiceBox.VAD.Silero
                 if (!hasSpeechSubscribers && !hasProbabilitySubscribers)
                     return;
 
-                _bufferQueue.EnqueueRange(audioData);
-
-                while (_bufferQueue.Count >= _windowSizeSample)
+                long resetVersion = _resetVersion;
+                int offset = 0;
+                while (offset < audioData.Length)
                 {
-                    float[] audioChunk = _bufferQueue.DequeueRange(_windowSizeSample);
-                    ProcessVadResult(audioChunk, hasSpeechSubscribers);
+                    if (_disposed || _resetVersion != resetVersion)
+                        return;
+
+                    int available = _bufferQueue.Capacity - _bufferQueue.Count;
+                    if (available <= 0)
+                    {
+                        float[] flushChunk = _bufferQueue.DequeueRange(_windowSizeSample);
+                        ProcessVadResult(flushChunk, hasSpeechSubscribers);
+                        if (_disposed || _resetVersion != resetVersion)
+                            return;
+                        continue;
+                    }
+
+                    int toWrite = Math.Min(available, audioData.Length - offset);
+                    _bufferQueue.EnqueueRange(audioData.Slice(offset, toWrite));
+                    offset += toWrite;
+
+                    while (_bufferQueue.Count >= _windowSizeSample)
+                    {
+                        if (_disposed || _resetVersion != resetVersion)
+                            return;
+
+                        float[] audioChunk = _bufferQueue.DequeueRange(_windowSizeSample);
+                        ProcessVadResult(audioChunk, hasSpeechSubscribers);
+                    }
                 }
             }
         }
@@ -233,6 +257,7 @@ namespace VoiceBox.VAD.Silero
                     throw new ObjectDisposedException(nameof(SileroVoiceActivityDetectService));
 
                 // 状态机与缓冲: 复位发射状态、静音计数、语音/前置/分块缓冲。
+                _resetVersion++;
                 _isSpeaking = false;
                 _silenceFrameCount = 0;
                 _frameCount = 0;

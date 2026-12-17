@@ -5,6 +5,8 @@ namespace VoiceBox.Assistant.Api.Configuration;
 /// </summary>
 public sealed class VoiceAssistantBargeInOptions
 {
+    internal const int DefaultMinDurationMs = 180;
+
     /// <summary>
     /// 是否允许在助手回复时打断。关闭说话人确认时，DTD 可直接停播；开启时必须由当前候选的
     /// 说话人匹配授权。停播后由整句识别结果决定是否开始新回合。建议配合 AEC/DNR 使用，减少
@@ -13,7 +15,9 @@ public sealed class VoiceAssistantBargeInOptions
     public bool Enable { get; set; } = false;
 
     /// <summary>打断前需要累计的候选语音时长，用于过滤短促误报。0 使用默认值；默认 180 ms。</summary>
-    public int MinDurationMs { get; set; } = 180;
+    public int MinDurationMs { get; set; } = DefaultMinDurationMs;
+
+    internal static int NormalizeMinDurationMs(int minDurationMs) => minDurationMs > 0 ? minDurationMs : DefaultMinDurationMs;
 
     /// <summary>
     /// 近端检测使用的最低 RMS 参考。设为 0 可关闭固定参考；默认 0.03（约 -30 dBFS）。

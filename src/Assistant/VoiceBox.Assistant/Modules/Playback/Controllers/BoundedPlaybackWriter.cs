@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
+using VoiceBox.Assistant.Modules.Playback.Models;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Modules.Playback.Controllers;
@@ -14,28 +15,39 @@ internal sealed class BoundedPlaybackWriter
     private readonly ILogger _logger;
     private readonly long? _ownerTurnId;
     private readonly Action<long>? _onPlaybackStarted;
+    private readonly SpeechPlaybackRequest? _request;
     private int _playbackStartedNotified;
 
-    public BoundedPlaybackWriter(IAssistantAudioOutput playback, ILogger logger, long? ownerTurnId, Action<long>? onPlaybackStarted)
+    public BoundedPlaybackWriter(
+        IAssistantAudioOutput playback,
+        ILogger logger,
+        long? ownerTurnId,
+        Action<long>? onPlaybackStarted,
+        SpeechPlaybackRequest? request = null)
     {
         _playback = playback ?? throw new ArgumentNullException(nameof(playback));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _ownerTurnId = ownerTurnId;
         _onPlaybackStarted = onPlaybackStarted;
+        _request = request;
     }
 
     public ValueTask EnqueueAsync(float[] buffer, int count, CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
             return ValueTask.FromCanceled(cancellationToken);
+        if (_request?.IsWriteClosed == true)
+            return ValueTask.FromException(new OperationCanceledException("Playback request was stopped.", cancellationToken));
 
-        if (_playback.TryEnqueue(buffer.AsSpan(0, count), out int droppedSamples))
+        EnqueueAttemptResult attempt = TryEnqueueGuarded(buffer.AsSpan(0, count), out int droppedSamples);
+        return attempt switch
         {
-            NotifyPlaybackStartedIfNeeded();
-            return ValueTask.CompletedTask;
-        }
-
-        return EnqueueSlowAsync(buffer, count, droppedSamples, cancellationToken);
+            EnqueueAttemptResult.Enqueued => ValueTask.CompletedTask,
+            EnqueueAttemptResult.Stopped => cancellationToken.IsCancellationRequested
+                ? ValueTask.FromCanceled(cancellationToken)
+                : ValueTask.FromException(new OperationCanceledException("Playback request was stopped.", cancellationToken)),
+            _ => EnqueueSlowAsync(buffer, count, droppedSamples, cancellationToken),
+        };
     }
 
     private async ValueTask EnqueueSlowAsync(float[] buffer, int count, int droppedSamples, CancellationToken cancellationToken)
@@ -72,17 +84,59 @@ internal sealed class BoundedPlaybackWriter
 
             await Task.Delay(EnqueueRetryDelayMs, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            if (_playback.TryEnqueue(buffer.AsSpan(0, count), out droppedSamples))
-            {
-                NotifyPlaybackStartedIfNeeded();
+            if (_request?.IsWriteClosed == true)
+                throw new OperationCanceledException("Playback request was stopped.", cancellationToken);
+
+            EnqueueAttemptResult attempt = TryEnqueueGuarded(buffer.AsSpan(0, count), out droppedSamples);
+            if (attempt == EnqueueAttemptResult.Enqueued)
                 return;
-            }
+            if (attempt == EnqueueAttemptResult.Stopped)
+                throw new OperationCanceledException("Playback request was stopped.", cancellationToken);
         }
+    }
+
+    private EnqueueAttemptResult TryEnqueueGuarded(ReadOnlySpan<float> samples, out int droppedSamples)
+    {
+        droppedSamples = 0;
+        if (_request is not null && !_request.TryEnterWrite())
+            return EnqueueAttemptResult.Stopped;
+
+        bool enqueued;
+        bool closedAfterWrite = false;
+        try
+        {
+            enqueued = _playback.TryEnqueue(samples, out droppedSamples);
+        }
+        finally
+        {
+            if (_request is not null)
+                closedAfterWrite = _request.ExitWrite();
+        }
+
+        if (closedAfterWrite)
+            return EnqueueAttemptResult.Stopped;
+
+        if (enqueued)
+        {
+            NotifyPlaybackStartedIfNeeded();
+            return EnqueueAttemptResult.Enqueued;
+        }
+
+        return EnqueueAttemptResult.QueueFull;
     }
 
     private void NotifyPlaybackStartedIfNeeded()
     {
+        if (_request?.IsWriteClosed == true)
+            return;
         if (_ownerTurnId is { } turnId && Volatile.Read(ref _playbackStartedNotified) == 0 && Interlocked.Exchange(ref _playbackStartedNotified, 1) == 0)
             _onPlaybackStarted?.Invoke(turnId);
+    }
+
+    private enum EnqueueAttemptResult : byte
+    {
+        Enqueued,
+        QueueFull,
+        Stopped,
     }
 }

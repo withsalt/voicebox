@@ -156,16 +156,33 @@ public sealed class LifecycleAndOrderingTests
     public void TurnStateMachine_SingleTalkAuthorization_BlocksRecognitionUntilAuthorized()
     {
         Assert.True(TurnStateMachine.TryStartListening(TurnState.Initial, 1, TurnAuthorizationStatus.PendingSpeaker, out TurnState pending));
+        Assert.False(pending.AllowsSpeakingPreview(1));
         Assert.False(TurnStateMachine.TryRecognitionCompleted(pending, 1, out _));
 
+        Assert.True(TurnStateMachine.TryStartListening(TurnState.Initial, 1, TurnAuthorizationStatus.NotRequired, out TurnState notRequired));
+        Assert.True(notRequired.AllowsSpeakingPreview(1));
+
         Assert.True(TurnStateMachine.TryResolveSingleTalkAuthorization(pending, 1, TurnAuthorizationStatus.Authorized, out TurnState authorized));
+        Assert.True(authorized.AllowsSpeakingPreview(1));
         Assert.True(TurnStateMachine.TryRecognitionCompleted(authorized, 1, out TurnState thinking));
         Assert.Equal(AssistantState.Thinking, thinking.ConversationState);
 
-        Assert.True(TurnStateMachine.TryResolveSingleTalkAuthorization(pending, 1, TurnAuthorizationStatus.DeniedMismatch, out TurnState denied));
-        Assert.False(TurnStateMachine.TryRecognitionCompleted(denied, 1, out _));
-        Assert.True(TurnStateMachine.TryReturnToIdle(denied, 1, out TurnState idle));
+        Assert.True(TurnStateMachine.TryResolveSingleTalkAuthorization(pending, 1, TurnAuthorizationStatus.DeniedMismatch, out TurnState deniedMismatch));
+        Assert.False(deniedMismatch.AllowsSpeakingPreview(1));
+        Assert.False(TurnStateMachine.TryRecognitionCompleted(deniedMismatch, 1, out _));
+        Assert.True(TurnStateMachine.TryReturnToIdle(deniedMismatch, 1, out TurnState idle));
         Assert.Equal(AssistantState.Idle, idle.ConversationState);
+
+        Assert.True(TurnStateMachine.TryResolveSingleTalkAuthorization(pending, 1, TurnAuthorizationStatus.DeniedUnavailable, out TurnState deniedUnavailable));
+        Assert.False(deniedUnavailable.AllowsSpeakingPreview(1));
+
+        bool insufficientResolved = TurnStateMachine.TryResolveSingleTalkAuthorization(
+            pending,
+            1,
+            TurnAuthorizationStatus.DeniedInsufficientEvidence,
+            out TurnState deniedInsufficient);
+        Assert.True(insufficientResolved);
+        Assert.False(deniedInsufficient.AllowsSpeakingPreview(1));
     }
 
     [Fact]
@@ -234,6 +251,200 @@ public sealed class LifecycleAndOrderingTests
 
         Assert.False(publisher.IsStarted);
         Assert.True(publisher.Completion.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task Dispose_InsideStateChangedHandler_ReturnsImmediatelyAndStopsAssistant()
+    {
+        using var harness = new TestAssistantHarness();
+        await harness.Assistant.StartAsync();
+
+        var disposeReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Assistant.StateChanged += (_, args) =>
+        {
+            if (args.To != AssistantState.Listening)
+                return;
+
+            harness.Assistant.Dispose();
+            disposeReturned.TrySetResult();
+        };
+
+        float[] voiced = new float[4096];
+        Array.Fill(voiced, 0.2f);
+        harness.Vad.EmitSpeechStarted();
+        harness.Vad.EmitSpeaking(voiced);
+
+        await disposeReturned.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await harness.Assistant.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.Equal(AssistantState.Stopped, harness.Assistant.State);
+        Assert.Equal(1, harness.Play.StopCount);
+        Assert.Throws<ObjectDisposedException>(() => harness.Assistant.StopCurrentSpeechPlayback());
+    }
+
+    [Fact]
+    public async Task Dispose_InsideAssistantRepliedHandler_ReturnsImmediatelyAndStopsAssistant()
+    {
+        using var harness = new TestAssistantHarness();
+        await harness.Assistant.StartAsync();
+
+        var disposeReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Assistant.AssistantReplied += (_, _) =>
+        {
+            harness.Assistant.Dispose();
+            disposeReturned.TrySetResult();
+        };
+
+        float[] voiced = new float[4096];
+        Array.Fill(voiced, 0.2f);
+        harness.Vad.EmitSpeechStarted();
+        harness.Vad.EmitSpeaking(voiced);
+        harness.Vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(256));
+
+        await disposeReturned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await harness.Assistant.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(AssistantState.Stopped, harness.Assistant.State);
+        Assert.Equal(1, harness.Play.StopCount);
+    }
+
+    [Fact]
+    public async Task Dispose_InsideFaultedHandler_ReturnsImmediatelyAndStopsAssistant()
+    {
+        using var harness = new TestAssistantHarness(options =>
+        {
+            options.Listening.MinDurationMs = 0;
+            options.Listening.MinRms = 0;
+        });
+        var startEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Asr.StartSessionEntered = startEntered;
+        harness.Asr.StartSessionGate = startGate;
+        await harness.Assistant.StartAsync();
+
+        var disposeReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Assistant.Faulted += (_, _) =>
+        {
+            harness.Assistant.Dispose();
+            disposeReturned.TrySetResult();
+        };
+
+        // Block ASR startup so incoming speaking chunks deterministically overflow a bounded queue and emit Faulted.
+        harness.Vad.EmitSpeechStarted();
+        await startEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        float[] chunk = [0.2f];
+        for (int i = 0; i < 300; i++)
+            harness.Vad.EmitSpeaking(chunk);
+
+        await disposeReturned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        startGate.TrySetResult(true);
+        await harness.Assistant.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(AssistantState.Stopped, harness.Assistant.State);
+        Assert.Equal(1, harness.Play.StopCount);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_InsideStateChangedHandler_CompletesWithoutDeadlock()
+    {
+        using var harness = new TestAssistantHarness();
+        await harness.Assistant.StartAsync();
+
+        var asyncDisposeCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Assistant.StateChanged += async (_, args) =>
+        {
+            if (args.To != AssistantState.Listening)
+                return;
+
+            await harness.Assistant.DisposeAsync();
+            asyncDisposeCompleted.TrySetResult();
+        };
+
+        float[] voiced = new float[4096];
+        Array.Fill(voiced, 0.2f);
+        harness.Vad.EmitSpeechStarted();
+        harness.Vad.EmitSpeaking(voiced);
+
+        await asyncDisposeCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(AssistantState.Stopped, harness.Assistant.State);
+        Assert.Equal(1, harness.Play.StopCount);
+    }
+
+    [Fact]
+    public async Task DisposeAndDisposeAsync_UnstartedAssistant_RemainIdempotentAndNeverStartAudio()
+    {
+        using var harness = new TestAssistantHarness();
+        await harness.Assistant.DisposeAsync();
+        harness.Assistant.Dispose();
+        await harness.Assistant.DisposeAsync();
+
+        Assert.Equal(AssistantState.Stopped, harness.Assistant.State);
+        Assert.Equal(0, harness.Play.StartCount);
+        Assert.Equal(0, harness.Play.StopCount);
+        Assert.Throws<ObjectDisposedException>(() => harness.Assistant.StopCurrentSpeechPlayback());
+    }
+
+    [Fact]
+    public async Task Dispose_FromTaskRunInsideEventHandler_WaitsForFullShutdownOffDispatchThread()
+    {
+        using var harness = new TestAssistantHarness();
+        await harness.Assistant.StartAsync();
+
+        var backgroundDisposeDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Assistant.StateChanged += (_, args) =>
+        {
+            if (args.To != AssistantState.Listening)
+                return;
+
+            _ = Task.Run(() =>
+            {
+                harness.Assistant.Dispose();
+                backgroundDisposeDone.TrySetResult(harness.Assistant.State == AssistantState.Stopped && harness.Play.StopCount == 1);
+            });
+        };
+
+        float[] voiced = new float[4096];
+        Array.Fill(voiced, 0.2f);
+        harness.Vad.EmitSpeechStarted();
+        harness.Vad.EmitSpeaking(voiced);
+
+        Assert.True(await backgroundDisposeDone.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task Dispose_ConcurrentExternalAndReentrantEventHandler_BothCompleteCleanly()
+    {
+        using var harness = new TestAssistantHarness();
+        await harness.Assistant.StartAsync();
+
+        var handlerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowHandlerExit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reentrantReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Assistant.StateChanged += (_, args) =>
+        {
+            if (args.To != AssistantState.Listening)
+                return;
+
+            handlerEntered.TrySetResult();
+            harness.Assistant.Dispose();
+            reentrantReturned.TrySetResult();
+            allowHandlerExit.Task.GetAwaiter().GetResult();
+        };
+
+        float[] voiced = new float[4096];
+        Array.Fill(voiced, 0.2f);
+        harness.Vad.EmitSpeechStarted();
+        harness.Vad.EmitSpeaking(voiced);
+
+        await handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await reentrantReturned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Task externalDispose = Task.Run(() => harness.Assistant.Dispose());
+        allowHandlerExit.TrySetResult();
+        await externalDispose.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(AssistantState.Stopped, harness.Assistant.State);
+        Assert.Equal(1, harness.Play.StopCount);
     }
 
     private static int IndexOf(IReadOnlyList<string> events, string value)

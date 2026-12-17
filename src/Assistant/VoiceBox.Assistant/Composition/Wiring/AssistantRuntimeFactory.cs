@@ -152,8 +152,9 @@ internal static class AssistantRuntimeFactory
         BargeInDataPlaneController bargeInDataPlane = new(detector, mailbox, lifecycle);
 
         // --- Turn observation owners & capability modules. -----------------------------------------
-        BargeInDetector candidateDetector = new(bargeInOptions.MinDurationMs, bargeInOptions.MinRms, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
-        BargeInConfirmationSettings thinkingGate = new(bargeInOptions.MinDurationMs, bargeInOptions.MinRms);
+        int bargeInMinDurationMs = VoiceAssistantBargeInOptions.NormalizeMinDurationMs(bargeInOptions.MinDurationMs);
+        BargeInDetector candidateDetector = new(bargeInMinDurationMs, bargeInOptions.MinRms, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
+        BargeInConfirmationSettings thinkingGate = new(bargeInMinDurationMs, bargeInOptions.MinRms);
         BargeInConfirmationSettings? listeningGate =
             listeningOptions.MinDurationMs > 0 || listeningOptions.MinRms > 0
                 ? new BargeInConfirmationSettings(listeningOptions.MinDurationMs, listeningOptions.MinRms)
@@ -172,7 +173,8 @@ internal static class AssistantRuntimeFactory
             audioFormat.AudioSampleRate,
             audioFormat.AudioChannels,
             mailbox.NotifyPlaybackTransportStarted,
-            echoGuard.AppendScheduledSpeech);
+            echoGuard.AppendScheduledSpeech,
+            timeProvider);
         ownedResources.Add(playbackSessions);
 
         ResponseCoordinator responses = new(
@@ -228,6 +230,18 @@ internal static class AssistantRuntimeFactory
 
         VadSpeakerGate speakerGate = new(speaker, mailbox, tasks, lifecycle, speechTimeline, logger, timeProvider);
         SpeechBoundaryIngress speechIngress = new(mailbox, snapshots, listeningOptions, nearEnd, speakerGate);
+        CaptureConversationPipeline capturePipeline = new(
+            wakeup,
+            inputGate,
+            context.TurnBoundary,
+            conversationView,
+            lifecycle,
+            startupGuard,
+            mailbox,
+            speechIngress,
+            nearEnd,
+            logger,
+            tasks);
 
         // --- Control-plane engine (single consumer, pure TurnStateMachine). ------------------------
         TurnEngine engine = new(new TurnEngineDependencies
@@ -246,7 +260,7 @@ internal static class AssistantRuntimeFactory
             EchoGuard = echoGuard,
             Candidates = candidates,
             SpeechIngress = speechIngress,
-            TurnBoundary = context.TurnBoundary,
+            CapturePipeline = capturePipeline,
             SpeakerGate = speakerGate,
             BargeInDataPlane = bargeInDataPlane,
             Journal = journal,
@@ -271,17 +285,7 @@ internal static class AssistantRuntimeFactory
             speakerFrames = new SpeakerCaptureFrameFactory(speaker.Descriptor);
         }
 
-        captureSinks.Add(new CaptureConversationPipeline(
-            wakeup,
-            inputGate,
-            context.TurnBoundary,
-            conversationView,
-            lifecycle,
-            startupGuard,
-            mailbox,
-            speechIngress,
-            nearEnd,
-            logger));
+        captureSinks.Add(capturePipeline);
 
         RenderReferencePipeline[] renderSinks = detector is { } renderDetector
             ? [new RenderReferencePipeline(

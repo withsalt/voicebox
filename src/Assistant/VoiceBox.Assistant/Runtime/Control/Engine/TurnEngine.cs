@@ -43,13 +43,14 @@ internal sealed class TurnEngine : IControlMailboxHandler
         => message.Kind switch
         {
             ControlMessageKind.WakeModeChanged => HandleWakeModeChanged(message.FromWakeMode, message.ToWakeMode),
-            ControlMessageKind.WakeupObserved => HandleWakeupObserved((WakeupAudioDecision)message.Payload!),
+            ControlMessageKind.WakeupObserved => HandleWakeupObserved((WakeupAudioDecision)message.Payload!, message.OperationId),
             ControlMessageKind.BargeInConfirmed => _bargeIn.HandleNearEndConfirmation(message.OperationId),
             ControlMessageKind.PlaybackTransportStarted => _bargeIn.HandlePlaybackTransportStarted(message.TurnId),
             ControlMessageKind.SpeechStarted => _listening.HandleSpeechStarted(message.Flag, message.Value, message.Flag2, message.OperationId),
             ControlMessageKind.SpeechAudioAvailable => _listening.HandleSpeechAudioAvailable(),
             ControlMessageKind.SpeechEnded =>
                 _listening.HandleSpeechEnded(TimeSpan.FromTicks(message.DurationTicks), message.Flag, message.Value, message.OperationId),
+            ControlMessageKind.CaptureDiscontinuity => _listening.HandleCaptureDiscontinuity(),
             ControlMessageKind.NearEndSpeechEnded => _listening.HandleNearEndSpeechEnded(message.TurnId, TimeSpan.FromTicks(message.DurationTicks)),
             ControlMessageKind.SpeakerGateResolved => _listening.HandleSpeakerGateResolved((VadSpeakerGateVerdict)message.Payload!),
             ControlMessageKind.RecognitionStarted => _listening.HandleRecognitionStarted(message.TurnId, message.Text ?? string.Empty),
@@ -72,7 +73,13 @@ internal sealed class TurnEngine : IControlMailboxHandler
         _deps.Lifecycle.ConvergeFault(failure);
     }
 
-    internal void ResetSessionTracking() => _listening.ResetSessionTracking();
+    internal void ClearCandidateAuthorizationState() => _listening.ClearCandidateAuthorizationState();
+
+    internal void ResetSessionTracking()
+    {
+        _listening.ResetSessionTracking();
+        _deps.CapturePipeline.ResetState();
+    }
 
     internal string? TakeAbandonedAsrSession() => _deps.Recognition.AbandonTurn(CurrentState.TurnId);
 
@@ -193,7 +200,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
         return new ControlVerdict(Accepted: true, StateChanged: false);
     }
 
-    private ControlVerdict HandleWakeupObserved(WakeupAudioDecision decision)
+    private ControlVerdict HandleWakeupObserved(WakeupAudioDecision decision, long wakeupSequence)
     {
         TurnState current = CurrentState;
         bool modeChanged = decision.OldMode != decision.NewMode;
@@ -212,7 +219,9 @@ internal sealed class TurnEngine : IControlMailboxHandler
         }
 
         if (decision.TriggerKind == WakeupTriggerKind.InSessionWakeup && decision.Wakeup is not null)
-            _bargeIn.HandleInSessionWakeupInterrupt(decision);
+            _bargeIn.HandleInSessionWakeupInterrupt(decision, wakeupSequence);
+        else if (wakeupSequence > 0)
+            _deps.CapturePipeline.CancelPendingInSessionWakeup(wakeupSequence);
 
         return new ControlVerdict(Accepted: true, StateChanged: false);
     }

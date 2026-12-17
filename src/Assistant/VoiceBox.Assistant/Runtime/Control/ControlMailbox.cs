@@ -311,6 +311,20 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
         catch (OperationCanceledException) { }
     }
 
+    public async Task WaitForCompletionAsync()
+    {
+        Task loopTask;
+        lock (_gate)
+        {
+            if (!_started)
+                return;
+            loopTask = _loopTask;
+        }
+
+        try { await loopTask.ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+    }
+
     public void Dispose()
     {
         Task loopTask;

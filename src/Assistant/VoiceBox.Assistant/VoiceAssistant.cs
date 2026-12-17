@@ -19,7 +19,7 @@ namespace VoiceBox.Assistant
     /// 可选支持 barge-in: 在 AEC/DNR 音频链路下, TTS 播放期间仍可监听用户输入并打断当前回复。
     /// 单实例只能 <see cref="StartAsync"/> 一次, 之后通过事件订阅观察对话过程。
     /// </summary>
-    public sealed class VoiceAssistant : IDisposable
+    public sealed class VoiceAssistant : IDisposable, IAsyncDisposable
     {
         private readonly AssistantLifecycle _lifecycle;
         private readonly AssistantEventPublisher _events;
@@ -100,7 +100,9 @@ namespace VoiceBox.Assistant
 
         /// <summary>
         /// Emits cumulative, revisable streaming recognition snapshots while the user is speaking.
-        /// Never triggers state transitions; the final confirmed utterance is delivered by <see cref="UserSpoke"/>.
+        /// When online owner-speaker confirmation is active, snapshots are buffered until speaker
+        /// authorization succeeds and discarded if rejected. Never triggers state transitions; the
+        /// final confirmed utterance is delivered by <see cref="UserSpoke"/>.
         /// </summary>
         public event EventHandler<UserSpeakingEventArgs>? UserSpeaking
         {
@@ -149,5 +151,7 @@ namespace VoiceBox.Assistant
         public Task StopAsync() => _lifecycle.StopAsync();
 
         public void Dispose() => _lifecycle.Dispose();
+
+        public ValueTask DisposeAsync() => _lifecycle.DisposeAsync();
     }
 }

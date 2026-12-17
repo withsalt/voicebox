@@ -92,6 +92,71 @@ public sealed class ControlPlaneOrderingAndBargeInTests
     }
 
     [Fact]
+    public async Task ThinkingBargeIn_MinDurationMsZero_UsesDefault180MsThreshold()
+    {
+        var conversationEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var conversationCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thinkingEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var interruptedToListening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var duplex = new MinimalFakeDuplexAudioService();
+        var vad = new FakeVadService();
+        var asr = new FakeAsrService();
+        var tts = new FakeTtsService();
+        var conversation = new BlockingThinkingConversationSession(conversationEntered, conversationCancelled);
+        using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
+            .UseOptions(o =>
+            {
+                o.Listening.MinDurationMs = 0;
+                o.Listening.MinRms = 0;
+            })
+            .UseAudio(duplex)
+            .UseVad(vad)
+            .UseAsr(asr)
+            .UseConversation(conversation)
+            .UseTts(tts)
+            .AddBargeIn(new FakeDelayEstimatorFactory(), b =>
+            {
+                b.MinDurationMs = 0;
+                b.MinRms = 0.03f;
+            })
+            .BuildForBenchmark(TimeProvider.System, new VoiceAssistantBenchmarkProbe(), playbackBargeInDetectorFactory: new StubBargeInDetectorFactory());
+
+        int listeningTransitions = 0;
+        assistant.StateChanged += (_, e) =>
+        {
+            if (e.To == AssistantState.Thinking)
+                thinkingEntered.TrySetResult();
+            else if (e.To == AssistantState.Listening && Interlocked.Increment(ref listeningTransitions) == 2)
+                interruptedToListening.TrySetResult();
+        };
+
+        await assistant.StartAsync();
+
+        // Turn 1: enter Thinking and hold conversation open.
+        vad.EmitSpeechStarted();
+        vad.EmitSpeaking(Enumerable.Repeat(0.2f, 1600).ToArray());
+        vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(100));
+        await thinkingEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await conversationEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // 80 ms (1280 samples @ 16 kHz) < 180 ms default: must NOT interrupt Thinking when MinDurationMs == 0.
+        vad.EmitSpeechStarted();
+        vad.EmitSpeaking(Enumerable.Repeat(0.2f, 1280).ToArray());
+        vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(80));
+        await Task.Delay(150);
+        Assert.Equal(AssistantState.Thinking, assistant.State);
+        Assert.False(conversationCancelled.Task.IsCompleted);
+
+        // 200 ms (3200 samples @ 16 kHz) >= 180 ms default: MUST interrupt Thinking.
+        vad.EmitSpeechStarted();
+        vad.EmitSpeaking(Enumerable.Repeat(0.2f, 3200).ToArray());
+        await interruptedToListening.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await conversationCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await assistant.StopAsync();
+    }
+
+    [Fact]
     public async Task EventPublisher_ConcurrentPreviewPublish_PreservesDirectStateChangeFifoOrderAndDrain()
     {
         var snapshots = new TurnStateStore();
@@ -355,6 +420,33 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         public void Dispose() { }
     }
 
+    private sealed class BlockingThinkingConversationSession(
+        TaskCompletionSource entered,
+        TaskCompletionSource cancelled) : Conversation.Abstractions.IConversationSession
+    {
+        public string ConversationId => "blocking-thinking";
+
+        public async IAsyncEnumerable<Conversation.Abstractions.ConversationEvent> StreamAsync(
+            Conversation.Abstractions.ConversationRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            entered.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled.TrySetResult();
+                throw;
+            }
+
+            yield break;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
     private sealed class CancelFirstTurnConversationSession : Conversation.Abstractions.IConversationSession
     {
         private int _turnCount;
@@ -411,7 +503,12 @@ public sealed class ControlPlaneOrderingAndBargeInTests
 
     private sealed class StubBargeInDetector : IPlaybackBargeInDetector
     {
-        public DtdProcessBatch Push(in DuplexAudioFrame frame, RenderDelayHint? primaryAecDelay, bool decisionEnabled, bool echoLearningEnabled) => default;
+        public DtdProcessBatch Push(
+            in DuplexAudioFrame frame,
+            RenderDelayHint? primaryAecDelay,
+            bool decisionEnabled,
+            bool echoLearningEnabled,
+            bool qualityObservationEnabled = false) => default;
         public RenderAwareBargeInSnapshot GetSnapshot() => default;
         public BargeInDecision GetRecentDecision(TimeSpan window, int minDurationMs, float minRms) => default;
         public void ResetDecisionState() { }

@@ -82,6 +82,62 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         return ControlVerdict.Rejected;
     }
 
+    public void ClearCandidateAuthorizationState()
+    {
+        _candidateSingleTalkAuthorization = null;
+        _skipSingleTalkForWakeupReplay = false;
+    }
+
+    public ControlVerdict HandleCaptureDiscontinuity()
+    {
+        deps.SpeechIngress.ReleaseCaptureDiscontinuitySchedule();
+        TurnState state = engine.CurrentState;
+        if (state.IsPlaybackBargeIn || deps.NearEnd?.HasActiveCapture == true)
+            return ControlVerdict.Rejected;
+
+        if (state.TurnId > 0 &&
+            state.ConversationState is (AssistantState.Listening or AssistantState.Recognizing) &&
+            (_parkedSingleTalk?.TurnId == state.TurnId || deps.Recognition.GetActiveSession(state.TurnId) is not { IsClosing: false }))
+        {
+            // Speech already ended before the discontinuity; let finishing ASR or parked speaker verdict settle.
+            deps.Candidates.Clear();
+            return ControlVerdict.Rejected;
+        }
+
+        bool hadCandidate = deps.Candidates.IsCandidateActive;
+        deps.Candidates.Clear();
+        deps.SpeakerGate.Reset();
+        ClearCandidateAuthorizationState();
+
+        if (state.TurnId <= 0 || state.ConversationState is not (AssistantState.Listening or AssistantState.Recognizing))
+            return new ControlVerdict(Accepted: hadCandidate, StateChanged: false);
+
+        deps.SpeechIngress.ClearDirectSession(state.TurnId);
+        string? abandonedAsr = deps.Recognition.AbandonTurn(state.TurnId);
+        if (_parkedSingleTalk is { } parked && parked.TurnId == state.TurnId)
+            _parkedSingleTalk = null;
+
+        AssistantState previousState = state.ConversationState;
+        bool stateChanged = false;
+        if (TurnStateMachine.TryReturnToIdle(state, state.TurnId, out TurnState idle))
+        {
+            stateChanged = previousState != AssistantState.Idle;
+            engine.CommitStateOnly(idle);
+            engine.CompleteTurnAndPublishIdle(state.TurnId, previousState, endConversationRequested: false, wasActiveTurn: true);
+            if (engine.CurrentState.WakeMode == AssistantWakeMode.WaitingForWakeWord)
+            {
+                // Returning to wake-word mode invalidates any post-discontinuity speech queued before the mode switch.
+                deps.SpeechIngress.ResetAfterWakeupInterrupt();
+                deps.CapturePipeline.ResetVad();
+            }
+        }
+
+        if (abandonedAsr is not null)
+            _ = deps.Tasks.Track(deps.Recognition.CancelSessionAsync(abandonedAsr), "recognition.cleanup-abandoned-session", state.TurnId);
+
+        return new ControlVerdict(Accepted: true, StateChanged: stateChanged);
+    }
+
     public ControlVerdict HandleSpeakerGateResolved(VadSpeakerGateVerdict verdict)
     {
         if (!deps.SpeakerGate.TryConsumeVerdict(verdict.Generation))
@@ -89,8 +145,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
         if (verdict.Purpose == SpeakerVerificationPurpose.SingleTalk)
         {
-            ApplySingleTalkVerdict(verdict.Status, verdict.VerificationStatus, resetGate: false);
-            return new ControlVerdict(Accepted: true, StateChanged: false);
+            bool stateChanged = ApplySingleTalkVerdict(verdict.Status, verdict.VerificationStatus, resetGate: false);
+            return new ControlVerdict(Accepted: true, StateChanged: stateChanged);
         }
 
         SpeakingDecision decision = deps.Candidates.ResolveSpeakerGate(verdict.Status, engine.CurrentState.NextTurnOrdinal);
@@ -139,11 +195,12 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
         if (deps.Logger.IsEnabled(LogLevel.Debug))
             deps.Logger.LogDebug("ASR 会话已启动: {SessionId}", sessionId);
+        TurnState latestState = engine.CurrentState;
         if (speechAlreadyEnded)
         {
             BeginFinishRecognition(turnId, sessionId, speechDuration);
         }
-        else
+        else if (latestState.AllowsSpeakingPreview(turnId))
         {
             // EO-21: For playback barge-in, Accepted was already enqueued to FIFO publisher in Step 4 of BargeInTurnFlow.
             deps.Recognition.OpenPreview(turnId, sessionId);
@@ -246,7 +303,10 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             return;
 
         TurnState state = engine.CurrentState;
-        _candidateSingleTalkAuthorization = null;
+        if (state.WakeMode == AssistantWakeMode.WaitingForWakeWord && !wakeupReplayAuthorized)
+            return;
+
+        ClearCandidateAuthorizationState();
 
         SpeechStartedDecision decision = deps.Candidates.ObserveSpeechStarted(deps.NearEnd is not null, state.NextTurnOrdinal);
         switch (decision.Kind)
@@ -351,8 +411,11 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         }
         else if (state.TurnId > 0 && state.ConversationState is (AssistantState.Listening or AssistantState.Recognizing))
         {
-            if (!deps.Recognition.TryFeedAudio(state.TurnId, audio))
-                ReportRecognitionQueueOverflow(state.TurnId);
+            if (!(singleTalkVerdictReady && singleTalkStatus != BargeInSpeakerGateStatus.Match))
+            {
+                if (!deps.Recognition.TryFeedAudio(state.TurnId, audio))
+                    ReportRecognitionQueueOverflow(state.TurnId);
+            }
         }
 
         if (singleTalkVerdictReady)
@@ -364,7 +427,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             }
             else
             {
-                ApplySingleTalkVerdict(singleTalkStatus, singleTalkDeniedStatus, resetGate: true);
+                _ = ApplySingleTalkVerdict(singleTalkStatus, singleTalkDeniedStatus, resetGate: true);
             }
         }
     }
@@ -544,10 +607,10 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         });
     }
 
-    private void ApplySingleTalkVerdict(BargeInSpeakerGateStatus status, SpeakerVerificationStatus verificationStatus, bool resetGate)
+    private bool ApplySingleTalkVerdict(BargeInSpeakerGateStatus status, SpeakerVerificationStatus verificationStatus, bool resetGate)
     {
         if (status == BargeInSpeakerGateStatus.Pending)
-            return;
+            return false;
 
         TurnState current = engine.CurrentState;
         TurnAuthorizationStatus resolved = MapSingleTalkStatus(status, verificationStatus);
@@ -556,25 +619,46 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             deps.SpeakerGate.Reset();
 
         if (!TurnStateMachine.TryResolveSingleTalkAuthorization(current, current.TurnId, resolved, out TurnState next))
-            return;
+            return false;
 
         engine.CommitStateOnly(next, notifyWakeupActivity: resolved == TurnAuthorizationStatus.Authorized);
 
-        if (resolved == TurnAuthorizationStatus.Authorized &&
-            next.ConversationState is (AssistantState.Listening or AssistantState.Recognizing) &&
-            deps.Recognition.GetActiveSession(current.TurnId) is { IsClosing: false } activeSession)
+        if (resolved == TurnAuthorizationStatus.Authorized)
         {
-            _ = deps.SpeechIngress.AttachDirectSession(activeSession, _currentAdmissionEpoch, _currentUtteranceId);
+            if (next.ConversationState is (AssistantState.Listening or AssistantState.Recognizing) &&
+                deps.Recognition.GetActiveSession(current.TurnId) is { IsClosing: false } activeSession)
+            {
+                _ = deps.SpeechIngress.AttachDirectSession(activeSession, _currentAdmissionEpoch, _currentUtteranceId);
+                if (activeSession.IsAcceptedByControl)
+                    deps.Recognition.OpenPreview(current.TurnId, activeSession.ProviderSessionId);
+            }
+
+            if (_parkedSingleTalk is { } parked && parked.TurnId == current.TurnId)
+            {
+                _parkedSingleTalk = null;
+                return CommitRecognizedTurn(parked.TurnId, parked.Text, parked.SpeechDuration).StateChanged;
+            }
+
+            return false;
         }
 
-        if (_parkedSingleTalk is { } parked && parked.TurnId == current.TurnId)
-        {
+        if (_parkedSingleTalk is { } deniedParked && deniedParked.TurnId == current.TurnId)
             _parkedSingleTalk = null;
-            if (resolved == TurnAuthorizationStatus.Authorized)
-                _ = CommitRecognizedTurn(parked.TurnId, parked.Text, parked.SpeechDuration);
-            else
-                CompleteTurnWithoutResponse(parked.TurnId);
+
+        deps.SpeechIngress.ClearDirectSession(current.TurnId);
+        string? abandonedAsr = deps.Recognition.AbandonTurn(current.TurnId);
+        if (abandonedAsr is not null)
+            _ = deps.Tasks.Track(deps.Recognition.CancelSessionAsync(abandonedAsr), "recognition.cleanup-abandoned-session", current.TurnId);
+
+        AssistantWakeMode previousWakeMode = next.WakeMode;
+        bool stateChanged = CompleteTurnWithoutResponse(current.TurnId);
+        if (previousWakeMode != AssistantWakeMode.WaitingForWakeWord && engine.CurrentState.WakeMode == AssistantWakeMode.WaitingForWakeWord)
+        {
+            deps.SpeechIngress.ResetAfterWakeupInterrupt();
+            deps.CapturePipeline.ResetVad();
         }
+
+        return stateChanged;
     }
 
     private static TurnAuthorizationStatus MapSingleTalkStatus(BargeInSpeakerGateStatus status, SpeakerVerificationStatus verificationStatus)
@@ -587,18 +671,19 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                 _ => TurnAuthorizationStatus.DeniedUnavailable,
             };
 
-    private void CompleteTurnWithoutResponse(long turnId)
+    private bool CompleteTurnWithoutResponse(long turnId)
     {
         TurnState current = engine.CurrentState;
         if (TurnStateMachine.TryReturnToIdle(current, turnId, out TurnState idle))
         {
+            bool stateChanged = current.ConversationState != AssistantState.Idle;
             engine.CommitStateOnly(idle);
             engine.CompleteTurnAndPublishIdle(turnId, current.ConversationState, endConversationRequested: false, wasActiveTurn: true);
+            return stateChanged;
         }
-        else
-        {
-            engine.CompleteTurn(turnId, endConversationRequested: false, wasActiveTurn: false);
-        }
+
+        engine.CompleteTurn(turnId, endConversationRequested: false, wasActiveTurn: false);
+        return false;
     }
 
     private TurnAuthorizationStatus EnsureSingleTalkCandidate(bool wakeupReplayAuthorized)

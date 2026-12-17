@@ -4,6 +4,8 @@ namespace VoiceBox.Assistant.Api.Events;
 /// Real-time cumulative recognition snapshot emitted while the user is speaking.
 /// <see cref="Text"/> is a cumulative, revisable snapshot of the current utterance rather than an
 /// incremental delta; later events may revise earlier text and never trigger state transitions.
+/// When online owner-speaker confirmation is enabled, snapshots are withheld until owner
+/// authorization passes and discarded if authorization is denied.
 /// The final confirmed utterance is delivered by <see cref="VoiceAssistant.UserSpoke"/>.
 /// </summary>
 public sealed class UserSpeakingEventArgs : EventArgs
