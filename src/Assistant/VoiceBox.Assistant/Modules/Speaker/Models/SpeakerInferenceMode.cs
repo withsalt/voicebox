@@ -7,4 +7,5 @@ internal enum SpeakerInferenceMode : byte
     CompactedClean = 1,
     CompactedNearEnd = 2,
     CompetitorRender = 3,
+    CompetitorEcho = 4,
 }

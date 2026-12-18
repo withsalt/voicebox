@@ -10,6 +10,7 @@ using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Policies;
@@ -591,6 +592,200 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         Assert.Equal(240, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 240, minRms: 0f).RequiredDurationMs);
     }
 
+    [Fact]
+    public void NearEndDecisionRules_IsStrongNearEndDecision_ToleratesMinorEchoWhenNearEndDominates()
+    {
+        var pureNearEnd = CreateDecision(acceptedFrames: 9, acceptedMs: 180, endSample: 2880) with
+        {
+            Action = BargeInAction.Interrupt,
+            EchoLikeFrameCount = 0,
+        };
+        var minorEchoDominatedByNearEnd = pureNearEnd with
+        {
+            AcceptedFrameCount = 6,
+            EchoLikeFrameCount = 2,
+        };
+        var tooManyEchoFrames = pureNearEnd with
+        {
+            AcceptedFrameCount = 9,
+            EchoLikeFrameCount = 3,
+        };
+        var weakNearEndRatio = pureNearEnd with
+        {
+            AcceptedFrameCount = 4,
+            EchoLikeFrameCount = 2,
+        };
+
+        Assert.True(NearEndDecisionRules.IsStrongNearEndDecision(in pureNearEnd));
+        Assert.True(NearEndDecisionRules.IsStrongNearEndDecision(in minorEchoDominatedByNearEnd));
+        Assert.False(NearEndDecisionRules.IsStrongNearEndDecision(in tooManyEchoFrames));
+        Assert.False(NearEndDecisionRules.IsStrongNearEndDecision(in weakNearEndRatio));
+    }
+
+    [Fact]
+    public void PlaybackDuckingPolicy_AllowDuckOnInterrupt_DucksWhenNotYetDuckedAndHoldsOnceDucked()
+    {
+        var acousticPolicy = new PlaybackDuckingPolicy();
+        var speculativePolicy = new PlaybackDuckingPolicy();
+        var frame1 = CreateFrame(seq: 1, startSample: 0);
+        var interruptDecision = CreateDecision(acceptedFrames: 3, acceptedMs: 60, endSample: 960) with
+        {
+            Action = BargeInAction.Interrupt,
+        };
+
+        PlaybackDuckingPolicy.CommandBatch acousticBatch = acousticPolicy.Update(
+            in frame1,
+            in interruptDecision,
+            confirmationPending: false,
+            ownerTurnId: 1,
+            duckGain: 0.15f,
+            releaseMs: 200);
+        Assert.True(acousticBatch.IsEmpty);
+        Assert.False(acousticPolicy.IsDucked);
+
+        PlaybackDuckingPolicy.CommandBatch speculativeBatch = speculativePolicy.Update(
+            in frame1,
+            in interruptDecision,
+            confirmationPending: false,
+            ownerTurnId: 1,
+            duckGain: 0.30f,
+            releaseMs: 200,
+            allowDuckOnInterrupt: true);
+        Assert.Equal(PlaybackDuckingPolicy.Kind.Duck, speculativeBatch.Second.Kind);
+        Assert.Equal(0.30f, speculativeBatch.Second.Gain);
+        Assert.True(speculativePolicy.IsDucked);
+
+        // Once ducked, subsequent Interrupt frames continue holding the duck without issuing another command.
+        var frame2 = CreateFrame(seq: 2, startSample: 320);
+        PlaybackDuckingPolicy.CommandBatch holdBatch = speculativePolicy.Update(
+            in frame2,
+            in interruptDecision,
+            confirmationPending: false,
+            ownerTurnId: 1,
+            duckGain: 0.30f,
+            releaseMs: 200,
+            allowDuckOnInterrupt: true);
+        Assert.True(holdBatch.IsEmpty);
+        Assert.True(speculativePolicy.IsDucked);
+    }
+
+    [Fact]
+    public async Task NearEndCoordinator_SpeakerSpeculativeDucking_DefaultOffAndOptInDucksAndRestoresOnDeny()
+    {
+        async Task RunCaseAsync(bool enableSpeculativeDucking, float expectedPendingGain)
+        {
+            const int hop = 320;
+            var detector = new FixedDecisionDetector();
+            var speaker = new ControllableSpeakerVerifier();
+            var record = new FakeAudioRecordService();
+            var play = new FakeAudioPlayService
+            {
+                AutoCompletePlayback = false,
+            };
+            using var frontend = new SplitAssistantAudioFrontend(record, play);
+            var audioFormat = new AssistantAudioFormat(frontend.Input, 16000, 1);
+            var options = new VoiceAssistantOptions
+            {
+                MinSentenceChars = 1,
+                PlaybackPrerollMs = 0,
+                PlaybackTailBufferMs = 0,
+                BargeIn = new VoiceAssistantBargeInOptions
+                {
+                    Enable = true,
+                    PlaybackStartupGuardMs = 0,
+                    EnableSpeakerSpeculativeDucking = enableSpeculativeDucking,
+                    SpeakerSpeculativeDuckGain = 0.30f,
+                },
+            };
+            var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
+            using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
+            using var mailbox = new ControlMailbox();
+            using var slots = new TurnSlots();
+            var snapshots = new TurnStateStore();
+            await using var events = new AssistantEventPublisher(this, snapshots, NullLogger.Instance, startWorker: false);
+            var startupGuard = new PlaybackStartupGuard();
+            using var playback = new SpeechPlaybackCoordinator(new FakeTtsService(), frontend.Output, startupGuard, NullLogger.Instance, options, 16000, 1);
+            using var playbackCts = new CancellationTokenSource();
+            Task playbackWorker = playback.Start(playbackCts.Token);
+            var candidates = new SpeechCandidateOwner(new BargeInDetector(180, 0.03f, 16000, 1), new BargeInConfirmationSettings(180, 0.03f), null, snapshots);
+            var conversationView = new ActiveNearEndConversationView(snapshots, candidates);
+            var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance, slots, tasks, events);
+            var nearEnd = NearEndCoordinator.Create(
+                options.BargeIn,
+                conversationView,
+                detector,
+                audioFormat,
+                mailbox,
+                recognition,
+                playback,
+                lifecycle,
+                NullLogger.Instance,
+                speaker);
+
+            snapshots.Publish(TurnState.Initial with
+            {
+                ConversationState = AssistantState.Speaking,
+                TurnId = 1,
+            });
+            var playbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            SpeechEnqueueResult playbackResult = await playback.EnqueueAsync(
+                ownerTurnId: 1,
+                EmitOneSentenceThenHoldAsync(playbackStarted),
+                CancellationToken.None);
+            await playbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(SpinWait.SpinUntil(() => playback.IsPlaybackActive, TimeSpan.FromSeconds(5)));
+
+            try
+            {
+                // Two accepted DTD frames with Pending speaker verification.
+                speaker.NextResult = new SpeakerVerificationResult(
+                    SpeakerVerificationStatus.Pending,
+                    0f,
+                    0.65f,
+                    1,
+                    0,
+                    320,
+                    SpeakerVerificationReason.WaitingForEvidence);
+                detector.CurrentDecision = CreateDecision(acceptedFrames: 1, acceptedMs: 20, endSample: hop);
+                DuplexAudioFrame frame1 = CreateFrame(seq: 1, startSample: 0);
+                nearEnd.ObserveDuplexAudio(in frame1, playbackStartupGuardActive: false, latestNearEndSpeech: true, out _, out _);
+                Assert.Equal(1.0f, play.Gain);
+
+                detector.CurrentDecision = CreateDecision(acceptedFrames: 2, acceptedMs: 40, endSample: 2 * hop);
+                DuplexAudioFrame frame2 = CreateFrame(seq: 2, startSample: hop);
+                nearEnd.ObserveDuplexAudio(in frame2, playbackStartupGuardActive: false, latestNearEndSpeech: true, out _, out _);
+                Assert.Equal(expectedPendingGain, play.Gain, precision: 4);
+
+                // Denying the candidate (impostor mismatch) must immediately restore playback gain to 1.0f.
+                speaker.NextResult = new SpeakerVerificationResult(
+                    SpeakerVerificationStatus.Mismatch,
+                    0.2f,
+                    0.65f,
+                    1,
+                    0,
+                    3 * hop,
+                    SpeakerVerificationReason.MajorityMismatch,
+                    1,
+                    0,
+                    1);
+                detector.CurrentDecision = CreateDecision(acceptedFrames: 3, acceptedMs: 60, endSample: 3 * hop);
+                DuplexAudioFrame frame3 = CreateFrame(seq: 3, startSample: 2 * hop);
+                nearEnd.ObserveDuplexAudio(in frame3, playbackStartupGuardActive: false, latestNearEndSpeech: true, out _, out _);
+                Assert.Equal(1.0f, play.Gain, precision: 4);
+            }
+            finally
+            {
+                Assert.True(playback.StopOwnedPlayback(1));
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => playbackResult.Completion);
+                playbackCts.Cancel();
+                try { await playbackWorker; } catch (OperationCanceledException) { }
+            }
+        }
+
+        await RunCaseAsync(enableSpeculativeDucking: false, expectedPendingGain: 1.0f);
+        await RunCaseAsync(enableSpeculativeDucking: true, expectedPendingGain: 0.30f);
+    }
+
     private static DuplexAudioFrame CreateFrame(long seq, long startSample)
     {
         var silence = new float[320];
@@ -750,6 +945,47 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             => Task.FromResult(default(SpeakerVerificationResult));
         public void Cancel(SpeakerCandidateId candidateId) { }
         public TimeSpan GetInferenceTimeout(SpeakerVerificationPurpose purpose) => TimeSpan.Zero;
+        public void Dispose() { }
+    }
+
+    private sealed class FixedDecisionDetector : IPlaybackBargeInDetector
+    {
+        public BargeInDecision CurrentDecision { get; set; }
+
+        public DtdProcessBatch Push(
+            in DuplexAudioFrame frame,
+            RenderDelayHint? primaryAecDelay,
+            bool decisionEnabled,
+            bool echoLearningEnabled,
+            bool qualityObservationEnabled = false)
+            => default;
+
+        public BargeInDecision GetRecentDecision(TimeSpan window, int minDurationMs, float minRms) => CurrentDecision;
+        public RenderAwareBargeInSnapshot GetSnapshot() => default;
+        public void ResetDecisionState() { }
+        public void ResetStream() { }
+        public void Dispose() { }
+    }
+
+    private sealed class ControllableSpeakerVerifier : ISpeakerVerifier
+    {
+        private long _nextCandidateId;
+
+        public SpeakerCaptureDescriptor Descriptor { get; } = new("test", 16000, 1, "none", "none", "none", "test");
+        public SpeakerVerificationPolicy Policy => throw new NotSupportedException();
+        public SpeakerVerificationResult NextResult { get; set; }
+
+        public void OnSpeakerCapture(in SpeakerCaptureFrame frame) { }
+        public void Start() { }
+        public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public void SetPlaybackActive(bool active) { }
+        public void ObserveNearEndQuality(in SpeakerNearEndFrameQuality quality) { }
+        public SpeakerCandidateId NewCandidateId() => new(Interlocked.Increment(ref _nextCandidateId));
+        public SpeakerVerificationResult Evaluate(in SpeakerEvidenceQuery query) => NextResult;
+        public Task<SpeakerVerificationResult> WaitForDecisionAsync(SpeakerEvidenceQuery query, TimeSpan timeout, CancellationToken cancellationToken = default)
+            => Task.FromResult(NextResult);
+        public void Cancel(SpeakerCandidateId candidateId) { }
+        public TimeSpan GetInferenceTimeout(SpeakerVerificationPurpose purpose) => TimeSpan.FromMilliseconds(500);
         public void Dispose() { }
     }
 }

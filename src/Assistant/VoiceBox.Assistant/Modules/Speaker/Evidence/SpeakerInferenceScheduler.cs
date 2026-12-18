@@ -33,6 +33,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
     private long _overloadCount;
     private int _queuedPrefetchCount;
     private bool _competitorQueued;
+    private bool _echoCompetitorQueued;
 
     public SpeakerInferenceScheduler(
         SpeakerInferenceExecutor executor,
@@ -78,6 +79,8 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             _candidateWindows.Clear();
             _queuedPrefetchCount = 0;
             _competitorQueued = false;
+            _echoCompetitorQueued = false;
+            _executor.ResetFeatureState();
             _stopSource = new CancellationTokenSource();
             CancellationToken token = _stopSource.Token;
             _worker = Task.Factory.StartNew(() => WorkerLoop(token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -108,6 +111,36 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             _queue.Add(new QueuedJob(job, ++_sequence, Stopwatch.GetTimestamp()));
             _queuedPrefetchCount++;
             _competitorQueued = true;
+            _diagnostics?.ObserveQueueDepth(_queue.Count);
+        }
+
+        SignalWorker();
+        return true;
+    }
+
+    public bool TryScheduleEchoCompetitor(long streamEpoch, long startSample, long endSampleExclusive)
+    {
+        if (streamEpoch <= 0 || endSampleExclusive <= startSample)
+            return false;
+
+        lock (_lock)
+        {
+            if (!_started || _stopping || _echoCompetitorQueued)
+                return false;
+            if (_queuedPrefetchCount >= _prefetchCapacity || _queue.Count >= _prefetchCapacity)
+                return false;
+
+            var job = new SpeakerInferenceJob(
+                streamEpoch,
+                startSample,
+                endSampleExclusive,
+                SpeakerInferencePriority.CompetitorLearning,
+                default,
+                IsPrefetch: true,
+                Mode: SpeakerInferenceMode.CompetitorEcho);
+            _queue.Add(new QueuedJob(job, ++_sequence, Stopwatch.GetTimestamp()));
+            _queuedPrefetchCount++;
+            _echoCompetitorQueued = true;
             _diagnostics?.ObserveQueueDepth(_queue.Count);
         }
 
@@ -236,11 +269,12 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
             _queue.Clear();
             _queuedPrefetchCount = 0;
             _competitorQueued = false;
+            _echoCompetitorQueued = false;
         }
 
         foreach (QueuedJob queued in pending)
         {
-            if (queued.Job.Mode != SpeakerInferenceMode.CompetitorRender)
+            if (queued.Job.Mode is not (SpeakerInferenceMode.CompetitorRender or SpeakerInferenceMode.CompetitorEcho))
                 _cache.Release(queued.Job.StreamEpoch, queued.Job.StartSample, queued.Job.EndSampleExclusive, mode: queued.Job.Mode);
         }
 
@@ -265,6 +299,8 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                 _candidateWindows.Clear();
                 _queuedPrefetchCount = 0;
                 _competitorQueued = false;
+                _echoCompetitorQueued = false;
+                _executor.ResetFeatureState();
             }
         }
     }
@@ -348,6 +384,8 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
         _queuedPrefetchCount--;
         if (prefetch.Job.Mode == SpeakerInferenceMode.CompetitorRender)
             _competitorQueued = false;
+        else if (prefetch.Job.Mode == SpeakerInferenceMode.CompetitorEcho)
+            _echoCompetitorQueued = false;
         else
             _cache.Release(prefetch.Job.StreamEpoch, prefetch.Job.StartSample, prefetch.Job.EndSampleExclusive, mode: prefetch.Job.Mode);
         return true;
@@ -372,6 +410,8 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                         _queuedPrefetchCount--;
                     if (next.Value.Job.Mode == SpeakerInferenceMode.CompetitorRender)
                         _competitorQueued = false;
+                    else if (next.Value.Job.Mode == SpeakerInferenceMode.CompetitorEcho)
+                        _echoCompetitorQueued = false;
                     queueDepth = _queue.Count;
                 }
             }
@@ -384,9 +424,9 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                 continue;
             }
 
-            if (queued.Job.Mode == SpeakerInferenceMode.CompetitorRender)
+            if (queued.Job.Mode is SpeakerInferenceMode.CompetitorRender or SpeakerInferenceMode.CompetitorEcho)
             {
-                _executor.ExecuteCompetitorJob(queued.Job);
+                _executor.ExecuteCompetitorJob(queued.Job, scratch);
                 continue;
             }
 

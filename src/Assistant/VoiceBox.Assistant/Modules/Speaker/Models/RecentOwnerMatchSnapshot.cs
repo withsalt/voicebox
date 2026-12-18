@@ -1,7 +1,12 @@
 namespace VoiceBox.Assistant.Modules.Speaker.Models;
 
 /// <summary>Point-in-time snapshot of the recent owner match prior for one evaluation.</summary>
-internal readonly record struct RecentOwnerMatchSnapshot(long RunGeneration, bool HasMatch, long StreamEpoch, long EvidenceEndSampleExclusive)
+internal readonly record struct RecentOwnerMatchSnapshot(
+    long RunGeneration,
+    bool HasMatch,
+    long StreamEpoch,
+    long EvidenceEndSampleExclusive,
+    long PlaybackSamplesSinceMatch = 0)
 {
     public bool AppliesTo(in SpeakerEvidenceQuery query, SpeakerPurposePolicy policy)
     {
@@ -12,6 +17,8 @@ internal readonly record struct RecentOwnerMatchSnapshot(long RunGeneration, boo
         if (referenceStart <= EvidenceEndSampleExclusive)
             return false;
 
-        return referenceStart - EvidenceEndSampleExclusive <= policy.RecentOwnerPriorSamples;
+        long elapsed = referenceStart - EvidenceEndSampleExclusive;
+        long effectiveElapsed = Math.Max(0L, elapsed - Math.Max(0L, PlaybackSamplesSinceMatch));
+        return effectiveElapsed <= policy.RecentOwnerPriorSamples;
     }
 }

@@ -108,6 +108,8 @@ internal sealed class NearEndQualityRing
 
     public static bool HasDtd(in FrameMeta meta) => (meta.Flags & FlagHasDtd) != 0;
 
+    public static bool IsNearEndSpeech(in FrameMeta meta) => (meta.Flags & FlagIsNearEnd) != 0;
+
     public static bool IsEchoLike(in FrameMeta meta) => (meta.Flags & FlagIsEchoLike) != 0;
 
     public static bool IsEchoMasked(in FrameMeta meta, float minNearEndProbability, float renderActiveRms)

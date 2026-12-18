@@ -29,6 +29,8 @@ internal sealed class BargeInRuntimeOptions
         ActiveNearEndEndSilenceMs = options.ActiveNearEndEndSilenceMs;
         ActiveNearEndCooldownMs = options.ActiveNearEndCooldownMs;
         PlaybackDuckGain = options.PlaybackDuckGain;
+        EnableSpeakerSpeculativeDucking = options.EnableSpeakerSpeculativeDucking;
+        SpeakerSpeculativeDuckGain = options.SpeakerSpeculativeDuckGain;
         PlaybackDuckReleaseMs = options.PlaybackDuckReleaseMs;
         ReservoirSamples = reservoirSamples;
         PreRollSamples = preRollSamples;
@@ -56,6 +58,10 @@ internal sealed class BargeInRuntimeOptions
     public int ActiveNearEndCooldownMs { get; }
 
     public float PlaybackDuckGain { get; }
+
+    public bool EnableSpeakerSpeculativeDucking { get; }
+
+    public float SpeakerSpeculativeDuckGain { get; }
 
     public int PlaybackDuckReleaseMs { get; }
 

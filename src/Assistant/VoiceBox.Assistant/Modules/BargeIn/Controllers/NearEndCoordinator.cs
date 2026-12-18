@@ -94,11 +94,11 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         _timeline = new NearEndTimeline(options.ReservoirSamples);
         _capture = new NearEndCaptureState();
         _journal = new NearEndConfirmationJournal();
-        _duckingPolicy = identityRequired ? null : new PlaybackDuckingPolicy();
+        _duckingPolicy = !identityRequired || options.EnableSpeakerSpeculativeDucking ? new PlaybackDuckingPolicy() : null;
         _speakerSession = identityRequired ? new SpeakerCandidateSession(speaker!, timeProvider) : null;
         _speakerCandidate = identityRequired ? new NearEndSpeakerCandidate() : null;
         _trigger = identityRequired
-            ? new SpeakerNearEndTrigger(this, _speakerSession!, logger, taskTracker)
+            ? new SpeakerNearEndTrigger(this, _speakerSession!, _duckingExecutor, logger, taskTracker)
             : new AcousticNearEndTrigger(this, _duckingExecutor);
     }
 
@@ -679,10 +679,29 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
     // Internal coordinator operations used by AcousticNearEndTrigger & SpeakerNearEndTrigger
     // ---------------------------------------------------------------------------------------
 
-    internal PlaybackDuckingPolicy.CommandBatch UpdateDucking(in DuplexAudioFrame frame, in BargeInDecision decision, long ownerTurnId)
+    internal PlaybackDuckingPolicy.CommandBatch UpdateDucking(
+        in DuplexAudioFrame frame,
+        in BargeInDecision decision,
+        long ownerTurnId,
+        long speakerCandidateGeneration = 0)
     {
         lock (_stateLock)
-            return _duckingPolicy is null ? default : _duckingPolicy.Update(in frame, in decision, _journal.HasPending, ownerTurnId, _options.PlaybackDuckGain, _options.PlaybackDuckReleaseMs);
+        {
+            if (_duckingPolicy is null)
+                return default;
+            if (_speaker is not null && (_speakerCandidate is not { Active: true, Authorized: false } sc || !sc.IsCurrent(speakerCandidateGeneration)))
+                return default;
+            float duckGain = _speaker is not null ? _options.SpeakerSpeculativeDuckGain : _options.PlaybackDuckGain;
+            bool allowDuckOnInterrupt = _speaker is not null;
+            return _duckingPolicy.Update(
+                in frame,
+                in decision,
+                _journal.HasPending,
+                ownerTurnId,
+                duckGain,
+                _options.PlaybackDuckReleaseMs,
+                allowDuckOnInterrupt);
+        }
     }
 
     internal PlaybackDuckingPolicy.Command RestoreDucking()
@@ -916,14 +935,16 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             decision = sc.Decision;
             sc.RecordDeniedAnchor(snapshot.StreamEpoch, snapshot.StartSample, snapshot.EndSampleExclusive, in decision, in verdict);
             ClearCandidatePreservingAnchorLocked(out SpeakerCandidateRetirement retirement);
-            cleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, PlaybackRestore: default);
+            cleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, RestoreDuckingLocked());
             return true;
         }
     }
 
     internal void ClearCandidateOnTriggerInactive(string outcome)
     {
-        if ((_speakerCandidate is null || !_speakerCandidate.IsActiveVolatile) && (_speakerSession is null || !_speakerSession.IsActive))
+        bool hasCandidate = (_speakerCandidate is not null && _speakerCandidate.IsActiveVolatile) || (_speakerSession is not null && _speakerSession.IsActive);
+        bool isDucked = _duckingPolicy is not null && _duckingPolicy.IsDuckedVolatile;
+        if (!hasCandidate && !isDucked)
             return;
 
         NearEndCleanupIntents cleanup;
@@ -933,7 +954,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 _journal.LastCandidateOutcome = outcome;
 
             ClearCandidatePreservingAnchorLocked(out SpeakerCandidateRetirement retirement);
-            cleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, PlaybackRestore: default);
+            cleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, RestoreDuckingLocked());
         }
 
         ExecuteCleanup(in cleanup);

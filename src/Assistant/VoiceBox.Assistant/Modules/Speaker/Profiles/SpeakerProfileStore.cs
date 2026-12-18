@@ -344,6 +344,7 @@ public static class SpeakerProfileStore
         {
             SpeakerPurposeBank.CleanNearEnd => "cleanNearEnd",
             SpeakerPurposeBank.DoubleTalkNearEnd => "doubleTalkNearEnd",
+            SpeakerPurposeBank.WakeupPhrase => "wakeupPhrase",
             _ => throw new ArgumentOutOfRangeException(nameof(bank), bank, null),
         };
 
@@ -352,6 +353,7 @@ public static class SpeakerProfileStore
         {
             "cleanNearEnd" => SpeakerPurposeBank.CleanNearEnd,
             "doubleTalkNearEnd" => SpeakerPurposeBank.DoubleTalkNearEnd,
+            "wakeupPhrase" => SpeakerPurposeBank.WakeupPhrase,
             _ => throw new InvalidDataException($"Speaker profile '{path}' contains unknown bank '{name}'."),
         };
 

@@ -36,8 +36,23 @@ public sealed class SpeakerScoringOptions
     /// <summary>判定远端播放（RenderReference）声学活跃的 RMS 门槛。默认 0.01。</summary>
     public float RenderActiveRms { get; set; } = 0.01f;
 
-    /// <summary>在线 TTS 负类原型库的滚动容量；0 表示禁用在线 TTS 负类学习。默认 4。</summary>
-    public int MaxCompetitorPrototypes { get; set; } = 4;
+    /// <summary>在线 TTS 负类原型库的滚动容量；0 表示禁用在线 TTS 负类学习。默认 6（兼顾干音与真实残余回声原型）。</summary>
+    public int MaxCompetitorPrototypes { get; set; } = 6;
+
+    /// <summary>短语音先验收缩 CMN 的时间常数（秒）。0 表示关闭收缩 CMN，退回逐段 CMN。默认 1.0。</summary>
+    public float CmnShrinkageReferenceSeconds { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 连续对话存在有效近期主人先验时，针对短语音（&lt; QmfDurationReferenceSeconds）的最大阈值放宽量。
+    /// 仅在已建立近期主人先验且无竞争者/回声主导时生效；0 表示关闭。默认 0.06。
+    /// </summary>
+    public float ShortUtterancePriorThresholdRelaxation { get; set; } = 0.06f;
+
+    /// <summary>
+    /// 是否启用仅驻留内存的会话级主人原型自适应（仅在高置信、无回声的本人匹配后更新，
+    /// 停机、流重置或显式非本人拒绝时立即清空，不回写持久化 profile）。默认开启。
+    /// </summary>
+    public bool EnableSessionOwnerAdaptation { get; set; } = true;
 
     internal SpeakerScoringOptions Clone() => new()
     {
@@ -52,5 +67,8 @@ public sealed class SpeakerScoringOptions
         NearEndMaskMinProbability = NearEndMaskMinProbability,
         RenderActiveRms = RenderActiveRms,
         MaxCompetitorPrototypes = MaxCompetitorPrototypes,
+        CmnShrinkageReferenceSeconds = CmnShrinkageReferenceSeconds,
+        ShortUtterancePriorThresholdRelaxation = ShortUtterancePriorThresholdRelaxation,
+        EnableSessionOwnerAdaptation = EnableSessionOwnerAdaptation,
     };
 }

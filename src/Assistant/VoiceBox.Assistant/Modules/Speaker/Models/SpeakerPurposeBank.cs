@@ -5,4 +5,5 @@ public enum SpeakerPurposeBank
 {
     CleanNearEnd,
     DoubleTalkNearEnd,
+    WakeupPhrase,
 }

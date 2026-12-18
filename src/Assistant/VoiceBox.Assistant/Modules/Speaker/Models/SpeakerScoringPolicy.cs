@@ -12,4 +12,7 @@ internal sealed record SpeakerScoringPolicy(
     int MinCompactedSpeechSamples,
     float NearEndMaskMinProbability,
     float RenderActiveRms,
-    int MaxCompetitorPrototypes);
+    int MaxCompetitorPrototypes,
+    float CmnShrinkageReferenceSeconds = 1.0f,
+    float ShortUtterancePriorThresholdRelaxation = 0.06f,
+    bool EnableSessionOwnerAdaptation = true);

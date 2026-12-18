@@ -25,7 +25,7 @@ namespace VoiceBox.Speaker.CampPlus
     /// 注意: 多线程并发调用 FeedAudio 时, OnResult 的送达顺序不做保证 (窗口计算串行, 但发布可交错);
     /// 实时音频链路请从单一线程喂入。
     /// </summary>
-    public sealed class CampPlusSpeakerService : ISpeakerService
+    public sealed class CampPlusSpeakerService : ISpeakerFeatureService
     {
         private readonly ILogger<CampPlusSpeakerService> _logger;
         private readonly CampPlusModelConfig _config;
@@ -68,6 +68,15 @@ namespace VoiceBox.Speaker.CampPlus
 
         /// <inheritdoc/>
         public int StreamingHopSamples => checked(_hopFrames * StreamingKaldiFbank.FrameShift);
+
+        /// <inheritdoc/>
+        public int FeatureDim => _config.FeatureDim;
+
+        /// <inheritdoc/>
+        public int FrameLengthSamples => StreamingKaldiFbank.FrameLength;
+
+        /// <inheritdoc/>
+        public int FrameShiftSamples => StreamingKaldiFbank.FrameShift;
 
         /// <inheritdoc/>
         public IReadOnlyCollection<string> EnrolledSpeakers
@@ -144,6 +153,56 @@ namespace VoiceBox.Speaker.CampPlus
         // ---------------- 离线 ----------------
 
         /// <inheritdoc/>
+        public void ComputeRawFrameFeatures(ReadOnlySpan<float> samples, Span<float> destination, out int frameCount)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+            frameCount = SamplesToFrames(samples.Length);
+            if (frameCount == 0) return;
+            int required = checked(frameCount * _config.FeatureDim);
+            if (destination.Length < required)
+                throw new ArgumentException($"Destination length {destination.Length} is smaller than required {required}.", nameof(destination));
+            _fbank.ComputeFeatures(samples, destination.Slice(0, required));
+        }
+
+        /// <inheritdoc/>
+        public float[] ExtractEmbeddingFromFeatures(
+            ReadOnlySpan<float> rawFbankFrames,
+            int frameCount,
+            ReadOnlySpan<float> channelMeanReference = default,
+            float cmnShrinkageReferenceFrames = 0f)
+        {
+            if (frameCount <= 0)
+                throw new ArgumentOutOfRangeException(nameof(frameCount), frameCount, "frameCount must be positive.");
+            int dim = _config.FeatureDim;
+            int featureCount = checked(frameCount * dim);
+            if (rawFbankFrames.Length < featureCount)
+                throw new ArgumentException($"Feature buffer length {rawFbankFrames.Length} is smaller than required {featureCount}.", nameof(rawFbankFrames));
+
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (frameCount == _windowFrames)
+                {
+                    rawFbankFrames.Slice(0, featureCount).CopyTo(_windowFeats);
+                    if (_config.ApplyCmn) ApplyCmnInPlace(_windowFeats, frameCount, dim, channelMeanReference, cmnShrinkageReferenceFrames);
+                    return RunReusableNormalized(_windowFeats, frameCount);
+                }
+
+                float[] scratch = ArrayPool<float>.Shared.Rent(featureCount);
+                try
+                {
+                    rawFbankFrames.Slice(0, featureCount).CopyTo(scratch.AsSpan(0, featureCount));
+                    if (_config.ApplyCmn) ApplyCmnInPlace(scratch, frameCount, dim, channelMeanReference, cmnShrinkageReferenceFrames);
+                    return RunNormalized(scratch, frameCount);
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(scratch);
+                }
+            }
+        }
+
+        /// <inheritdoc/>
         public float[] ExtractEmbedding(ReadOnlySpan<float> samples)
         {
             float[] feats = ComputeOfflineFeatures(samples, out int frames);
@@ -152,6 +211,11 @@ namespace VoiceBox.Speaker.CampPlus
                 lock (_lock)
                 {
                     ObjectDisposedException.ThrowIf(_disposed, this);
+                    if (frames == _windowFrames)
+                    {
+                        Array.Copy(feats, 0, _windowFeats, 0, frames * _config.FeatureDim);
+                        return RunReusableNormalized(_windowFeats, frames);
+                    }
                     return RunNormalized(feats, frames);
                 }
             }
@@ -492,6 +556,9 @@ namespace VoiceBox.Speaker.CampPlus
         }
 
         private static void CmnInPlace(float[] feats, int frames, int dim)
+            => ApplyCmnInPlace(feats, frames, dim, channelMeanReference: default, shrinkageReferenceFrames: 0f);
+
+        private static void ApplyCmnInPlace(float[] feats, int frames, int dim, ReadOnlySpan<float> channelMeanReference, float shrinkageReferenceFrames)
         {
             Span<float> means = dim <= 256 ? stackalloc float[dim] : new float[dim];
             for (int d = 0; d < dim; d++)
@@ -499,6 +566,17 @@ namespace VoiceBox.Speaker.CampPlus
                 double sum = 0;
                 for (int i = 0; i < frames; i++) sum += feats[i * dim + d];
                 means[d] = (float)(sum / frames);
+            }
+            if (channelMeanReference.Length == dim && float.IsFinite(shrinkageReferenceFrames) && shrinkageReferenceFrames > 0f)
+            {
+                float alpha = frames / (frames + shrinkageReferenceFrames);
+                float beta = 1f - alpha;
+                for (int d = 0; d < dim; d++)
+                {
+                    float channelMean = channelMeanReference[d];
+                    if (float.IsFinite(channelMean))
+                        means[d] = alpha * means[d] + beta * channelMean;
+                }
             }
             // 均值仍按原有逐维顺序计算；减均值改为逐帧连续访问，结果逐元素完全相同且更利于 CPU 缓存/向量化。
             for (int i = 0; i < frames; i++)
@@ -531,6 +609,14 @@ namespace VoiceBox.Speaker.CampPlus
         private float[] RunNormalized(float[] feats, int frames)
         {
             float[] embedding = _runner.Run(feats, frames);
+            if (!Normalize(embedding))
+                throw new ArgumentException("Audio produced a non-finite embedding (NaN/Inf samples in input?).");
+            return embedding;
+        }
+
+        private float[] RunReusableNormalized(float[] feats, int frames)
+        {
+            float[] embedding = _runner.RunReusable(feats, frames);
             if (!Normalize(embedding))
                 throw new ArgumentException("Audio produced a non-finite embedding (NaN/Inf samples in input?).");
             return embedding;

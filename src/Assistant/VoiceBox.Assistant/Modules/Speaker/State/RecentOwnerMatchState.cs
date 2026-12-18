@@ -3,9 +3,10 @@ using VoiceBox.Assistant.Modules.Speaker.Models;
 namespace VoiceBox.Assistant.Modules.Speaker.State;
 
 /// <summary>
-/// Owns the recent owner-match prior and its lifecycle/concurrency invariants. Cleared on Start
-/// and Stop, invalidated on stream epoch changes, monotonically advanced within the same epoch,
-/// and guarded by run generation so late concurrent queries cannot restore stale state.
+/// Owns the recent owner-match prior and its lifecycle/concurrency invariants. Cleared on Start,
+/// Stop, and explicit non-echo impostor mismatches; invalidated on stream epoch changes; pauses
+/// sample decay while TTS playback is active so long assistant replies do not prematurely expire
+/// session continuity; and guarded by run generation so late concurrent queries cannot restore stale state.
 /// </summary>
 internal sealed class RecentOwnerMatchState
 {
@@ -14,9 +15,11 @@ internal sealed class RecentOwnerMatchState
     private bool _active;
     private bool _hasObservedEpoch;
     private long _observedStreamEpoch;
+    private int _hasMatchVolatile;
     private bool _hasMatch;
     private long _lastMatchEpoch;
     private long _lastMatchEvidenceEnd;
+    private long _playbackSamplesSinceMatch;
 
     public void ResetForStart()
     {
@@ -26,9 +29,7 @@ internal sealed class RecentOwnerMatchState
             _active = true;
             _hasObservedEpoch = false;
             _observedStreamEpoch = 0;
-            _hasMatch = false;
-            _lastMatchEpoch = 0;
-            _lastMatchEvidenceEnd = 0;
+            ClearMatchLocked();
         }
     }
 
@@ -40,9 +41,7 @@ internal sealed class RecentOwnerMatchState
             _active = false;
             _hasObservedEpoch = false;
             _observedStreamEpoch = 0;
-            _hasMatch = false;
-            _lastMatchEpoch = 0;
-            _lastMatchEvidenceEnd = 0;
+            ClearMatchLocked();
         }
     }
 
@@ -57,6 +56,20 @@ internal sealed class RecentOwnerMatchState
         }
     }
 
+    public void ObservePlaybackSamples(long streamEpoch, long sampleCount)
+    {
+        if (sampleCount <= 0 || Volatile.Read(ref _hasMatchVolatile) == 0)
+            return;
+
+        lock (_lock)
+        {
+            if (!_active || !_hasMatch || _lastMatchEpoch != streamEpoch)
+                return;
+
+            _playbackSamplesSinceMatch = checked(_playbackSamplesSinceMatch + sampleCount);
+        }
+    }
+
     public void InvalidateCurrentStream()
     {
         lock (_lock)
@@ -65,9 +78,27 @@ internal sealed class RecentOwnerMatchState
                 return;
 
             _runGeneration++;
-            _hasMatch = false;
-            _lastMatchEpoch = 0;
-            _lastMatchEvidenceEnd = 0;
+            ClearMatchLocked();
+        }
+    }
+
+    public void ClearMatch(long expectedRunGeneration, long streamEpoch, long evidenceEndSampleExclusive)
+    {
+        if (Volatile.Read(ref _hasMatchVolatile) == 0)
+            return;
+
+        lock (_lock)
+        {
+            if (!_active ||
+                _runGeneration != expectedRunGeneration ||
+                !_hasMatch ||
+                _lastMatchEpoch != streamEpoch ||
+                evidenceEndSampleExclusive < _lastMatchEvidenceEnd)
+            {
+                return;
+            }
+
+            ClearMatchLocked();
         }
     }
 
@@ -76,10 +107,10 @@ internal sealed class RecentOwnerMatchState
         lock (_lock)
         {
             if (!_active)
-                return new RecentOwnerMatchSnapshot(_runGeneration, false, 0, 0);
+                return new RecentOwnerMatchSnapshot(_runGeneration, false, 0, 0, 0);
 
             AdvanceObservedEpochLocked(currentTimelineEpoch);
-            return new RecentOwnerMatchSnapshot(_runGeneration, _hasMatch, _lastMatchEpoch, _lastMatchEvidenceEnd);
+            return new RecentOwnerMatchSnapshot(_runGeneration, _hasMatch, _lastMatchEpoch, _lastMatchEvidenceEnd, _playbackSamplesSinceMatch);
         }
     }
 
@@ -100,8 +131,10 @@ internal sealed class RecentOwnerMatchState
                 _hasObservedEpoch = true;
                 _observedStreamEpoch = streamEpoch;
                 _hasMatch = true;
+                Volatile.Write(ref _hasMatchVolatile, 1);
                 _lastMatchEpoch = streamEpoch;
                 _lastMatchEvidenceEnd = evidenceEndSampleExclusive;
+                _playbackSamplesSinceMatch = 0;
                 return true;
             }
 
@@ -109,6 +142,7 @@ internal sealed class RecentOwnerMatchState
                 return false;
 
             _lastMatchEvidenceEnd = evidenceEndSampleExclusive;
+            _playbackSamplesSinceMatch = 0;
             return true;
         }
     }
@@ -121,10 +155,15 @@ internal sealed class RecentOwnerMatchState
         _hasObservedEpoch = true;
         _observedStreamEpoch = streamEpoch;
         if (_hasMatch && _lastMatchEpoch != streamEpoch)
-        {
-            _hasMatch = false;
-            _lastMatchEpoch = 0;
-            _lastMatchEvidenceEnd = 0;
-        }
+            ClearMatchLocked();
+    }
+
+    private void ClearMatchLocked()
+    {
+        _hasMatch = false;
+        Volatile.Write(ref _hasMatchVolatile, 0);
+        _lastMatchEpoch = 0;
+        _lastMatchEvidenceEnd = 0;
+        _playbackSamplesSinceMatch = 0;
     }
 }

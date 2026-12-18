@@ -43,11 +43,7 @@ internal static class SpeakerSpeechCompactor
             long frameStart = start + (long)f * frameSamples;
             int frameLen = (int)Math.Min(frameSamples, end - frameStart);
             byte flag = 0;
-            if (CountRingFrameSpeechSamplesAtOffset(ring, frameOffset, frameLen, minEnergy) > 0)
-                flag |= FrameFlagActive;
-            frameOffset += frameLen;
-            if (frameOffset >= capacity)
-                frameOffset -= capacity;
+            bool dtdNearEnd = false;
             if (useNearEndMask &&
                 qualityRing.TryGetFrameMeta(frameStart + frameLen / 2, out NearEndQualityRing.FrameMeta meta) &&
                 NearEndQualityRing.HasDtd(in meta))
@@ -55,7 +51,15 @@ internal static class SpeakerSpeechCompactor
                 hasDtdMask = true;
                 if (NearEndQualityRing.IsEchoMasked(in meta, minNearEndProbability, renderActiveRms))
                     flag |= FrameFlagEchoMasked;
+                else if (NearEndQualityRing.IsNearEndSpeech(in meta))
+                    dtdNearEnd = true;
             }
+            double frameEnergyFloor = dtdNearEnd ? minEnergy * 0.25 : minEnergy;
+            if (CountRingFrameSpeechSamplesAtOffset(ring, frameOffset, frameLen, frameEnergyFloor) > 0)
+                flag |= FrameFlagActive;
+            frameOffset += frameLen;
+            if (frameOffset >= capacity)
+                frameOffset -= capacity;
             flags[f] = flag;
         }
 
@@ -119,6 +123,26 @@ internal static class SpeakerSpeechCompactor
                 SpeechSamples = compacted.Length,
             }
             : SpeakerWindowQuality.Invalid;
+    }
+
+    /// <summary>
+    /// Applies a short linear edge taper across a non-contiguous splice boundary to suppress
+    /// step discontinuities (broadband clicks) without altering the compacted sample length.
+    /// </summary>
+    public static void ApplySpliceTaper(Span<float> compacted, int seamOffset, int taperSamples)
+    {
+        if (taperSamples <= 1 || seamOffset <= 0 || seamOffset >= compacted.Length)
+            return;
+
+        int leftLen = Math.Min(taperSamples, seamOffset);
+        int rightLen = Math.Min(taperSamples, compacted.Length - seamOffset);
+        float invLeft = 1f / leftLen;
+        for (int i = 0; i < leftLen; i++)
+            compacted[seamOffset - 1 - i] *= i * invLeft;
+
+        float invRight = 1f / rightLen;
+        for (int i = 0; i < rightLen; i++)
+            compacted[seamOffset + i] *= i * invRight;
     }
 
     public static int CountRingFrameSpeechSamples(float[] ring, long start, int length, double minEnergy)

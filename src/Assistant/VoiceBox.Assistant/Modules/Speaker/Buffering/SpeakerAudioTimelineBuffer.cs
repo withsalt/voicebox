@@ -24,6 +24,7 @@ internal sealed class SpeakerAudioTimelineBuffer
     private long _segmentStart;
     private long _end;
     private int _gapGeneration;
+    private int _resetGeneration;
     private bool _hasStream;
 
     public SpeakerAudioTimelineBuffer(int capacitySamples, int sampleRate, SpeakerVerificationDiagnostics? diagnostics = null)
@@ -43,6 +44,8 @@ internal sealed class SpeakerAudioTimelineBuffer
     public int Capacity => _ring.Length;
 
     public int GapGeneration => Volatile.Read(ref _gapGeneration);
+
+    public int ResetGeneration => Volatile.Read(ref _resetGeneration);
 
     public bool Append(in SpeakerCaptureFrame frame) => Append(in frame, out _, out _, out _);
 
@@ -76,6 +79,7 @@ internal sealed class SpeakerAudioTimelineBuffer
                 _segmentStart = range.StartSample;
                 _end = range.StartSample;
                 _gapGeneration++;
+                _resetGeneration++;
                 _qualityRing.ResetFrames();
                 _qualityRing.ResetPendingIfEpochMismatch(_streamEpoch);
             }
@@ -88,6 +92,7 @@ internal sealed class SpeakerAudioTimelineBuffer
                     _end = range.StartSample;
                     _qualityRing.ResetFrames();
                     _qualityRing.ResetPending();
+                    _resetGeneration++;
                     timelineReset = true;
                 }
 
@@ -274,6 +279,152 @@ internal sealed class SpeakerAudioTimelineBuffer
         }
     }
 
+    public bool IsCleanActiveSpeechFrame(long streamEpoch, long frameStart, int frameLength, float minFrameRms, float renderActiveRms)
+    {
+        if (frameLength <= 0)
+            return false;
+
+        lock (_lock)
+        {
+            if (ClassifyLocked(streamEpoch, frameStart, frameStart + frameLength) != SpeakerTimelineFailure.None)
+                return false;
+
+            if (_qualityRing.TryGetFrameMeta(frameStart + frameLength / 2, out NearEndQualityRing.FrameMeta meta))
+            {
+                if (meta.RenderRms >= renderActiveRms || NearEndQualityRing.IsEchoLike(in meta))
+                    return false;
+            }
+
+            double minEnergy = (double)minFrameRms * minFrameRms;
+            return SpeakerSpeechCompactor.CountRingFrameSpeechSamples(_ring, frameStart, frameLength, minEnergy) > 0;
+        }
+    }
+
+    public bool TryClassifyCompactedFrames(
+        long streamEpoch,
+        long start,
+        long end,
+        float minFrameRms,
+        bool useNearEndMask,
+        float minNearEndProbability,
+        float renderActiveRms,
+        int maxOutputSamples,
+        Span<byte> flagsDestination,
+        out int totalFrames,
+        out int framesToSkip,
+        out SpeakerCompactedAudioStats stats,
+        out SpeakerTimelineFailure failure)
+    {
+        totalFrames = 0;
+        framesToSkip = 0;
+        stats = default;
+        if (end <= start || maxOutputSamples <= 0)
+        {
+            failure = SpeakerTimelineFailure.RangeInvalid;
+            return false;
+        }
+
+        double energy = 0;
+        double sum = 0;
+        double peak = 0;
+        int clipped = 0;
+        int keptSamples = 0;
+        bool allFinite = true;
+        int totalActiveSpeechSamples = 0;
+        int echoMaskedSamples = 0;
+        double nearEndProbSum = 0;
+        int nearEndProbCount = 0;
+        int keptFrameCount = 0;
+        int renderActiveKeptFrames = 0;
+
+        lock (_lock)
+        {
+            failure = ClassifyLocked(streamEpoch, start, end);
+            if (failure != SpeakerTimelineFailure.None)
+                return false;
+
+            totalFrames = checked((int)((end - start + _frameSamples - 1) / _frameSamples));
+            if (flagsDestination.Length < totalFrames)
+            {
+                failure = SpeakerTimelineFailure.RangeInvalid;
+                return false;
+            }
+
+            Span<byte> flags = flagsDestination.Slice(0, totalFrames);
+            SpeakerCompactedSpeechMetrics metrics = SpeakerSpeechCompactor.ClassifyFrames(
+                _ring,
+                _qualityRing,
+                _frameSamples,
+                start,
+                end,
+                minFrameRms,
+                useNearEndMask,
+                minNearEndProbability,
+                renderActiveRms,
+                flags,
+                out totalActiveSpeechSamples);
+            echoMaskedSamples = metrics.EchoMaskedSamples;
+            if (metrics.CompactedSpeechSamples == 0)
+            {
+                stats = new SpeakerCompactedAudioStats(0, 0, echoMaskedSamples, float.NaN, 0f, SpeakerWindowQuality.Invalid);
+                return true;
+            }
+
+            int samplesToSkip = Math.Max(0, metrics.CompactedSpeechSamples - maxOutputSamples);
+            int capacity = _ring.Length;
+            for (int f = 0; f < totalFrames; f++)
+            {
+                if ((flags[f] & SpeakerSpeechCompactor.FrameFlagKeep) == 0)
+                    continue;
+
+                long frameStart = start + (long)f * _frameSamples;
+                int frameLen = (int)Math.Min(_frameSamples, end - frameStart);
+                if (samplesToSkip >= frameLen)
+                {
+                    samplesToSkip -= frameLen;
+                    framesToSkip++;
+                    continue;
+                }
+
+                int remaining = maxOutputSamples - keptSamples;
+                int copyLen = Math.Min(frameLen, remaining);
+                samplesToSkip = 0;
+                if (copyLen <= 0)
+                    break;
+
+                AccumulateRingQuality(frameStart, copyLen, capacity, ref energy, ref sum, ref peak, ref clipped, ref allFinite);
+                keptSamples += copyLen;
+                keptFrameCount++;
+                if (_qualityRing.TryGetFrameMeta(frameStart + frameLen / 2, out NearEndQualityRing.FrameMeta meta))
+                {
+                    if (meta.RenderRms >= renderActiveRms)
+                        renderActiveKeptFrames++;
+                    if (NearEndQualityRing.HasDtd(in meta) && meta.NearEndProbability >= 0f)
+                    {
+                        nearEndProbSum += meta.NearEndProbability;
+                        nearEndProbCount++;
+                    }
+                }
+            }
+        }
+
+        SpeakerWindowQuality quality = allFinite && keptSamples > 0 && double.IsFinite(energy)
+            ? new SpeakerWindowQuality(
+                AllFinite: true,
+                Rms: Math.Sqrt(energy / keptSamples),
+                Peak: peak,
+                ClippingRatio: clipped / (double)keptSamples,
+                DcOffset: Math.Abs(sum / keptSamples),
+                SpeechRatio: 1.0,
+                SpeechSamples: keptSamples,
+                SampleCount: keptSamples)
+            : SpeakerWindowQuality.Invalid;
+        float meanNearEnd = nearEndProbCount > 0 ? (float)(nearEndProbSum / nearEndProbCount) : float.NaN;
+        float renderRatio = keptFrameCount > 0 ? renderActiveKeptFrames / (float)keptFrameCount : 0f;
+        stats = new SpeakerCompactedAudioStats(keptSamples, totalActiveSpeechSamples, echoMaskedSamples, meanNearEnd, renderRatio, quality);
+        return true;
+    }
+
     public bool TryCompactSpeech(
         long streamEpoch,
         long start,
@@ -324,6 +475,8 @@ internal sealed class SpeakerAudioTimelineBuffer
                 }
 
                 int samplesToSkip = Math.Max(0, metrics.CompactedSpeechSamples - maxOutputSamples);
+                int lastKeptFrame = -1;
+                int taperSamples = Math.Max(1, _sampleRate * 3 / 1000); // 3ms crossfade taper at non-contiguous splice seams
                 for (int f = 0; f < totalFrames; f++)
                 {
                     if ((flags[f] & SpeakerSpeechCompactor.FrameFlagKeep) == 0)
@@ -343,8 +496,13 @@ internal sealed class SpeakerAudioTimelineBuffer
                     if (copyLen <= 0)
                         break;
 
+                    int seamOffset = written;
+                    bool nonContiguousSeam = lastKeptFrame >= 0 && f > lastKeptFrame + 1;
                     CopyOut(destination.Slice(written, copyLen), frameStart + frameOffset);
                     written += copyLen;
+                    if (nonContiguousSeam)
+                        SpeakerSpeechCompactor.ApplySpliceTaper(destination.Slice(0, written), seamOffset, taperSamples);
+                    lastKeptFrame = f;
                     keptFrameCount++;
                     if (_qualityRing.TryGetFrameMeta(frameStart + frameLen / 2, out NearEndQualityRing.FrameMeta meta))
                     {
@@ -382,6 +540,7 @@ internal sealed class SpeakerAudioTimelineBuffer
             _segmentStart = 0;
             _end = 0;
             _gapGeneration++;
+            _resetGeneration++;
             _qualityRing.ResetFrames();
             _qualityRing.ResetPending();
         }
@@ -421,6 +580,54 @@ internal sealed class SpeakerAudioTimelineBuffer
         audio.Slice(0, first).CopyTo(_ring.AsSpan(offset, first));
         if (first < audio.Length)
             audio.Slice(first).CopyTo(_ring.AsSpan(0, audio.Length - first));
+    }
+
+    private void AccumulateRingQuality(
+        long startSample,
+        int length,
+        int capacity,
+        ref double energy,
+        ref double sum,
+        ref double peak,
+        ref int clipped,
+        ref bool allFinite)
+    {
+        if (!allFinite || length <= 0)
+            return;
+
+        int offset = (int)(startSample % capacity);
+        if (offset < 0)
+            offset += capacity;
+        int first = Math.Min(length, capacity - offset);
+        AccumulateSpanQuality(_ring.AsSpan(offset, first), ref energy, ref sum, ref peak, ref clipped, ref allFinite);
+        if (allFinite && first < length)
+            AccumulateSpanQuality(_ring.AsSpan(0, length - first), ref energy, ref sum, ref peak, ref clipped, ref allFinite);
+    }
+
+    private static void AccumulateSpanQuality(
+        ReadOnlySpan<float> samples,
+        ref double energy,
+        ref double sum,
+        ref double peak,
+        ref int clipped,
+        ref bool allFinite)
+    {
+        for (int i = 0; i < samples.Length; i++)
+        {
+            float value = samples[i];
+            if (!float.IsFinite(value))
+            {
+                allFinite = false;
+                return;
+            }
+            double abs = Math.Abs(value);
+            if (abs > peak)
+                peak = abs;
+            if (abs >= Policies.SpeakerWindowQualityEvaluator.ClippingLevel)
+                clipped++;
+            energy += (double)value * value;
+            sum += value;
+        }
     }
 
     private void CopyOut(Span<float> destination, long startSample)

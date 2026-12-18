@@ -9,11 +9,14 @@ namespace VoiceBox.Assistant.Modules.Speaker.Evidence;
 
 /// <summary>
 /// Reads and validates timeline, compacted speech/near-end metrics, embedding cache, single-point
-/// lazy bank/competitor scoring, multi-window quality-weighted embedding fusion, prior, and
-/// active-job facts for one evaluation pass without submitting inference or holding <c>ISpeakerService</c>.
+/// lazy dual-bank/competitor/session-adapted scoring, multi-window quality-weighted embedding fusion,
+/// prior, and active-job facts for one evaluation pass without submitting inference or holding <c>ISpeakerService</c>.
 /// </summary>
 internal sealed class SpeakerEvidenceReader
 {
+    private const float MaxSessionAdaptationBoost = 0.04f;
+    private const float MinSessionAdaptationSpeechSeconds = 0.45f;
+
     private readonly SpeakerVerificationPolicy _policy;
     private readonly IReadOnlyDictionary<SpeakerPurposeBank, SpeakerPrototypeBank> _banks;
     private readonly SpeakerAudioTimelineBuffer _timeline;
@@ -22,6 +25,7 @@ internal sealed class SpeakerEvidenceReader
     private readonly SpeakerInferenceScheduler _scheduler;
     private readonly RecentOwnerMatchState _recentOwnerMatch;
     private readonly SpeakerCompetitorBank _competitors;
+    private readonly SessionOwnerPrototypeBank? _sessionOwner;
     private readonly SpeakerVerificationDiagnostics _diagnostics;
 
     public SpeakerEvidenceReader(
@@ -33,7 +37,8 @@ internal sealed class SpeakerEvidenceReader
         SpeakerInferenceScheduler scheduler,
         RecentOwnerMatchState recentOwnerMatch,
         SpeakerCompetitorBank competitors,
-        SpeakerVerificationDiagnostics diagnostics)
+        SpeakerVerificationDiagnostics diagnostics,
+        SessionOwnerPrototypeBank? sessionOwner = null)
     {
         _policy = policy ?? throw new ArgumentNullException(nameof(policy));
         _banks = banks ?? throw new ArgumentNullException(nameof(banks));
@@ -44,6 +49,7 @@ internal sealed class SpeakerEvidenceReader
         _recentOwnerMatch = recentOwnerMatch ?? throw new ArgumentNullException(nameof(recentOwnerMatch));
         _competitors = competitors ?? throw new ArgumentNullException(nameof(competitors));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
+        _sessionOwner = sessionOwner;
     }
 
     public SpeakerEvidenceReadSnapshot Read(in SpeakerEvidenceQuery query, bool recordCacheDiagnostics)
@@ -75,6 +81,8 @@ internal sealed class SpeakerEvidenceReader
         bool ringCaughtUp = retainedEnd >= query.CandidateEndSampleExclusive;
         bool candidateExhausted = query.InputComplete && ringCaughtUp;
         bool useNearEndMask = query.Purpose == SpeakerVerificationPurpose.BargeInCommand;
+        bool hasRecentOwnerPrior = prior.AppliesTo(in query, confirmation);
+        SpeakerPrototypeBank? secondaryBank = ResolveSecondaryBank(query.Purpose);
 
         SpeakerCompactedSpeechMetrics speechMetrics = default;
         if (availableEnd > query.CandidateStartSample &&
@@ -103,6 +111,7 @@ internal sealed class SpeakerEvidenceReader
         SpeakerEvidenceWindowSelector.SelectedWindow[] rentedSelected = ArrayPool<SpeakerEvidenceWindowSelector.SelectedWindow>.Shared.Rent(slotCapacity);
         SpeakerEvidenceSummary summary;
         int selectedCount;
+        float[]? bestCleanOwnerEmbedding;
         try
         {
             Span<SpeakerEvidenceWindowSelector.SelectedWindow> selectedWindows = rentedSelected.AsSpan(0, slotCapacity);
@@ -122,6 +131,7 @@ internal sealed class SpeakerEvidenceReader
                 confirmation,
                 bankKind,
                 bank,
+                secondaryBank,
                 competitors,
                 completionMode,
                 selectedWindows.Slice(0, selectedCount),
@@ -130,8 +140,10 @@ internal sealed class SpeakerEvidenceReader
                 availableEnd,
                 candidateExhausted,
                 useNearEndMask,
+                hasRecentOwnerPrior,
                 in speechMetrics,
-                recordCacheDiagnostics);
+                recordCacheDiagnostics,
+                out bestCleanOwnerEmbedding);
         }
         finally
         {
@@ -152,10 +164,17 @@ internal sealed class SpeakerEvidenceReader
             geometry.RequiredEvidenceEnd,
             query.HasFocusInterval,
             query.StrongUpstreamEvidence,
-            prior.AppliesTo(in query, confirmation),
+            hasRecentOwnerPrior,
             activeCandidateJob,
             fullCoverageSpeech);
-        return new SpeakerEvidenceReadSnapshot(confirmation, completionMode, SpeakerVerificationReason.None, prior.RunGeneration, progress, summary);
+        return new SpeakerEvidenceReadSnapshot(
+            confirmation,
+            completionMode,
+            SpeakerVerificationReason.None,
+            prior.RunGeneration,
+            progress,
+            summary,
+            bestCleanOwnerEmbedding);
     }
 
     internal static SpeakerPurposeCompletionMode ResolveCompletionMode(SpeakerVerificationPurpose purpose)
@@ -167,11 +186,25 @@ internal sealed class SpeakerEvidenceReader
             _ => throw new ArgumentOutOfRangeException(nameof(purpose), purpose, null),
         };
 
+    private SpeakerPrototypeBank? ResolveSecondaryBank(SpeakerVerificationPurpose purpose)
+    {
+        SpeakerPurposeBank? secondaryKind = purpose switch
+        {
+            SpeakerVerificationPurpose.BargeInCommand => SpeakerPurposeBank.CleanNearEnd,
+            SpeakerVerificationPurpose.Wakeup => SpeakerPurposeBank.WakeupPhrase,
+            _ => null,
+        };
+        if (secondaryKind is { } kind && _banks.TryGetValue(kind, out SpeakerPrototypeBank? secondary) && secondary.IsUsable)
+            return secondary;
+        return null;
+    }
+
     private SpeakerEvidenceSummary SummarizeEvidence(
         in SpeakerEvidenceQuery query,
         SpeakerPurposePolicy policy,
         SpeakerPurposeBank bankKind,
         SpeakerPrototypeBank bank,
+        SpeakerPrototypeBank? secondaryBank,
         SpeakerCompetitorSnapshot competitors,
         SpeakerPurposeCompletionMode completionMode,
         ReadOnlySpan<SpeakerEvidenceWindowSelector.SelectedWindow> selectedWindows,
@@ -180,15 +213,21 @@ internal sealed class SpeakerEvidenceReader
         long availableEnd,
         bool candidateExhausted,
         bool useNearEndMask,
+        bool hasRecentOwnerPrior,
         in SpeakerCompactedSpeechMetrics speechMetrics,
-        bool recordCacheDiagnostics)
+        bool recordCacheDiagnostics,
+        out float[]? bestCleanOwnerEmbedding)
     {
+        bestCleanOwnerEmbedding = null;
+        float bestCleanOwnerScore = float.NegativeInfinity;
+
         int matched = 0, rejected = 0, ambiguous = 0, missing = 0, ineligible = skippedIneligible, failed = 0;
         bool hasBestScore = false;
         SpeakerWindowScore bestWindowScore = default;
         bool hasLatestScored = false;
         bool latestScoredMatched = false;
         bool latestScoredHighConfidence = false;
+        bool latestScoredEchoDominated = false;
         bool hasEchoDominated = false;
         SpeakerSampleRange latestScoredRange = SpeakerSampleRange.Empty;
         SpeakerSampleRange firstMatchedRange = SpeakerSampleRange.Empty;
@@ -235,17 +274,41 @@ internal sealed class SpeakerEvidenceReader
 
                 switch (evidence.Kind)
                 {
-                    case SpeakerWindowEvidenceKind.Scored when TryScoreEvidence(evidence, bankKind, bank, policy, competitors, out SpeakerWindowScore score):
+                    case SpeakerWindowEvidenceKind.Scored
+                        when TryScoreEvidence(
+                            evidence,
+                            bankKind,
+                            bank,
+                            secondaryBank,
+                            policy,
+                            competitors,
+                            hasRecentOwnerPrior,
+                            out SpeakerWindowScore score,
+                            out float effectiveMatchThreshold,
+                            out float speechSeconds):
                         hasLatestScored = true;
                         latestScoredRange = range;
                         latestScoredMatched = false;
                         latestScoredHighConfidence = false;
+                        latestScoredEchoDominated = score.IsEchoDominated;
                         if (score.IsEchoDominated)
                             hasEchoDominated = true;
                         if (!hasBestScore || score.Reported > bestWindowScore.Reported)
                         {
                             hasBestScore = true;
                             bestWindowScore = score;
+                        }
+
+                        if (evidence.Embedding is { Length: > 0 } cleanCand &&
+                            score.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold) &&
+                            Math.Max(score.CentroidScore, score.Top2MeanScore) >= policy.HighConfidenceThreshold &&
+                            !score.IsEchoDominated &&
+                            evidence.CompactedStats.RenderActiveRatio < 0.05f &&
+                            speechSeconds >= MinSessionAdaptationSpeechSeconds &&
+                            score.Reported > bestCleanOwnerScore)
+                        {
+                            bestCleanOwnerScore = score.Reported;
+                            bestCleanOwnerEmbedding = cleanCand;
                         }
 
                         windowLlrSum += scoredWindowOrdinal == 0 ? score.LogLikelihoodRatio : overlapRatio * score.LogLikelihoodRatio;
@@ -267,7 +330,7 @@ internal sealed class SpeakerEvidenceReader
                                 fusedDoubleTalk = true;
                         }
 
-                        if (score.IsMatch(policy.Threshold))
+                        if (score.IsMatch(effectiveMatchThreshold))
                         {
                             matched++;
                             if (!firstMatchedRange.IsValid)
@@ -276,7 +339,7 @@ internal sealed class SpeakerEvidenceReader
                             latestScoredMatched = true;
                             latestScoredHighConfidence = score.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold);
                         }
-                        else if (score.IsRejected(policy.Threshold, policy.IndeterminateScoreMargin))
+                        else if (score.IsRejected(effectiveMatchThreshold, policy.IndeterminateScoreMargin))
                         {
                             rejected++;
                             if (!firstRejectedRange.IsValid)
@@ -319,12 +382,15 @@ internal sealed class SpeakerEvidenceReader
                         long coveredSamples = Math.Min(_policy.Scoring.MaxEvaluationWindowSamples, spanSamples);
                         float fusedDurationSec = coveredSamples / (float)_policy.SampleRate;
                         float fusedNearEnd = fusedNearEndCount > 0 ? (float)(fusedNearEndSum / fusedNearEndCount) : float.NaN;
-                        fusedScore = SpeakerScoringBackend.Score(
+                        float fusedMatchThreshold = ComputeEffectiveMatchThreshold(policy.Threshold, fusedDurationSec, hasRecentOwnerPrior, _policy.Scoring);
+                        fusedScore = ScoreEmbeddingAcrossBanks(
+                            query.StreamEpoch,
                             fused,
                             bank,
+                            secondaryBank,
                             policy.Threshold,
+                            fusedMatchThreshold,
                             policy.IndeterminateScoreMargin,
-                            _policy.Scoring,
                             competitors,
                             fusedDurationSec,
                             fusedNearEnd,
@@ -332,7 +398,7 @@ internal sealed class SpeakerEvidenceReader
                         hasFusedScore = fusedScore.IsFinite;
                         if (hasFusedScore)
                         {
-                            fusedIsMatch = fusedScore.IsMatch(policy.Threshold);
+                            fusedIsMatch = fusedScore.IsMatch(fusedMatchThreshold);
                             fusedIsHighConfidence = fusedScore.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold);
                             if (fusedScore.IsEchoDominated)
                                 hasEchoDominated = true;
@@ -363,6 +429,7 @@ internal sealed class SpeakerEvidenceReader
             policy,
             bankKind,
             bank,
+            secondaryBank,
             competitors,
             completionMode,
             selectedWindows.Length,
@@ -375,7 +442,10 @@ internal sealed class SpeakerEvidenceReader
             availableEnd,
             candidateExhausted,
             useNearEndMask,
-            in speechMetrics);
+            hasRecentOwnerPrior,
+            in speechMetrics,
+            ref bestCleanOwnerScore,
+            ref bestCleanOwnerEmbedding);
 
         if (compacted.State == SpeakerCompactedObservationState.Scored)
         {
@@ -425,7 +495,8 @@ internal sealed class SpeakerEvidenceReader
             fusedIsMatch,
             fusedIsHighConfidence,
             cumulativeLlr,
-            hasEchoDominated);
+            hasEchoDominated,
+            latestScoredEchoDominated);
     }
 
     private SpeakerCompactedObservation ReadCompactedObservation(
@@ -433,6 +504,7 @@ internal sealed class SpeakerEvidenceReader
         SpeakerPurposePolicy policy,
         SpeakerPurposeBank bankKind,
         SpeakerPrototypeBank bank,
+        SpeakerPrototypeBank? secondaryBank,
         SpeakerCompetitorSnapshot competitors,
         SpeakerPurposeCompletionMode completionMode,
         int selectedWindowCount,
@@ -445,7 +517,10 @@ internal sealed class SpeakerEvidenceReader
         long availableEnd,
         bool candidateExhausted,
         bool useNearEndMask,
-        in SpeakerCompactedSpeechMetrics speechMetrics)
+        bool hasRecentOwnerPrior,
+        in SpeakerCompactedSpeechMetrics speechMetrics,
+        ref float bestCleanOwnerScore,
+        ref float[]? bestCleanOwnerEmbedding)
     {
         long segmentStart = query.CandidateStartSample;
         if (availableEnd <= segmentStart)
@@ -463,14 +538,44 @@ internal sealed class SpeakerEvidenceReader
         bool hasEchoMasking = useNearEndMask && speechMetrics.EchoMaskedSamples > 0;
         var range = new SpeakerSampleRange(segmentStart, segmentEnd);
         if (_cache.TryGet(query.StreamEpoch, segmentStart, segmentEnd, out SpeakerWindowEvidence cached, mode))
-            return MapCompactedEvidence(range, mode, cached, bankKind, bank, policy, competitors, speechMetrics.CompactedSpeechSamples, hasEchoMasking);
+        {
+            return MapCompactedEvidence(
+                range,
+                mode,
+                cached,
+                bankKind,
+                bank,
+                secondaryBank,
+                policy,
+                competitors,
+                hasRecentOwnerPrior,
+                speechMetrics.CompactedSpeechSamples,
+                hasEchoMasking,
+                ref bestCleanOwnerScore,
+                ref bestCleanOwnerEmbedding);
+        }
 
         if (!hasEchoMasking
             && speechMetrics.SilenceSamples == 0
             && _cache.TryGet(query.StreamEpoch, segmentStart, segmentEnd, out SpeakerWindowEvidence rawCached, SpeakerInferenceMode.RawWindow))
         {
             if (selectedWindowCount == 0)
-                return MapCompactedEvidence(range, mode, rawCached, bankKind, bank, policy, competitors, speechMetrics.CompactedSpeechSamples, false);
+            {
+                return MapCompactedEvidence(
+                    range,
+                    mode,
+                    rawCached,
+                    bankKind,
+                    bank,
+                    secondaryBank,
+                    policy,
+                    competitors,
+                    hasRecentOwnerPrior,
+                    speechMetrics.CompactedSpeechSamples,
+                    false,
+                    ref bestCleanOwnerScore,
+                    ref bestCleanOwnerEmbedding);
+            }
             if (segmentEnd - segmentStart == _policy.WindowSamples)
                 return SpeakerCompactedObservation.NotApplicable;
         }
@@ -529,63 +634,224 @@ internal sealed class SpeakerEvidenceReader
         SpeakerWindowEvidence evidence,
         SpeakerPurposeBank bankKind,
         SpeakerPrototypeBank bank,
+        SpeakerPrototypeBank? secondaryBank,
         SpeakerPurposePolicy policy,
         SpeakerCompetitorSnapshot competitors,
+        bool hasRecentOwnerPrior,
         int fallbackSpeechSamples,
-        bool hasEchoMasking)
+        bool hasEchoMasking,
+        ref float bestCleanOwnerScore,
+        ref float[]? bestCleanOwnerEmbedding)
     {
         int speechSamples = evidence.EffectiveSpeechSamples > 0 ? evidence.EffectiveSpeechSamples : fallbackSpeechSamples;
-        return evidence.Kind switch
+        if (evidence.Kind == SpeakerWindowEvidenceKind.Scored)
         {
-            SpeakerWindowEvidenceKind.Scored when TryScoreEvidence(evidence, bankKind, bank, policy, competitors, out SpeakerWindowScore score)
-                => new SpeakerCompactedObservation(
+            if (TryScoreEvidence(
+                evidence,
+                bankKind,
+                bank,
+                secondaryBank,
+                policy,
+                competitors,
+                hasRecentOwnerPrior,
+                out SpeakerWindowScore score,
+                out float effectiveMatchThreshold,
+                out float speechSeconds))
+            {
+                if (evidence.Embedding is { Length: > 0 } emb &&
+                    score.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold) &&
+                    Math.Max(score.CentroidScore, score.Top2MeanScore) >= policy.HighConfidenceThreshold &&
+                    !score.IsEchoDominated &&
+                    evidence.CompactedStats.RenderActiveRatio < 0.05f &&
+                    speechSeconds >= MinSessionAdaptationSpeechSeconds &&
+                    score.Reported > bestCleanOwnerScore)
+                {
+                    bestCleanOwnerScore = score.Reported;
+                    bestCleanOwnerEmbedding = emb;
+                }
+
+                bool isMatch = score.IsMatch(effectiveMatchThreshold);
+                bool isHighConfidence = score.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold);
+                bool isRejected = !isMatch && score.IsRejected(effectiveMatchThreshold, policy.IndeterminateScoreMargin);
+                return new SpeakerCompactedObservation(
                     SpeakerCompactedObservationState.Scored,
                     range,
                     mode,
                     speechSamples,
                     score,
-                    score.IsMatch(policy.Threshold),
-                    score.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold),
-                    score.IsRejected(policy.Threshold, policy.IndeterminateScoreMargin),
+                    isMatch,
+                    isHighConfidence,
+                    isRejected,
                     SpeakerVerificationReason.None,
-                    hasEchoMasking),
-            SpeakerWindowEvidenceKind.Scored
-                => new SpeakerCompactedObservation(SpeakerCompactedObservationState.Failed, range, mode, speechSamples, default, false, false, false, SpeakerVerificationReason.InvalidEmbedding, hasEchoMasking),
-            SpeakerWindowEvidenceKind.Ineligible
-                => new SpeakerCompactedObservation(SpeakerCompactedObservationState.Ineligible, range, mode, speechSamples, default, false, false, false, evidence.Reason, hasEchoMasking),
-            _ => new SpeakerCompactedObservation(SpeakerCompactedObservationState.Failed, range, mode, speechSamples, default, false, false, false, evidence.Reason, hasEchoMasking),
-        };
+                    hasEchoMasking);
+            }
+
+            return new SpeakerCompactedObservation(
+                SpeakerCompactedObservationState.Failed,
+                range,
+                mode,
+                speechSamples,
+                default,
+                false,
+                false,
+                false,
+                SpeakerVerificationReason.InvalidEmbedding,
+                hasEchoMasking);
+        }
+
+        if (evidence.Kind == SpeakerWindowEvidenceKind.Ineligible)
+        {
+            return new SpeakerCompactedObservation(
+                SpeakerCompactedObservationState.Ineligible,
+                range,
+                mode,
+                speechSamples,
+                default,
+                false,
+                false,
+                false,
+                evidence.Reason,
+                hasEchoMasking);
+        }
+
+        return new SpeakerCompactedObservation(
+            SpeakerCompactedObservationState.Failed,
+            range,
+            mode,
+            speechSamples,
+            default,
+            false,
+            false,
+            false,
+            evidence.Reason,
+            hasEchoMasking);
     }
 
     private bool TryScoreEvidence(
         SpeakerWindowEvidence evidence,
         SpeakerPurposeBank bankKind,
-        SpeakerPrototypeBank bank,
+        SpeakerPrototypeBank primaryBank,
+        SpeakerPrototypeBank? secondaryBank,
         SpeakerPurposePolicy policy,
         SpeakerCompetitorSnapshot competitors,
-        out SpeakerWindowScore score)
+        bool hasRecentOwnerPrior,
+        out SpeakerWindowScore score,
+        out float effectiveMatchThreshold,
+        out float speechSeconds)
     {
-        if (evidence.Embedding is not { Length: > 0 } embedding || embedding.Length != bank.Centroid.Length)
+        if (evidence.Embedding is not { Length: > 0 } embedding || embedding.Length != primaryBank.Centroid.Length)
         {
             score = default;
+            effectiveMatchThreshold = policy.Threshold;
+            speechSeconds = 0f;
             return false;
         }
 
-        float speechSeconds = evidence.EffectiveSpeechSamples > 0
+        speechSeconds = evidence.EffectiveSpeechSamples > 0
             ? evidence.EffectiveSpeechSamples / (float)_policy.SampleRate
             : Math.Max(1L, evidence.EndSampleExclusive - evidence.StartSample) / (float)_policy.SampleRate;
         bool doubleTalkContext = bankKind == SpeakerPurposeBank.DoubleTalkNearEnd || evidence.CompactedStats.RenderActiveRatio > 0.1f;
-        score = SpeakerScoringBackend.Score(
+        effectiveMatchThreshold = ComputeEffectiveMatchThreshold(policy.Threshold, speechSeconds, hasRecentOwnerPrior, _policy.Scoring);
+        score = ScoreEmbeddingAcrossBanks(
+            evidence.StreamEpoch,
             embedding,
-            bank,
+            primaryBank,
+            secondaryBank,
             policy.Threshold,
+            effectiveMatchThreshold,
             policy.IndeterminateScoreMargin,
-            _policy.Scoring,
             competitors,
             speechSeconds,
             evidence.CompactedStats.MeanNearEndProbability,
             doubleTalkContext);
         return score.IsFinite;
+    }
+
+    private SpeakerWindowScore ScoreEmbeddingAcrossBanks(
+        long streamEpoch,
+        ReadOnlySpan<float> embedding,
+        SpeakerPrototypeBank primaryBank,
+        SpeakerPrototypeBank? secondaryBank,
+        float baseThreshold,
+        float effectiveMatchThreshold,
+        float indeterminateMargin,
+        SpeakerCompetitorSnapshot competitors,
+        float speechDurationSeconds,
+        float meanNearEndProbability,
+        bool isDoubleTalkContext)
+    {
+        SpeakerWindowScore best = SpeakerScoringBackend.Score(
+            embedding,
+            primaryBank,
+            baseThreshold,
+            indeterminateMargin,
+            _policy.Scoring,
+            competitors,
+            speechDurationSeconds,
+            meanNearEndProbability,
+            isDoubleTalkContext,
+            effectiveMatchThreshold);
+
+        if (secondaryBank is not null && !ReferenceEquals(secondaryBank, primaryBank) && secondaryBank.Centroid.Length == embedding.Length)
+        {
+            SpeakerWindowScore alt = SpeakerScoringBackend.Score(
+                embedding,
+                secondaryBank,
+                baseThreshold,
+                indeterminateMargin,
+                _policy.Scoring,
+                competitors,
+                speechDurationSeconds,
+                meanNearEndProbability,
+                isDoubleTalkContext,
+                effectiveMatchThreshold);
+            if (alt.IsFinite && (!best.IsFinite || (best.IsEchoDominated && !alt.IsEchoDominated) || (!alt.IsEchoDominated && alt.Reported > best.Reported)))
+                best = alt;
+        }
+
+        if (_policy.Scoring.EnableSessionOwnerAdaptation &&
+            best.IsFinite &&
+            !best.IsEchoDominated &&
+            _sessionOwner?.GetTetheredCentroid(streamEpoch) is { Length: > 0 } tethered &&
+            tethered.Length == embedding.Length)
+        {
+            float sessionCos = SpeakerEmbeddingMath.CosineSimilarity(embedding, tethered);
+            float sessionGain = sessionCos - best.CentroidScore;
+            if (sessionGain > 0f)
+            {
+                float delta = Math.Min(sessionGain, MaxSessionAdaptationBoost);
+                float boostedCentroid = Math.Clamp(best.EffectiveCentroid + delta, -1f, 1f);
+                float newCalibrated = Math.Clamp(Math.Max(best.EffectiveTop2, boostedCentroid), -1f, 1f);
+                if (newCalibrated > best.CalibratedScore)
+                {
+                    float marginScale = Math.Max(indeterminateMargin, 0.05f);
+                    float newLlr = (newCalibrated - effectiveMatchThreshold) / marginScale * best.QualityWeight;
+                    best = best with
+                    {
+                        CalibratedScore = newCalibrated,
+                        LogLikelihoodRatio = newLlr,
+                        EffectiveCentroidScore = boostedCentroid,
+                    };
+                }
+            }
+        }
+
+        return best;
+    }
+
+    private static float ComputeEffectiveMatchThreshold(float baseThreshold, float speechSeconds, bool hasRecentOwnerPrior, SpeakerScoringPolicy scoring)
+    {
+        if (!hasRecentOwnerPrior || !(scoring.ShortUtterancePriorThresholdRelaxation > 0f) || !float.IsFinite(speechSeconds))
+            return baseThreshold;
+
+        float refSec = scoring.QmfDurationReferenceSeconds;
+        if (speechSeconds >= refSec)
+            return baseThreshold;
+
+        float span = Math.Max(0.1f, refSec - 0.2f);
+        float shortness = Math.Clamp((refSec - speechSeconds) / span, 0f, 1f);
+        float relaxation = scoring.ShortUtterancePriorThresholdRelaxation * shortness;
+        return Math.Max(-1f, baseThreshold - relaxation);
     }
 
     private static SpeakerEvidenceReadSnapshot Failed(SpeakerPurposePolicy policy, SpeakerPurposeCompletionMode completionMode, SpeakerVerificationReason reason)

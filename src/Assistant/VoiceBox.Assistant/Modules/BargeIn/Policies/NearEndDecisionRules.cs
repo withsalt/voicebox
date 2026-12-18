@@ -25,6 +25,7 @@ internal static class NearEndDecisionRules
         => decision.Action == BargeInAction.Interrupt &&
             !decision.HasDiscontinuity &&
             decision.LatestFrameAccepted &&
-            decision.EchoLikeFrameCount == 0 &&
+            decision.EchoLikeFrameCount <= 2 &&
+            decision.AcceptedFrameCount >= decision.EchoLikeFrameCount * 3 &&
             decision.AcceptedDurationMs >= decision.RequiredDurationMs;
 }

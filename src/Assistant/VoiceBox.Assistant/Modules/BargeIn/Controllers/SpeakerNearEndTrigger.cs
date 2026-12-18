@@ -13,20 +13,27 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 /// <summary>
 /// Identity-confirmed trigger strategy (online speaker confirmation enabled). Opens candidates from
 /// DTD or located endpoint-VAD evidence, delegates candidate evaluation, bounded inference deadlines,
-/// and single-flight streaming async waits to <see cref="SpeakerCandidateSession"/>, and never lowers
-/// playback gain.
+/// and single-flight streaming async waits to <see cref="SpeakerCandidateSession"/>, and optionally
+/// applies speculative soft-ducking while verification is pending when configured.
 /// </summary>
 internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
 {
     private readonly NearEndCoordinator _coordinator;
     private readonly SpeakerCandidateSession _session;
+    private readonly PlaybackDuckingExecutor _ducking;
     private readonly IRuntimeTaskTracker? _taskTracker;
     private readonly ILogger _logger;
 
-    public SpeakerNearEndTrigger(NearEndCoordinator coordinator, SpeakerCandidateSession session, ILogger logger, IRuntimeTaskTracker? taskTracker = null)
+    public SpeakerNearEndTrigger(
+        NearEndCoordinator coordinator,
+        SpeakerCandidateSession session,
+        PlaybackDuckingExecutor ducking,
+        ILogger logger,
+        IRuntimeTaskTracker? taskTracker = null)
     {
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _session = session ?? throw new ArgumentNullException(nameof(session));
+        _ducking = ducking ?? throw new ArgumentNullException(nameof(ducking));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _taskTracker = taskTracker;
     }
@@ -37,7 +44,10 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
         _coordinator.ObserveSpeakerCandidateDecision(in decision, strongNearEnd, out bool candidateActive, out bool candidateAuthorized, out long generation);
 
         if (!candidateActive && !TryBeginSpeakerCandidate(in decision, in frame, strongNearEnd, out generation))
+        {
+            RestoreDucking();
             return;
+        }
 
         if (!candidateAuthorized)
         {
@@ -61,19 +71,60 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
                 SpeakerVerificationResult result = evaluation.Result;
                 ApplySpeakerVerdict(generation, in result);
             }
-            else if (update is not null)
-                EnsureSpeakerWait(generation, evaluation.OwnerTurnId, update, evaluation.RemainingInferenceBudget);
+            else
+            {
+                ApplySpeculativeDucking(generation, in frame, in decision);
+                if (update is not null)
+                    EnsureSpeakerWait(generation, evaluation.OwnerTurnId, update, evaluation.RemainingInferenceBudget);
+            }
             return;
         }
 
         _coordinator.QueueSpeakerConfirmation(generation);
     }
 
-    public void OnTriggerSuspended() { }
+    public void OnTriggerSuspended() => RestoreDucking();
 
     public void OnConversationLeftSpeaking() => _coordinator.ClearCandidateOnTriggerInactive("cleared:not-speaking");
 
     public void OnPlaybackInactive() => _coordinator.ClearCandidateOnTriggerInactive("cleared:playback-inactive");
+
+    private void ApplySpeculativeDucking(long generation, in DuplexAudioFrame frame, in BargeInDecision decision)
+    {
+        PlaybackDuckingPolicy.CommandBatch commands = _coordinator.UpdateDucking(in frame, in decision, _coordinator.CurrentConversationTurnId, generation);
+        PlaybackDuckingPolicy.Command first = commands.First;
+        PlaybackDuckingPolicy.Command second = commands.Second;
+        ExecutePlaybackCommand(in first);
+        ExecutePlaybackCommand(in second);
+    }
+
+    private void RestoreDucking()
+    {
+        PlaybackDuckingPolicy.Command restore = _coordinator.RestoreDucking();
+        if (restore.Kind == PlaybackDuckingPolicy.Kind.None)
+            return;
+
+        Debug.Assert(!_coordinator.IsStateLockHeld);
+        _ducking.ExecuteRestore(in restore);
+    }
+
+    private void ExecutePlaybackCommand(in PlaybackDuckingPolicy.Command command)
+    {
+        if (command.Kind == PlaybackDuckingPolicy.Kind.None)
+            return;
+
+        Debug.Assert(!_coordinator.IsStateLockHeld);
+        switch (command.Kind)
+        {
+            case PlaybackDuckingPolicy.Kind.Duck:
+                if (!_ducking.ExecuteDuck(in command))
+                    _coordinator.RollbackDuck(command.Sequence);
+                return;
+            case PlaybackDuckingPolicy.Kind.Restore:
+                _ducking.ExecuteRestore(in command);
+                return;
+        }
+    }
 
     private bool TryBeginSpeakerCandidate(in BargeInDecision decision, in DuplexAudioFrame frame, bool strongNearEnd, out long generation)
     {

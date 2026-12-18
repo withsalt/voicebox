@@ -153,7 +153,10 @@ internal sealed class SpeakerVerificationPolicy
             MillisecondsToSamples(speaker, scoringOptions.MinCompactedSpeechMs),
             scoringOptions.NearEndMaskMinProbability,
             scoringOptions.RenderActiveRms,
-            scoringOptions.MaxCompetitorPrototypes);
+            scoringOptions.MaxCompetitorPrototypes,
+            scoringOptions.CmnShrinkageReferenceSeconds,
+            scoringOptions.ShortUtterancePriorThresholdRelaxation,
+            scoringOptions.EnableSessionOwnerAdaptation);
 
         return new SpeakerVerificationPolicy(
             speaker.SampleRate,

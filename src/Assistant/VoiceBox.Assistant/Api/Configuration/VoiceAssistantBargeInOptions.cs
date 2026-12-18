@@ -49,6 +49,17 @@ public sealed class VoiceAssistantBargeInOptions
     /// <summary>临时降音量后，连续多久没有新近端语音证据就恢复原音量。默认 200 ms。</summary>
     public int PlaybackDuckReleaseMs { get; set; } = 200;
 
+    /// <summary>
+    /// 开启声纹确认时，是否在 DTD 检出近端语音后先试探性压低播放增益以拉高信回比、加速双讲声纹认证。
+    /// 声纹拒绝或无后续近端证据时自动恢复原音量。默认 false（保持原播放增益不变）。
+    /// </summary>
+    public bool EnableSpeakerSpeculativeDucking { get; set; } = false;
+
+    /// <summary>
+    /// 开启 <see cref="EnableSpeakerSpeculativeDucking"/> 时使用的试探性压低增益。范围 [0, 1]；默认 0.30（约降 10.5 dB）。
+    /// </summary>
+    public float SpeakerSpeculativeDuckGain { get; set; } = 0.30f;
+
     /// <summary>主动近端检测的判定窗口长度。默认 360 ms。</summary>
     public int ActiveNearEndWindowMs { get; set; } = 360;
 
@@ -84,6 +95,8 @@ public sealed class VoiceAssistantBargeInOptions
         PlaybackStartupGuardMs = PlaybackStartupGuardMs,
         PlaybackDuckGain = PlaybackDuckGain,
         PlaybackDuckReleaseMs = PlaybackDuckReleaseMs,
+        EnableSpeakerSpeculativeDucking = EnableSpeakerSpeculativeDucking,
+        SpeakerSpeculativeDuckGain = SpeakerSpeculativeDuckGain,
         ActiveNearEndWindowMs = ActiveNearEndWindowMs,
         ActiveNearEndPreRollMs = ActiveNearEndPreRollMs,
         ActiveNearEndEndSilenceMs = ActiveNearEndEndSilenceMs,

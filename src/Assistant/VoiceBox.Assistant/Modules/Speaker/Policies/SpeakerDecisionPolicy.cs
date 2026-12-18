@@ -26,7 +26,13 @@ internal static class SpeakerDecisionPolicy
         bool hasCompactedScored = summary.Compacted.State == SpeakerCompactedObservationState.Scored;
         int fullCoverageSpeech = progress.FullCoverageSpeechSamples > 0 ? progress.FullCoverageSpeechSamples : policy.MinimumSpeechSamples;
 
-        if (summary.RejectedWindows == 0 && !summary.HasEchoDominatedEvidence && speechSufficientOrFocus &&
+        bool canRecoverLeadingEchoHc = completionMode == SpeakerPurposeCompletionMode.SlidingRealtime
+            && summary.HasEchoDominatedEvidence
+            && summary.RejectedWindows <= 1
+            && !summary.LatestScoredEchoDominated
+            && !(hasCompactedScored && summary.Compacted.Score.IsEchoDominated)
+            && (summary.LatestScoredHighConfidence || (hasCompactedScored && summary.Compacted.IsHighConfidence));
+        if (((summary.RejectedWindows == 0 && !summary.HasEchoDominatedEvidence) || canRecoverLeadingEchoHc) && speechSufficientOrFocus &&
             TrySelectPositiveSource(in summary, hasCompactedScored, requireHighConfidence: true, out SpeakerSampleRange hcRange, out long hcPriorEnd, out SpeakerWindowScore hcScore))
         {
             return SpeakerEvaluationDecision.Match(SpeakerVerificationReason.HighConfidenceMatch, requiredMatches: 1, hcRange, hcPriorEnd, hcScore, highConfidence: true);
@@ -47,7 +53,26 @@ internal static class SpeakerDecisionPolicy
                 usedRecentOwnerPrior: !strongUpstream && recentOwnerPrior);
         }
 
-        if (summary.MatchedWindows >= policy.RequiredMatches && progress.SpeechSufficient && !summary.HasEchoDominatedEvidence)
+        if ((strongUpstream || recentOwnerPrior)
+            && speechSufficientOrFocus
+            && hasCompactedScored
+            && summary.Compacted.HasEchoMasking
+            && summary.Compacted.IsMatch
+            && !summary.Compacted.Score.IsEchoDominated)
+        {
+            return SpeakerEvaluationDecision.Match(
+                strongUpstream ? SpeakerVerificationReason.StrongUpstreamMatch : SpeakerVerificationReason.RecentOwnerPriorMatch,
+                requiredMatches: 1,
+                summary.Compacted.Range,
+                summary.Compacted.Range.EndSampleExclusive,
+                summary.Compacted.Score,
+                usedStrongUpstream: strongUpstream,
+                usedRecentOwnerPrior: !strongUpstream && recentOwnerPrior);
+        }
+
+        bool majorityEchoSafe = !summary.HasEchoDominatedEvidence
+            || (summary.LatestScoredMatched && !summary.LatestScoredEchoDominated && !(hasCompactedScored && summary.Compacted.Score.IsEchoDominated));
+        if (summary.MatchedWindows >= policy.RequiredMatches && progress.SpeechSufficient && majorityEchoSafe)
         {
             SpeakerSampleRange supporting = CombineRange(summary.FirstMatchedRange, summary.LatestMatchedRange, summary.LatestScoredRange);
             long priorEnd = summary.LatestMatchedRange.IsValid ? summary.LatestMatchedRange.EndSampleExclusive : supporting.EndSampleExclusive;
@@ -56,10 +81,11 @@ internal static class SpeakerDecisionPolicy
 
         if (hasCompactedScored && summary.Compacted.IsMatch && speechSufficientOrFocus && !summary.Compacted.Score.IsEchoDominated)
         {
+            float earlyLlrTarget = summary.Compacted.HasEchoMasking || progress.HasFocusInterval ? 1.0f : 1.35f;
             bool sufficientCompactedEvidence = progress.CandidateExhausted
                 || summary.Compacted.CompactedSpeechSamples >= fullCoverageSpeech
                 || summary.MatchedWindows >= policy.RequiredMatches
-                || summary.Compacted.Score.LogLikelihoodRatio >= 1.5f;
+                || summary.Compacted.Score.LogLikelihoodRatio >= earlyLlrTarget;
             if (sufficientCompactedEvidence)
                 return SpeakerEvaluationDecision.Match(SpeakerVerificationReason.CompactedUtteranceMatch, requiredMatches: 1, summary.Compacted.Range, summary.Compacted.Range.EndSampleExclusive, summary.Compacted.Score);
         }
@@ -83,6 +109,7 @@ internal static class SpeakerDecisionPolicy
 
             if (summary.RejectedWindows >= policy.RequiredMatches
                 && summary.MatchedWindows == 0
+                && (progress.CandidateExhausted || progress.SpeechSufficient)
                 && summary.Compacted.State != SpeakerCompactedObservationState.Missing
                 && !(hasCompactedScored && summary.Compacted.IsMatch))
             {

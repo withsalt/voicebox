@@ -123,7 +123,8 @@ namespace VoiceAssistantDemo
                     o.SampleRate = AudioDefaults.SampleRate;
                     o.ChannelCount = 1;
                     o.SampleFormat = SampleFormat.Float32;
-                    o.WindowMs = 500;   // 与非 LM 模型的 200 帧训练长度对齐
+                    o.ExecutionProvider = OnnxExecutionProvider.Cuda;
+                    o.WindowMs = 500;
                     o.HopMs = 200;
                     o.ScoreSmoothing = 0.6f;
                     o.Threshold = 0.5f;

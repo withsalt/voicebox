@@ -29,7 +29,8 @@ internal static class SpeakerScoringBackend
         SpeakerCompetitorSnapshot? competitors,
         float speechDurationSeconds,
         float meanNearEndProbability,
-        bool isDoubleTalkContext)
+        bool isDoubleTalkContext,
+        float matchThresholdOverride = float.NaN)
     {
         ArgumentNullException.ThrowIfNull(bank);
         ArgumentNullException.ThrowIfNull(scoring);
@@ -147,8 +148,9 @@ internal static class SpeakerScoringBackend
         float nearEndReliability = float.IsFinite(meanNearEndProbability) ? 0.5f + 0.5f * Math.Clamp(meanNearEndProbability, 0f, 1f) : 1f;
         float qualityWeight = Math.Clamp(durationReliability * nearEndReliability, 0.25f, 1f);
 
+        float llrThreshold = float.IsFinite(matchThresholdOverride) ? matchThresholdOverride : threshold;
         float marginScale = Math.Max(indeterminateMargin, 0.05f);
-        float llr = (calibratedScore - threshold) / marginScale * qualityWeight;
+        float llr = (calibratedScore - llrThreshold) / marginScale * qualityWeight;
         if (isEchoDominated)
         {
             float echoExcess = float.IsFinite(competitorScore) ? Math.Max(0f, competitorScore - rawReported) : 0f;

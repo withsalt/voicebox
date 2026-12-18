@@ -94,6 +94,8 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException("BargeIn.PlaybackStartupGuardMs must be >= 0.", optionsParameterName);
             if (!float.IsFinite(bargeIn.PlaybackDuckGain) || bargeIn.PlaybackDuckGain is < 0f or > 1f)
                 throw new ArgumentException("BargeIn.PlaybackDuckGain must be finite and within [0, 1].", optionsParameterName);
+            if (!float.IsFinite(bargeIn.SpeakerSpeculativeDuckGain) || bargeIn.SpeakerSpeculativeDuckGain is < 0f or > 1f)
+                throw new ArgumentException("BargeIn.SpeakerSpeculativeDuckGain must be finite and within [0, 1].", optionsParameterName);
             if (bargeIn.PlaybackDuckReleaseMs is < 0 or > 60000)
                 throw new ArgumentException("BargeIn.PlaybackDuckReleaseMs must be within [0, 60000].", optionsParameterName);
             if (bargeIn.ActiveNearEndWindowMs is <= 0 or > 60000)
@@ -196,6 +198,10 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException($"{name}.RenderActiveRms must be finite and within [0, 1].", optionsParameterName);
             if (scoring.MaxCompetitorPrototypes is < 0 or > 16)
                 throw new ArgumentException($"{name}.MaxCompetitorPrototypes must be within [0, 16].", optionsParameterName);
+            if (!float.IsFinite(scoring.CmnShrinkageReferenceSeconds) || scoring.CmnShrinkageReferenceSeconds is < 0f or > 10f)
+                throw new ArgumentException($"{name}.CmnShrinkageReferenceSeconds must be finite and within [0, 10].", optionsParameterName);
+            if (!float.IsFinite(scoring.ShortUtterancePriorThresholdRelaxation) || scoring.ShortUtterancePriorThresholdRelaxation is < 0f or > 0.25f)
+                throw new ArgumentException($"{name}.ShortUtterancePriorThresholdRelaxation must be finite and within [0, 0.25].", optionsParameterName);
         }
 
         /// <summary>

@@ -7,4 +7,5 @@ internal readonly record struct SpeakerEvidenceReadSnapshot(
     SpeakerVerificationReason FailureReason,
     long PriorRunGeneration,
     SpeakerCandidateProgress Progress,
-    SpeakerEvidenceSummary Summary);
+    SpeakerEvidenceSummary Summary,
+    float[]? BestCleanOwnerEmbedding = null);

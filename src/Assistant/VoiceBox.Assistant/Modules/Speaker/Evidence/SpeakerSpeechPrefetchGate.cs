@@ -6,9 +6,10 @@ using VoiceBox.Assistant.Modules.Speaker.Policies;
 namespace VoiceBox.Assistant.Modules.Speaker.Evidence;
 
 /// <summary>
-/// Speech-gated prefetch: silence schedules nothing; once identity-tap energy opens the gate,
-/// every newly completed hop-aligned window is queued for inference so a later KWS hit or
-/// playback-time candidate finds its first window already scored.
+/// Speech-gated prefetch: silence schedules nothing. Outside playback, identity-tap energy opens
+/// the gate so KWS hits and SingleTalk utterances find their first windows already scored. During
+/// active TTS playback, raw RMS alone no longer opens prefetch (preventing residual echo from
+/// flooding the single worker); only DTD-observed near-end speech opens playback prefetch.
 /// </summary>
 internal sealed class SpeakerSpeechPrefetchGate
 {
@@ -20,10 +21,13 @@ internal sealed class SpeakerSpeechPrefetchGate
     private readonly long _hangoverSamples;
     private readonly object _lock = new();
     private long _speechActiveUntil = long.MinValue;
+    private long _playbackNearEndBurstStart = long.MinValue;
+    private long _playbackNearEndUntil = long.MinValue;
     private long _lastScheduledEnd = long.MinValue;
     private long _lastEpoch;
     private int _lastGapGeneration = int.MinValue;
     private int _prefetchPriority;
+    private volatile bool _playbackActive;
 
     public SpeakerSpeechPrefetchGate(
         SpeakerAudioTimelineBuffer timeline,
@@ -49,12 +53,36 @@ internal sealed class SpeakerSpeechPrefetchGate
         set => Volatile.Write(ref _prefetchPriority, (int)value);
     }
 
+    public bool IsPlaybackActive
+    {
+        get => _playbackActive;
+        set => _playbackActive = value;
+    }
+
+    public void NotifyNearEndSpeech(long streamEpoch, long startSample, long endSampleExclusive)
+    {
+        if (streamEpoch <= 0 || endSampleExclusive <= startSample)
+            return;
+
+        lock (_lock)
+        {
+            if (_lastEpoch != 0 && streamEpoch != _lastEpoch)
+                return;
+            if (_playbackNearEndUntil == long.MinValue || startSample > _playbackNearEndUntil)
+                _playbackNearEndBurstStart = startSample;
+            long extended = checked(endSampleExclusive + _hangoverSamples);
+            if (extended > _playbackNearEndUntil)
+                _playbackNearEndUntil = extended;
+        }
+    }
+
     public void Observe(in SpeakerCaptureFrame frame)
     {
         if (!frame.IsValid)
             return;
 
-        bool speech = _quality.IsSpeechFrame(frame.Audio.Span);
+        bool playbackActive = _playbackActive;
+        bool speech = !playbackActive && _quality.IsSpeechFrame(frame.Audio.Span);
         long frameEnd = frame.SourceRange.EndSampleExclusive;
         Span<long> ends = stackalloc long[8];
         int count;
@@ -69,17 +97,31 @@ internal sealed class SpeakerSpeechPrefetchGate
                 _lastGapGeneration = gapGeneration;
                 _lastScheduledEnd = long.MinValue;
                 _speechActiveUntil = long.MinValue;
+                _playbackNearEndBurstStart = long.MinValue;
+                _playbackNearEndUntil = long.MinValue;
             }
 
-            if (speech)
-                _speechActiveUntil = checked(frameEnd + _hangoverSamples);
-            if (frameEnd > _speechActiveUntil)
-                return;
+            long afterEnd = _lastScheduledEnd;
+            if (playbackActive)
+            {
+                if (frameEnd > _playbackNearEndUntil)
+                    return;
+                if (_playbackNearEndBurstStart > afterEnd)
+                    afterEnd = _playbackNearEndBurstStart;
+            }
+            else
+            {
+                _playbackNearEndBurstStart = long.MinValue;
+                if (speech)
+                    _speechActiveUntil = checked(frameEnd + _hangoverSamples);
+                if (frameEnd > _speechActiveUntil)
+                    return;
+            }
 
             if (!_timeline.TryGetBounds(out epoch, out long segmentStart, out _, out long retainedEnd))
                 return;
 
-            count = _windows.EnumerateCompleteWindowEnds(segmentStart, _lastScheduledEnd, retainedEnd, ends.Slice(0, Math.Min(ends.Length, _maxWindows)));
+            count = _windows.EnumerateCompleteWindowEnds(segmentStart, afterEnd, retainedEnd, ends.Slice(0, Math.Min(ends.Length, _maxWindows)));
             if (count == 0)
                 return;
             _lastScheduledEnd = ends[count - 1];
@@ -99,8 +141,11 @@ internal sealed class SpeakerSpeechPrefetchGate
         lock (_lock)
         {
             _speechActiveUntil = long.MinValue;
+            _playbackNearEndBurstStart = long.MinValue;
+            _playbackNearEndUntil = long.MinValue;
             _lastScheduledEnd = long.MinValue;
             _lastGapGeneration = int.MinValue;
+            _playbackActive = false;
             PrefetchPriority = SpeakerInferencePriority.WakeupPrefetch;
         }
     }

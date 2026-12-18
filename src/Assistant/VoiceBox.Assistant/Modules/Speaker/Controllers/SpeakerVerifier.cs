@@ -34,6 +34,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     private readonly RecentOwnerMatchState _recentOwnerMatch;
     private readonly SpeakerCompetitorBank _competitors;
     private readonly SpeakerCompetitorTracker _competitorTracker;
+    private readonly SessionOwnerPrototypeBank _sessionOwner;
     private readonly SpeakerEvidenceReader _reader;
     private long _nextCandidateId;
     private long _lastTrimStart = long.MinValue;
@@ -67,7 +68,21 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         _scheduler = new SpeakerInferenceScheduler(executor, _cache, Math.Max(_timeline.Capacity, policy.Scoring.MaxEvaluationWindowSamples), policy.InferenceQueueCapacity, _diagnostics);
         _prefetch = new SpeakerSpeechPrefetchGate(_timeline, windows, quality, _scheduler, policy.PrefetchMaxWindows, hangoverSamples: policy.HopSamples * 2);
         _recentOwnerMatch = new RecentOwnerMatchState();
-        _reader = new SpeakerEvidenceReader(policy, banks, _timeline, _cache, windows, _scheduler, _recentOwnerMatch, _competitors, _diagnostics);
+        float[]? cleanCentroid = banks.TryGetValue(SpeakerPurposeBank.CleanNearEnd, out SpeakerPrototypeBank? cleanBank)
+            ? cleanBank.Centroid
+            : banks.Values.FirstOrDefault()?.Centroid;
+        _sessionOwner = new SessionOwnerPrototypeBank(policy.Scoring.EnableSessionOwnerAdaptation, cleanCentroid);
+        _reader = new SpeakerEvidenceReader(
+            policy,
+            banks,
+            _timeline,
+            _cache,
+            windows,
+            _scheduler,
+            _recentOwnerMatch,
+            _competitors,
+            _diagnostics,
+            _sessionOwner);
     }
 
     public static SpeakerVerifier Create(
@@ -117,6 +132,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         _recentOwnerMatch.ResetForStart();
         _competitors.Reset();
         _competitorTracker.Reset();
+        _sessionOwner.Reset();
         _playbackActive = false;
         _lastTrimEpoch = 0;
         _lastTrimStart = long.MinValue;
@@ -134,6 +150,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         _prefetch.Reset();
         _competitors.Reset();
         _competitorTracker.Reset();
+        _sessionOwner.Reset();
     }
 
     public void OnSpeakerCapture(in SpeakerCaptureFrame frame)
@@ -147,9 +164,13 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         if (!frame.RenderAudio.IsEmpty)
             _competitorTracker.ObserveRender(frame.SourceRange.StreamEpoch, frame.RenderAudio.Span, frame.RenderRms, _playbackActive, _scheduler);
 
+        if (_playbackActive)
+            _recentOwnerMatch.ObservePlaybackSamples(frame.SourceRange.StreamEpoch, frame.SourceRange.Length);
+
         if (timelineReset)
         {
             _recentOwnerMatch.InvalidateCurrentStream();
+            _sessionOwner.Reset();
             _lastTrimEpoch = epoch;
             _lastTrimStart = retainedStart;
             _cache.Clear();
@@ -157,7 +178,10 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         else
         {
             if (epoch != _lastTrimEpoch)
+            {
                 _recentOwnerMatch.ObserveStreamEpoch(epoch);
+                _sessionOwner.Reset();
+            }
             if (epoch != _lastTrimEpoch || _lastTrimStart == long.MinValue || retainedStart - _lastTrimStart >= _policy.HopSamples)
             {
                 _lastTrimEpoch = epoch;
@@ -175,6 +199,12 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         if (Volatile.Read(ref _disposed) != 0 || !_scheduler.IsStarted)
             return;
         _timeline.RecordNearEndQuality(in quality);
+        if (_playbackActive)
+        {
+            if (quality.IsNearEndSpeech || (!quality.IsEchoLike && quality.NearEndProbability >= _policy.Scoring.NearEndMaskMinProbability))
+                _prefetch.NotifyNearEndSpeech(quality.StreamEpoch, quality.StartSample, quality.EndSampleExclusive);
+            _competitorTracker.ObserveEchoQuality(in quality, _playbackActive, _scheduler);
+        }
     }
 
     public SpeakerCandidateId NewCandidateId() => new(Interlocked.Increment(ref _nextCandidateId));
@@ -190,6 +220,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     public void SetPlaybackActive(bool active)
     {
         _playbackActive = active;
+        _prefetch.IsPlaybackActive = active;
         _prefetch.PrefetchPriority = active && _policy.IsEnabled(SpeakerVerificationPurpose.BargeInCommand)
             ? SpeakerInferencePriority.BargeInPrefetch
             : SpeakerInferencePriority.WakeupPrefetch;
@@ -271,6 +302,8 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         if (result.Status == SpeakerVerificationStatus.Match)
         {
             _recentOwnerMatch.TryRecordMatch(read.PriorRunGeneration, query.StreamEpoch, priorEvidenceEnd);
+            if (result.HighConfidenceMatch && !read.Summary.HasEchoDominatedEvidence && read.BestCleanOwnerEmbedding is { Length: > 0 } cleanOwnerEmbedding)
+                _sessionOwner.ObserveHighConfidenceOwner(query.StreamEpoch, cleanOwnerEmbedding);
             if (_logger.IsEnabled(LogLevel.Trace))
             {
                 _logger.LogTrace(
@@ -299,6 +332,11 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
                     result.EvidenceStartSample,
                     result.EvidenceEndSampleExclusive);
             }
+        }
+        else if (result.Status == SpeakerVerificationStatus.Mismatch && result.Reason != SpeakerVerificationReason.EchoDominatedMismatch)
+        {
+            _recentOwnerMatch.ClearMatch(read.PriorRunGeneration, query.StreamEpoch, query.CandidateEndSampleExclusive);
+            _sessionOwner.ResetIfEpoch(query.StreamEpoch);
         }
 
         return result;

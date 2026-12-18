@@ -163,7 +163,18 @@ public sealed class SpeakerTimelineCompactionTests
         buffer.RecordNearEndQuality(new SpeakerNearEndFrameQuality(1, 2 * FrameSamples, 3 * FrameSamples, 0.05f, IsNearEndSpeech: false, IsEchoLike: true));
 
         var destination = new float[pcm.Length];
-        Assert.True(buffer.TryCompactSpeech(1, 0, pcm.Length, 0.05f, true, 0.25f, 0.02f, destination.Length, destination, out SpeakerCompactedAudioStats stats, out _));
+        Assert.True(buffer.TryCompactSpeech(
+            1,
+            0,
+            pcm.Length,
+            0.05f,
+            true,
+            0.25f,
+            0.02f,
+            destination.Length,
+            destination,
+            out SpeakerCompactedAudioStats stats,
+            out _));
         Assert.Equal(0, stats.CompactedSamples);
         Assert.Equal(2 * FrameSamples, stats.EchoMaskedSamples);
     }
@@ -189,6 +200,72 @@ public sealed class SpeakerTimelineCompactionTests
         var destination = new float[4 * FrameSamples];
         Assert.True(buffer.TryCompactSpeech(2, 0, 4 * FrameSamples, 0.05f, true, 0.25f, 0.02f, destination.Length, destination, out SpeakerCompactedAudioStats stats, out _));
         Assert.Equal(2 * FrameSamples, stats.EchoMaskedSamples);
+        Assert.Equal(2 * FrameSamples, stats.CompactedSamples);
+    }
+
+    [Fact]
+    public void TryCompactSpeech_AppliesCrossfadeTaperAtNonContiguousSeamOnly()
+    {
+        var buffer = new SpeakerAudioTimelineBuffer(capacitySamples: SampleRate * 2, SampleRate);
+        // Layout (5 frames): [const +0.5, silence, silence, const -0.5, const -0.5]
+        // Frames 0, 3, 4 are kept: seam between frame 0 and frame 3 is non-contiguous (tapered);
+        // boundary between frame 3 and frame 4 is contiguous (untouched).
+        var pcm = new float[5 * FrameSamples];
+        Array.Fill(pcm, 0.5f, 0, FrameSamples);
+        Array.Fill(pcm, -0.5f, 3 * FrameSamples, 2 * FrameSamples);
+
+        Assert.True(buffer.Append(CreateFrame(epoch: 1, start: 0, pcm)));
+
+        var destination = new float[pcm.Length];
+        Assert.True(buffer.TryCompactSpeech(
+            1,
+            0,
+            pcm.Length,
+            0.05f,
+            false,
+            0.25f,
+            0.02f,
+            destination.Length,
+            destination,
+            out SpeakerCompactedAudioStats stats,
+            out _));
+        Assert.Equal(3 * FrameSamples, stats.CompactedSamples);
+
+        // Non-contiguous splice seam at FrameSamples tapers smoothly near zero rather than stepping +0.5 -> -0.5.
+        Assert.True(MathF.Abs(destination[FrameSamples - 1]) < 0.05f);
+        Assert.True(MathF.Abs(destination[FrameSamples]) < 0.05f);
+        // Interior of frame 0 and contiguous boundary between frame 3 and frame 4 remain full amplitude.
+        Assert.Equal(0.5f, destination[FrameSamples / 2], precision: 5);
+        Assert.Equal(-0.5f, destination[2 * FrameSamples - 1], precision: 5);
+        Assert.Equal(-0.5f, destination[2 * FrameSamples], precision: 5);
+    }
+
+    [Fact]
+    public void TryCompactSpeech_PreservesLowEnergyNearEndSpeechConfirmedByDtd()
+    {
+        var buffer = new SpeakerAudioTimelineBuffer(capacitySamples: SampleRate * 2, SampleRate);
+        // Low-energy speech (RMS ~ 0.035): below minFrameRms (0.05), but above relaxed DTD floor (0.5 * 0.05 = 0.025).
+        var pcm = new float[4 * FrameSamples];
+        for (int i = 0; i < pcm.Length; i++)
+            pcm[i] = 0.05f * MathF.Sin(2f * MathF.PI * 400f * i / SampleRate);
+
+        Assert.True(buffer.Append(CreateFrame(epoch: 1, start: 0, pcm, renderRms: 0.10f)));
+        buffer.RecordNearEndQuality(new SpeakerNearEndFrameQuality(1, 0, 2 * FrameSamples, 0.90f, IsNearEndSpeech: true, IsEchoLike: false));
+
+        var destination = new float[pcm.Length];
+        Assert.True(buffer.TryCompactSpeech(
+            1,
+            0,
+            pcm.Length,
+            0.05f,
+            true,
+            0.25f,
+            0.02f,
+            destination.Length,
+            destination,
+            out SpeakerCompactedAudioStats stats,
+            out _));
+        // Frames 0..1 are DTD-confirmed near-end speech and retained; frames 2..3 lack DTD confirmation and stay dropped.
         Assert.Equal(2 * FrameSamples, stats.CompactedSamples);
     }
 

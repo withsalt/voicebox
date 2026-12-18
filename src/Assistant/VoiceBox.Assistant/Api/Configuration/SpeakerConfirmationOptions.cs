@@ -39,10 +39,11 @@ namespace VoiceBox.Assistant.Api.Configuration
         public int InferenceTimeoutMs { get; set; } = 150;
 
         /// <summary>
-        /// Duration for which a recent owner match can combine with one current normal match.
-        /// Zero disables the prior. Defaults to 5000 milliseconds.
+        /// Duration for which a recent owner match can combine with one current normal match
+        /// (decay pauses while TTS playback is active, and explicit impostor mismatches clear it).
+        /// Zero disables the prior. Defaults to 30000 milliseconds.
         /// </summary>
-        public int RecentOwnerPriorMs { get; set; } = 5000;
+        public int RecentOwnerPriorMs { get; set; } = 30000;
 
         /// <summary>
         /// 是否保留"强上游证据 + 当前普通窗"一票路径。默认开启；关闭前必须有 owner / 非 owner FAR 记录。

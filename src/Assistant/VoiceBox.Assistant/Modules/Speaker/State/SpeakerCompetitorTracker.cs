@@ -1,19 +1,24 @@
 using VoiceBox.Assistant.Modules.Speaker.Evidence;
+using VoiceBox.Assistant.Modules.Speaker.Models;
 
 namespace VoiceBox.Assistant.Modules.Speaker.State;
 
 /// <summary>
-/// Allocation-free audio-thread ring over pure <c>RenderReference</c> playback samples. Periodically
-/// extracts a clean playback chunk and submits a lowest-priority background job to keep
-/// <see cref="SpeakerCompetitorBank"/> aligned with the currently active TTS voice without any risk
-/// of owner-voice contamination.
+/// Tracks both pure <c>RenderReference</c> playback chunks and DTD-confirmed post-AEC pure-echo
+/// timeline intervals, submitting lowest-priority background jobs to keep
+/// <see cref="SpeakerCompetitorBank"/> aligned with both dry TTS timbre and real loudspeaker + room
+/// + AEC3 residual-echo coloration without any risk of owner-voice contamination.
 /// </summary>
 internal sealed class SpeakerCompetitorTracker
 {
+    private const float MaxPureEchoNearEndProbability = 0.25f;
+
     private readonly object _lock = new();
     private readonly float[] _buffer;
     private readonly int _warmupIntervalSamples;
     private readonly int _refreshIntervalSamples;
+    private readonly int _echoWindowSamples;
+    private readonly int _echoMaxGapSamples;
     private readonly float _renderActiveRms;
     private readonly bool _enabled;
     private int _writePos;
@@ -21,6 +26,13 @@ internal sealed class SpeakerCompetitorTracker
     private int _samplesSinceSchedule;
     private int _scheduledCount;
     private long _lastEpoch;
+
+    // Allocation-free tracker for contiguous post-AEC pure-echo timeline ranges.
+    private long _echoEpoch;
+    private long _echoRunStart = long.MinValue;
+    private long _echoRunEnd = long.MinValue;
+    private long _lastEchoScheduledEnd = long.MinValue;
+    private int _echoScheduledCount;
 
     public SpeakerCompetitorTracker(int sampleRate, int captureWindowSamples, float renderActiveRms, int maxPrototypes)
     {
@@ -30,6 +42,8 @@ internal sealed class SpeakerCompetitorTracker
         _buffer = new float[length];
         _warmupIntervalSamples = length;
         _refreshIntervalSamples = Math.Max(length, sampleRate * 4);
+        _echoWindowSamples = length;
+        _echoMaxGapSamples = Math.Max(160, sampleRate / 25); // tolerate up to 40ms gap between resolved DTD hops
         _renderActiveRms = Math.Max(0f, renderActiveRms);
         _enabled = maxPrototypes > 0;
     }
@@ -66,6 +80,72 @@ internal sealed class SpeakerCompetitorTracker
             scheduler.TryScheduleCompetitor(streamEpoch, snapshot);
     }
 
+    /// <summary>
+    /// Zero-allocation audio-thread observer for DTD-resolved post-AEC pure-echo intervals.
+    /// Once a clean contiguous echo run spans the target window, dispatches a timeline-range job
+    /// so the worker extracts an in-domain residual-echo prototype without touching the audio thread heap.
+    /// </summary>
+    public void ObserveEchoQuality(in SpeakerNearEndFrameQuality quality, bool playbackActive, SpeakerInferenceScheduler scheduler)
+    {
+        if (!_enabled || !playbackActive || quality.StreamEpoch <= 0 || quality.EndSampleExclusive <= quality.StartSample)
+            return;
+
+        bool isPureEcho = quality.IsEchoLike &&
+            !quality.IsNearEndSpeech &&
+            quality.NearEndProbability >= 0f &&
+            quality.NearEndProbability < MaxPureEchoNearEndProbability;
+
+        long scheduleStart = 0;
+        long scheduleEnd = 0;
+        bool shouldSchedule = false;
+        lock (_lock)
+        {
+            if (_echoEpoch != quality.StreamEpoch)
+            {
+                _echoEpoch = quality.StreamEpoch;
+                _echoRunStart = long.MinValue;
+                _echoRunEnd = long.MinValue;
+                _lastEchoScheduledEnd = long.MinValue;
+                _echoScheduledCount = 0;
+            }
+
+            if (!isPureEcho)
+            {
+                _echoRunStart = long.MinValue;
+                _echoRunEnd = long.MinValue;
+                return;
+            }
+
+            if (_echoRunStart == long.MinValue || quality.StartSample > _echoRunEnd + _echoMaxGapSamples || quality.StartSample < _echoRunStart)
+            {
+                _echoRunStart = quality.StartSample;
+                _echoRunEnd = quality.EndSampleExclusive;
+            }
+            else if (quality.EndSampleExclusive > _echoRunEnd)
+            {
+                _echoRunEnd = quality.EndSampleExclusive;
+            }
+
+            long runSpan = _echoRunEnd - _echoRunStart;
+            if (runSpan < _echoWindowSamples)
+                return;
+
+            long minAdvance = _echoScheduledCount < 2 ? _warmupIntervalSamples : _refreshIntervalSamples;
+            if (_lastEchoScheduledEnd != long.MinValue && _echoRunEnd - _lastEchoScheduledEnd < minAdvance)
+                return;
+
+            scheduleEnd = _echoRunEnd;
+            scheduleStart = scheduleEnd - _echoWindowSamples;
+            _lastEchoScheduledEnd = scheduleEnd;
+            _echoScheduledCount++;
+            _echoRunStart = scheduleEnd;
+            shouldSchedule = true;
+        }
+
+        if (shouldSchedule)
+            scheduler.TryScheduleEchoCompetitor(quality.StreamEpoch, scheduleStart, scheduleEnd);
+    }
+
     public void Reset()
     {
         lock (_lock)
@@ -75,6 +155,11 @@ internal sealed class SpeakerCompetitorTracker
             _samplesSinceSchedule = 0;
             _scheduledCount = 0;
             _lastEpoch = 0;
+            _echoEpoch = 0;
+            _echoRunStart = long.MinValue;
+            _echoRunEnd = long.MinValue;
+            _lastEchoScheduledEnd = long.MinValue;
+            _echoScheduledCount = 0;
         }
     }
 

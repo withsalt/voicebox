@@ -21,6 +21,8 @@ namespace VoiceBox.Speaker.WeSpeaker.Internal
         private readonly OrtValue? _outputValue;
         private readonly int _featureDim;
         private readonly int _embeddingSize;
+        private readonly bool _useReusableIoBinding;
+        private OrtIoBinding? _reusableIoBinding;
         private OrtValue? _reusableInputValue;
         private float[]? _reusableInputOwner;
         private int _reusableInputFrames;
@@ -30,6 +32,7 @@ namespace VoiceBox.Speaker.WeSpeaker.Internal
         {
             _featureDim = config.FeatureDim;
             _embeddingSize = config.EmbeddingSize;
+            _useReusableIoBinding = options.ExecutionProvider == OnnxExecutionProvider.Cpu && options.SessionOptionsFactory is null;
             using var sessionOptions = OnnxSessionFactory.Create(options, SessionPurpose.Dynamic);
             _session = new InferenceSession(modelPath, sessionOptions);
             try
@@ -114,18 +117,43 @@ namespace VoiceBox.Speaker.WeSpeaker.Internal
                     OrtMemoryInfo.DefaultInstance,
                     feats.AsMemory(0, frames * _featureDim),
                     _inputShape);
+                OrtIoBinding? nextBinding = null;
+                try
+                {
+                    if (_useReusableIoBinding && _outputValue is not null)
+                    {
+                        nextBinding = _session.CreateIoBinding();
+                        nextBinding.BindInput(_inputNames[0], nextInputValue);
+                        nextBinding.BindOutput(_outputNames[0], _outputValue);
+                    }
+                }
+                catch
+                {
+                    nextBinding?.Dispose();
+                    nextInputValue.Dispose();
+                    throw;
+                }
+
+                _reusableIoBinding?.Dispose();
                 _reusableInputValue?.Dispose();
+                _reusableIoBinding = nextBinding;
                 _reusableInputValue = nextInputValue;
                 _reusableInputOwner = feats;
                 _reusableInputFrames = frames;
             }
 
             _inputValues[0] = _reusableInputValue!;
-            return RunCore();
+            return RunCore(_reusableIoBinding);
         }
 
-        private float[] RunCore()
+        private float[] RunCore(OrtIoBinding? binding = null)
         {
+            if (binding is not null)
+            {
+                _session.RunWithBinding(_runOptions, binding);
+                return _outputBuffer!.AsSpan().ToArray();
+            }
+
             if (_outputValue is not null)
             {
                 _session.Run(_runOptions, _inputNames, _inputValues, _outputNames, _outputValues!);
@@ -174,6 +202,7 @@ namespace VoiceBox.Speaker.WeSpeaker.Internal
         {
             if (_disposed) return;
             _disposed = true;
+            _reusableIoBinding?.Dispose();
             _reusableInputValue?.Dispose();
             _outputValue?.Dispose();
             _runOptions.Dispose();

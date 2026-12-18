@@ -5,10 +5,10 @@ using VoiceBox.Core.Services.AudioService.Models;
 namespace VoiceBox.Assistant.Modules.BargeIn.Policies;
 
 /// <summary>
-/// Computes owner-scoped playback gain intents for the acoustic-only path. It never touches the
-/// playback device: the data plane executes the returned commands outside its state lock, and the
-/// monotonic sequence makes a stale duck/restore a no-op once a newer intent was issued.
-/// All mutation happens under the near-end data-plane lock.
+/// Computes owner-scoped playback gain intents for acoustic-only barge-in and optional speaker
+/// speculative soft-ducking. It never touches the playback device: the data plane executes the
+/// returned commands outside its state lock, and the monotonic sequence makes a stale duck/restore
+/// a no-op once a newer intent was issued. All mutation happens under the near-end data-plane lock.
 /// </summary>
 internal sealed class PlaybackDuckingPolicy
 {
@@ -47,7 +47,8 @@ internal sealed class PlaybackDuckingPolicy
         bool confirmationPending,
         long ownerTurnId,
         float duckGain,
-        int releaseMs)
+        int releaseMs,
+        bool allowDuckOnInterrupt = false)
     {
         Command first = Command.None;
         if (_duckedOwnerTurnId != 0 && (_duckedOwnerTurnId != ownerTurnId || _duckedStreamEpoch != frame.StreamEpoch))
@@ -66,7 +67,9 @@ internal sealed class PlaybackDuckingPolicy
 
         // Once DTD confirms, keep the reduced gain until the owner stops and clears its audio.
         // Do not briefly restore the old reply while the control loop catches up.
-        if (confirmationPending || decision.Action == BargeInAction.Interrupt)
+        // When speculative soft-ducking is enabled for speaker confirmation, DTD may reach
+        // Interrupt before the first duck is issued; allow entering duck if not yet ducked.
+        if (confirmationPending || (decision.Action == BargeInAction.Interrupt && (!allowDuckOnInterrupt || _duckedOwnerTurnId != 0)))
             return new CommandBatch(first, Command.None);
 
         long releaseSamples = AssistantAudioFormat.SamplesFromMilliseconds(
