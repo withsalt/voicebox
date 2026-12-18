@@ -115,6 +115,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private bool _pushDecisionEnabled;
     private bool _pushEchoLearningEnabled;
     private bool _pushQualityObservationEnabled;
+    private bool _pushPathChangeGuarded;
     private bool _decisionDiscontinuityPending;
     private RenderSignalTimeline _lastRenderTimeline;
     private int _unalignedSearchedActiveHops;
@@ -183,6 +184,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             _pushHopCount = 0;
             _pushObservationCount = 0;
             _pushStateReset = false;
+            _pushPathChangeGuarded = false;
             _alignmentStage.DelayHint = _alignmentStage.IsFreshDelayHint(primaryAecDelay, frame.TimestampTicks) ? primaryAecDelay : null;
             try
             {
@@ -238,6 +240,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 _renderStatus = renderStatus;
                 if (_pathChangeGuard.ObservePlaybackGain(frame.PlaybackGain, _nextTargetSample))
                 {
+                    _pushPathChangeGuarded = true;
                     _decisionGeneration++;
                     _decisions.Reset();
                 }
@@ -658,6 +661,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         RenderAwareDtdEvidenceDecision evidenceDecision = _evidencePolicy.Evaluate(in evidence, in profile);
         if (_pathChangeGuard.ObservePolicyDecision(evidenceDecision.AcousticPathChange, observation.StartSample, out bool pathChangeGuarded))
             _decisions.Reset();
+        _pushPathChangeGuarded |= pathChangeGuarded;
         _metrics.RecordEvidenceDecision(evidenceDecision.EchoLike, evidenceDecision.PreservedNearEnd);
         if (observation.EndSourceSampleExclusive > observation.StartSourceSample)
         {
@@ -666,8 +670,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 observation.StartSourceSample,
                 observation.EndSourceSampleExclusive,
                 observation.Probability,
-                observation.IsNearEndSpeech,
-                evidenceDecision.EchoLike));
+                observation.IsNearEndSpeech && !pathChangeGuarded,
+                evidenceDecision.EchoLike || pathChangeGuarded));
         }
 
         if (observation.DecisionEnabled && observation.DecisionGeneration == _decisionGeneration)
@@ -791,7 +795,14 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     }
 
     private DtdProcessBatch Batch()
-        => new(_pushHopCount, _pushObservationCount, _pushObservationCount > 0, _nearEndSpeech, _pushStateReset, _renderStatus);
+        => new(
+            _pushHopCount,
+            _pushObservationCount,
+            _pushObservationCount > 0,
+            _nearEndSpeech,
+            _pushStateReset,
+            _renderStatus,
+            _pushPathChangeGuarded || _pathChangeGuard.IsActiveAt(_nextTargetSample));
 
     private void ResetPipeline()
     {

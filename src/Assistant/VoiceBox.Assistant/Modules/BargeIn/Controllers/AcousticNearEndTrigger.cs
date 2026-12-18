@@ -43,6 +43,8 @@ internal sealed class AcousticNearEndTrigger : INearEndTriggerStrategy
 
     public void OnPlaybackInactive() => RestoreDucking();
 
+    public void OnAcousticPathChangeGuard() => RestoreDucking();
+
     private void RestoreDucking()
     {
         PlaybackDuckingPolicy.Command restore = _coordinator.RestoreDucking();

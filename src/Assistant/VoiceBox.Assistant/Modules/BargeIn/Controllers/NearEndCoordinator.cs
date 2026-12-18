@@ -200,7 +200,13 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
     // Audio callback ingress (duplex & processed capture & endpoint VAD)
     // ---------------------------------------------------------------------------------------
 
-    public void ObserveDuplexAudio(in DuplexAudioFrame frame, bool playbackStartupGuardActive, bool latestNearEndSpeech, out bool decisionEvaluated, out BargeInDecision decision)
+    public void ObserveDuplexAudio(
+        in DuplexAudioFrame frame,
+        bool playbackStartupGuardActive,
+        bool latestNearEndSpeech,
+        bool acousticPathChangeGuardActive,
+        out bool decisionEvaluated,
+        out BargeInDecision decision)
     {
         decisionEvaluated = false;
         decision = default;
@@ -248,8 +254,14 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             return;
         }
 
-        if (ObserveQueuedDuplexFrame(in frame, latestNearEndSpeech))
+        if (ObserveQueuedDuplexFrame(in frame, latestNearEndSpeech && !acousticPathChangeGuardActive))
             return;
+
+        if (acousticPathChangeGuardActive)
+        {
+            _trigger.OnAcousticPathChangeGuard();
+            return;
+        }
 
         decision = GetRecentDecision();
         decisionEvaluated = true;
@@ -274,14 +286,17 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 PlaybackDuckingPolicy.Command restore = RestoreDuckingLocked();
                 _capture.ClearSpeechOrigin();
                 _journal.ClearResumedSpeech();
+                _journal.InvalidateEndpointVad();
                 ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement);
                 _timeline.ClearCandidate();
                 _timeline.ClearUnowned();
+                _timeline.ClearCaptureObservation();
                 _capture.ForceEndDrain("capture-discontinuity");
                 if (_capture.ActiveTurnId == 0)
                     _capture.SetFeedWatermark(sourceRange.StreamEpoch, sourceRange.EndSampleExclusive);
                 else
                     _capture.RebaseDirectFeedOnDiscontinuity(_timeline.StreamEpoch, _timeline.EndSample);
+                _capture.ClearPendingEndpointVad();
                 _ = _capture.RebasePending(_timeline.StreamEpoch, _timeline.EndSample);
 
                 cleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, restore);
@@ -349,6 +364,23 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         lock (_stateLock)
             finalization = _capture.CompleteEndpointObservation();
         CompleteFinalization(in finalization);
+    }
+
+    /// <summary>
+    /// Clears mirrored endpoint-VAD state after the VAD service is reset (which drops any active
+    /// speech segment without emitting <c>OnSpeechEnded</c>), so active capture falls back to DTD
+    /// silence detection rather than waiting forever for an endpoint that will never arrive.
+    /// </summary>
+    public void ObserveEndpointVadReset()
+    {
+        lock (_stateLock)
+        {
+            _timeline.ClearCaptureObservation();
+            _timeline.ClearCandidate();
+            _timeline.ClearUnowned();
+            _journal.InvalidateEndpointVad();
+            _capture.ClearPendingEndpointVad();
+        }
     }
 
     public void ObserveEndpointSpeechStarted()
@@ -489,6 +521,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             lock (_feedGate)
             {
                 NearEndCaptureState.CommitIntent intent;
+                NearEndConfirmationLease committedLease;
                 long committedStreamEpoch;
                 long mainEndSample;
                 int feedsInFlight;
@@ -496,15 +529,21 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 {
                     if (_capture.ActiveTurnId != 0 || _capture.HasPendingCapture)
                         return false;
-                    if (!_journal.TryCommit(in lease, out (long Generation, long StartSample)? locatedVadStart, out long resumedSpeechEndSample))
+                    if (!_journal.TryCommit(
+                        in lease,
+                        out committedLease,
+                        out (long Generation, long StartSample)? locatedVadStart,
+                        out long resumedSpeechEndSample))
+                    {
                         return false;
+                    }
 
                     _capture.ClearEndDrain();
                     committedStreamEpoch = _timeline.StreamEpoch;
                     mainEndSample = _timeline.EndSample;
                     feedsInFlight = _capture.DirectFeedsInFlight;
                     intent = NearEndCaptureState.PlanCommit(
-                        in lease,
+                        in committedLease,
                         committedStreamEpoch,
                         _timeline.Generation,
                         mainEndSample,
@@ -518,15 +557,32 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                     if (intent.IsPending)
                     {
                         NearEndCapturePlan pendingPlan = intent.PendingPlan;
-                        _capture.BeginPending(newTurnId, in pendingPlan, in lease, intent.SpeechDurationMs, in speechOrigin);
+                        _capture.BeginPending(newTurnId, in pendingPlan, in committedLease, intent.SpeechDurationMs, in speechOrigin);
                         commitCleanup = new NearEndCleanupIntents(SpeakerCandidateRetirement.None, _capture.TakePendingTimerForDispose(), RestoreDuckingLocked());
                     }
                     else
                     {
-                        _capture.Start(newTurnId, committedStreamEpoch, intent.FirstFeedSample, intent.SpeechDurationMs, lease.Selection.Source, lease.Selection.Samples, in speechOrigin);
+                        _capture.Start(
+                            newTurnId,
+                            committedStreamEpoch,
+                            intent.FirstFeedSample,
+                            intent.SpeechDurationMs,
+                            committedLease.Selection.Source,
+                            committedLease.Selection.Samples,
+                            in speechOrigin);
                         commitCleanup = new NearEndCleanupIntents(SpeakerCandidateRetirement.None, PendingTimerToDispose: null, RestoreDuckingLocked());
-                        if (_timeline.ReconcileOnCaptureActive(committedStreamEpoch, intent.FirstFeedSample, mainEndSample, lease.EndpointVadCandidate, intent.RebasedAfterStreamEpochChange, requireAcknowledgedEndpoint: true, in speechOrigin, out long drainTargetSample))
+                        if (_timeline.ReconcileOnCaptureActive(
+                            committedStreamEpoch,
+                            intent.FirstFeedSample,
+                            mainEndSample,
+                            committedLease.EndpointVadCandidate,
+                            intent.RebasedAfterStreamEpochChange,
+                            requireAcknowledgedEndpoint: true,
+                            in speechOrigin,
+                            out long drainTargetSample))
+                        {
                             _capture.BeginDrain(committedStreamEpoch, drainTargetSample, hasDiscontinuity: false, _options.DrainTimeoutSamples);
+                        }
                     }
                 }
 
@@ -534,7 +590,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 Volatile.Write(ref _dataPlaneFaultReported, 0);
                 if (intent.IsPending)
                 {
-                    long operationId = lease.OperationId;
+                    long operationId = committedLease.OperationId;
                     TimeSpan budget = TimeSpan.FromMilliseconds(_audioFormat.SamplesToMilliseconds(_options.DrainTimeoutSamples));
                     ITimer timer = _timeProvider.CreateTimer(_ => ExpirePendingCapture(operationId), null, budget, Timeout.InfiniteTimeSpan);
                     lock (_stateLock)
@@ -559,9 +615,16 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 else
                 {
                     if (intent.RebasedAfterStreamEpochChange)
-                        NearEndDiagnosticsLog.LogRebasedAfterStreamEpochChange(_logger, newTurnId, lease.Selection.SelectedEndSample, intent.FirstFeedSample, committedStreamEpoch);
+                    {
+                        NearEndDiagnosticsLog.LogRebasedAfterStreamEpochChange(
+                            _logger,
+                            newTurnId,
+                            committedLease.Selection.SelectedEndSample,
+                            intent.FirstFeedSample,
+                            committedStreamEpoch);
+                    }
 
-                    ActiveNearEndPreRollSelection selection = lease.Selection;
+                    ActiveNearEndPreRollSelection selection = committedLease.Selection;
                     NearEndDiagnosticsLog.LogCaptureStarted(_logger, _audioFormat, newTurnId, in selection);
                     DrainUnfedMainAudioBeforeFeed(ref pendingEnd);
                     if (!pendingEnd.Claimed)

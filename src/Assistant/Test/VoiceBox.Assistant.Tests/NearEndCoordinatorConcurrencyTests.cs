@@ -1,8 +1,12 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Playback;
+using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Composition.Configuration;
+using VoiceBox.Assistant.Kernel.Models;
+using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
@@ -14,9 +18,15 @@ using VoiceBox.Assistant.Modules.BargeIn.State;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Models;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
+using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Runtime.Control;
+using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
+using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Assistant.Runtime.Lifecycle;
+using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
+using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService.Models;
 using Xunit;
@@ -655,6 +665,396 @@ public sealed class NearEndCoordinatorConcurrencyTests
         Assert.Throws<ArgumentException>(() => VoiceAssistantOptionsValidator.Validate(speakerAndBargeInOptions, nameof(speakerAndBargeInOptions)));
     }
 
+    [Fact]
+    public async Task NearEndCoordinator_SameEpochDiscontinuityDuringVadOwnedCapture_ClearsCaptureObservationAndFinalizesOnSilence()
+    {
+        const int hop = 320;
+        var fakeClock = new SteppingTimeProvider();
+        var record = new FakeAudioRecordService();
+        var play = new FakeAudioPlayService();
+        using var frontend = new SplitAssistantAudioFrontend(record, play);
+        var audioFormat = new AssistantAudioFormat(frontend.Input, 16000, 1);
+        var stateStore = new TurnStateStore();
+        var candidates = new SpeechCandidateOwner(new BargeInDetector(100, 0.01f, 16000, 1), new BargeInConfirmationSettings(100, 0.01f), null, stateStore);
+        var conversation = new ActiveNearEndConversationView(stateStore, candidates);
+        using var mailbox = new ControlMailbox();
+        var messages = new ConcurrentQueue<ControlMessage>();
+        var bargeInConfirmed = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nearEndEnded = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        mailbox.Bind(new RecordingMailboxHandler(messages, bargeInConfirmed, nearEndEnded));
+        mailbox.EnsureStarted();
+
+        using var lifecycle = new AssistantLifecycle();
+        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance);
+        using var playback = new SpeechPlaybackCoordinator(
+            new FakeTtsService(),
+            frontend.Output,
+            new PlaybackStartupGuard(fakeClock),
+            NullLogger.Instance,
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = 0 },
+            16000,
+            1);
+        using var detector = new StubPlaybackBargeInDetector();
+        var bargeInOptions = new VoiceAssistantBargeInOptions
+        {
+            Enable = true,
+            ActiveNearEndEndSilenceMs = 100,
+            ActiveNearEndAudioDrainTimeoutMs = 100,
+        };
+        NearEndCoordinator coordinator = NearEndCoordinator.Create(
+            bargeInOptions,
+            conversation,
+            detector,
+            audioFormat,
+            mailbox,
+            recognition,
+            playback,
+            lifecycle,
+            NullLogger.Instance,
+            timeProvider: fakeClock);
+
+        // 1. Start Speaking turn 1, feed audio on epoch 2, and open an active endpoint-VAD candidate (main-vad-timeline).
+        stateStore.Publish(TurnState.Initial with
+        {
+            ConversationState = AssistantState.Speaking,
+            TurnId = 1,
+        });
+        float[] voiced = Enumerable.Repeat(0.2f, hop).ToArray();
+        var f0 = new ProcessedCaptureFrame(
+            new CaptureRange(StreamEpoch: 2, 1, 1, 0, hop, fakeClock.GetTimestamp()),
+            16000,
+            1,
+            voiced,
+            0,
+            HasDiscontinuity: false);
+        _ = coordinator.ObserveRecognitionAudio(in f0);
+        coordinator.ObserveEndpointSpeechStarted();
+        coordinator.ObserveEndpointSpeechAudio(voiced);
+
+        var confirmDecision = new BargeInDecision(
+            BargeInAction.Interrupt,
+            1,
+            1,
+            0,
+            0,
+            20,
+            20,
+            180,
+            180,
+            180,
+            0.2,
+            0,
+            0,
+            0,
+            "confirmed",
+            StreamEpoch: 2,
+            StartSample: 0,
+            EndSampleExclusive: hop,
+            HasDiscontinuity: false,
+            LatestFrameAccepted: true);
+        coordinator.QueueAcousticConfirmation(ownerTurnId: 1, in confirmDecision);
+        long operationId = await bargeInConfirmed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(coordinator.TryAcquire(operationId, out NearEndConfirmationLease lease));
+        Assert.True(lease.EndpointVadCandidate);
+
+        stateStore.Publish(TurnState.Initial with
+        {
+            ConversationState = AssistantState.Listening,
+            TurnId = 2,
+            IsPlaybackBargeIn = true,
+        });
+        Assert.True(coordinator.TryCommit(in lease, newTurnId: 2, expectedInterruptedTurnId: 1));
+        Assert.True(coordinator.HasActiveCapture);
+
+        // 2. While VAD is still in speech (no discontinuity), silent DTD frames alone must NOT prematurely end capture.
+        float[] silence = new float[hop];
+        detector.Decision = confirmDecision with
+        {
+            Action = BargeInAction.Continue,
+            AcceptedFrameCount = 0,
+            LatestFrameAccepted = false,
+        };
+        for (int i = 1; i <= 8; i++)
+        {
+            long start = i * hop;
+            var duplex = CreateSilentDuplexFrame(seq: i + 1, streamEpoch: 2, startSample: start, silence);
+            coordinator.ObserveDuplexAudio(
+                in duplex,
+                playbackStartupGuardActive: false,
+                latestNearEndSpeech: false,
+                acousticPathChangeGuardActive: false,
+                out _,
+                out _);
+            var processed = new ProcessedCaptureFrame(
+                new CaptureRange(2, i + 1, i + 1, start, start + hop, fakeClock.GetTimestamp()),
+                16000,
+                1,
+                silence,
+                0,
+                HasDiscontinuity: false);
+            MainAudioObservation obs = coordinator.ObserveRecognitionAudio(in processed);
+            coordinator.FeedFromRecognitionAudio(silence, obs);
+        }
+        Assert.True(coordinator.HasActiveCapture);
+        Assert.False(nearEndEnded.Task.IsCompleted);
+
+        // 3. Same-epoch capture discontinuity (e.g. capture queue drop -> VAD.Reset without OnSpeechEnded):
+        //    must clear CaptureObserved so subsequent silent duplex frames finalize cleanly instead of deadlocking in Listening.
+        long discStart = 12 * hop;
+        var discFrame = new ProcessedCaptureFrame(
+            new CaptureRange(2, 13, 13, discStart, discStart + hop, fakeClock.GetTimestamp()),
+            16000,
+            1,
+            silence,
+            0,
+            HasDiscontinuity: true);
+        MainAudioObservation discObs = coordinator.ObserveRecognitionAudio(in discFrame);
+        coordinator.FeedFromRecognitionAudio(silence, discObs);
+
+        for (int i = 13; i <= 25 && !nearEndEnded.Task.IsCompleted; i++)
+        {
+            long start = i * hop;
+            var duplex = CreateSilentDuplexFrame(seq: i + 1, streamEpoch: 2, startSample: start, silence);
+            coordinator.ObserveDuplexAudio(
+                in duplex,
+                playbackStartupGuardActive: false,
+                latestNearEndSpeech: false,
+                acousticPathChangeGuardActive: false,
+                out _,
+                out _);
+            var processed = new ProcessedCaptureFrame(
+                new CaptureRange(2, i + 1, i + 1, start, start + hop, fakeClock.GetTimestamp()),
+                16000,
+                1,
+                silence,
+                0,
+                HasDiscontinuity: false);
+            MainAudioObservation obs = coordinator.ObserveRecognitionAudio(in processed);
+            coordinator.FeedFromRecognitionAudio(silence, obs);
+        }
+
+        long endedTurnId = await nearEndEnded.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, endedTurnId);
+        Assert.False(coordinator.HasActiveCapture);
+        await mailbox.DrainAndCloseIngressAsync();
+        mailbox.RequestStop();
+    }
+
+    [Fact]
+    public async Task NearEndCoordinator_VadResetBeforeCommitAndSameEpochPendingDiscontinuity_NeverDeadlocksInListening()
+    {
+        const int hop = 320;
+        var fakeClock = new SteppingTimeProvider();
+        var record = new FakeAudioRecordService();
+        var play = new FakeAudioPlayService();
+        using var frontend = new SplitAssistantAudioFrontend(record, play);
+        var audioFormat = new AssistantAudioFormat(frontend.Input, 16000, 1);
+        var stateStore = new TurnStateStore();
+        var candidates = new SpeechCandidateOwner(new BargeInDetector(100, 0.01f, 16000, 1), new BargeInConfirmationSettings(100, 0.01f), null, stateStore);
+        var conversation = new ActiveNearEndConversationView(stateStore, candidates);
+        using var mailbox = new ControlMailbox();
+        var messages = new ConcurrentQueue<ControlMessage>();
+        var bargeInConfirmed = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nearEndEnded = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        mailbox.Bind(new RecordingMailboxHandler(messages, bargeInConfirmed, nearEndEnded));
+        mailbox.EnsureStarted();
+
+        using var lifecycle = new AssistantLifecycle();
+        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance);
+        using var playback = new SpeechPlaybackCoordinator(
+            new FakeTtsService(),
+            frontend.Output,
+            new PlaybackStartupGuard(fakeClock),
+            NullLogger.Instance,
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = 0 },
+            16000,
+            1);
+        using var detector = new StubPlaybackBargeInDetector();
+        var bargeInOptions = new VoiceAssistantBargeInOptions
+        {
+            Enable = true,
+            ActiveNearEndEndSilenceMs = 100,
+            ActiveNearEndAudioDrainTimeoutMs = 100,
+        };
+        NearEndCoordinator coordinator = NearEndCoordinator.Create(
+            bargeInOptions,
+            conversation,
+            detector,
+            audioFormat,
+            mailbox,
+            recognition,
+            playback,
+            lifecycle,
+            NullLogger.Instance,
+            timeProvider: fakeClock);
+
+        // Part A: VAD resets (via CaptureConversationPipeline.ResetVad / ObserveEndpointVadReset) AFTER TryAcquire
+        //         and BEFORE TryCommit — the committed lease must NOT inherit stale EndpointVadCandidate=true.
+        stateStore.Publish(TurnState.Initial with
+        {
+            ConversationState = AssistantState.Speaking,
+            TurnId = 1,
+        });
+        float[] voiced = Enumerable.Repeat(0.2f, hop).ToArray();
+        var f0 = new ProcessedCaptureFrame(
+            new CaptureRange(StreamEpoch: 2, 1, 1, 0, hop, fakeClock.GetTimestamp()),
+            16000,
+            1,
+            voiced,
+            0,
+            HasDiscontinuity: false);
+        _ = coordinator.ObserveRecognitionAudio(in f0);
+        coordinator.ObserveEndpointSpeechStarted();
+        coordinator.ObserveEndpointSpeechAudio(voiced);
+
+        var decision = new BargeInDecision(
+            BargeInAction.Interrupt,
+            1,
+            1,
+            0,
+            0,
+            20,
+            20,
+            180,
+            180,
+            180,
+            0.2,
+            0,
+            0,
+            0,
+            "confirmed",
+            StreamEpoch: 2,
+            StartSample: 0,
+            EndSampleExclusive: hop,
+            HasDiscontinuity: false,
+            LatestFrameAccepted: true);
+        coordinator.QueueAcousticConfirmation(ownerTurnId: 1, in decision);
+        long operationId = await bargeInConfirmed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(coordinator.TryAcquire(operationId, out NearEndConfirmationLease lease));
+        Assert.True(lease.EndpointVadCandidate);
+
+        // Simulate CaptureConversationPipeline calling _vad.Reset() before control plane commits the leased confirmation.
+        var vad = new FakeVadService();
+        var gate = new InputGate();
+        gate.Open();
+        var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
+        var speakerGate = new VadSpeakerGate(null, mailbox, tasks, lifecycle, coordinator, NullLogger.Instance);
+        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, new VoiceAssistantListeningOptions(), coordinator, speakerGate);
+        var capturePipeline = new CaptureConversationPipeline(
+            wakeup: null,
+            gate,
+            vad,
+            conversation,
+            lifecycle,
+            new PlaybackStartupGuard(fakeClock),
+            mailbox,
+            ingress,
+            coordinator,
+            NullLogger.Instance);
+        capturePipeline.ResetVad();
+        Assert.True(SpinWait.SpinUntil(() => vad.ResetCount > 0, TimeSpan.FromSeconds(5)));
+
+        stateStore.Publish(TurnState.Initial with
+        {
+            ConversationState = AssistantState.Listening,
+            TurnId = 2,
+            IsPlaybackBargeIn = true,
+        });
+        Assert.True(coordinator.TryCommit(in lease, newTurnId: 2, expectedInterruptedTurnId: 1));
+
+        float[] silence = new float[hop];
+        detector.Decision = decision with
+        {
+            Action = BargeInAction.Continue,
+            AcceptedFrameCount = 0,
+            LatestFrameAccepted = false,
+        };
+        for (int i = 1; i <= 15 && !nearEndEnded.Task.IsCompleted; i++)
+        {
+            long start = i * hop;
+            var duplex = CreateSilentDuplexFrame(seq: i + 1, streamEpoch: 2, startSample: start, silence);
+            coordinator.ObserveDuplexAudio(
+                in duplex,
+                playbackStartupGuardActive: false,
+                latestNearEndSpeech: false,
+                acousticPathChangeGuardActive: false,
+                out _,
+                out _);
+            var processed = new ProcessedCaptureFrame(
+                new CaptureRange(2, i + 1, i + 1, start, start + hop, fakeClock.GetTimestamp()),
+                16000,
+                1,
+                silence,
+                0,
+                HasDiscontinuity: false);
+            MainAudioObservation obs = coordinator.ObserveRecognitionAudio(in processed);
+            coordinator.FeedFromRecognitionAudio(silence, obs);
+        }
+
+        Assert.Equal(2, await nearEndEnded.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(coordinator.HasActiveCapture);
+
+        // Part B: Same-epoch discontinuity during Pending capture must clear EndpointVadCandidate & PreferEndpointVadStart.
+        var capture = new NearEndCaptureState();
+        var pendingPlan = new NearEndCapturePlan(
+            StreamEpoch: 2,
+            StartSample: 1000,
+            Source: "main-vad-timeline",
+            EndpointVadCandidate: true,
+            PreferEndpointVadStart: true,
+            Ready: false);
+        var pendingLease = lease with
+        {
+            CapturePlan = pendingPlan,
+            EndpointVadCandidate = true,
+        };
+        var origin = new NearEndCaptureState.SpeechOrigin(StreamEpoch: 2, EarliestEndpointSample: 1000);
+        capture.BeginPending(turnId: 3, in pendingPlan, in pendingLease, speechDurationMs: 20, in origin);
+        capture.ClearPendingEndpointVad();
+        Assert.False(capture.RebasePending(streamEpoch: 2, endSample: 2000));
+        Assert.True(capture.TryGetPending(out NearEndCaptureState.PendingCapture updatedPending));
+        Assert.False(updatedPending.Plan.EndpointVadCandidate);
+        Assert.False(updatedPending.Plan.PreferEndpointVadStart);
+        Assert.False(updatedPending.Lease.EndpointVadCandidate);
+
+        await mailbox.DrainAndCloseIngressAsync();
+        mailbox.RequestStop();
+    }
+
+    private static DuplexAudioFrame CreateSilentDuplexFrame(long seq, long streamEpoch, long startSample, float[] silence)
+        => new(
+            SequenceNumber: seq,
+            TimestampTicks: seq * TimeSpan.TicksPerMillisecond * 20,
+            SampleRate: 16000,
+            Channels: 1,
+            FrameCount: (uint)silence.Length,
+            CaptureProcessed: true,
+            RenderReference: silence,
+            CaptureRaw: silence,
+            CaptureBeforeAec: silence,
+            CaptureAfterAec: silence,
+            StreamEpoch: streamEpoch,
+            StartSample: startSample,
+            PlaybackGain: 1.0f);
+
+    private sealed class RecordingMailboxHandler(
+        ConcurrentQueue<ControlMessage> messages,
+        TaskCompletionSource<long> bargeInConfirmed,
+        TaskCompletionSource<long> nearEndEnded) : IControlMailboxHandler
+    {
+        public ControlVerdict HandleMessage(ControlMessage message)
+        {
+            messages.Enqueue(message);
+            if (message.Kind == ControlMessageKind.BargeInConfirmed)
+                bargeInConfirmed.TrySetResult(message.OperationId);
+            else if (message.Kind == ControlMessageKind.NearEndSpeechEnded)
+                nearEndEnded.TrySetResult(message.TurnId);
+            return new ControlVerdict(Accepted: true, StateChanged: false);
+        }
+
+        public void HandleTerminalFault(AssistantFailure failure) { }
+    }
+
     private static async IAsyncEnumerable<SpeakableTextDelta> HoldOpenAsync(TaskCompletionSource started, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         started.TrySetResult();
@@ -675,13 +1075,15 @@ public sealed class NearEndCoordinatorConcurrencyTests
 
     private sealed class StubPlaybackBargeInDetector : IPlaybackBargeInDetector
     {
+        public BargeInDecision Decision { get; set; }
+
         public DtdProcessBatch Push(
             in DuplexAudioFrame frame,
             RenderDelayHint? primaryAecDelay,
             bool decisionEnabled,
             bool echoLearningEnabled,
             bool qualityObservationEnabled = false) => default;
-        public BargeInDecision GetRecentDecision(TimeSpan window, int minDurationMs, float minRms) => default;
+        public BargeInDecision GetRecentDecision(TimeSpan window, int minDurationMs, float minRms) => Decision;
         public RenderAwareBargeInSnapshot GetSnapshot() => default;
         public void ResetDecisionState() { }
         public void ResetStream() { }

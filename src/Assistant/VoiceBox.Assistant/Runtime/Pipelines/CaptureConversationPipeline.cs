@@ -461,6 +461,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         if (_runtime.IsStopping)
             return;
 
+        _nearEnd?.ObserveEndpointVadReset();
         _vad.Reset();
         _hasVadTimeline = false;
         _lastVadStreamEpoch = 0;
@@ -479,6 +480,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         if (replayToken != 0 && !_speechIngress.IsWakeupReplayTokenCurrent(replayToken))
             return;
 
+        _nearEnd?.ObserveEndpointVadReset();
         try
         {
             _vad.Reset();
@@ -606,6 +608,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         if (shouldNotifyControl && !_mailbox.TryEnqueueCritical(ControlMessage.CaptureDiscontinuity()))
             _speechIngress.ReleaseCaptureDiscontinuitySchedule();
 
+        _nearEnd?.ObserveEndpointVadReset();
         _vad.Reset();
         _hasVadTimeline = false;
         _lastVadStreamEpoch = 0;

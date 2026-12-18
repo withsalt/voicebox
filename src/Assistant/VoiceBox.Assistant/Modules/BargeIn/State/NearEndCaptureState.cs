@@ -188,6 +188,31 @@ internal sealed class NearEndCaptureState
         return true;
     }
 
+    /// <summary>
+    /// Clears stale endpoint-VAD expectations on a pending capture when a same-epoch discontinuity
+    /// or VAD reset discards the active VAD speech segment without emitting <c>OnSpeechEnded</c>.
+    /// </summary>
+    public void ClearPendingEndpointVad()
+    {
+        if (!TryGetPending(out PendingCapture pending))
+            return;
+        if (!pending.Plan.EndpointVadCandidate && !pending.Plan.PreferEndpointVadStart && !pending.Lease.EndpointVadCandidate)
+            return;
+
+        _pending = pending with
+        {
+            Plan = pending.Plan with
+            {
+                EndpointVadCandidate = false,
+                PreferEndpointVadStart = false,
+            },
+            Lease = pending.Lease with
+            {
+                EndpointVadCandidate = false,
+            },
+        };
+    }
+
     public void RebaseDirectFeedOnDiscontinuity(long streamEpoch, long endSample)
     {
         if (State != Status.DirectFeed)

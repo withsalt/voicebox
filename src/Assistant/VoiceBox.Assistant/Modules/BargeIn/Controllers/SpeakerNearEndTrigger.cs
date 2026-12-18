@@ -89,6 +89,8 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
 
     public void OnPlaybackInactive() => _coordinator.ClearCandidateOnTriggerInactive("cleared:playback-inactive");
 
+    public void OnAcousticPathChangeGuard() => _coordinator.ClearCandidateOnTriggerInactive("cleared:acoustic-path-change-guard");
+
     private void ApplySpeculativeDucking(long generation, in DuplexAudioFrame frame, in BargeInDecision decision)
     {
         PlaybackDuckingPolicy.CommandBatch commands = _coordinator.UpdateDucking(in frame, in decision, _coordinator.CurrentConversationTurnId, generation);

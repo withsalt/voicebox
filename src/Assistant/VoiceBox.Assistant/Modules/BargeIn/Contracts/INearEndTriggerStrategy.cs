@@ -21,4 +21,7 @@ internal interface INearEndTriggerStrategy
 
     /// <summary>Called when playback transport is not currently active.</summary>
     void OnPlaybackInactive();
+
+    /// <summary>Called while the DTD acoustic path-change guard is active during playback.</summary>
+    void OnAcousticPathChangeGuard();
 }

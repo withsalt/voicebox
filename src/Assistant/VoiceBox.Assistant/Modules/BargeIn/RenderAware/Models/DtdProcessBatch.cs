@@ -8,4 +8,5 @@ internal readonly record struct DtdProcessBatch(
     bool HasObservation,
     bool IsNearEndSpeech,
     bool StateReset,
-    RenderTimelineStatus RenderStatus);
+    RenderTimelineStatus RenderStatus,
+    bool AcousticPathChangeGuardActive = false);

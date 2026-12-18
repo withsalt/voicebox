@@ -165,7 +165,13 @@ internal sealed class RenderReferencePipeline
         BargeInDecision decision;
         try
         {
-            _nearEnd.ObserveDuplexAudio(in frame, startupGuardActive, batch.IsNearEndSpeech, out decisionEvaluated, out decision);
+            _nearEnd.ObserveDuplexAudio(
+                in frame,
+                startupGuardActive,
+                batch.IsNearEndSpeech,
+                batch.AcousticPathChangeGuardActive,
+                out decisionEvaluated,
+                out decision);
         }
         catch (ObjectDisposedException ex) when (_runtime.IsStopping)
         {
