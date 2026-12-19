@@ -19,6 +19,10 @@
     <None Include="runtimes\models\dtd\render-aware\*.*" Pack="true" PackagePath="runtimes\models\dtd\render-aware\">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Remove="runtimes\models\dtd\speaker-conditioned\*.*" />
+    <None Include="runtimes\models\dtd\speaker-conditioned\*.*" Pack="true" PackagePath="runtimes\models\dtd\speaker-conditioned\">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
 
   <ItemGroup>

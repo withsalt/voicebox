@@ -41,6 +41,7 @@ internal sealed class RenderReferencePipeline
     private readonly BargeInDataPlaneController _faults;
     private readonly ISpeakerVerifier? _speaker;
     private readonly ResolvedNearEndQuality[]? _resolvedQualityBatch;
+    private readonly float[]? _linearAecHopScratch;
     private readonly TimeProvider _timeProvider;
     private long _lastNearEndDiagnosticTimestamp;
     private int _nearEndDiagnosticLogged;
@@ -75,6 +76,7 @@ internal sealed class RenderReferencePipeline
         _faults = faults ?? throw new ArgumentNullException(nameof(faults));
         _speaker = speaker;
         _resolvedQualityBatch = speaker is not null ? new ResolvedNearEndQuality[32] : null;
+        _linearAecHopScratch = speaker is not null ? new float[320] : null;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -140,6 +142,18 @@ internal sealed class RenderReferencePipeline
                             resolved.NearEndProbability,
                             resolved.IsNearEndSpeech,
                             resolved.IsEchoLike));
+                    }
+                }
+            }
+
+            if (_speaker is not null && _linearAecHopScratch is { } linearScratch)
+            {
+                while (_detector.TryDequeueLinearAecHop(linearScratch, out long epoch, out long start, out long end, out bool isConverged))
+                {
+                    if (playbackTransportActive && end > start)
+                    {
+                        int sampleCount = (int)Math.Min(linearScratch.Length, end - start);
+                        _speaker.ObserveLinearAecAudio(epoch, start, end, linearScratch.AsSpan(0, sampleCount), isConverged);
                     }
                 }
             }
@@ -283,6 +297,7 @@ internal sealed class RenderReferencePipeline
             "echoLearning={EchoLearningEnabled}, playback={PlaybackTransportActive}, " +
             "startupGuard={StartupGuardActive}, hops={HopCount}, observations={ObservationCount}, " +
             "probability={Probability:F3}/{SmoothedProbability:F3}, nearEnd={NearEnd}, " +
+            "targetProb={TargetProbability:F3}/{SmoothedTargetProbability:F3}, spkCond={SpeakerCondActive}, spkTier={SpeakerTier}, linearAec={LinearAecActive}, " +
             "decision={Action}, reason={Reason}, frames={Frames}, acceptedFrames={AcceptedFrames}, " +
             "rejectedFrames={RejectedFrames}, echoFrames={EchoFrames}, totalMs={TotalMs:F0}, " +
             "acceptedMs={AcceptedMs:F0}, scoreMs={ScoreMs:F0}/{RequiredMs:F0}, peakScoreMs={PeakScoreMs:F0}, " +
@@ -307,6 +322,11 @@ internal sealed class RenderReferencePipeline
             snapshot.LatestProbability,
             snapshot.LatestSmoothedProbability,
             snapshot.LatestNearEndSpeech,
+            snapshot.LatestTargetProbability,
+            snapshot.LatestSmoothedTargetProbability,
+            snapshot.SpeakerConditioningActive,
+            decision.SpeakerTier,
+            snapshot.LinearAecMainActive,
             decision.Action,
             decision.Reason,
             decision.FrameCount,

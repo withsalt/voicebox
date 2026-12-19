@@ -116,6 +116,18 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException("BargeIn.Dtd.DecisionHistoryMs must be within [100, 60000].", optionsParameterName);
             if (dtd.AcousticPathChangeGuardMs is < 0 or > 60000)
                 throw new ArgumentException("BargeIn.Dtd.AcousticPathChangeGuardMs must be within [0, 60000].", optionsParameterName);
+            if (!float.IsFinite(dtd.SpeakerFastConfirmThreshold) || dtd.SpeakerFastConfirmThreshold is < 0f or > 1f)
+                throw new ArgumentException("BargeIn.Dtd.SpeakerFastConfirmThreshold must be finite and within [0, 1].", optionsParameterName);
+            if (!float.IsFinite(dtd.SpeakerSpeculativeDuckThreshold) || dtd.SpeakerSpeculativeDuckThreshold is < 0f or > 1f)
+                throw new ArgumentException("BargeIn.Dtd.SpeakerSpeculativeDuckThreshold must be finite and within [0, 1].", optionsParameterName);
+            if (!float.IsFinite(dtd.SpeakerImpostorRejectThreshold) || dtd.SpeakerImpostorRejectThreshold is < 0f or > 1f)
+                throw new ArgumentException("BargeIn.Dtd.SpeakerImpostorRejectThreshold must be finite and within [0, 1].", optionsParameterName);
+            if (dtd.SpeakerImpostorRejectThreshold > dtd.SpeakerSpeculativeDuckThreshold || dtd.SpeakerSpeculativeDuckThreshold > dtd.SpeakerFastConfirmThreshold)
+                throw new ArgumentException("BargeIn.Dtd speaker gate thresholds must satisfy ImpostorReject <= SpeculativeDuck <= FastConfirm.", optionsParameterName);
+            if (dtd.SpeakerFastConfirmMinHops is < 1 or > 50)
+                throw new ArgumentException("BargeIn.Dtd.SpeakerFastConfirmMinHops must be within [1, 50].", optionsParameterName);
+            if (dtd.SpeakerImpostorRejectMinHops is < 1 or > 50)
+                throw new ArgumentException("BargeIn.Dtd.SpeakerImpostorRejectMinHops must be within [1, 50].", optionsParameterName);
             if (bargeIn.RenderAlignment is not { } alignment)
                 throw new ArgumentException("BargeIn.RenderAlignment must not be null.", optionsParameterName);
             if (alignment.DelayHintMaxAgeMs is < 1 or > 60000)

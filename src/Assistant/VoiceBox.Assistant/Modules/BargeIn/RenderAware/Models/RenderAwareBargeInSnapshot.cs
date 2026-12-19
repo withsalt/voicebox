@@ -52,4 +52,9 @@ internal readonly record struct RenderAwareBargeInSnapshot(
     long AcousticPathChangeCount = 0,
     bool LastObservationAcousticPathChange = false,
     bool LastObservationPathChangeGuarded = false,
-    string LastAcousticPathChangeReason = "none");
+    string LastAcousticPathChangeReason = "none",
+    bool SpeakerConditioningActive = false,
+    float LatestTargetProbability = 0f,
+    float LatestSmoothedTargetProbability = 0f,
+    bool LatestTargetNearEndSpeech = false,
+    bool LinearAecMainActive = false);

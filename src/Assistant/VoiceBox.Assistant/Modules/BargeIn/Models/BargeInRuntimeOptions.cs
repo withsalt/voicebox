@@ -29,9 +29,10 @@ internal sealed class BargeInRuntimeOptions
         ActiveNearEndEndSilenceMs = options.ActiveNearEndEndSilenceMs;
         ActiveNearEndCooldownMs = options.ActiveNearEndCooldownMs;
         PlaybackDuckGain = options.PlaybackDuckGain;
-        EnableSpeakerSpeculativeDucking = options.EnableSpeakerSpeculativeDucking;
+        EnableSpeakerSpeculativeDucking = options.EnableSpeakerSpeculativeDucking || options.IsSpeakerConditioningEnabled;
         SpeakerSpeculativeDuckGain = options.SpeakerSpeculativeDuckGain;
         PlaybackDuckReleaseMs = options.PlaybackDuckReleaseMs;
+        SpeakerFastConfirmThreshold = options.Dtd?.SpeakerFastConfirmThreshold ?? VoiceBox.DTD.RenderAware.Models.RenderAwareDtdOptions.DefaultTargetDecisionThreshold;
         ReservoirSamples = reservoirSamples;
         PreRollSamples = preRollSamples;
         TimelineAlignedAudioLimitSamples = timelineAlignedAudioLimitSamples;
@@ -64,6 +65,8 @@ internal sealed class BargeInRuntimeOptions
     public float SpeakerSpeculativeDuckGain { get; }
 
     public int PlaybackDuckReleaseMs { get; }
+
+    public float SpeakerFastConfirmThreshold { get; }
 
     public int ReservoirSamples { get; }
 

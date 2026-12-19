@@ -43,6 +43,26 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
         bool strongNearEnd = NearEndDecisionRules.IsStrongNearEndDecision(in decision);
         _coordinator.ObserveSpeakerCandidateDecision(in decision, strongNearEnd, out bool candidateActive, out bool candidateAuthorized, out long generation);
 
+        if (!candidateAuthorized && decision.HasSpeakerConditioning)
+        {
+            if (decision.SpeakerTier == SpeakerConditionedDtdTier.FastConfirm)
+            {
+                if (TryFastConfirmSpeakerConditioned(in decision, in frame, candidateActive ? generation : 0))
+                    return;
+            }
+            else if (decision.SpeakerTier == SpeakerConditionedDtdTier.RejectImpostor)
+            {
+                RestoreDucking();
+                if (!candidateActive)
+                    return;
+            }
+            else if (!candidateActive && decision.SpeakerTier == SpeakerConditionedDtdTier.Neutral && decision.Action != BargeInAction.Interrupt)
+            {
+                RestoreDucking();
+                return;
+            }
+        }
+
         if (!candidateActive && !TryBeginSpeakerCandidate(in decision, in frame, strongNearEnd, out generation))
         {
             RestoreDucking();
@@ -73,7 +93,10 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
             }
             else
             {
-                ApplySpeculativeDucking(generation, in frame, in decision);
+                if (!decision.HasSpeakerConditioning || decision.SpeakerTier != SpeakerConditionedDtdTier.RejectImpostor)
+                    ApplySpeculativeDucking(generation, in frame, in decision);
+                else
+                    RestoreDucking();
                 if (update is not null)
                     EnsureSpeakerWait(generation, evaluation.OwnerTurnId, update, evaluation.RemainingInferenceBudget);
             }
@@ -163,6 +186,27 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
 
         if (created)
             NearEndDiagnosticsLog.LogSpeakerCandidateCreated(_logger, candidateId, ownerTurnId, in decision, mainStartSample, strongUpstreamEvidence, trigger);
+        return true;
+    }
+
+    private bool TryFastConfirmSpeakerConditioned(in BargeInDecision decision, in DuplexAudioFrame frame, long existingGeneration)
+    {
+        SpeakerCandidateId candidateId = existingGeneration == 0 ? _session.Verifier.NewCandidateId() : default;
+        if (!_coordinator.TryFastConfirmSpeakerConditionedBargeIn(
+            in decision,
+            in frame,
+            existingGeneration,
+            candidateId,
+            out long generation,
+            out long ownerTurnId,
+            out long streamEpoch,
+            out SpeakerVerificationResult verdict))
+        {
+            return false;
+        }
+
+        NearEndDiagnosticsLog.LogCommandAuthorized(_logger, ownerTurnId, streamEpoch, in verdict, in decision);
+        _coordinator.QueueSpeakerConfirmation(generation);
         return true;
     }
 

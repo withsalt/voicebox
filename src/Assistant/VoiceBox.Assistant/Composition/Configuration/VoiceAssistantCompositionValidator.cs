@@ -10,6 +10,9 @@ namespace VoiceBox.Assistant.Composition.Configuration;
 
 internal static class VoiceAssistantCompositionValidator
 {
+    private const string RequiredSpeakerConditioningServiceType = "VoiceBox.Speaker.WeSpeaker.WeSpeakerService";
+    private const string RequiredSpeakerConditioningAssemblyName = "VoiceBox.Speaker.WeSpeaker";
+
     public static SpeakerPurposeSet Validate(VoiceAssistantBuildContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -69,6 +72,14 @@ internal static class VoiceAssistantCompositionValidator
                 VoiceAssistantOptionsValidator.ValidateSpeakerGeometry(options, speaker, effectivePurposes, "options");
         }
 
+        if (options.BargeIn.IsSpeakerConditioningEnabled && !IsWeSpeakerService(speaker))
+        {
+            string actual = speaker is null ? "<none>" : speaker.GetType().FullName ?? speaker.GetType().Name;
+            throw new AssistantCompositionException(
+                "VBX-COMP-014",
+                $"BargeIn.EnableSpeakerConditioning requires VoiceBox.Speaker.WeSpeaker ({RequiredSpeakerConditioningServiceType}), got '{actual}'.");
+        }
+
         if (options.BargeIn.Enable &&
             (!audio.SupportsSimultaneousCapturePlayback || !audio.SupportsRenderReference || !audio.SupportsProcessedCaptureTimeline))
         {
@@ -79,5 +90,15 @@ internal static class VoiceAssistantCompositionValidator
 
         if (wakeup is not null && !audio.SupportsProcessedCaptureTimeline)
             throw new AssistantCompositionException("VBX-COMP-009", "Wakeup requires the declared processed capture timeline.");
+    }
+
+    private static bool IsWeSpeakerService(ISpeakerService? speaker)
+    {
+        if (speaker is null)
+            return false;
+
+        Type type = speaker.GetType();
+        return string.Equals(type.FullName, RequiredSpeakerConditioningServiceType, StringComparison.Ordinal) &&
+            string.Equals(type.Assembly.GetName().Name, RequiredSpeakerConditioningAssemblyName, StringComparison.Ordinal);
     }
 }

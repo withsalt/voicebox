@@ -11,6 +11,7 @@ internal sealed class NearEndQualityRing
     private const byte FlagHasDtd = 1;
     private const byte FlagIsNearEnd = 2;
     private const byte FlagIsEchoLike = 4;
+    private const byte FlagHasLinearAec = 8;
 
     private readonly FrameMeta[] _frames;
     private readonly SpeakerNearEndFrameQuality[] _pending;
@@ -67,6 +68,32 @@ internal sealed class NearEndQualityRing
         }
     }
 
+    public void StampLinearAec(long startSample, long endSampleExclusive, bool isConverged)
+    {
+        if (endSampleExclusive <= startSample)
+            return;
+
+        long firstFrame = startSample / _frameSamples;
+        long lastFrame = (endSampleExclusive - 1) / _frameSamples;
+        for (long frameIndex = firstFrame; frameIndex <= lastFrame; frameIndex++)
+        {
+            int slot = FrameSlot(frameIndex);
+            ref FrameMeta meta = ref _frames[slot];
+            if (meta.FrameIndex == frameIndex)
+            {
+                byte flags = isConverged ? (byte)(meta.Flags | FlagHasLinearAec) : (byte)(meta.Flags & ~FlagHasLinearAec);
+                meta = meta with
+                {
+                    Flags = flags,
+                };
+            }
+            else
+            {
+                meta = new FrameMeta(frameIndex, 0f, -1f, isConverged ? FlagHasLinearAec : (byte)0);
+            }
+        }
+    }
+
     public void RecordNearEndQuality(in SpeakerNearEndFrameQuality quality, bool hasStream, long streamEpoch, long retainedStart, long end)
     {
         if (hasStream && quality.StreamEpoch < streamEpoch)
@@ -112,6 +139,8 @@ internal sealed class NearEndQualityRing
 
     public static bool IsEchoLike(in FrameMeta meta) => (meta.Flags & FlagIsEchoLike) != 0;
 
+    public static bool HasLinearAec(in FrameMeta meta) => (meta.Flags & FlagHasLinearAec) != 0;
+
     public static bool IsEchoMasked(in FrameMeta meta, float minNearEndProbability, float renderActiveRms)
     {
         if ((meta.Flags & FlagIsEchoLike) != 0)
@@ -140,7 +169,8 @@ internal sealed class NearEndQualityRing
             int slot = FrameSlot(frameIndex);
             ref FrameMeta meta = ref _frames[slot];
             float existingRenderRms = meta.FrameIndex == frameIndex ? meta.RenderRms : 0f;
-            meta = new FrameMeta(frameIndex, existingRenderRms, probability, flags);
+            byte existingLinearFlag = meta.FrameIndex == frameIndex ? (byte)(meta.Flags & FlagHasLinearAec) : (byte)0;
+            meta = new FrameMeta(frameIndex, existingRenderRms, probability, (byte)(flags | existingLinearFlag));
         }
     }
 

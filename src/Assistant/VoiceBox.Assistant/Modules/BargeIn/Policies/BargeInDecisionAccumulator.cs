@@ -14,6 +14,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
         private const double PostAecAbsoluteMinRmsFraction = 0.20;
 
         private readonly NearEndFrameDecision[] _frames;
+        private readonly SpeakerConditionedGateThresholds _speakerGate;
         private int _writeIndex;
         private bool _cacheValid;
         private double _cachedWindowMs;
@@ -22,9 +23,10 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
         private BargeInDecisionParameters _cachedParameters;
         private BargeInDecision _cachedDecision;
 
-        public BargeInDecisionAccumulator(int capacity)
+        public BargeInDecisionAccumulator(int capacity, SpeakerConditionedGateThresholds? speakerGate = null)
         {
             _frames = new NearEndFrameDecision[Math.Max(1, capacity)];
+            _speakerGate = speakerGate ?? SpeakerConditionedGateThresholds.Default;
         }
 
         public int Count { get; private set; }
@@ -150,6 +152,12 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
             bool hasDiscontinuity = false;
             long firstAcceptedStartSample = -1;
             bool hasAcceptedTimeline = false;
+            bool anySpeakerConditioning = false;
+            int candidateAcceptedFrames = 0;
+            int candidateTargetConfirmedFrames = 0;
+            float candidatePeakSmoothedTarget = 0f;
+            float latestTargetProb = 0f;
+            float latestSmoothedTargetProb = 0f;
             string reason = "none";
 
             // Replay selected frames from oldest to newest so duration scoring and
@@ -219,6 +227,13 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                 minRequired = Math.Min(minRequired, frame.RequiredRms);
                 maxRequired = Math.Max(maxRequired, frame.RequiredRms);
 
+                if (frame.HasSpeakerConditioning)
+                {
+                    anySpeakerConditioning = true;
+                    latestTargetProb = float.IsFinite(frame.TargetProbability) ? Math.Clamp(frame.TargetProbability, 0f, 1f) : 0f;
+                    latestSmoothedTargetProb = float.IsFinite(frame.SmoothedTargetProbability) ? Math.Clamp(frame.SmoothedTargetProbability, 0f, 1f) : 0f;
+                }
+
                 if (accepted)
                 {
                     double weight = double.IsFinite(frame.FrameEvidenceWeight) && frame.FrameEvidenceWeight > 0 ? frame.FrameEvidenceWeight : 1.0;
@@ -230,6 +245,14 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                     longestContiguousAcceptedMs = Math.Max(longestContiguousAcceptedMs, contiguousAcceptedMs);
                     candidateActive = true;
                     candidateTotalMs += durationMs;
+                    candidateAcceptedFrames++;
+                    if (frame.HasSpeakerConditioning)
+                    {
+                        if (latestSmoothedTargetProb > candidatePeakSmoothedTarget)
+                            candidatePeakSmoothedTarget = latestSmoothedTargetProb;
+                        if (latestSmoothedTargetProb >= _speakerGate.FastConfirmThreshold)
+                            candidateTargetConfirmedFrames++;
+                    }
                     if (frame.EchoLike)
                         candidateEchoMs += durationMs;
                     if (!hasAcceptedTimeline && frame.StreamEpoch > 0 && frame.StartSample >= 0)
@@ -251,6 +274,9 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                         candidateActive = false;
                         candidateTotalMs = 0;
                         candidateEchoMs = 0;
+                        candidateAcceptedFrames = 0;
+                        candidateTargetConfirmedFrames = 0;
+                        candidatePeakSmoothedTarget = 0f;
                     }
                     else if (candidateActive)
                     {
@@ -340,6 +366,37 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
             else if (!tailStillNearEnd)
                 reason = "insufficient-recent-nearend-evidence";
 
+            SpeakerConditionedDtdTier speakerTier = SpeakerConditionedDtdTier.Unavailable;
+            if (anySpeakerConditioning && !hasDiscontinuity)
+            {
+                if (tailStillNearEnd &&
+                    echoWithinLimit &&
+                    candidateTargetConfirmedFrames >= _speakerGate.FastConfirmMinHops &&
+                    latestSmoothedTargetProb >= _speakerGate.FastConfirmThreshold * 0.80f)
+                {
+                    speakerTier = SpeakerConditionedDtdTier.FastConfirm;
+                }
+                else if (latestFrameAccepted &&
+                    echoWithinLimit &&
+                    (latestSmoothedTargetProb >= _speakerGate.SpeculativeDuckThreshold ||
+                     latestTargetProb >= _speakerGate.SpeculativeDuckThreshold ||
+                     candidatePeakSmoothedTarget >= _speakerGate.SpeculativeDuckThreshold))
+                {
+                    speakerTier = SpeakerConditionedDtdTier.SpeculativeDuck;
+                }
+                else if (candidateAcceptedFrames >= _speakerGate.ImpostorRejectMinHops &&
+                    candidatePeakSmoothedTarget < _speakerGate.ImpostorRejectThreshold &&
+                    latestTargetProb < _speakerGate.SpeculativeDuckThreshold &&
+                    latestSmoothedTargetProb < _speakerGate.ImpostorRejectThreshold)
+                {
+                    speakerTier = SpeakerConditionedDtdTier.RejectImpostor;
+                }
+                else
+                {
+                    speakerTier = SpeakerConditionedDtdTier.Neutral;
+                }
+            }
+
             var decision = new BargeInDecision(
                 shouldInterrupt ? BargeInAction.Interrupt : BargeInAction.Continue,
                 included,
@@ -364,16 +421,15 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Policies
                 postAecEvidenceFrameCount,
                 double.IsPositiveInfinity(minPostAecResidualRatio) ? double.PositiveInfinity : minPostAecResidualRatio,
                 maxPostAecResidualRatio,
-                postAecEvidenceFrameCount > 0
-                    ? postAecResidualRatioSum / postAecEvidenceFrameCount
-                    : double.NaN,
-                renderCorrelationCount > 0
-                    ? renderCorrelationSum / renderCorrelationCount
-                    : double.NaN,
-                postAecRenderCorrelationCount > 0
-                    ? postAecRenderCorrelationSum / postAecRenderCorrelationCount
-                    : double.NaN,
-                firstAcceptedStartSample);
+                postAecEvidenceFrameCount > 0 ? postAecResidualRatioSum / postAecEvidenceFrameCount : double.NaN,
+                renderCorrelationCount > 0 ? renderCorrelationSum / renderCorrelationCount : double.NaN,
+                postAecRenderCorrelationCount > 0 ? postAecRenderCorrelationSum / postAecRenderCorrelationCount : double.NaN,
+                firstAcceptedStartSample,
+                anySpeakerConditioning,
+                latestTargetProb,
+                candidatePeakSmoothedTarget,
+                candidateTargetConfirmedFrames,
+                speakerTier);
             StoreCache(windowMs, requiredDurationMs, minRms, parameters, in decision);
             return decision;
         }

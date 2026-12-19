@@ -31,4 +31,5 @@ internal enum SpeakerVerificationReason
     CompactedUtteranceMatch,
     AggregatedMatch,
     EchoDominatedMismatch,
+    SpeakerConditionedDtdFastConfirm,
 }

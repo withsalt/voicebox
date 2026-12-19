@@ -18,6 +18,8 @@ internal interface ISpeakerVerifier : ISpeakerCaptureFrameSink, IDisposable
 
     Task? EvidenceChanged => null;
 
+    ReadOnlyMemory<float> OwnerConditioningEmbedding => ReadOnlyMemory<float>.Empty;
+
     void Start();
 
     Task StopAsync(CancellationToken cancellationToken = default);
@@ -25,6 +27,8 @@ internal interface ISpeakerVerifier : ISpeakerCaptureFrameSink, IDisposable
     void SetPlaybackActive(bool active);
 
     void ObserveNearEndQuality(in SpeakerNearEndFrameQuality quality) { }
+
+    void ObserveLinearAecAudio(long streamEpoch, long startSample, long endSampleExclusive, ReadOnlySpan<float> audio, bool isConverged) { }
 
     SpeakerCandidateId NewCandidateId();
 

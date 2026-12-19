@@ -19,6 +19,8 @@ namespace VoiceBox.Assistant.Modules.Speaker.Evidence;
 /// </summary>
 internal sealed class SpeakerInferenceExecutor
 {
+    private const float MinLinearAecCoverageRatio = 0.70f;
+
     private readonly ISpeakerService _speaker;
     private readonly ISpeakerFeatureService? _featureService;
     private readonly SpeakerFeatureCache? _featureCache;
@@ -101,6 +103,23 @@ internal sealed class SpeakerInferenceExecutor
             return Failed(in job, SpeakerVerificationReason.CandidateRangeInvalid);
 
         Span<float> audio = scratch.AsSpan(0, length);
+        bool preferLinearAec = job.Priority is SpeakerInferencePriority.BargeInCommandCandidate or SpeakerInferencePriority.BargeInPrefetch;
+        if (preferLinearAec &&
+            _timeline.TrySnapshotLinearAec(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, audio, MinLinearAecCoverageRatio, out bool usedLinearAec, out _) &&
+            usedLinearAec)
+        {
+            SpeakerWindowQuality linearQuality = _quality.Evaluate(audio);
+            SpeakerVerificationReason linearIneligible = _quality.ClassifyIneligibility(in linearQuality);
+            if (linearIneligible != SpeakerVerificationReason.None)
+            {
+                _diagnostics?.RecordQualityRejected();
+                return new SpeakerWindowEvidence(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, SpeakerWindowEvidenceKind.Ineligible, linearIneligible, linearQuality, job.Mode);
+            }
+
+            SpeakerCompactedAudioStats linearStats = _timeline.MeasureWindowStats(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, _policy.Scoring.RenderActiveRms, in linearQuality);
+            return ExtractLinearAecEmbedding(in job, audio, in linearQuality, in linearStats, out embeddingTicks);
+        }
+
         if (!_timeline.TrySnapshot(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, audio, out SpeakerTimelineFailure failure))
         {
             _diagnostics?.RecordTimelineFailure(failure);
@@ -289,10 +308,74 @@ internal sealed class SpeakerInferenceExecutor
     private SpeakerWindowEvidence ExecuteCompactedJob(in SpeakerInferenceJob job, float[] scratch, out long embeddingTicks)
     {
         embeddingTicks = 0;
+        if (job.Mode == SpeakerInferenceMode.CompactedNearEnd)
+        {
+            int maxSamples = Math.Min(_policy.Scoring.MaxEvaluationWindowSamples, scratch.Length);
+            if (_timeline.TryCompactSpeechLinearAec(
+                job.StreamEpoch,
+                job.StartSample,
+                job.EndSampleExclusive,
+                _policy.MinFrameRms,
+                useNearEndMask: true,
+                _policy.Scoring.NearEndMaskMinProbability,
+                _policy.Scoring.RenderActiveRms,
+                maxSamples,
+                MinLinearAecCoverageRatio,
+                scratch,
+                out bool usedLinearAec,
+                out SpeakerCompactedAudioStats linearStats,
+                out _) && usedLinearAec)
+            {
+                int minSamples = Math.Max(400, Math.Min(_policy.Scoring.MinCompactedSpeechSamples, _policy.WindowSamples));
+                if (linearStats.CompactedSamples >= minSamples)
+                {
+                    SpeakerWindowQuality linearQuality = linearStats.Quality;
+                    SpeakerVerificationReason ineligibilityReason = _quality.ClassifyIneligibility(in linearQuality);
+                    if (ineligibilityReason == SpeakerVerificationReason.None)
+                        return ExtractLinearAecEmbedding(in job, scratch.AsSpan(0, linearStats.CompactedSamples), in linearQuality, in linearStats, out embeddingTicks);
+                }
+            }
+        }
+
         if (_featureService is not null && _featureCache is not null)
             return ExecuteCompactedFeatureJob(in job, scratch, out embeddingTicks);
 
         return ExecuteCompactedWaveformJob(in job, scratch, out embeddingTicks);
+    }
+
+    private SpeakerWindowEvidence ExtractLinearAecEmbedding(
+        in SpeakerInferenceJob job,
+        ReadOnlySpan<float> linearAudio,
+        in SpeakerWindowQuality quality,
+        in SpeakerCompactedAudioStats stats,
+        out long embeddingTicks)
+    {
+        if (_featureService is not null && _featureCache is not null && linearAudio.Length >= _featureService.FrameLengthSamples)
+        {
+            int maxFrames = (linearAudio.Length - _featureService.FrameLengthSamples) / _featureService.FrameShiftSamples + 1;
+            int featureCount = checked(maxFrames * _featureService.FeatureDim);
+            float[] rented = ArrayPool<float>.Shared.Rent(featureCount);
+            try
+            {
+                _featureService.ComputeRawFrameFeatures(linearAudio, rented.AsSpan(0, featureCount), out int computedFrames);
+                if (computedFrames > 0)
+                {
+                    return ExtractEmbeddingFromFeatures(
+                        in job,
+                        rented.AsSpan(0, computedFrames * _featureService.FeatureDim),
+                        computedFrames,
+                        in quality,
+                        in stats,
+                        out embeddingTicks);
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(rented);
+            }
+        }
+
+        return ExtractEmbedding(in job, linearAudio, in quality, in stats, out embeddingTicks);
     }
 
     private SpeakerWindowEvidence ExecuteCompactedFeatureJob(in SpeakerInferenceJob job, float[] scratch, out long embeddingTicks)

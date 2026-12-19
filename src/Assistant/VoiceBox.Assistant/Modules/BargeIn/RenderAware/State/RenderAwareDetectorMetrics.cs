@@ -148,7 +148,12 @@ internal sealed class RenderAwareDetectorMetrics
         bool faulted,
         AcousticPathChangeGuard pathChangeGuard,
         long nextTargetSample,
-        int targetSampleRate)
+        int targetSampleRate,
+        bool speakerConditioningActive = false,
+        float targetProbability = 0f,
+        float smoothedTargetProbability = 0f,
+        bool targetNearEndSpeech = false,
+        bool linearAecMainActive = false)
     {
         long remainingGuardSamples = pathChangeGuard.RemainingSamplesAt(nextTargetSample);
         return new RenderAwareBargeInSnapshot(
@@ -201,6 +206,11 @@ internal sealed class RenderAwareDetectorMetrics
             pathChangeGuard.ChangeCount,
             pathChangeGuard.LastObservationAcousticPathChange,
             pathChangeGuard.LastObservationPathChangeGuarded,
-            pathChangeGuard.LastReason);
+            pathChangeGuard.LastReason,
+            speakerConditioningActive,
+            targetProbability,
+            smoothedTargetProbability,
+            targetNearEndSpeech,
+            linearAecMainActive);
     }
 }

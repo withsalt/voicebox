@@ -79,6 +79,14 @@ public sealed class VoiceAssistantBargeInOptions
     /// <summary>一次主动打断结束后暂停检测的时长，用于避免语气词或残响立即再次触发。默认 100 ms。</summary>
     public int ActiveNearEndCooldownMs { get; set; } = 100;
 
+    /// <summary>
+    /// 是否开启播放期双讲说话人条件化 DTD（ONNX Contract v2.1，三级快通/软降音/冒充拦截门控）。
+    /// 开启时必须配合 <c>VoiceBox.Speaker.WeSpeaker</c> 使用，否则在 Build 时抛出 <c>VBX-COMP-014</c>。默认 false。
+    /// </summary>
+    public bool EnableSpeakerConditioning { get; set; } = false;
+
+    internal bool IsSpeakerConditioningEnabled => EnableSpeakerConditioning || (Dtd?.Model?.EnableSpeakerConditioning ?? false);
+
     /// <summary>Render-aware double-talk detector settings used while playback is active.</summary>
     public VoiceAssistantRenderAwareDtdOptions Dtd { get; set; } = new();
 
@@ -102,6 +110,7 @@ public sealed class VoiceAssistantBargeInOptions
         ActiveNearEndEndSilenceMs = ActiveNearEndEndSilenceMs,
         ActiveNearEndAudioDrainTimeoutMs = ActiveNearEndAudioDrainTimeoutMs,
         ActiveNearEndCooldownMs = ActiveNearEndCooldownMs,
+        EnableSpeakerConditioning = EnableSpeakerConditioning,
         Dtd = Dtd?.Clone()!,
         RenderAlignment = RenderAlignment?.Clone()!,
     };

@@ -838,6 +838,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             }
 
             BargeInDecision decision = sc.AuthorizedDecision;
+            SpeakerVerificationResult speakerResult = sc.AuthorizedResult ?? snapshot.LastResult;
             failedDecision = decision;
             preparedOk = TryPrepareConfirmationLocked(
                 identityRequired: true,
@@ -847,7 +848,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 snapshot.StreamEpoch,
                 snapshot.StartSample,
                 in decision,
-                snapshot.LastResult,
+                speakerResult,
                 out prepared,
                 out logCannotStart,
                 out cannotStartOutcome,
@@ -937,6 +938,105 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             mainStartSample = anchorSample;
             strongUpstreamEvidence = strongNearEnd;
             created = true;
+        }
+
+        retirement.Execute(_speaker);
+        return true;
+    }
+
+    internal bool TryFastConfirmSpeakerConditionedBargeIn(
+        in BargeInDecision decision,
+        in DuplexAudioFrame frame,
+        long existingGeneration,
+        SpeakerCandidateId newCandidateId,
+        out long generation,
+        out long ownerTurnId,
+        out long streamEpoch,
+        out SpeakerVerificationResult verdict)
+    {
+        generation = 0;
+        ownerTurnId = 0;
+        streamEpoch = 0;
+        verdict = default;
+        if (decision.HasDiscontinuity ||
+            frame.HasDiscontinuity ||
+            decision.StreamEpoch <= 0 ||
+            decision.StreamEpoch != frame.StreamEpoch ||
+            decision.StartSample < 0 ||
+            decision.EndSampleExclusive <= decision.StartSample)
+        {
+            return false;
+        }
+
+        SpeakerCandidateRetirement retirement = SpeakerCandidateRetirement.None;
+        lock (_stateLock)
+        {
+            if (_runtime.IsStopping || _capture.ActiveTurnId != 0 || _capture.HasPendingCapture || _journal.HasQueued ||
+                _speakerCandidate is not { } sc || _speakerSession is not { } ss)
+            {
+                return false;
+            }
+
+            if (sc.Active && existingGeneration != 0 && sc.IsCurrent(existingGeneration) && !sc.Authorized &&
+                ss.TryGetSnapshot(existingGeneration, out SpeakerCandidateSnapshot existingSnap))
+            {
+                generation = existingGeneration;
+                ownerTurnId = existingSnap.OwnerTurnId;
+                streamEpoch = existingSnap.StreamEpoch;
+                verdict = new SpeakerVerificationResult(
+                    SpeakerVerificationStatus.Match,
+                    Score: decision.PeakSmoothedTargetProbability,
+                    Threshold: _options.SpeakerFastConfirmThreshold,
+                    StreamEpoch: streamEpoch,
+                    EvidenceStartSample: decision.StartSample,
+                    EvidenceEndSampleExclusive: decision.EndSampleExclusive,
+                    Reason: SpeakerVerificationReason.SpeakerConditionedDtdFastConfirm,
+                    ObservedWindows: decision.TargetConfirmedFrameCount,
+                    MatchedWindows: decision.TargetConfirmedFrameCount,
+                    RequiredMatches: 1,
+                    HighConfidenceMatch: true,
+                    UsedStrongUpstreamEvidence: true,
+                    CandidateId: existingSnap.CandidateId);
+                sc.Authorize(in decision, in verdict);
+                _journal.LastCandidateOutcome = "command-authorized-speaker-dtd";
+                return true;
+            }
+
+            if (sc.Active)
+                return false;
+
+            if (!TryGetSpeakerCandidateAnchorLocked(in decision, frame.EndSampleExclusive, out long anchorSample, out _))
+                return false;
+
+            ownerTurnId = _conversation.CurrentTurnId;
+            streamEpoch = decision.StreamEpoch;
+            long maxEndSample = _options.PlaybackMaxCandidateMs > 0 ? NearEndCaptureState.SaturatingAdd(anchorSample, _options.MaxCandidateSamples) : 0;
+            var anchor = new SpeakerCandidateAnchor(
+                SpeakerVerificationPurpose.BargeInCommand,
+                streamEpoch,
+                anchorSample,
+                frame.EndSampleExclusive,
+                MaxEndSampleExclusive: maxEndSample,
+                StrongUpstreamEvidence: true,
+                OwnerTurnId: ownerTurnId);
+            generation = ss.BeginDeferred(newCandidateId, in anchor, out retirement);
+            sc.Begin(generation, in decision);
+            verdict = new SpeakerVerificationResult(
+                SpeakerVerificationStatus.Match,
+                Score: decision.PeakSmoothedTargetProbability,
+                Threshold: _options.SpeakerFastConfirmThreshold,
+                StreamEpoch: streamEpoch,
+                EvidenceStartSample: decision.StartSample,
+                EvidenceEndSampleExclusive: decision.EndSampleExclusive,
+                Reason: SpeakerVerificationReason.SpeakerConditionedDtdFastConfirm,
+                ObservedWindows: decision.TargetConfirmedFrameCount,
+                MatchedWindows: decision.TargetConfirmedFrameCount,
+                RequiredMatches: 1,
+                HighConfidenceMatch: true,
+                UsedStrongUpstreamEvidence: true,
+                CandidateId: newCandidateId);
+            sc.Authorize(in decision, in verdict);
+            _journal.LastCandidateOutcome = "command-authorized-speaker-dtd";
         }
 
         retirement.Execute(_speaker);
@@ -1126,7 +1226,8 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 {
                     sc.Clear();
                     sc.ClearDeniedAnchor();
-                    SpeakerCandidateRetirement retirement = _speakerSession!.ResetDeferred(cancelCandidate: false);
+                    bool cancelCandidate = prepared.SpeakerResult.Reason == SpeakerVerificationReason.SpeakerConditionedDtdFastConfirm;
+                    SpeakerCandidateRetirement retirement = _speakerSession!.ResetDeferred(cancelCandidate: cancelCandidate);
                     clearCleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, PlaybackRestore: default);
                 }
             }

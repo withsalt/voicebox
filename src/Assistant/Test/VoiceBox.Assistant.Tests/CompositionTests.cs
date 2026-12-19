@@ -68,6 +68,37 @@ public sealed class CompositionTests
     }
 
     [Fact]
+    public void Build_EnableSpeakerConditioningWithoutSpeakerProvider_ThrowsVbxComp014()
+    {
+        VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
+            .UseAudio(new FakeAudioDuplexService())
+            .UseVad(new FakeVadService())
+            .UseAsr(new FakeAsrService())
+            .UseConversation(new FakeConversationSession())
+            .UseTts(new FakeTtsService())
+            .AddBargeIn(new FakeDelayEstimatorFactory(), b => b.EnableSpeakerConditioning = true);
+
+        AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
+        Assert.Equal("VBX-COMP-014", ex.Code);
+    }
+
+    [Fact]
+    public void Build_EnableSpeakerConditioningWithNonWeSpeakerProvider_ThrowsVbxComp014()
+    {
+        VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
+            .UseAudio(new FakeAudioDuplexService())
+            .UseVad(new FakeVadService())
+            .UseAsr(new FakeAsrService())
+            .UseConversation(new FakeConversationSession())
+            .UseTts(new FakeTtsService())
+            .AddSpeakerVerification(new FakeSpeakerService(embeddingSize: 192))
+            .AddBargeIn(new FakeDelayEstimatorFactory(), b => b.EnableSpeakerConditioning = true);
+
+        AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
+        Assert.Equal("VBX-COMP-014", ex.Code);
+    }
+
+    [Fact]
     public void UseOptions_MutatingInputAfterCallback_DoesNotMutateSnapshot()
     {
         VoiceAssistantOptions? captured = null;

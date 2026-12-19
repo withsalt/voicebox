@@ -19,6 +19,7 @@ internal sealed class NearEndSpeakerCandidate
     public bool Authorized { get; private set; }
     public BargeInDecision Decision { get; private set; }
     public BargeInDecision AuthorizedDecision { get; private set; }
+    public SpeakerVerificationResult? AuthorizedResult { get; private set; }
     public bool DtdInterruptObserved { get; private set; }
     public long DeniedAnchorEpoch { get; private set; }
     public long DeniedAnchorFloor { get; private set; }
@@ -29,6 +30,7 @@ internal sealed class NearEndSpeakerCandidate
         Authorized = false;
         Decision = decision;
         AuthorizedDecision = default;
+        AuthorizedResult = null;
         DtdInterruptObserved = decision.Action == BargeInAction.Interrupt;
     }
 
@@ -38,6 +40,7 @@ internal sealed class NearEndSpeakerCandidate
         Authorized = false;
         Decision = default;
         AuthorizedDecision = default;
+        AuthorizedResult = null;
         DtdInterruptObserved = false;
     }
 
@@ -48,6 +51,18 @@ internal sealed class NearEndSpeakerCandidate
 
         Authorized = true;
         AuthorizedDecision = Decision;
+        AuthorizedResult = null;
+    }
+
+    public void Authorize(in BargeInDecision decision, in SpeakerVerificationResult result)
+    {
+        if (!Active || Authorized)
+            return;
+
+        Decision = decision;
+        Authorized = true;
+        AuthorizedDecision = decision;
+        AuthorizedResult = result;
     }
 
     public bool ObserveDecision(in BargeInDecision decision, long sessionStreamEpoch, bool strongNearEnd)

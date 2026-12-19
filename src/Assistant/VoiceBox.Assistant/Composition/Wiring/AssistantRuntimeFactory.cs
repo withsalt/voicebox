@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Configuration;
+using VoiceBox.Assistant.Composition.Exceptions;
 using VoiceBox.Assistant.Composition.Wiring.Models;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Metrics;
@@ -58,7 +59,7 @@ internal static class AssistantRuntimeFactory
         {
             SpeakerPurposeSet effectivePurposes = VoiceAssistantCompositionValidator.Validate(context);
             var audioFormat = new AssistantAudioFormat(context.Audio.Input, context.SpeechSynthesis.OutputSampleRate, context.SpeechSynthesis.OutputChannels);
-            detector = CreateBargeInDetector(context, options, logger, timeProvider);
+            detector = CreateBargeInDetector(context, options, effectivePurposes, logger, timeProvider);
             if (effectivePurposes.Any)
             {
                 SpeakerCaptureDescriptor identityTap = context.Audio.SpeakerCapture
@@ -71,6 +72,7 @@ internal static class AssistantRuntimeFactory
                     audioFormat.AudioSampleRate,
                     audioFormat.AudioChannels,
                     logger);
+                ConfigureSpeakerConditionedDtd(detector, speaker, logger);
             }
 
             if (context.Wakeup is not null)
@@ -94,23 +96,54 @@ internal static class AssistantRuntimeFactory
     private static IPlaybackBargeInDetector? CreateBargeInDetector(
         VoiceAssistantBuildContext context,
         VoiceAssistantOptions options,
+        SpeakerPurposeSet effectivePurposes,
         ILogger logger,
         TimeProvider timeProvider)
     {
         IPlaybackBargeInDetectorFactory? detectorFactory = context.PlaybackBargeInDetectorFactory;
         if (detectorFactory is null && options.BargeIn.Enable)
         {
+            bool enableLinearAecForSpeaker = effectivePurposes.BargeInCommand && options.BargeIn.Dtd.EnableLinearAecForSpeakerVerification;
             detectorFactory = new RenderAwarePlaybackBargeInDetectorFactory(
                 options.BargeIn,
                 context.AcousticPathDelayEstimatorFactory!,
                 context.DetectorLogger ?? logger,
-                timeProvider);
+                timeProvider,
+                enableLinearAecForSpeaker);
         }
 
         if (detectorFactory is null)
             return null;
 
         return detectorFactory.Create() ?? throw new InvalidOperationException("The playback barge-in detector factory returned null.");
+    }
+
+    private static void ConfigureSpeakerConditionedDtd(IPlaybackBargeInDetector? detector, ISpeakerVerifier speaker, ILogger logger)
+    {
+        if (detector is null || !detector.SupportsSpeakerConditioning)
+            return;
+
+        ReadOnlyMemory<float> ownerEmbedding = speaker.OwnerConditioningEmbedding;
+        if (ownerEmbedding.IsEmpty)
+        {
+            throw new AssistantCompositionException(
+                "VBX-COMP-014",
+                "Speaker-conditioned DTD is enabled, but the owner speaker profile has no usable conditioning embedding.");
+        }
+
+        if (ownerEmbedding.Length != detector.SpeakerEmbeddingDimension)
+        {
+            throw new AssistantCompositionException(
+                "VBX-COMP-014",
+                $"Speaker-conditioned DTD expects {detector.SpeakerEmbeddingDimension}-dim VoiceBox.Speaker.WeSpeaker embeddings, " +
+                $"but the active speaker profile provides {ownerEmbedding.Length}-dim embeddings.");
+        }
+
+        detector.SetSpeakerEmbedding(ownerEmbedding.Span);
+        logger.LogDebug(
+            "Speaker-conditioned render-aware DTD activated with {EmbeddingDim}-dim owner embedding (expected encoder sha256={EncoderSha256}).",
+            ownerEmbedding.Length,
+            detector.ExpectedSpeakerEncoderSha256 ?? "unspecified");
     }
 
     private static VoiceAssistantCompositionServices WireRuntime(

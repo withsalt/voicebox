@@ -36,6 +36,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     private readonly SpeakerCompetitorTracker _competitorTracker;
     private readonly SessionOwnerPrototypeBank _sessionOwner;
     private readonly SpeakerEvidenceReader _reader;
+    private readonly float[] _ownerConditioningEmbedding;
     private long _nextCandidateId;
     private long _lastTrimStart = long.MinValue;
     private long _lastTrimEpoch;
@@ -71,6 +72,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         float[]? cleanCentroid = banks.TryGetValue(SpeakerPurposeBank.CleanNearEnd, out SpeakerPrototypeBank? cleanBank)
             ? cleanBank.Centroid
             : banks.Values.FirstOrDefault()?.Centroid;
+        _ownerConditioningEmbedding = CreateNormalizedConditioningEmbedding(cleanCentroid);
         _sessionOwner = new SessionOwnerPrototypeBank(policy.Scoring.EnableSessionOwnerAdaptation, cleanCentroid);
         _reader = new SpeakerEvidenceReader(
             policy,
@@ -122,6 +124,8 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     public SpeakerVerificationDiagnostics Diagnostics => _diagnostics;
 
     public SpeakerCompetitorBank Competitors => _competitors;
+
+    public ReadOnlyMemory<float> OwnerConditioningEmbedding => _ownerConditioningEmbedding;
 
     public void Start()
     {
@@ -205,6 +209,14 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
                 _prefetch.NotifyNearEndSpeech(quality.StreamEpoch, quality.StartSample, quality.EndSampleExclusive);
             _competitorTracker.ObserveEchoQuality(in quality, _playbackActive, _scheduler);
         }
+    }
+
+    public void ObserveLinearAecAudio(long streamEpoch, long startSample, long endSampleExclusive, ReadOnlySpan<float> audio, bool isConverged)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !_scheduler.IsStarted || !_playbackActive)
+            return;
+
+        _timeline.RecordLinearAecAudio(streamEpoch, startSample, endSampleExclusive, audio, isConverged);
     }
 
     public SpeakerCandidateId NewCandidateId() => new(Interlocked.Increment(ref _nextCandidateId));
@@ -348,6 +360,16 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         _diagnostics.RecordResult(result.Status, result.Reason);
         _diagnostics.ObserveDecision(in query, in result);
         return result;
+    }
+
+    private static float[] CreateNormalizedConditioningEmbedding(float[]? source)
+    {
+        if (source is not { Length: > 0 })
+            return [];
+
+        var copy = new float[source.Length];
+        source.CopyTo(copy, 0);
+        return SpeakerEmbeddingMath.TryNormalizeInPlace(copy) ? copy : [];
     }
 
     private static SpeakerInferencePriority CandidatePriority(SpeakerVerificationPurpose purpose)
