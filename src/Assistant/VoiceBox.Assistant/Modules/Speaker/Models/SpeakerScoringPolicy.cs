@@ -15,4 +15,12 @@ internal sealed record SpeakerScoringPolicy(
     int MaxCompetitorPrototypes,
     float CmnShrinkageReferenceSeconds = 1.0f,
     float ShortUtterancePriorThresholdRelaxation = 0.06f,
-    bool EnableSessionOwnerAdaptation = true);
+    bool EnableSessionOwnerAdaptation = true,
+    bool EnableChannelMeanPrior = true,
+    float ChannelMeanPriorWeightFrames = 100f,
+    bool EnableAsNormShadow = false,
+    string? AsNormCohortPath = null,
+    int AsNormTopK = 0,
+    float AsNormMinStd = 1e-3f,
+    float AsNormShadowEarlyThreshold = 2.20f,
+    float AsNormShadowLateThreshold = 1.55f);

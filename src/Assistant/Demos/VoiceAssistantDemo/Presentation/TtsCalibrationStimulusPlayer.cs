@@ -21,8 +21,38 @@ internal sealed class TtsCalibrationStimulusPlayer : ISpeakerEnrollmentStimulusP
     private readonly float? _speed;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private float[]? _pcm;
+    private Task? _warmupTask;
     private CancellationTokenSource? _loop;
     private Task? _pump;
+
+    public bool IsPrepared => Volatile.Read(ref _pcm) is not null;
+
+    /// <summary>Starts asynchronous TTS preparation in the background so clean segments can begin immediately.</summary>
+    public void StartBackgroundWarmup(CancellationToken cancellationToken)
+    {
+        if (IsPrepared)
+            return;
+        Task? current = Volatile.Read(ref _warmupTask);
+        if (current is not null && !current.IsCompleted)
+            return;
+        Task warmup = Task.Run(() => PrepareAsync(cancellationToken), cancellationToken);
+        Volatile.Write(ref _warmupTask, warmup);
+    }
+
+    /// <summary>Awaits an in-flight background warmup (or runs preparation if not yet ready).</summary>
+    public async Task WaitForWarmupAsync(CancellationToken cancellationToken)
+    {
+        if (IsPrepared)
+            return;
+        Task? warmup = Volatile.Read(ref _warmupTask);
+        if (warmup is not null)
+        {
+            await warmup.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (IsPrepared)
+                return;
+        }
+        await PrepareAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     public TtsCalibrationStimulusPlayer(IAudioDuplexService audio, ITTSService tts, string? voice, float? speed)
     {

@@ -18,4 +18,6 @@ public enum SpeakerEnrollmentReasonCode
     TooManyRetries,
     NotEnoughSegments,
     ConfirmationFailed,
+    NoSpeechDetected,
+    TooNoisy,
 }

@@ -25,6 +25,7 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
     private readonly ILogger _logger;
     private readonly object _vadLock = new();
     private volatile bool _doubleTalkActive;
+    private long _predictingAttemptId;
     private SpeakerEnrollmentProgressEventArgs? _activeSegment;
     private bool _audioStarted;
     private bool _subscriptionsAttached;
@@ -46,7 +47,7 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
         _options = options;
         _stimulus = stimulus;
         _frames = frames;
-        _collector = new SpeakerEnrollmentSegmentCollector();
+        _collector = new SpeakerEnrollmentSegmentCollector(speakerSampleRate, options.MaxBridgeSilence);
         _quality = quality;
         _logger = logger;
     }
@@ -58,7 +59,7 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
         if (_subscriptionsAttached)
             return;
         _audio.OnDuplexAudioFrame += OnDuplexFrame;
-        _vad.OnSpeaking += OnSpeaking;
+        _vad.OnProbability += OnProbability;
         _collector.Progress += OnCollectorProgress;
         _subscriptionsAttached = true;
     }
@@ -103,23 +104,29 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
         Volatile.Write(ref _activeSegment, announce);
         ProgressChanged?.Invoke(this, announce);
 
-        SpeakerEnrollmentSegmentCapture capture;
+        SpeakerEnrollmentSegmentCapture? capture;
+        bool timedOut;
         try
         {
-            capture = await CaptureAsync(condition, requiredSamples, ct).ConfigureAwait(false);
+            (capture, timedOut) = await CaptureAsync(condition, requiredSamples, ct).ConfigureAwait(false);
         }
         catch (SpeakerEnrollmentSegmentException ex)
         {
             RaiseSegmentOutcome(stage, condition, index, count, attempt, requiredSamples, null, ex.Reason);
             return new SpeakerEnrollmentSegmentEvaluation(ex.Reason, SpeakerEnrollmentSegmentQuality.Empty, null);
         }
-        catch (TimeoutException)
+
+        if (timedOut)
         {
-            RaiseSegmentOutcome(stage, condition, index, count, attempt, requiredSamples, null, SpeakerEnrollmentReasonCode.SegmentTimeout);
-            return new SpeakerEnrollmentSegmentEvaluation(SpeakerEnrollmentReasonCode.SegmentTimeout, SpeakerEnrollmentSegmentQuality.Empty, null);
+            SpeakerEnrollmentReasonCode timeoutReason = capture is null || capture.VadSpeechSamples == 0
+                ? SpeakerEnrollmentReasonCode.NoSpeechDetected
+                : SpeakerEnrollmentReasonCode.SegmentTimeout;
+            SpeakerEnrollmentSegmentQuality quality = capture is null ? SpeakerEnrollmentSegmentQuality.Empty : _quality.SummarizeQuality(capture);
+            RaiseSegmentOutcome(stage, condition, index, count, attempt, requiredSamples, quality, timeoutReason);
+            return new SpeakerEnrollmentSegmentEvaluation(timeoutReason, quality, null);
         }
 
-        SpeakerEnrollmentSegmentEvaluation evaluation = _quality.Evaluate(capture, condition, index, requiredSamples);
+        SpeakerEnrollmentSegmentEvaluation evaluation = _quality.Evaluate(capture!, condition, index, requiredSamples);
         RaiseSegmentOutcome(stage, condition, index, count, attempt, requiredSamples, evaluation.Quality, evaluation.Reason);
         return evaluation;
     }
@@ -144,7 +151,7 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
         if (_subscriptionsAttached)
         {
             _audio.OnDuplexAudioFrame -= OnDuplexFrame;
-            _vad.OnSpeaking -= OnSpeaking;
+            _vad.OnProbability -= OnProbability;
             _subscriptionsAttached = false;
         }
 
@@ -156,24 +163,41 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
         catch { }
     }
 
-    private async Task<SpeakerEnrollmentSegmentCapture> CaptureAsync(SpeakerEnrollmentCondition condition, int requiredSamples, CancellationToken ct)
+    private async Task<(SpeakerEnrollmentSegmentCapture? Capture, bool TimedOut)> CaptureAsync(
+        SpeakerEnrollmentCondition condition,
+        int requiredSamples,
+        CancellationToken ct)
     {
-        lock (_vadLock)
-            _vad.Reset();
         bool doubleTalk = condition == SpeakerEnrollmentCondition.DoubleTalk;
         if (doubleTalk)
             await _stimulus!.StartAsync(ct).ConfigureAwait(false);
 
         _doubleTalkActive = doubleTalk;
+        int renderTimeoutSamples = doubleTalk ? (int)Math.Ceiling(_options.DoubleTalkRenderStartTimeout.TotalSeconds * _speakerSampleRate) : 0;
+        int convergenceSamples = doubleTalk ? (int)Math.Ceiling(_options.DoubleTalkAecConvergenceDelay.TotalSeconds * _speakerSampleRate) : 0;
+        Task<SpeakerEnrollmentSegmentCapture> segment;
+        lock (_vadLock)
+        {
+            _vad.Reset();
+            segment = _collector.Begin(requiredSamples, doubleTalk, renderTimeoutSamples, convergenceSamples, out _);
+        }
+
         try
         {
-            Task<SpeakerEnrollmentSegmentCapture> segment = _collector.Begin(requiredSamples);
-            return await segment.WaitAsync(_options.SegmentTimeout, ct).ConfigureAwait(false);
+            SpeakerEnrollmentSegmentCapture completed = await segment.WaitAsync(_options.SegmentTimeout, ct).ConfigureAwait(false);
+            return (completed, false);
+        }
+        catch (TimeoutException)
+        {
+            return (_collector.End(), true);
         }
         finally
         {
             _doubleTalkActive = false;
-            _collector.End();
+            if (!segment.IsCompleted)
+                _collector.End();
+            lock (_vadLock)
+                _vad.Reset();
             if (doubleTalk)
                 await StopStimulusAsync().ConfigureAwait(false);
         }
@@ -187,9 +211,28 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
         bool renderActive = identity.RenderRms >= _options.RenderActiveRms;
         try
         {
-            _collector.OnIdentityFrame(in identity, renderActive);
             lock (_vadLock)
-                _vad.Predict(identity.Audio.Span);
+            {
+                long attemptId = _collector.ActiveAttemptId;
+                if (attemptId == 0)
+                    return;
+                if (!_collector.TryAcceptIdentityFrame(attemptId, in identity, renderActive, out bool timelineGap))
+                {
+                    if (timelineGap)
+                        _vad.Reset();
+                    return;
+                }
+
+                _predictingAttemptId = attemptId;
+                try
+                {
+                    _vad.Predict(identity.Audio.Span);
+                }
+                finally
+                {
+                    _predictingAttemptId = 0;
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -197,11 +240,14 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
         }
     }
 
-    private void OnSpeaking(object? sender, VADEventArgs e)
+    private void OnProbability(object? sender, VadProbabilityEventArgs e)
     {
-        if (e.Data.Length == 0)
+        long attemptId = Volatile.Read(ref _predictingAttemptId);
+        if (attemptId == 0)
+            attemptId = _collector.ActiveAttemptId;
+        if (attemptId == 0)
             return;
-        _collector.OnSpeech(e.Data);
+        _collector.OnProbability(attemptId, e);
     }
 
     private void OnCollectorProgress(int collected, int required)

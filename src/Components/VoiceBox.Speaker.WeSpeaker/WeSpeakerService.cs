@@ -30,6 +30,8 @@ namespace VoiceBox.Speaker.WeSpeaker
     {
         private readonly ILogger<WeSpeakerService> _logger;
         private readonly WeSpeakerModelConfig _config;
+        private readonly string _modelDigest;
+        private readonly string? _cohortPath;
         private readonly WeSpeakerOnnxRunner _runner;
         private readonly StreamingWeSpeakerFbank _fbank;
         private readonly Dictionary<string, float[]> _profiles = new(StringComparer.Ordinal);
@@ -80,6 +82,15 @@ namespace VoiceBox.Speaker.WeSpeaker
         public int FrameShiftSamples => StreamingWeSpeakerFbank.FrameShift;
 
         /// <inheritdoc/>
+        public string? ModelId => _config.ModelType;
+
+        /// <inheritdoc/>
+        public string? ModelDigest => _modelDigest;
+
+        /// <inheritdoc/>
+        public string? CohortPath => _cohortPath;
+
+        /// <inheritdoc/>
         public IReadOnlyCollection<string> EnrolledSpeakers
         {
             get { lock (_lock) return _profiles.Keys.ToArray(); }
@@ -123,7 +134,9 @@ namespace VoiceBox.Speaker.WeSpeaker
             string modelPath = Path.Combine(modelDir, _config.ModelFile);
             if (!File.Exists(modelPath))
                 throw new FileNotFoundException($"WeSpeaker model file not found: {modelPath}");
-            ValidateModelHash(modelPath, _config.ModelSha256);
+            _modelDigest = ValidateModelHash(modelPath, _config.ModelSha256);
+            string candidateCohort = Path.Combine(modelDir, "cohort.bin");
+            _cohortPath = File.Exists(candidateCohort) ? candidateCohort : null;
 
             _threshold = effectiveOptions.Threshold ?? _config.Threshold;
             _scoreSmoothing = effectiveOptions.ScoreSmoothing;
@@ -633,14 +646,15 @@ namespace VoiceBox.Speaker.WeSpeaker
             return dir;
         }
 
-        private static void ValidateModelHash(string modelPath, string expectedSha256)
+        private static string ValidateModelHash(string modelPath, string expectedSha256)
         {
-            if (string.IsNullOrEmpty(expectedSha256)) return;
             using var stream = File.OpenRead(modelPath);
-            string actual = Convert.ToHexString(SHA256.HashData(stream));
-            if (!actual.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException(
-                    $"WeSpeaker model SHA-256 mismatch for '{modelPath}'. Expected {expectedSha256}, got {actual}.");
+            string actual = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+            if (!string.IsNullOrEmpty(expectedSha256) && !actual.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException($"WeSpeaker model SHA-256 mismatch for '{modelPath}'. Expected {expectedSha256}, got {actual}.");
+            }
+            return actual;
         }
     }
 }

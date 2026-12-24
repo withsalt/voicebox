@@ -5,6 +5,7 @@ namespace VoiceBox.Speaker.WeSpeaker.Internal
     /// <summary>Strongly typed and validated view of the model directory's config.ini.</summary>
     internal sealed class WeSpeakerModelConfig
     {
+        public string ModelType { get; private set; } = "wespeaker_cnceleb_resnet34";
         public string ModelFile { get; private set; } = "cnceleb_resnet34.onnx";
         public string ModelSha256 { get; private set; } = string.Empty;
         public string InputName { get; private set; } = "feats";
@@ -35,6 +36,7 @@ namespace VoiceBox.Speaker.WeSpeaker.Internal
             Dictionary<string, string> map = ParseIni(configPath);
             var config = new WeSpeakerModelConfig
             {
+                ModelType = GetString(map, "model_type", "wespeaker_cnceleb_resnet34"),
                 ModelFile = GetString(map, "model_file", "cnceleb_resnet34.onnx"),
                 ModelSha256 = GetString(map, "model_sha256", string.Empty),
                 InputName = GetString(map, "input_name", "feats"),

@@ -212,6 +212,16 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException($"{name}.MaxCompetitorPrototypes must be within [0, 16].", optionsParameterName);
             if (!float.IsFinite(scoring.CmnShrinkageReferenceSeconds) || scoring.CmnShrinkageReferenceSeconds is < 0f or > 10f)
                 throw new ArgumentException($"{name}.CmnShrinkageReferenceSeconds must be finite and within [0, 10].", optionsParameterName);
+            if (!float.IsFinite(scoring.ChannelMeanPriorWeightFrames) || scoring.ChannelMeanPriorWeightFrames is < 0f or > 1000f)
+                throw new ArgumentException($"{name}.ChannelMeanPriorWeightFrames must be finite and within [0, 1000].", optionsParameterName);
+            if (scoring.AsNormTopK is < 0 or > 4096)
+                throw new ArgumentException($"{name}.AsNormTopK must be within [0, 4096].", optionsParameterName);
+            if (!float.IsFinite(scoring.AsNormMinStd) || scoring.AsNormMinStd is <= 0f or > 1f)
+                throw new ArgumentException($"{name}.AsNormMinStd must be finite and within (0, 1].", optionsParameterName);
+            if (!float.IsFinite(scoring.AsNormShadowEarlyThreshold) || scoring.AsNormShadowEarlyThreshold is < -5f or > 20f)
+                throw new ArgumentException($"{name}.AsNormShadowEarlyThreshold must be finite and within [-5, 20].", optionsParameterName);
+            if (!float.IsFinite(scoring.AsNormShadowLateThreshold) || scoring.AsNormShadowLateThreshold is < -5f or > 20f)
+                throw new ArgumentException($"{name}.AsNormShadowLateThreshold must be finite and within [-5, 20].", optionsParameterName);
             if (!float.IsFinite(scoring.ShortUtterancePriorThresholdRelaxation) || scoring.ShortUtterancePriorThresholdRelaxation is < 0f or > 0.25f)
                 throw new ArgumentException($"{name}.ShortUtterancePriorThresholdRelaxation must be finite and within [0, 0.25].", optionsParameterName);
         }

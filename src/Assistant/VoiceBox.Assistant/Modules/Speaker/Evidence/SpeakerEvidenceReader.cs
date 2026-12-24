@@ -27,6 +27,8 @@ internal sealed class SpeakerEvidenceReader
     private readonly SpeakerCompetitorBank _competitors;
     private readonly SessionOwnerPrototypeBank? _sessionOwner;
     private readonly SpeakerVerificationDiagnostics _diagnostics;
+    private readonly SpeakerAsNormCohort? _asNormCohort;
+    private readonly IReadOnlyDictionary<SpeakerPurposeBank, SpeakerAsNormBankStats>? _asNormBankStats;
 
     public SpeakerEvidenceReader(
         SpeakerVerificationPolicy policy,
@@ -38,7 +40,9 @@ internal sealed class SpeakerEvidenceReader
         RecentOwnerMatchState recentOwnerMatch,
         SpeakerCompetitorBank competitors,
         SpeakerVerificationDiagnostics diagnostics,
-        SessionOwnerPrototypeBank? sessionOwner = null)
+        SessionOwnerPrototypeBank? sessionOwner = null,
+        SpeakerAsNormCohort? asNormCohort = null,
+        IReadOnlyDictionary<SpeakerPurposeBank, SpeakerAsNormBankStats>? asNormBankStats = null)
     {
         _policy = policy ?? throw new ArgumentNullException(nameof(policy));
         _banks = banks ?? throw new ArgumentNullException(nameof(banks));
@@ -50,6 +54,8 @@ internal sealed class SpeakerEvidenceReader
         _competitors = competitors ?? throw new ArgumentNullException(nameof(competitors));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _sessionOwner = sessionOwner;
+        _asNormCohort = asNormCohort;
+        _asNormBankStats = asNormBankStats;
     }
 
     public SpeakerEvidenceReadSnapshot Read(in SpeakerEvidenceQuery query, bool recordCacheDiagnostics)
@@ -112,6 +118,7 @@ internal sealed class SpeakerEvidenceReader
         SpeakerEvidenceSummary summary;
         int selectedCount;
         float[]? bestCleanOwnerEmbedding;
+        SpeakerAsNormShadowSummary shadowAsNorm;
         try
         {
             Span<SpeakerEvidenceWindowSelector.SelectedWindow> selectedWindows = rentedSelected.AsSpan(0, slotCapacity);
@@ -143,7 +150,8 @@ internal sealed class SpeakerEvidenceReader
                 hasRecentOwnerPrior,
                 in speechMetrics,
                 recordCacheDiagnostics,
-                out bestCleanOwnerEmbedding);
+                out bestCleanOwnerEmbedding,
+                out shadowAsNorm);
         }
         finally
         {
@@ -174,7 +182,8 @@ internal sealed class SpeakerEvidenceReader
             prior.RunGeneration,
             progress,
             summary,
-            bestCleanOwnerEmbedding);
+            bestCleanOwnerEmbedding,
+            shadowAsNorm);
     }
 
     internal static SpeakerPurposeCompletionMode ResolveCompletionMode(SpeakerVerificationPurpose purpose)
@@ -216,10 +225,24 @@ internal sealed class SpeakerEvidenceReader
         bool hasRecentOwnerPrior,
         in SpeakerCompactedSpeechMetrics speechMetrics,
         bool recordCacheDiagnostics,
-        out float[]? bestCleanOwnerEmbedding)
+        out float[]? bestCleanOwnerEmbedding,
+        out SpeakerAsNormShadowSummary shadowAsNorm)
     {
         bestCleanOwnerEmbedding = null;
+        shadowAsNorm = SpeakerAsNormShadowSummary.Empty;
         float bestCleanOwnerScore = float.NegativeInfinity;
+        SpeakerAsNormBankStats? shadowBankStats = query.Purpose == SpeakerVerificationPurpose.SingleTalk
+            && _asNormCohort is not null
+            && _asNormBankStats is not null
+            && _asNormBankStats.TryGetValue(bankKind, out SpeakerAsNormBankStats? resolvedBankStats)
+            && resolvedBankStats.IsValid
+            ? resolvedBankStats
+            : null;
+        bool hasShadowScore = false;
+        SpeakerAsNormWindowScore bestShadowScore = default;
+        bool shadowEarlyCleared = false;
+        bool shadowFinalCleared = false;
+        bool shadowEchoBlocked = false;
 
         int matched = 0, rejected = 0, ambiguous = 0, missing = 0, ineligible = skippedIneligible, failed = 0;
         bool hasBestScore = false;
@@ -293,6 +316,24 @@ internal sealed class SpeakerEvidenceReader
                         latestScoredEchoDominated = score.IsEchoDominated;
                         if (score.IsEchoDominated)
                             hasEchoDominated = true;
+                        if (shadowBankStats is not null && evidence.Embedding is { Length: > 0 } rawEmb && evidence.CohortStats is { IsValid: true } cachedCohortStats)
+                        {
+                            SpeakerAsNormWindowScore shadowWin = SpeakerAsNormScorer.Score(
+                                rawEmb,
+                                bank,
+                                shadowBankStats,
+                                in cachedCohortStats,
+                                score.IsEchoDominated,
+                                _policy.Scoring.AsNormMinStd);
+                            ObserveShadowWindow(
+                                in shadowWin,
+                                isLateCheckpoint: candidateExhausted,
+                                ref hasShadowScore,
+                                ref bestShadowScore,
+                                ref shadowEarlyCleared,
+                                ref shadowFinalCleared,
+                                ref shadowEchoBlocked);
+                        }
                         if (!hasBestScore || score.Reported > bestWindowScore.Reported)
                         {
                             hasBestScore = true;
@@ -402,6 +443,26 @@ internal sealed class SpeakerEvidenceReader
                             fusedIsHighConfidence = fusedScore.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold);
                             if (fusedScore.IsEchoDominated)
                                 hasEchoDominated = true;
+                            if (shadowBankStats is not null
+                                && _asNormCohort!.TryComputeStats(fused, _policy.Scoring.AsNormTopK, _policy.Scoring.AsNormMinStd, out SpeakerAsNormStats fusedStats))
+                            {
+                                // Fused embeddings compute fresh cohort statistics rather than inheriting constituent window stats.
+                                SpeakerAsNormWindowScore shadowFused = SpeakerAsNormScorer.Score(
+                                    fused,
+                                    bank,
+                                    shadowBankStats,
+                                    in fusedStats,
+                                    fusedScore.IsEchoDominated,
+                                    _policy.Scoring.AsNormMinStd);
+                                ObserveShadowWindow(
+                                    in shadowFused,
+                                    isLateCheckpoint: true,
+                                    ref hasShadowScore,
+                                    ref bestShadowScore,
+                                    ref shadowEarlyCleared,
+                                    ref shadowFinalCleared,
+                                    ref shadowEchoBlocked);
+                            }
                             if (!hasBestScore || fusedScore.Reported > bestWindowScore.Reported)
                             {
                                 hasBestScore = true;
@@ -445,7 +506,13 @@ internal sealed class SpeakerEvidenceReader
             hasRecentOwnerPrior,
             in speechMetrics,
             ref bestCleanOwnerScore,
-            ref bestCleanOwnerEmbedding);
+            ref bestCleanOwnerEmbedding,
+            shadowBankStats,
+            ref hasShadowScore,
+            ref bestShadowScore,
+            ref shadowEarlyCleared,
+            ref shadowFinalCleared,
+            ref shadowEchoBlocked);
 
         if (compacted.State == SpeakerCompactedObservationState.Scored)
         {
@@ -456,6 +523,22 @@ internal sealed class SpeakerEvidenceReader
                 hasBestScore = true;
                 bestWindowScore = compacted.Score;
             }
+        }
+
+        if (hasShadowScore)
+        {
+            bool blocked = shadowEchoBlocked || hasEchoDominated;
+            shadowAsNorm = new SpeakerAsNormShadowSummary(
+                HasScore: true,
+                bestShadowScore.ConsensusZ,
+                bestShadowScore.CentroidZ,
+                bestShadowScore.BestPrototypeZ,
+                bestShadowScore.Top2MeanZ,
+                shadowEarlyCleared && !blocked,
+                shadowFinalCleared && !blocked,
+                blocked,
+                WouldMatch: !blocked && (shadowEarlyCleared || shadowFinalCleared),
+                bestShadowScore.CohortVersion);
         }
 
         if (compacted.State is SpeakerCompactedObservationState.Scored or SpeakerCompactedObservationState.Ineligible or SpeakerCompactedObservationState.Failed)
@@ -520,7 +603,13 @@ internal sealed class SpeakerEvidenceReader
         bool hasRecentOwnerPrior,
         in SpeakerCompactedSpeechMetrics speechMetrics,
         ref float bestCleanOwnerScore,
-        ref float[]? bestCleanOwnerEmbedding)
+        ref float[]? bestCleanOwnerEmbedding,
+        SpeakerAsNormBankStats? shadowBankStats,
+        ref bool hasShadowScore,
+        ref SpeakerAsNormWindowScore bestShadowScore,
+        ref bool shadowEarlyCleared,
+        ref bool shadowFinalCleared,
+        ref bool shadowEchoBlocked)
     {
         long segmentStart = query.CandidateStartSample;
         if (availableEnd <= segmentStart)
@@ -551,8 +640,15 @@ internal sealed class SpeakerEvidenceReader
                 hasRecentOwnerPrior,
                 speechMetrics.CompactedSpeechSamples,
                 hasEchoMasking,
+                candidateExhausted,
                 ref bestCleanOwnerScore,
-                ref bestCleanOwnerEmbedding);
+                ref bestCleanOwnerEmbedding,
+                shadowBankStats,
+                ref hasShadowScore,
+                ref bestShadowScore,
+                ref shadowEarlyCleared,
+                ref shadowFinalCleared,
+                ref shadowEchoBlocked);
         }
 
         if (!hasEchoMasking
@@ -573,8 +669,15 @@ internal sealed class SpeakerEvidenceReader
                     hasRecentOwnerPrior,
                     speechMetrics.CompactedSpeechSamples,
                     false,
+                    candidateExhausted,
                     ref bestCleanOwnerScore,
-                    ref bestCleanOwnerEmbedding);
+                    ref bestCleanOwnerEmbedding,
+                    shadowBankStats,
+                    ref hasShadowScore,
+                    ref bestShadowScore,
+                    ref shadowEarlyCleared,
+                    ref shadowFinalCleared,
+                    ref shadowEchoBlocked);
             }
             if (segmentEnd - segmentStart == _policy.WindowSamples)
                 return SpeakerCompactedObservation.NotApplicable;
@@ -640,8 +743,15 @@ internal sealed class SpeakerEvidenceReader
         bool hasRecentOwnerPrior,
         int fallbackSpeechSamples,
         bool hasEchoMasking,
+        bool candidateExhausted,
         ref float bestCleanOwnerScore,
-        ref float[]? bestCleanOwnerEmbedding)
+        ref float[]? bestCleanOwnerEmbedding,
+        SpeakerAsNormBankStats? shadowBankStats,
+        ref bool hasShadowScore,
+        ref SpeakerAsNormWindowScore bestShadowScore,
+        ref bool shadowEarlyCleared,
+        ref bool shadowFinalCleared,
+        ref bool shadowEchoBlocked)
     {
         int speechSamples = evidence.EffectiveSpeechSamples > 0 ? evidence.EffectiveSpeechSamples : fallbackSpeechSamples;
         if (evidence.Kind == SpeakerWindowEvidenceKind.Scored)
@@ -658,6 +768,25 @@ internal sealed class SpeakerEvidenceReader
                 out float effectiveMatchThreshold,
                 out float speechSeconds))
             {
+                if (shadowBankStats is not null && evidence.Embedding is { Length: > 0 } compactedEmb && evidence.CohortStats is { IsValid: true } compactedCohortStats)
+                {
+                    SpeakerAsNormWindowScore shadowCompacted = SpeakerAsNormScorer.Score(
+                        compactedEmb,
+                        bank,
+                        shadowBankStats,
+                        in compactedCohortStats,
+                        score.IsEchoDominated,
+                        _policy.Scoring.AsNormMinStd);
+                    bool isLate = candidateExhausted || speechSamples > _policy.WindowSamples;
+                    ObserveShadowWindow(
+                        in shadowCompacted,
+                        isLate,
+                        ref hasShadowScore,
+                        ref bestShadowScore,
+                        ref shadowEarlyCleared,
+                        ref shadowFinalCleared,
+                        ref shadowEchoBlocked);
+                }
                 if (evidence.Embedding is { Length: > 0 } emb &&
                     score.IsHighConfidence(policy.Threshold, policy.HighConfidenceThreshold) &&
                     Math.Max(score.CentroidScore, score.Top2MeanScore) >= policy.HighConfidenceThreshold &&
@@ -852,6 +981,30 @@ internal sealed class SpeakerEvidenceReader
         float shortness = Math.Clamp((refSec - speechSeconds) / span, 0f, 1f);
         float relaxation = scoring.ShortUtterancePriorThresholdRelaxation * shortness;
         return Math.Max(-1f, baseThreshold - relaxation);
+    }
+
+    private void ObserveShadowWindow(
+        in SpeakerAsNormWindowScore shadow,
+        bool isLateCheckpoint,
+        ref bool hasShadowScore,
+        ref SpeakerAsNormWindowScore bestShadowScore,
+        ref bool shadowEarlyCleared,
+        ref bool shadowFinalCleared,
+        ref bool shadowEchoBlocked)
+    {
+        if (!shadow.IsValid)
+            return;
+        if (shadow.BlockedByEchoDominance)
+            shadowEchoBlocked = true;
+        if (!hasShadowScore || shadow.ConsensusZ > bestShadowScore.ConsensusZ)
+        {
+            hasShadowScore = true;
+            bestShadowScore = shadow;
+        }
+        if (shadow.ClearsThreshold(_policy.Scoring.AsNormShadowEarlyThreshold))
+            shadowEarlyCleared = true;
+        if (isLateCheckpoint && shadow.ClearsThreshold(_policy.Scoring.AsNormShadowLateThreshold))
+            shadowFinalCleared = true;
     }
 
     private static SpeakerEvidenceReadSnapshot Failed(SpeakerPurposePolicy policy, SpeakerPurposeCompletionMode completionMode, SpeakerVerificationReason reason)

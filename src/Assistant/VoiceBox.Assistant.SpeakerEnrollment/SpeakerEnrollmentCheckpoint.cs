@@ -7,6 +7,7 @@ namespace VoiceBox.Assistant.SpeakerEnrollment;
 internal sealed class SpeakerEnrollmentCheckpoint
 {
     public List<SpeakerEnrollmentSegmentEmbedding> Clean { get; } = [];
+    public List<SpeakerEnrollmentSegmentEmbedding> WakeupPhrase { get; } = [];
     public List<SpeakerEnrollmentSegmentEmbedding> DoubleTalk { get; } = [];
     public SpeakerEnrollmentStage NextStage { get; set; } = SpeakerEnrollmentStage.CleanEnrollment;
     public int NextIndex { get; set; }
@@ -32,6 +33,40 @@ internal sealed class SpeakerEnrollmentCheckpoint
         DoubleTalkConfirmationScore = 0;
     }
 
+    /// <summary>
+    /// Removes only the specified outlier segments (purging all of their window embeddings and
+    /// speech runs) and invalidates confirmation for that bank while preserving retained segments.
+    /// </summary>
+    public int RemoveSegments(SpeakerEnrollmentCondition condition, IReadOnlyCollection<SpeakerEnrollmentSegmentEmbedding> outliers)
+    {
+        ArgumentNullException.ThrowIfNull(outliers);
+        if (outliers.Count == 0)
+            return 0;
+
+        List<SpeakerEnrollmentSegmentEmbedding> list = condition switch
+        {
+            SpeakerEnrollmentCondition.Clean => Clean,
+            SpeakerEnrollmentCondition.WakeupPhrase => WakeupPhrase,
+            _ => DoubleTalk,
+        };
+        var toRemove = new HashSet<SpeakerEnrollmentSegmentEmbedding>(outliers, ReferenceEqualityComparer.Instance);
+        int removed = list.RemoveAll(s => toRemove.Contains(s));
+        if (removed > 0)
+        {
+            if (condition == SpeakerEnrollmentCondition.Clean)
+            {
+                CleanConfirmationPassed = false;
+                CleanConfirmationScore = 0;
+            }
+            else if (condition == SpeakerEnrollmentCondition.DoubleTalk)
+            {
+                DoubleTalkConfirmationPassed = false;
+                DoubleTalkConfirmationScore = 0;
+            }
+        }
+        return removed;
+    }
+
     public SpeakerEnrollmentCheckpoint Clone()
     {
         var copy = new SpeakerEnrollmentCheckpoint
@@ -45,6 +80,7 @@ internal sealed class SpeakerEnrollmentCheckpoint
             DoubleTalkConfirmationScore = DoubleTalkConfirmationScore,
         };
         copy.Clean.AddRange(Clean);
+        copy.WakeupPhrase.AddRange(WakeupPhrase);
         copy.DoubleTalk.AddRange(DoubleTalk);
         return copy;
     }

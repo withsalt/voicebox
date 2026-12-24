@@ -16,7 +16,8 @@ internal sealed class SpeakerWindowEvidence
         SpeakerWindowQuality quality,
         SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow,
         float[]? embedding = null,
-        SpeakerCompactedAudioStats compactedStats = default)
+        SpeakerCompactedAudioStats compactedStats = default,
+        SpeakerAsNormStats? cohortStats = null)
     {
         StreamEpoch = streamEpoch;
         StartSample = startSample;
@@ -27,6 +28,7 @@ internal sealed class SpeakerWindowEvidence
         Mode = mode;
         Embedding = embedding;
         CompactedStats = compactedStats;
+        CohortStats = cohortStats;
     }
 
     public long StreamEpoch { get; }
@@ -38,6 +40,7 @@ internal sealed class SpeakerWindowEvidence
     public SpeakerInferenceMode Mode { get; }
     public float[]? Embedding { get; }
     public SpeakerCompactedAudioStats CompactedStats { get; }
+    public SpeakerAsNormStats? CohortStats { get; }
 
     public int EffectiveSpeechSamples => CompactedStats.CompactedSamples > 0 ? CompactedStats.CompactedSamples : Quality.SpeechSamples;
 }

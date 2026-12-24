@@ -8,4 +8,5 @@ internal readonly record struct SpeakerEvidenceReadSnapshot(
     long PriorRunGeneration,
     SpeakerCandidateProgress Progress,
     SpeakerEvidenceSummary Summary,
-    float[]? BestCleanOwnerEmbedding = null);
+    float[]? BestCleanOwnerEmbedding = null,
+    SpeakerAsNormShadowSummary ShadowAsNorm = default);

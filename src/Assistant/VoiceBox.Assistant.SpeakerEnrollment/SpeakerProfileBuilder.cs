@@ -68,10 +68,31 @@ internal sealed class SpeakerProfileBuilder
             double cutoff = median - _options.OutlierMadMultiplier * Math.Max(mad, _options.OutlierMadFloor);
             for (int i = 0; i < n; i++)
             {
-                if (!float.IsFinite(agreement[i]) || agreement[i] < cutoff || agreement[i] < _speaker.Threshold)
+                float loocv = ComputeLeaveOneOutSimilarity(segments, i);
+                if (!float.IsFinite(agreement[i]) || !float.IsFinite(loocv)
+                    || agreement[i] < cutoff
+                    || agreement[i] < _options.MinSegmentAgreement
+                    || loocv < _options.MinSegmentAgreement)
+                {
                     discardedIndices.Add(i);
+                }
                 else
+                {
                     retainedIndices.Add(i);
+                }
+            }
+        }
+        else if (n == 2)
+        {
+            if (!float.IsFinite(matrix[0, 1]) || matrix[0, 1] < _options.MinSegmentAgreement)
+            {
+                discardedIndices.Add(0);
+                discardedIndices.Add(1);
+            }
+            else
+            {
+                retainedIndices.Add(0);
+                retainedIndices.Add(1);
             }
         }
         else
@@ -139,6 +160,19 @@ internal sealed class SpeakerProfileBuilder
             SpeakerEnrollmentQualityEvaluator.Median(pairwise),
             Percentile(pairwise, 0.10),
             spread);
+    }
+
+    private float ComputeLeaveOneOutSimilarity(IReadOnlyList<SpeakerEnrollmentSegmentEmbedding> segments, int excludedIndex)
+    {
+        var others = new List<float[]>(segments.Count - 1);
+        for (int i = 0; i < segments.Count; i++)
+        {
+            if (i != excludedIndex)
+                others.Add(segments[i].Embedding);
+        }
+
+        float[] leaveOneOutCentroid = SpeakerEmbeddingMath.NormalizedMean(others);
+        return leaveOneOutCentroid.Length == 0 ? float.NaN : _speaker.CompareEmbeddings(segments[excludedIndex].Embedding, leaveOneOutCentroid);
     }
 
     private static double Percentile(List<float> values, double percentile)

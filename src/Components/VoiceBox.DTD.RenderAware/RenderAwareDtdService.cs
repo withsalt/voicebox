@@ -69,6 +69,8 @@ public sealed class RenderAwareDtdService : IRenderAwareDtdService
 
     public int SpeakerEmbeddingDimension => _runner.SpeakerEmbeddingDimension;
     public string? ExpectedSpeakerEncoderSha256 => _runner.ExpectedSpeakerEncoderSha256;
+    public string? ExpectedSpeakerEncoderId => _runner.ExpectedSpeakerEncoderId;
+    public int? ExpectedEnrollmentWindowMs => _runner.ExpectedEnrollmentWindowMs;
 
     /// <summary>Recurrent-state element count of the loaded general near-end backbone (layers * hidden).</summary>
     internal int StateSize => _runner.StateLength;

@@ -12,6 +12,10 @@ internal interface IPlaybackBargeInDetector : IDisposable
 
     string? ExpectedSpeakerEncoderSha256 => null;
 
+    string? ExpectedSpeakerEncoderId => null;
+
+    int? ExpectedEnrollmentWindowMs => null;
+
     DtdProcessBatch Push(
         in DuplexAudioFrame frame,
         RenderDelayHint? primaryAecDelay,

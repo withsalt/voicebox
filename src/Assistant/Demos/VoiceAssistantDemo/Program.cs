@@ -55,6 +55,11 @@ namespace VoiceAssistantDemo
                     RequiredMatches = 2,
                     MinimumSpeechMs = 220,
                 },
+                Scoring =
+                {
+                    // P1 旁路观测：保持原有余弦授权 100% 不变，仅在 SingleTalk 路径记录逐原型 AS-Norm Z-score 观测日志。
+                    EnableAsNormShadow = true,
+                },
             };
             if (speakerOptions.Confirmation.Enable)
             {

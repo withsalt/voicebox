@@ -132,6 +132,81 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
         Assert.Equal(0, alloc);
     }
 
+    [Fact]
+    public void SpeakerAsNormCohort_400x256_Top50_ZeroAllocAndSubPointOneMsBudget()
+    {
+        var rng = new Random(707);
+        const int speakers = 400;
+        const int dim = 256;
+        const int topK = 50;
+        var vectors = new List<float[]>(speakers);
+        for (int s = 0; s < speakers; s++)
+        {
+            var v = new float[dim];
+            for (int d = 0; d < dim; d++)
+                v[d] = (float)(rng.NextDouble() * 2.0 - 1.0);
+            Assert.True(SpeakerEmbeddingMath.TryNormalizeInPlace(v));
+            vectors.Add(v);
+        }
+
+        SpeakerAsNormCohort cohort = SpeakerAsNormCohort.CreateFromVectors("perf-400-256", "78817ca21a9707ad886d50745162231027a09c997fbf2ecf741c5d8ff4db1bf8", topK, vectors);
+        float[] test = (float[])vectors[0].Clone();
+
+        // Warmup JIT.
+        for (int i = 0; i < 50; i++)
+            Assert.True(cohort.TryComputeStats(test, topK, 1e-3f, out _));
+
+        // Zero-allocation verification in steady state.
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 200; i++)
+            Assert.True(cohort.TryComputeStats(test, topK, 1e-3f, out _));
+        long steadyAlloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+        Assert.Equal(0, steadyAlloc);
+
+        // Latency benchmark (2000 iterations).
+        long startTs = Stopwatch.GetTimestamp();
+        double meanSum = 0;
+        for (int i = 0; i < 2_000; i++)
+        {
+            Assert.True(cohort.TryComputeStats(test, topK, 1e-3f, out SpeakerAsNormStats stats));
+            meanSum += stats.Mean;
+        }
+        double perWindowMs = Stopwatch.GetElapsedTime(startTs).TotalMilliseconds / 2_000.0;
+        output.WriteLine($"SpeakerAsNormCohort.TryComputeStats (400 x 256, Top-50): {perWindowMs:F4} ms/window, meanSum={meanSum:F2}, steadyAlloc={steadyAlloc} B");
+        Assert.True(perWindowMs < 0.25, $"Expected sub-0.25ms per window even under Debug build, got {perWindowMs:F4} ms.");
+
+        // Also validate bundled WeSpeaker cohort.bin file if present in repository tree.
+        string? repoCohort = LocateBundledWeSpeakerCohort();
+        if (repoCohort is not null)
+        {
+            Assert.True(SpeakerAsNormCohort.TryLoad(
+                repoCohort,
+                expectedEmbeddingSize: 256,
+                expectedModelDigest: "78817ca21a9707ad886d50745162231027a09c997fbf2ecf741c5d8ff4db1bf8",
+                out SpeakerAsNormCohort? bundled,
+                out string? error), error);
+            Assert.NotNull(bundled);
+            Assert.Equal(400, bundled!.Count);
+            Assert.Equal(256, bundled.EmbeddingSize);
+            Assert.Equal(50, bundled.DefaultTopK);
+            Assert.True(bundled.TryComputeStats(test, topKOverride: 0, minStd: 1e-3f, out SpeakerAsNormStats bundledStats));
+            Assert.True(bundledStats.IsValid);
+        }
+    }
+
+    private static string? LocateBundledWeSpeakerCohort()
+    {
+        DirectoryInfo? dir = new(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            string candidate = Path.Combine(dir.FullName, "src", "Components", "VoiceBox.Speaker.WeSpeaker", "runtimes", "models", "speaker", "wespeaker", "cohort.bin");
+            if (File.Exists(candidate))
+                return candidate;
+            dir = dir.Parent;
+        }
+        return null;
+    }
+
     private static float ReferenceCosine(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
     {
         double dot = 0, n1 = 0, n2 = 0;

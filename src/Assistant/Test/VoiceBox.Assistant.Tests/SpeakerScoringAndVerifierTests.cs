@@ -750,4 +750,224 @@ public sealed class SpeakerScoringAndVerifierTests
             audio,
             HasDiscontinuity: false,
             fingerprint);
+
+    [Fact]
+    public void SpeakerAsNormScorer_SwapsPrototypeRankAfterNormalization_ExcludesCentroidFromTop2_AndHonorsEchoDominance()
+    {
+        float[] protoA = FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]);
+        float[] protoB = FakeSpeakerService.Normalize([0f, 1f, 0f, 0f]);
+        float[] centroid = FakeSpeakerService.Normalize([0.7071f, 0.7071f, 0f, 0f]);
+        // Test vector is closer in raw cosine to protoA (0.80) than protoB (0.60), and even closer to centroid (~0.99).
+        float[] test = FakeSpeakerService.Normalize([0.80f, 0.60f, 0f, 0f]);
+
+        var bank = new SpeakerPrototypeBank(
+            centroid,
+            [
+                new SpeakerPrototype("pA", protoA, 0.95f),
+                new SpeakerPrototype("pB", protoB, 0.95f),
+            ]);
+
+        // protoA has high cohort mean (0.75, std 0.10 -> z_enroll = +0.5),
+        // protoB has low cohort mean (0.10, std 0.10 -> z_enroll = +5.0),
+        // centroid has very low cohort mean (0.00, std 0.10 -> z_enroll = +9.9).
+        var bankStats = new SpeakerAsNormBankStats(
+            centroidStats: new SpeakerAsNormStats(0.00f, 0.10f, "test-v1"),
+            prototypeStats:
+            [
+                new SpeakerAsNormStats(0.75f, 0.10f, "test-v1"),
+                new SpeakerAsNormStats(0.10f, 0.10f, "test-v1"),
+            ],
+            cohortVersion: "test-v1");
+        var testStats = new SpeakerAsNormStats(0.20f, 0.20f, "test-v1");
+
+        SpeakerAsNormWindowScore score = SpeakerAsNormScorer.Score(test, bank, bankStats, in testStats, isEchoDominated: false, minStd: 1e-3f);
+        Assert.True(score.IsValid);
+        // Raw cosine preferred protoA (0.80 > 0.60), but after AS-Norm protoB ranks #1 (index 1).
+        Assert.Equal(1, score.BestPrototypeIndex);
+        Assert.True(score.BestPrototypeZ > score.SecondPrototypeZ);
+        // Centroid Z is higher than both prototypes, yet Top2MeanZ MUST average ONLY prototypes (never including centroid).
+        Assert.True(score.CentroidZ > score.BestPrototypeZ);
+        Assert.Equal(0.5f * (score.BestPrototypeZ + score.SecondPrototypeZ), score.Top2MeanZ, precision: 5);
+        // Consensus = max(z_top2, min(z_centroid, z_best)) = z_best (since z_centroid > z_best > z_top2).
+        Assert.Equal(Math.Max(score.Top2MeanZ, Math.Min(score.CentroidZ, score.BestPrototypeZ)), score.ConsensusZ, precision: 5);
+        // Independent Z-score scale is NOT clamped to [-1, 1].
+        Assert.True(score.ConsensusZ > 2.5f);
+        Assert.True(score.ClearsThreshold(1.55f));
+
+        // Echo dominance MUST block match regardless of how high ConsensusZ is.
+        SpeakerAsNormWindowScore echoScore = SpeakerAsNormScorer.Score(test, bank, bankStats, in testStats, isEchoDominated: true, minStd: 1e-3f);
+        Assert.True(echoScore.IsValid);
+        Assert.True(echoScore.BlockedByEchoDominance);
+        Assert.False(echoScore.ClearsThreshold(1.55f));
+    }
+
+    [Fact]
+    public async Task SpeakerVerifier_AsNormShadow_CachesTestStats_ComputesFreshForFused_CountsCandidateOnce_AndFailsSafeOnBadCohort()
+    {
+        const string digest = "78817ca21a9707ad886d50745162231027a09c997fbf2ecf741c5d8ff4db1bf8";
+        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-asnorm-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string cohortPath = Path.Combine(tempDir, "cohort.bin");
+        try
+        {
+            var rng = new Random(2026);
+            var cohortVectors = new List<float[]>(24);
+            for (int i = 0; i < 24; i++)
+            {
+                cohortVectors.Add(FakeSpeakerService.Normalize([
+                    (float)(rng.NextDouble() * 2 - 1),
+                    (float)(rng.NextDouble() * 2 - 1),
+                    (float)(rng.NextDouble() * 2 - 1),
+                    (float)(rng.NextDouble() * 2 - 1),
+                ]));
+            }
+            SpeakerAsNormCohort created = SpeakerAsNormCohort.CreateFromVectors("unit-cohort-24", digest, defaultTopK: 8, cohortVectors);
+            SpeakerAsNormCohort.SaveBinary(cohortPath, created, useFloat16: true);
+
+            using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f)
+            {
+                ModelId = "wespeaker_cnceleb_resnet34",
+                ModelDigest = digest,
+            };
+            service.SetCaptureEmbedding(OwnerBase);
+            SpeakerCaptureDescriptor descriptor = CreateDescriptor();
+            OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+
+            // 1. Switch-off vs Switch-on produces identical cosine decision.
+            var offOptions = new VoiceAssistantSpeakerOptions();
+            offOptions.Confirmation.Enable = true;
+            offOptions.Confirmation.WindowCount = 2;
+            offOptions.Confirmation.RequiredMatches = 2;
+            offOptions.Confirmation.MinimumSpeechMs = 150;
+            offOptions.Confirmation.RecentOwnerPriorMs = 0;
+            offOptions.Scoring.EnableAsNormShadow = false;
+            offOptions.Scoring.AsNormCohortPath = cohortPath;
+            SpeakerVerificationPolicy offPolicy = SpeakerVerificationPolicy.Create(service, offOptions, 16000, 1, new SpeakerPurposeSet(false, false, true));
+
+            var onOptions = offOptions.Clone();
+            onOptions.Scoring.EnableAsNormShadow = true;
+            onOptions.Scoring.AsNormShadowEarlyThreshold = 1.2f;
+            onOptions.Scoring.AsNormShadowLateThreshold = 1.0f;
+            SpeakerVerificationPolicy onPolicy = SpeakerVerificationPolicy.Create(service, onOptions, 16000, 1, new SpeakerPurposeSet(false, false, true));
+
+            SpeakerVerificationResult offResult;
+            using (var offVerifier = new SpeakerVerifier(service, offPolicy, variant, descriptor, NullLogger.Instance))
+            {
+                Assert.False(offVerifier.IsAsNormShadowActive);
+                offVerifier.Start();
+                try
+                {
+                    offVerifier.OnSpeakerCapture(CreateFrame(1, 0, CreateSpeechSamples(6000, 0.25f), descriptor.FrontendFingerprint));
+                    offResult = await offVerifier.WaitForDecisionAsync(
+                        new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 0, 6000, InputComplete: true, CandidateId: offVerifier.NewCandidateId()),
+                        TimeSpan.FromSeconds(2));
+                }
+                finally { await offVerifier.StopAsync(); }
+            }
+
+            using (var onVerifier = new SpeakerVerifier(service, onPolicy, variant, descriptor, NullLogger.Instance))
+            {
+                Assert.True(onVerifier.IsAsNormShadowActive);
+                SpeakerAsNormCohort cohort = onVerifier.AsNormCohort!;
+                long scansAfterStartup = cohort.ComputeCount; // Enroll-side precomputation only.
+                Assert.True(scansAfterStartup >= 3);
+
+                onVerifier.Start();
+                try
+                {
+                    onVerifier.OnSpeakerCapture(CreateFrame(1, 0, CreateSpeechSamples(4000, 0.25f), descriptor.FrontendFingerprint));
+                    SpeakerCandidateId candId = onVerifier.NewCandidateId();
+                    var singleWinQuery = new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 0, 4000, InputComplete: true, CandidateId: candId);
+                    SpeakerVerificationResult onResult1 = await onVerifier.WaitForDecisionAsync(singleWinQuery, TimeSpan.FromSeconds(2));
+                    Assert.Equal(offResult.Status, onResult1.Status);
+                    Assert.Equal(offResult.Score, onResult1.Score);
+
+                    // Worker computed cohort stats ONCE for [0,4000); re-evaluating the cached window MUST NOT trigger any new cohort scans!
+                    long scansAfterFirst = cohort.ComputeCount;
+                    Assert.Equal(scansAfterStartup + 1, scansAfterFirst);
+                    _ = onVerifier.Evaluate(singleWinQuery);
+                    _ = onVerifier.Evaluate(singleWinQuery);
+                    Assert.Equal(scansAfterFirst, cohort.ComputeCount);
+
+                    // Final shadow diagnostics MUST count the candidate strictly ONCE despite repeated Evaluate() calls.
+                    SpeakerVerificationDiagnosticsSnapshot snap = onVerifier.Diagnostics.Snapshot();
+                    Assert.Equal(1, snap.AsNormShadowCandidates);
+                    Assert.True(onVerifier.Diagnostics.LastShadowSummary.HasScore);
+
+                    // Adding a second window on a borderline (non-HC) candidate triggers Window 2 inference
+                    // AND multi-window fusion, which computes its OWN fresh cohort stats on the fused vector.
+                    service.SetCaptureEmbedding([0.72f, 0.6939f, 0f, 0f]);
+                    onVerifier.OnSpeakerCapture(CreateFrame(1, 6000, CreateSpeechSamples(6000, 0.25f), descriptor.FrontendFingerprint));
+                    var twoWinQuery = new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 6000, 12000, InputComplete: true, CandidateId: onVerifier.NewCandidateId());
+                    SpeakerVerificationResult fusedRes = await onVerifier.WaitForDecisionAsync(twoWinQuery, TimeSpan.FromSeconds(2));
+                    Assert.Equal(SpeakerVerificationStatus.Match, fusedRes.Status);
+                    Assert.True(fusedRes.ObservedWindows >= 2);
+                    // Two new raw windows (+2) + fused embedding fresh scan (+1) >= scansAfterFirst + 3.
+                    Assert.True(cohort.ComputeCount >= scansAfterFirst + 3);
+                    Assert.Equal(2, onVerifier.Diagnostics.Snapshot().AsNormShadowCandidates);
+                }
+                finally { await onVerifier.StopAsync(); }
+            }
+
+            // 2. Model digest mismatch safely disables AS-Norm shadow without breaking cosine verification.
+            service.ModelDigest = "0000000000000000000000000000000000000000000000000000000000000000";
+            using (var badDigestVerifier = new SpeakerVerifier(service, onPolicy, variant, descriptor, NullLogger.Instance))
+                Assert.False(badDigestVerifier.IsAsNormShadowActive);
+
+            // 3. Missing cohort path safely disables AS-Norm shadow.
+            var missingOptions = onOptions.Clone();
+            missingOptions.Scoring.AsNormCohortPath = Path.Combine(tempDir, "does-not-exist.bin");
+            SpeakerVerificationPolicy missingPolicy = SpeakerVerificationPolicy.Create(service, missingOptions, 16000, 1, new SpeakerPurposeSet(false, false, true));
+            service.ModelDigest = digest;
+            using (var missingVerifier = new SpeakerVerifier(service, missingPolicy, variant, descriptor, NullLogger.Instance))
+                Assert.False(missingVerifier.IsAsNormShadowActive);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SpeakerAsNormEventCalibrator_CrossCorpusSharedFarBudget_BoundsEventFarAcrossCorpora()
+    {
+        var rng = new Random(909);
+        List<SpeakerAsNormEventTrial> MakeCorpus(float impostorShift, int targets, int impostors)
+        {
+            var trials = new List<SpeakerAsNormEventTrial>(targets + impostors);
+            for (int i = 0; i < targets; i++)
+            {
+                float early = 2.6f + (float)(rng.NextDouble() * 1.4 - 0.5);
+                float final = early + 0.6f + (float)(rng.NextDouble() * 0.4);
+                trials.Add(new SpeakerAsNormEventTrial(early, final, IsTarget: true));
+            }
+            for (int i = 0; i < impostors; i++)
+            {
+                // Independent early/final impostor tails demonstrate why independent-OR inflates FAR while shared budget holds.
+                float early = impostorShift + (float)(rng.NextDouble() * 2.2 - 1.1);
+                float final = impostorShift + (float)(rng.NextDouble() * 2.2 - 1.1);
+                trials.Add(new SpeakerAsNormEventTrial(early, final, IsTarget: false));
+            }
+            return trials;
+        }
+
+        List<SpeakerAsNormEventTrial> devA = MakeCorpus(impostorShift: 0.0f, targets: 200, impostors: 2000);
+        List<SpeakerAsNormEventTrial> devB = MakeCorpus(impostorShift: 0.35f, targets: 200, impostors: 2000);
+        List<SpeakerAsNormEventTrial> heldOutC = MakeCorpus(impostorShift: 0.25f, targets: 200, impostors: 2000);
+
+        SpeakerAsNormEventCalibration calibrated = SpeakerAsNormEventCalibrator.CalibrateCrossCorpus([devA, devB], targetDevFar: 0.005, earlyFarShare: 0.20);
+        Assert.True(calibrated.EarlyThreshold >= calibrated.LateThreshold);
+
+        // Both development corpora must individually satisfy the <= 0.5% event FAR cap under the shared frozen thresholds.
+        SpeakerAsNormEventCalibration evalA = SpeakerAsNormEventCalibrator.EvaluateFrozen(devA, calibrated.EarlyThreshold, calibrated.LateThreshold);
+        SpeakerAsNormEventCalibration evalB = SpeakerAsNormEventCalibrator.EvaluateFrozen(devB, calibrated.EarlyThreshold, calibrated.LateThreshold);
+        SpeakerAsNormEventCalibration evalC = SpeakerAsNormEventCalibrator.EvaluateFrozen(heldOutC, calibrated.EarlyThreshold, calibrated.LateThreshold);
+
+        Assert.True(evalA.EvaluatedFar <= 0.005);
+        Assert.True(evalB.EvaluatedFar <= 0.005);
+        Assert.True(evalC.EvaluatedFar < 0.01);
+        Assert.True(evalC.EvaluatedFrr < 0.05);
+        Assert.True(evalC.TargetEarlyAcceptRate > 0.50);
+    }
 }

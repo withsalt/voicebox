@@ -20,6 +20,12 @@ internal interface ISpeakerVerifier : ISpeakerCaptureFrameSink, IDisposable
 
     ReadOnlyMemory<float> OwnerConditioningEmbedding => ReadOnlyMemory<float>.Empty;
 
+    string? OwnerConditioningModelId => null;
+
+    string? OwnerConditioningModelDigest => null;
+
+    int OwnerConditioningWindowMs => 0;
+
     void Start();
 
     Task StopAsync(CancellationToken cancellationToken = default);

@@ -8,14 +8,17 @@ using VoiceBox.Core.Services.SpeakerService;
 namespace VoiceBox.Assistant.Modules.Speaker.Profiles;
 
 /// <summary>
-/// owner-speaker-profile-v2 persistence. Only format 6 is readable; every earlier format, and
-/// in particular the retired <c>processed-capture-v1</c> tap, is rejected so identity-tap audio is
-/// never compared against a profile enrolled on the final processed audio path.
+/// Owner speaker profile persistence. Writes <c>owner-speaker-profile-v3</c> (format 7) with
+/// isolated DTD conditioning embedding and optional device-bound channel mean FBank prior, remains
+/// read-compatible with <c>owner-speaker-profile-v2</c> (format 6), rejects retired pre-v2 taps,
+/// and preserves a backup copy before overwriting any unknown higher-version profile file.
 /// </summary>
 public static class SpeakerProfileStore
 {
-    public const int CurrentFormatVersion = 6;
-    public const string CurrentSchema = "owner-speaker-profile-v2";
+    public const int LegacyV2FormatVersion = 6;
+    public const string LegacyV2Schema = "owner-speaker-profile-v2";
+    public const int CurrentFormatVersion = 7;
+    public const string CurrentSchema = "owner-speaker-profile-v3";
     public const string RetiredProcessedCaptureTap = "processed-capture-v1";
     private const int MaxProfileBytes = 512 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -45,6 +48,8 @@ public static class SpeakerProfileStore
             throw new InvalidOperationException($"Cannot resolve speaker profile directory from '{path}'.");
 
         Directory.CreateDirectory(directory);
+        PreserveUnknownHigherVersionBackup(fullPath);
+
         string tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
         ProfileDocument document = Encode(profile);
         try
@@ -67,6 +72,35 @@ public static class SpeakerProfileStore
         {
             try { File.Delete(tempPath); }
             catch { }
+        }
+    }
+
+    /// <summary>Peeks the format version and schema of an existing profile file without validating embeddings.</summary>
+    public static bool TryPeekProfileVersion(string path, out int formatVersion, out string? schema)
+    {
+        formatVersion = 0;
+        schema = null;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return false;
+
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length is <= 0 or > MaxProfileBytes)
+                return false;
+            using JsonDocument doc = JsonDocument.Parse(stream);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return false;
+            if (root.TryGetProperty("formatVersion", out JsonElement ver) && ver.TryGetInt32(out int v))
+                formatVersion = v;
+            if (root.TryGetProperty("schema", out JsonElement sch) && sch.ValueKind == JsonValueKind.String)
+                schema = sch.GetString();
+            return formatVersion > 0 || schema is not null;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -114,14 +148,29 @@ public static class SpeakerProfileStore
     public static SpeakerProfileProvider DescribeProvider(ISpeakerService service)
     {
         ArgumentNullException.ThrowIfNull(service);
+        string digest = !string.IsNullOrWhiteSpace(service.ModelDigest)
+            ? service.ModelDigest.Trim().ToLowerInvariant()
+            : SpeakerCaptureDescriptor.Unknown;
         return new SpeakerProfileProvider(
             ServiceId: service.GetType().Name,
             ServiceType: service.GetType().FullName ?? service.GetType().Name,
-            ModelDigest: SpeakerCaptureDescriptor.Unknown,
+            ModelDigest: digest,
             SampleRate: service.SampleRate,
             EmbeddingSize: service.EmbeddingSize,
             WindowSamples: service.StreamingWindowSamples,
             HopSamples: service.StreamingHopSamples);
+    }
+
+    private static string? PreserveUnknownHigherVersionBackup(string fullPath)
+    {
+        if (!TryPeekProfileVersion(fullPath, out int existingVersion, out _) || existingVersion <= CurrentFormatVersion)
+            return null;
+
+        string backupPath = $"{fullPath}.v{existingVersion}.bak";
+        if (File.Exists(backupPath))
+            backupPath = $"{fullPath}.v{existingVersion}.{DateTimeOffset.UtcNow:yyyyMMddHHmmss}.bak";
+        File.Copy(fullPath, backupPath, overwrite: false);
+        return backupPath;
     }
 
     private static void ValidateProfileForProvider(OwnerSpeakerProfile profile, ISpeakerService service, string path)
@@ -135,6 +184,12 @@ public static class SpeakerProfileStore
         {
             throw new InvalidDataException(
                 $"Speaker profile '{path}' was created for '{provider.ServiceType}', current service is '{serviceType}'.");
+        }
+        if (HasKnownDigest(provider.ModelDigest) && HasKnownDigest(service.ModelDigest)
+            && !string.Equals(provider.ModelDigest, service.ModelDigest, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                $"Speaker profile '{path}' model digest '{provider.ModelDigest}' does not match active service digest '{service.ModelDigest}'.");
         }
         if (provider.SampleRate != service.SampleRate)
             throw new InvalidDataException(
@@ -153,6 +208,7 @@ public static class SpeakerProfileStore
         if (profile.Variants.Count > OwnerSpeakerProfile.MaxVariants)
             throw new InvalidDataException($"Speaker profile '{path}' has more than {OwnerSpeakerProfile.MaxVariants} variants.");
 
+        int? expectedFeatureDim = service is ISpeakerFeatureService featureService ? featureService.FeatureDim : null;
         var fingerprints = new HashSet<string>(StringComparer.Ordinal);
         foreach (OwnerSpeakerProfileVariant variant in profile.Variants)
         {
@@ -190,8 +246,20 @@ public static class SpeakerProfileStore
                     ValidateEmbedding(prototype.Embedding, provider.EmbeddingSize, $"{path}:{variant.VariantId}:{bankKind}:{prototype.Id}");
                 }
             }
+
+            if (variant.ConditioningEmbedding is not null)
+                ValidateEmbedding(variant.ConditioningEmbedding, provider.EmbeddingSize, $"{path}:{variant.VariantId}:conditioningEmbedding");
+
+            if (variant.ChannelMeanFbank is not null)
+                ValidateFeatureMean(variant.ChannelMeanFbank, expectedFeatureDim, $"{path}:{variant.VariantId}:channelMeanFbank");
+
+            if (variant.ChannelMeanFrameCount < 0)
+                throw new InvalidDataException($"Speaker profile '{path}' variant '{variant.VariantId}' has negative channelMeanFrameCount.");
         }
     }
+
+    private static bool HasKnownDigest(string? digest)
+        => !string.IsNullOrWhiteSpace(digest) && !string.Equals(digest, SpeakerCaptureDescriptor.Unknown, StringComparison.OrdinalIgnoreCase);
 
     private static ProfileDocument ReadDocument(string path)
     {
@@ -219,12 +287,14 @@ public static class SpeakerProfileStore
 
     private static OwnerSpeakerProfile Decode(ProfileDocument document, ISpeakerService service, string path)
     {
-        if (document.FormatVersion != CurrentFormatVersion || !string.Equals(document.Schema, CurrentSchema, StringComparison.Ordinal))
+        bool isV3 = document.FormatVersion == CurrentFormatVersion && string.Equals(document.Schema, CurrentSchema, StringComparison.Ordinal);
+        bool isV2 = document.FormatVersion == LegacyV2FormatVersion && string.Equals(document.Schema, LegacyV2Schema, StringComparison.Ordinal);
+        if (!isV3 && !isV2)
         {
             throw new InvalidDataException(
                 $"Speaker profile '{path}' uses unsupported format version {document.FormatVersion} " +
-                $"('{document.Schema ?? document.AudioTap ?? "unknown"}'). Only {CurrentSchema} (format {CurrentFormatVersion}) " +
-                "is accepted; please re-enroll the owner.");
+                $"('{document.Schema ?? document.AudioTap ?? "unknown"}'). Supported formats are " +
+                $"{LegacyV2Schema} (format {LegacyV2FormatVersion}) and {CurrentSchema} (format {CurrentFormatVersion}); please re-enroll the owner.");
         }
         if (document.Provider is null)
             throw new InvalidDataException($"Speaker profile '{path}' has no provider section.");
@@ -269,6 +339,13 @@ public static class SpeakerProfileStore
                 }
             }
 
+            float[]? conditioning = variant.ConditioningEmbedding is not null
+                ? DecodeEmbedding(variant.ConditioningEmbedding, provider.EmbeddingSize, $"{path}:{variant.VariantId}:conditioningEmbedding")
+                : null;
+            float[]? channelMean = variant.ChannelMeanFbank is not null
+                ? DecodeFeatureVector(variant.ChannelMeanFbank, $"{path}:{variant.VariantId}:channelMeanFbank")
+                : null;
+
             variants.Add(new OwnerSpeakerProfileVariant(
                 variant.VariantId ?? string.Empty,
                 variant.FrontendFingerprint ?? string.Empty,
@@ -283,7 +360,11 @@ public static class SpeakerProfileStore
                         variant.Quality.PairwiseP10,
                         variant.Quality.PairwiseMedian,
                         variant.Quality.ConfirmationMinScore,
-                        variant.Quality.WithinSpeakerSpread)));
+                        variant.Quality.WithinSpeakerSpread),
+                conditioning,
+                channelMean,
+                string.IsNullOrWhiteSpace(variant.CaptureDeviceId) ? null : variant.CaptureDeviceId,
+                variant.ChannelMeanFrameCount));
         }
 
         var profile = new OwnerSpeakerProfile(document.SpeakerId ?? string.Empty, document.CreatedAt, provider, variants.AsReadOnly());
@@ -336,6 +417,10 @@ public static class SpeakerProfileStore
                     ConfirmationMinScore = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).ConfirmationMinScore,
                     WithinSpeakerSpread = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).WithinSpeakerSpread,
                 },
+                ConditioningEmbedding = variant.ConditioningEmbedding is { Length: > 0 } cond ? EncodeEmbedding(cond) : null,
+                ChannelMeanFbank = variant.ChannelMeanFbank is { Length: > 0 } mean ? EncodeEmbedding(mean) : null,
+                CaptureDeviceId = string.IsNullOrWhiteSpace(variant.CaptureDeviceId) ? null : variant.CaptureDeviceId,
+                ChannelMeanFrameCount = variant.ChannelMeanFrameCount,
             }).ToList(),
         };
 
@@ -390,6 +475,41 @@ public static class SpeakerProfileStore
         return embedding;
     }
 
+    private static float[] DecodeFeatureVector(string encoded, string source)
+    {
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(encoded); }
+        catch (FormatException ex)
+        {
+            throw new InvalidDataException($"Speaker feature vector from '{source}' is not valid Base64.", ex);
+        }
+        if (bytes.Length == 0 || bytes.Length % sizeof(float) != 0)
+            throw new InvalidDataException($"Speaker feature vector from '{source}' byte length {bytes.Length} is invalid.");
+
+        int length = bytes.Length / sizeof(float);
+        var values = new float[length];
+        for (int i = 0; i < length; i++)
+        {
+            int bits = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(i * sizeof(float), sizeof(float)));
+            values[i] = BitConverter.Int32BitsToSingle(bits);
+        }
+        ValidateFeatureMean(values, expectedFeatureDim: null, source);
+        return values;
+    }
+
+    private static void ValidateFeatureMean(ReadOnlySpan<float> mean, int? expectedFeatureDim, string source)
+    {
+        if (mean.IsEmpty)
+            throw new InvalidDataException($"Channel mean FBank from '{source}' is empty.");
+        if (expectedFeatureDim.HasValue && mean.Length != expectedFeatureDim.Value)
+            throw new InvalidDataException($"Channel mean FBank from '{source}' has {mean.Length} dimensions; expected {expectedFeatureDim.Value}.");
+        for (int i = 0; i < mean.Length; i++)
+        {
+            if (!float.IsFinite(mean[i]))
+                throw new InvalidDataException($"Channel mean FBank from '{source}' contains non-finite values.");
+        }
+    }
+
     internal static void ValidateEmbedding(ReadOnlySpan<float> embedding, int embeddingSize, string source)
     {
         if (embedding.Length != embeddingSize)
@@ -442,6 +562,10 @@ public static class SpeakerProfileStore
         public DateTimeOffset CreatedAt { get; set; }
         public Dictionary<string, BankDocument>? Banks { get; set; }
         public QualityDocument? Quality { get; set; }
+        public string? ConditioningEmbedding { get; set; }
+        public string? ChannelMeanFbank { get; set; }
+        public string? CaptureDeviceId { get; set; }
+        public int ChannelMeanFrameCount { get; set; }
     }
 
     private sealed class BankDocument

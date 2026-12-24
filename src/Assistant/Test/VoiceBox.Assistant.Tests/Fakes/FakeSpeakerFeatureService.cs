@@ -11,6 +11,7 @@ internal sealed class FakeSpeakerFeatureService : ISpeakerFeatureService
     private int _computedFrameCount;
     private int _lastFeatureFrameCount;
     private int _lastChannelMeanLength;
+    private float[]? _lastChannelMean;
     private float _lastCmnShrinkageFrames;
     private float[] _captureEmbedding;
 
@@ -46,6 +47,7 @@ internal sealed class FakeSpeakerFeatureService : ISpeakerFeatureService
     public int ComputedFrameCount => Volatile.Read(ref _computedFrameCount);
     public int LastFeatureFrameCount => Volatile.Read(ref _lastFeatureFrameCount);
     public int LastChannelMeanLength => Volatile.Read(ref _lastChannelMeanLength);
+    public float[]? LastChannelMean => Volatile.Read(ref _lastChannelMean);
     public float LastCmnShrinkageFrames => Volatile.Read(ref _lastCmnShrinkageFrames);
     public IReadOnlyCollection<string> EnrolledSpeakers => Array.Empty<string>();
     public event EventHandler<SpeakerEventArgs>? OnResult;
@@ -91,6 +93,7 @@ internal sealed class FakeSpeakerFeatureService : ISpeakerFeatureService
         Interlocked.Increment(ref _featureExtractCallCount);
         Volatile.Write(ref _lastFeatureFrameCount, frameCount);
         Volatile.Write(ref _lastChannelMeanLength, channelMeanReference.Length);
+        Volatile.Write(ref _lastChannelMean, channelMeanReference.IsEmpty ? null : channelMeanReference.ToArray());
         Volatile.Write(ref _lastCmnShrinkageFrames, cmnShrinkageReferenceFrames);
         float[] vector = Volatile.Read(ref _captureEmbedding);
         return (float[])vector.Clone();

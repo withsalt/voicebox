@@ -4,6 +4,7 @@ public enum SpeakerEnrollmentStage
 {
     PreparingFrontend,
     CleanEnrollment,
+    WakeupPhraseEnrollment,
     DoubleTalkEnrollment,
     CleanConfirmation,
     DoubleTalkConfirmation,

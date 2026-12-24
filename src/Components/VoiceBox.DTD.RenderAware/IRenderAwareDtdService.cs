@@ -32,6 +32,12 @@ public interface IRenderAwareDtdService : IDisposable
     /// <summary>Expected SHA-256 hex digest of the speaker encoder declared in model metadata, if present.</summary>
     string? ExpectedSpeakerEncoderSha256 => null;
 
+    /// <summary>Expected speaker encoder identifier declared in model metadata, if present.</summary>
+    string? ExpectedSpeakerEncoderId => null;
+
+    /// <summary>Expected speaker enrollment window duration in milliseconds declared in model metadata, if present.</summary>
+    int? ExpectedEnrollmentWindowMs => null;
+
     /// <summary>
     /// Adds one synchronized microphone/render hop and returns the resulting observation.
     /// Returns <see langword="null"/> while the overlap window is not ready; this normally occurs

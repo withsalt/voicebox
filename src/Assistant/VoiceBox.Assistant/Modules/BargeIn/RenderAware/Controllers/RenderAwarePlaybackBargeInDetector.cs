@@ -344,6 +344,10 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
 
     public string? ExpectedSpeakerEncoderSha256 => _dtd.ExpectedSpeakerEncoderSha256;
 
+    public string? ExpectedSpeakerEncoderId => _dtd.ExpectedSpeakerEncoderId;
+
+    public int? ExpectedEnrollmentWindowMs => _dtd.ExpectedEnrollmentWindowMs;
+
     public void SetSpeakerEmbedding(ReadOnlySpan<float> embedding)
     {
         lock (_sync)

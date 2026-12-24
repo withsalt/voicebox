@@ -125,6 +125,8 @@ internal sealed class RenderAwareDtdOnnxRunner : IDisposable
             CmnStateLength = contract.IsV2SpeakerConditioned ? contract.StateCmnShape![1] : 0;
             SpeakerEmbeddingDimension = contract.SpeakerEmbeddingDim;
             ExpectedSpeakerEncoderSha256 = contract.SpeakerEncoderSha256;
+            ExpectedSpeakerEncoderId = contract.SpeakerEncoderId;
+            ExpectedEnrollmentWindowMs = contract.EnrollmentWindowMs;
 
             long[] stateNearShape = [contract.StateNearShape[0], contract.StateNearShape[1], contract.StateNearShape[2]];
             var stateNearA = new float[StateLength];
@@ -313,6 +315,10 @@ internal sealed class RenderAwareDtdOnnxRunner : IDisposable
     internal int CmnStateLength { get; }
     internal int SpeakerEmbeddingDimension { get; }
     internal string? ExpectedSpeakerEncoderSha256 { get; }
+
+    internal string? ExpectedSpeakerEncoderId { get; }
+
+    internal int? ExpectedEnrollmentWindowMs { get; }
 
     public void SetHasAfterAec(bool hasAfterAec)
     {
@@ -592,7 +598,21 @@ internal sealed class RenderAwareDtdOnnxRunner : IDisposable
             RequireMetadata(metadata, "state_cmn_shape", string.Join(",", cmnShape), modelPath);
             RequireMetadata(metadata, "speaker_embedding_dim", embShape[1].ToString(), modelPath);
             metadata.TryGetValue("speaker_encoder_sha256", out string? encoderSha);
-            return new ContractInfo(true, stateNearShape, stateSpkShape, cmnShape, embShape[1], string.IsNullOrWhiteSpace(encoderSha) ? null : encoderSha);
+            metadata.TryGetValue("speaker_encoder_id", out string? encoderId);
+            int? enrollmentWindowMs = metadata.TryGetValue("enrollment_window_ms", out string? windowStr)
+                && int.TryParse(windowStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsedWindowMs)
+                && parsedWindowMs > 0
+                ? parsedWindowMs
+                : null;
+            return new ContractInfo(
+                true,
+                stateNearShape,
+                stateSpkShape,
+                cmnShape,
+                embShape[1],
+                string.IsNullOrWhiteSpace(encoderSha) ? null : encoderSha,
+                string.IsNullOrWhiteSpace(encoderId) ? null : encoderId,
+                enrollmentWindowMs);
         }
 
         throw new InvalidOperationException(
@@ -657,5 +677,7 @@ internal sealed class RenderAwareDtdOnnxRunner : IDisposable
         int[]? StateSpkShape,
         int[]? StateCmnShape,
         int SpeakerEmbeddingDim,
-        string? SpeakerEncoderSha256);
+        string? SpeakerEncoderSha256,
+        string? SpeakerEncoderId = null,
+        int? EnrollmentWindowMs = null);
 }

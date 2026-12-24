@@ -32,6 +32,15 @@ namespace VoiceBox.Core.Services.SpeakerService
         /// <summary>相邻流式结果结束点之间的实际样本步长。</summary>
         int StreamingHopSamples { get; }
 
+        /// <summary>模型唯一标识（如 <c>wespeaker_cnceleb_resnet34</c>）；未声明时返回 null。</summary>
+        string? ModelId => null;
+
+        /// <summary>当前已加载模型文件的 SHA-256 十六进制摘要（小写）；未提供时返回 null。</summary>
+        string? ModelDigest => null;
+
+        /// <summary>与当前模型绑定的 AS-Norm 背景库文件路径（可选）；未随模型提供时返回 null。</summary>
+        string? CohortPath => null;
+
         /// <summary>
         /// 提取整段音频的说话人 embedding (L2 归一化)。
         /// 输入: 单声道 float32 [-1, 1], 采样率须与服务配置一致。

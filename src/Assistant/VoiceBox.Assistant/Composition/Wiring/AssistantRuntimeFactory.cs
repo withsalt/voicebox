@@ -20,6 +20,7 @@ using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.TurnBoundary.Adapters;
 using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
@@ -139,11 +140,43 @@ internal static class AssistantRuntimeFactory
                 $"but the active speaker profile provides {ownerEmbedding.Length}-dim embeddings.");
         }
 
+        if (!SpeakerEmbeddingMath.IsFiniteNonZero(ownerEmbedding.Span))
+            throw new AssistantCompositionException("VBX-COMP-014", "Speaker-conditioned DTD conditioning embedding is zero or contains non-finite values.");
+
+        if (!string.IsNullOrWhiteSpace(detector.ExpectedSpeakerEncoderId)
+            && !string.Equals(speaker.OwnerConditioningModelId, detector.ExpectedSpeakerEncoderId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new AssistantCompositionException(
+                "VBX-COMP-014",
+                $"Speaker-conditioned DTD expects encoder '{detector.ExpectedSpeakerEncoderId}', " +
+                $"but active speaker service reports '{speaker.OwnerConditioningModelId ?? "unknown"}'.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(detector.ExpectedSpeakerEncoderSha256)
+            && !string.Equals(speaker.OwnerConditioningModelDigest, detector.ExpectedSpeakerEncoderSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new AssistantCompositionException(
+                "VBX-COMP-014",
+                $"Speaker-conditioned DTD expects encoder SHA-256 '{detector.ExpectedSpeakerEncoderSha256}', " +
+                $"but active speaker service reports '{speaker.OwnerConditioningModelDigest ?? "unknown"}'.");
+        }
+
+        if (detector.ExpectedEnrollmentWindowMs is { } expectedWindowMs && expectedWindowMs > 0
+            && Math.Abs(speaker.OwnerConditioningWindowMs - expectedWindowMs) > 25)
+        {
+            throw new AssistantCompositionException(
+                "VBX-COMP-014",
+                $"Speaker-conditioned DTD expects ~{expectedWindowMs}ms conditioning windows, " +
+                $"but active speaker service uses {speaker.OwnerConditioningWindowMs}ms windows.");
+        }
+
         detector.SetSpeakerEmbedding(ownerEmbedding.Span);
         logger.LogDebug(
-            "Speaker-conditioned render-aware DTD activated with {EmbeddingDim}-dim owner embedding (expected encoder sha256={EncoderSha256}).",
+            "Speaker-conditioned render-aware DTD activated with {EmbeddingDim}-dim owner embedding (encoder={EncoderId}, sha256={EncoderSha256}, windowMs={WindowMs}).",
             ownerEmbedding.Length,
-            detector.ExpectedSpeakerEncoderSha256 ?? "unspecified");
+            speaker.OwnerConditioningModelId ?? "unspecified",
+            detector.ExpectedSpeakerEncoderSha256 ?? "unspecified",
+            speaker.OwnerConditioningWindowMs);
     }
 
     private static VoiceAssistantCompositionServices WireRuntime(

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.ObjectModel;
+using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -29,6 +30,7 @@ namespace VoiceBox.Speaker.CampPlus
     {
         private readonly ILogger<CampPlusSpeakerService> _logger;
         private readonly CampPlusModelConfig _config;
+        private readonly string _modelDigest;
         private readonly CampPlusOnnxRunner _runner;
         private readonly StreamingKaldiFbank _fbank;
         private readonly Dictionary<string, float[]> _profiles = new(StringComparer.Ordinal);
@@ -79,6 +81,12 @@ namespace VoiceBox.Speaker.CampPlus
         public int FrameShiftSamples => StreamingKaldiFbank.FrameShift;
 
         /// <inheritdoc/>
+        public string? ModelId => "campplus_sv_zh_cn";
+
+        /// <inheritdoc/>
+        public string? ModelDigest => _modelDigest;
+
+        /// <inheritdoc/>
         public IReadOnlyCollection<string> EnrolledSpeakers
         {
             get { lock (_lock) return _profiles.Keys.ToArray(); }
@@ -122,6 +130,8 @@ namespace VoiceBox.Speaker.CampPlus
             string modelPath = Path.Combine(modelDir, _config.ModelFile);
             if (!File.Exists(modelPath))
                 throw new FileNotFoundException($"CampPlus model file not found: {modelPath}");
+            using (FileStream digestStream = File.OpenRead(modelPath))
+                _modelDigest = Convert.ToHexString(SHA256.HashData(digestStream)).ToLowerInvariant();
 
             _threshold = effectiveOptions.Threshold ?? _config.Threshold;
             _scoreSmoothing = effectiveOptions.ScoreSmoothing;

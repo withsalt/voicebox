@@ -43,6 +43,36 @@ public sealed class SpeakerScoringOptions
     public float CmnShrinkageReferenceSeconds { get; set; } = 1.0f;
 
     /// <summary>
+    /// 是否在物理采集设备、前端指纹、模型与特征维度完全匹配时，使用注册期保存的干净 FBank 信道均值先验预热首窗 Shrinkage CMN。
+    /// 设备未知或失配时自动停用并退回纯动态均值。默认开启。
+    /// </summary>
+    public bool EnableChannelMeanPrior { get; set; } = true;
+
+    /// <summary>注册期信道均值先验的等效帧权重（10ms/帧）。0 表示停用预热。默认 100。</summary>
+    public float ChannelMeanPriorWeightFrames { get; set; } = 100f;
+
+    /// <summary>
+    /// 是否在 SingleTalk 路径启用逐原型 AS-Norm 旁路观测（Shadow）。开启后保留原余弦授权逻辑 100% 不变，
+    /// 仅在独立 Z-score 尺度记录旁路得分与假设判定；关闭时零额外计算且结果与原版逐位一致。默认关闭。
+    /// </summary>
+    public bool EnableAsNormShadow { get; set; }
+
+    /// <summary>可选外部 AS-Norm 背景库（VBXC 二进制格式）路径；为空时自动使用当前 speaker provider 随模型携带的背景库。</summary>
+    public string? AsNormCohortPath { get; set; }
+
+    /// <summary>AS-Norm 取最相似背景说话人数 Top-K；0 表示采用背景库文件头默认值（如 50）。</summary>
+    public int AsNormTopK { get; set; }
+
+    /// <summary>AS-Norm 背景库标准差下限，低于该值视为异常并退出旁路归一化。默认 0.001。</summary>
+    public float AsNormMinStd { get; set; } = 1e-3f;
+
+    /// <summary>AS-Norm 旁路早段检查点独立 Z-score 阈值（不与 [-1,1] 余弦阈值混用）。默认 2.20。</summary>
+    public float AsNormShadowEarlyThreshold { get; set; } = 2.20f;
+
+    /// <summary>AS-Norm 旁路终态/融合检查点独立 Z-score 阈值（不与 [-1,1] 余弦阈值混用）。默认 1.55。</summary>
+    public float AsNormShadowLateThreshold { get; set; } = 1.55f;
+
+    /// <summary>
     /// 连续对话存在有效近期主人先验时，针对短语音（&lt; QmfDurationReferenceSeconds）的最大阈值放宽量。
     /// 仅在已建立近期主人先验且无竞争者/回声主导时生效；0 表示关闭。默认 0.06。
     /// </summary>
@@ -68,6 +98,14 @@ public sealed class SpeakerScoringOptions
         RenderActiveRms = RenderActiveRms,
         MaxCompetitorPrototypes = MaxCompetitorPrototypes,
         CmnShrinkageReferenceSeconds = CmnShrinkageReferenceSeconds,
+        EnableChannelMeanPrior = EnableChannelMeanPrior,
+        ChannelMeanPriorWeightFrames = ChannelMeanPriorWeightFrames,
+        EnableAsNormShadow = EnableAsNormShadow,
+        AsNormCohortPath = AsNormCohortPath,
+        AsNormTopK = AsNormTopK,
+        AsNormMinStd = AsNormMinStd,
+        AsNormShadowEarlyThreshold = AsNormShadowEarlyThreshold,
+        AsNormShadowLateThreshold = AsNormShadowLateThreshold,
         ShortUtterancePriorThresholdRelaxation = ShortUtterancePriorThresholdRelaxation,
         EnableSessionOwnerAdaptation = EnableSessionOwnerAdaptation,
     };

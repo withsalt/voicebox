@@ -19,6 +19,7 @@
     <None Remove="runtimes\models\speaker\wespeaker\**\*.ini" />
     <None Remove="runtimes\models\speaker\wespeaker\**\*.md" />
     <None Remove="runtimes\models\speaker\wespeaker\**\*.txt" />
+    <None Remove="runtimes\models\speaker\wespeaker\**\*.bin" />
     <None Include="runtimes\models\speaker\wespeaker\**\*.onnx" Pack="true" PackagePath="runtimes\models\speaker\wespeaker\">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
@@ -29,6 +30,9 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Include="runtimes\models\speaker\wespeaker\**\*.txt" Pack="true" PackagePath="runtimes\models\speaker\wespeaker\">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="runtimes\models\speaker\wespeaker\**\*.bin" Pack="true" PackagePath="runtimes\models\speaker\wespeaker\">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

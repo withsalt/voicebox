@@ -562,6 +562,134 @@ public sealed class SpeakerPhase1OptimizationTests
         Assert.Null(session.TetheredCentroid);
     }
 
+    [Fact]
+    public void SpeakerFeatureCache_EnrolledChannelMeanPrior_PreWarmsFirstWindowAndSurvivesResetAndGap()
+    {
+        using var featureService = new FakeSpeakerFeatureService(sampleRate: 16000, embeddingSize: 4, windowSamples: 8000, hopSamples: 3200, featureDim: 8);
+        var timeline = new SpeakerAudioTimelineBuffer(capacitySamples: 32000, sampleRate: 16000);
+        float[] prior = [-12.5f, -10.0f, -8.25f, -6.5f, -5.0f, -4.25f, -3.5f, -2.0f];
+        var cache = new SpeakerFeatureCache(featureService, timeline.Capacity, prior, enrolledPriorWeightFrames: 100f);
+        Assert.True(cache.HasEnrolledPrior);
+
+        // Before any live frames: prior alone already warms Shrinkage CMN with full maturity.
+        var meanOut = new float[featureService.FeatureDim];
+        Assert.True(cache.TryGetChannelMean(meanOut, baseShrinkageReferenceFrames: 100f, out float shrinkageBeforeLive));
+        Assert.Equal(100f, shrinkageBeforeLive, precision: 2);
+        Assert.Equal(prior, meanOut);
+
+        // Utterance 1 (48 frames): posterior blends 100-frame prior with 48 live frames instead of degenerating to mu_seg.
+        float[] cleanSpeech = CreateSpeechSamples(8000, amplitude: 0.25f);
+        Assert.True(timeline.Append(CreateFrame(streamEpoch: 1, startSample: 0, cleanSpeech, "fp", renderRms: 0f)));
+        var feats = new float[48 * featureService.FeatureDim];
+        Assert.True(cache.TryExtractContiguousFeatures(timeline, 1, 0, 8000, updateChannelMean: true, 0.01f, 0.02f, feats, out int frames, out _));
+        Assert.Equal(48, frames);
+        Assert.Equal(48, cache.CalibratedChannelFrames);
+        Assert.True(cache.TryGetChannelMean(meanOut, baseShrinkageReferenceFrames: 100f, out float shrinkageAfterFirst));
+        Assert.Equal(100f, shrinkageAfterFirst, precision: 2);
+        // Mean must lie strictly between prior[0] (-12.5) and live frame feature (~0.28).
+        Assert.InRange(meanOut[0], prior[0] + 0.5f, feats[0] - 0.5f);
+
+        // Stream reset / timeline gap clears live frames to 0 while keeping immutable device prior intact.
+        cache.Reset();
+        Assert.Equal(0, cache.CalibratedChannelFrames);
+        Assert.True(cache.TryGetChannelMean(meanOut, baseShrinkageReferenceFrames: 100f, out _));
+        Assert.Equal(prior, meanOut);
+
+        // Backward jump in timeline resets live state while preserving enrolled prior.
+        Assert.True(timeline.Append(CreateFrame(streamEpoch: 1, startSample: 0, cleanSpeech, "fp", renderRms: 0f), out _, out _, out bool timelineReset));
+        Assert.True(timelineReset);
+        Assert.True(cache.TryExtractContiguousFeatures(timeline, 1, 0, 8000, updateChannelMean: false, 0.01f, 0.02f, feats, out _, out _));
+        Assert.Equal(0, cache.CalibratedChannelFrames);
+        Assert.True(cache.TryGetChannelMean(meanOut, baseShrinkageReferenceFrames: 100f, out _));
+        Assert.Equal(prior, meanOut);
+    }
+
+    [Fact]
+    public async Task SpeakerVerifier_ChannelMeanPrior_GatedByPhysicalCaptureDeviceAndRoundTripsUnnormalized()
+    {
+        using var featureService = new FakeSpeakerFeatureService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 1600, threshold: 0.65f, featureDim: 8);
+        featureService.SetCaptureEmbedding(OwnerClean);
+
+        SpeakerCaptureDescriptor deviceA = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null, captureDeviceId: "WASAPI:USB-Mic-A");
+        SpeakerCaptureDescriptor deviceB = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null, captureDeviceId: "WASAPI:Headset-B");
+        SpeakerCaptureDescriptor unknownDevice = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null, captureDeviceId: null);
+
+        // Unnormalized negative log-mel mean (L2 norm != 1).
+        float[] enrolledPrior = [-14.0f, -12.0f, -10.0f, -8.0f, -6.0f, -4.0f, -2.0f, -1.0f];
+        var variant = CreateVariant(deviceA, OwnerClean, OwnerClean) with
+        {
+            ChannelMeanFbank = enrolledPrior,
+            CaptureDeviceId = deviceA.CaptureDeviceId,
+            ChannelMeanFrameCount = 500,
+        };
+
+        // Round-trip through SpeakerProfileStore preserves unnormalized FBank mean & CaptureDeviceId.
+        string tempPath = Path.Combine(Path.GetTempPath(), $"vbx-chmean-{Guid.NewGuid():N}.json");
+        try
+        {
+            var profile = new OwnerSpeakerProfile(OwnerSpeakerProfile.OwnerSpeakerId, DateTimeOffset.UtcNow, SpeakerProfileStore.DescribeProvider(featureService), [variant]);
+            await SpeakerProfileStore.SaveAsync(featureService, tempPath, profile);
+            OwnerSpeakerProfile reloaded = SpeakerProfileStore.Load(featureService, tempPath);
+            OwnerSpeakerProfileVariant reloadedVariant = SpeakerProfileStore.RequireVariant(reloaded, deviceA, [SpeakerPurposeBank.CleanNearEnd], tempPath);
+            Assert.Equal(enrolledPrior, reloadedVariant.ChannelMeanFbank);
+            Assert.Equal(deviceA.CaptureDeviceId, reloadedVariant.CaptureDeviceId);
+            Assert.Equal(500, reloadedVariant.ChannelMeanFrameCount);
+
+            var options = new VoiceAssistantSpeakerOptions();
+            options.Confirmation.Enable = true;
+            options.Confirmation.WindowCount = 1;
+            options.Confirmation.RequiredMatches = 1;
+            options.Confirmation.MinimumSpeechMs = 150;
+            options.Scoring.EnableChannelMeanPrior = true;
+            options.Scoring.ChannelMeanPriorWeightFrames = 100f;
+            SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(featureService, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
+
+            // 1. Matching physical device -> pre-warming enabled, cold-start first window receives blended negative prior mean.
+            using (var matchingVerifier = new SpeakerVerifier(featureService, policy, reloadedVariant, deviceA, NullLogger.Instance))
+            {
+                Assert.True(matchingVerifier.HasEnrolledChannelMeanPrior);
+                matchingVerifier.Start();
+                try
+                {
+                    matchingVerifier.OnSpeakerCapture(CreateFrame(1, 0, CreateSpeechSamples(4000, 0.25f), deviceA.FrontendFingerprint));
+                    SpeakerVerificationResult res = await matchingVerifier.WaitForDecisionAsync(
+                        new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 0, 4000, InputComplete: true, CandidateId: matchingVerifier.NewCandidateId()),
+                        TimeSpan.FromSeconds(2));
+                    Assert.Equal(SpeakerVerificationStatus.Match, res.Status);
+                    Assert.NotNull(featureService.LastChannelMean);
+                    Assert.True(featureService.LastChannelMean![0] < -5f);
+                }
+                finally { await matchingVerifier.StopAsync(); }
+            }
+
+            // 2. Different physical device -> pre-warming automatically disabled, falls back to dynamic live mean (> 0 for fake service).
+            using (var mismatchedVerifier = new SpeakerVerifier(featureService, policy, reloadedVariant, deviceB, NullLogger.Instance))
+            {
+                Assert.False(mismatchedVerifier.HasEnrolledChannelMeanPrior);
+                mismatchedVerifier.Start();
+                try
+                {
+                    mismatchedVerifier.OnSpeakerCapture(CreateFrame(1, 0, CreateSpeechSamples(4000, 0.25f), deviceB.FrontendFingerprint));
+                    SpeakerVerificationResult res = await mismatchedVerifier.WaitForDecisionAsync(
+                        new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 0, 4000, InputComplete: true, CandidateId: mismatchedVerifier.NewCandidateId()),
+                        TimeSpan.FromSeconds(2));
+                    Assert.Equal(SpeakerVerificationStatus.Match, res.Status);
+                    Assert.NotNull(featureService.LastChannelMean);
+                    Assert.True(featureService.LastChannelMean![0] > 0f);
+                }
+                finally { await mismatchedVerifier.StopAsync(); }
+            }
+
+            // 3. Unknown physical device -> pre-warming disabled cleanly.
+            using (var unknownVerifier = new SpeakerVerifier(featureService, policy, reloadedVariant, unknownDevice, NullLogger.Instance))
+                Assert.False(unknownVerifier.HasEnrolledChannelMeanPrior);
+        }
+        finally
+        {
+            try { File.Delete(tempPath); } catch { }
+        }
+    }
+
     private static SpeakerPrototypeBank CreateBank(float[] centroid)
     {
         float[] p1 = FakeSpeakerService.Normalize([centroid[0] + 0.05f, centroid[1] + 0.02f, centroid[2], centroid[3]]);

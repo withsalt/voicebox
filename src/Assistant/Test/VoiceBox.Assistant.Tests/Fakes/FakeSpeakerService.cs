@@ -24,6 +24,8 @@ internal sealed class FakeSpeakerService : ISpeakerService
     public float Threshold { get; }
     public int StreamingWindowSamples { get; }
     public int StreamingHopSamples { get; }
+    public string? ModelId { get; set; }
+    public string? ModelDigest { get; set; }
     public int ExtractCallCount => Volatile.Read(ref _extractCallCount);
     public IReadOnlyCollection<string> EnrolledSpeakers => Array.Empty<string>();
     public event EventHandler<SpeakerEventArgs>? OnResult;

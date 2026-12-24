@@ -22,13 +22,19 @@ internal sealed class SpeakerFeatureCache
     private readonly int _ringFrameCapacity;
     private readonly float[] _ringFeatures;
     private readonly long[] _ringFrameStarts;
-    private readonly double[] _channelMean;
+    private readonly float[]? _enrolledPriorMean;
+    private readonly float _enrolledPriorWeightFrames;
+    private readonly double[] _liveChannelMean;
     private long _streamEpoch;
     private int _timelineResetGeneration = int.MinValue;
-    private int _channelMeanFrames;
+    private int _liveChannelMeanFrames;
     private long _lastChannelMeanSample = long.MinValue;
 
-    public SpeakerFeatureCache(ISpeakerFeatureService featureService, int timelineCapacitySamples)
+    public SpeakerFeatureCache(
+        ISpeakerFeatureService featureService,
+        int timelineCapacitySamples,
+        ReadOnlySpan<float> enrolledPriorMean = default,
+        float enrolledPriorWeightFrames = 0f)
     {
         _featureService = featureService ?? throw new ArgumentNullException(nameof(featureService));
         _dim = featureService.FeatureDim;
@@ -40,7 +46,12 @@ internal sealed class SpeakerFeatureCache
         _ringFrameCapacity = Math.Max(64, (timelineCapacitySamples + _frameShift - 1) / _frameShift + 16);
         _ringFeatures = new float[_ringFrameCapacity * _dim];
         _ringFrameStarts = new long[_ringFrameCapacity];
-        _channelMean = new double[_dim];
+        _liveChannelMean = new double[_dim];
+        if (enrolledPriorMean.Length == _dim && float.IsFinite(enrolledPriorWeightFrames) && enrolledPriorWeightFrames > 0f && AllFinite(enrolledPriorMean))
+        {
+            _enrolledPriorMean = enrolledPriorMean.ToArray();
+            _enrolledPriorWeightFrames = enrolledPriorWeightFrames;
+        }
         ResetRing();
     }
 
@@ -50,34 +61,50 @@ internal sealed class SpeakerFeatureCache
 
     public int FrameShiftSamples => _frameShift;
 
-    public int CalibratedChannelFrames => _channelMeanFrames;
+    public int CalibratedChannelFrames => _liveChannelMeanFrames;
+
+    public bool HasEnrolledPrior => _enrolledPriorMean is not null;
 
     public void Reset()
     {
         _streamEpoch = 0;
         _timelineResetGeneration = int.MinValue;
-        _channelMeanFrames = 0;
+        _liveChannelMeanFrames = 0;
         _lastChannelMeanSample = long.MinValue;
-        Array.Clear(_channelMean);
+        Array.Clear(_liveChannelMean);
         ResetRing();
     }
 
     public bool TryGetChannelMean(Span<float> destination, float baseShrinkageReferenceFrames, out float effectiveShrinkageFrames)
     {
         effectiveShrinkageFrames = 0f;
-        if (_channelMeanFrames < MinChannelMeanCalibrationFrames ||
-            destination.Length < _dim ||
-            !float.IsFinite(baseShrinkageReferenceFrames) ||
-            baseShrinkageReferenceFrames <= 0f)
-        {
+        if (destination.Length < _dim || !float.IsFinite(baseShrinkageReferenceFrames) || baseShrinkageReferenceFrames <= 0f)
             return false;
+
+        if (_enrolledPriorMean is not null)
+        {
+            double priorWeight = _enrolledPriorWeightFrames;
+            double liveWeight = _liveChannelMeanFrames;
+            double totalWeight = priorWeight + liveWeight;
+            if (totalWeight <= 0)
+                return false;
+
+            for (int d = 0; d < _dim; d++)
+                destination[d] = (float)((priorWeight * _enrolledPriorMean[d] + liveWeight * _liveChannelMean[d]) / totalWeight);
+
+            float maturity = Math.Clamp((float)(totalWeight / FullChannelMeanCalibrationFrames), 0f, 1f);
+            effectiveShrinkageFrames = baseShrinkageReferenceFrames * maturity;
+            return effectiveShrinkageFrames > 0f;
         }
 
-        for (int d = 0; d < _dim; d++)
-            destination[d] = (float)_channelMean[d];
+        if (_liveChannelMeanFrames < MinChannelMeanCalibrationFrames)
+            return false;
 
-        float maturity = Math.Clamp(_channelMeanFrames / (float)FullChannelMeanCalibrationFrames, 0f, 1f);
-        effectiveShrinkageFrames = baseShrinkageReferenceFrames * maturity;
+        for (int d = 0; d < _dim; d++)
+            destination[d] = (float)_liveChannelMean[d];
+
+        float liveMaturity = Math.Clamp(_liveChannelMeanFrames / (float)FullChannelMeanCalibrationFrames, 0f, 1f);
+        effectiveShrinkageFrames = baseShrinkageReferenceFrames * liveMaturity;
         return effectiveShrinkageFrames > 0f;
     }
 
@@ -300,13 +327,13 @@ internal sealed class SpeakerFeatureCache
                 return;
         }
 
-        int nextCount = _channelMeanFrames < MaxChannelMeanEffectiveWindow ? _channelMeanFrames + 1 : MaxChannelMeanEffectiveWindow;
+        int nextCount = _liveChannelMeanFrames < MaxChannelMeanEffectiveWindow ? _liveChannelMeanFrames + 1 : MaxChannelMeanEffectiveWindow;
         double weight = 1.0 / nextCount;
         for (int d = 0; d < _dim; d++)
-            _channelMean[d] += weight * (feature[d] - _channelMean[d]);
+            _liveChannelMean[d] += weight * (feature[d] - _liveChannelMean[d]);
 
-        if (_channelMeanFrames < MaxChannelMeanEffectiveWindow)
-            _channelMeanFrames++;
+        if (_liveChannelMeanFrames < MaxChannelMeanEffectiveWindow)
+            _liveChannelMeanFrames++;
         _lastChannelMeanSample = frameStart;
     }
 
@@ -317,10 +344,20 @@ internal sealed class SpeakerFeatureCache
 
         _streamEpoch = streamEpoch;
         _timelineResetGeneration = resetGeneration;
-        _channelMeanFrames = 0;
+        _liveChannelMeanFrames = 0;
         _lastChannelMeanSample = long.MinValue;
-        Array.Clear(_channelMean);
+        Array.Clear(_liveChannelMean);
         ResetRing();
+    }
+
+    private static bool AllFinite(ReadOnlySpan<float> values)
+    {
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (!float.IsFinite(values[i]))
+                return false;
+        }
+        return true;
     }
 
     private void ResetRing() => Array.Fill(_ringFrameStarts, long.MinValue);

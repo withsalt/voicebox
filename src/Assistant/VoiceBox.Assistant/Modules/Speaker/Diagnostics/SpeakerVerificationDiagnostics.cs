@@ -13,11 +13,19 @@ internal sealed class SpeakerVerificationDiagnostics
 {
     private const int MaxTrackedCandidates = 256;
 
+    private readonly record struct FinalCandidateKey(long StreamEpoch, SpeakerCandidateId CandidateId, SpeakerVerificationPurpose Purpose);
+
     private readonly ILogger _logger;
     private readonly object _candidateLock = new();
     private readonly Dictionary<SpeakerCandidateId, CandidateObservation> _candidates = [];
-    private readonly HashSet<SpeakerCandidateId> _finalizedIds = [];
-    private readonly Queue<SpeakerCandidateId> _finalizedOrder = [];
+    private readonly HashSet<FinalCandidateKey> _finalizedKeys = [];
+    private readonly Queue<FinalCandidateKey> _finalizedOrder = [];
+    private long _asNormShadowCandidates;
+    private long _asNormShadowWouldMatch;
+    private long _asNormShadowAgreeWithCosine;
+    private long _asNormShadowMatchCosineReject;
+    private long _asNormShadowRejectCosineMatch;
+    private SpeakerAsNormShadowSummary _lastShadowSummary;
     private long _lastSummary;
     private long _queueWaitTicks;
     private long _queueWaitCount;
@@ -47,14 +55,19 @@ internal sealed class SpeakerVerificationDiagnostics
 
     public SpeakerVerificationDiagnostics(ILogger logger) => _logger = logger;
 
-    public void ObserveDecision(in SpeakerEvidenceQuery query, in SpeakerVerificationResult result)
+    public SpeakerAsNormShadowSummary LastShadowSummary
+    {
+        get { lock (_candidateLock) return _lastShadowSummary; }
+    }
+
+    public void ObserveDecision(in SpeakerEvidenceQuery query, in SpeakerVerificationResult result, in SpeakerAsNormShadowSummary shadowAsNorm = default)
     {
         if (!_logger.IsEnabled(LogLevel.Debug))
         {
             if (result.IsFinal)
             {
                 lock (_candidateLock)
-                    RecordFinalCandidateOnceLocked(query.CandidateId);
+                    RecordFinalCandidateOnceLocked(in query, in result, in shadowAsNorm);
             }
             return;
         }
@@ -62,6 +75,7 @@ internal sealed class SpeakerVerificationDiagnostics
         long now;
         CandidateObservation observation;
         bool changed;
+        bool finalizedNow = false;
         lock (_candidateLock)
         {
             now = Stopwatch.GetTimestamp();
@@ -76,7 +90,7 @@ internal sealed class SpeakerVerificationDiagnostics
             observation = (exists ? previous : new CandidateObservation(now)).Observe(in result, now);
             _candidates[query.CandidateId] = observation;
             if (result.IsFinal)
-                RecordFinalCandidateOnceLocked(query.CandidateId);
+                finalizedNow = RecordFinalCandidateOnceLocked(in query, in result, in shadowAsNorm);
         }
 
         if (changed)
@@ -98,6 +112,29 @@ internal sealed class SpeakerVerificationDiagnostics
                 result.RequiredEvidenceEndSampleExclusive, result.PendingWindowStartSample, result.PendingWindowEndSampleExclusive);
         }
 
+        if (finalizedNow && shadowAsNorm.HasScore)
+        {
+            _logger.LogDebug(
+                "Speaker AS-Norm shadow: purpose={Purpose}, candidate={CandidateId}, epoch={Epoch}, cohort={Cohort}, " +
+                "cosineStatus={CosineStatus}, cosineScore={CosineScore:F4}, consensusZ={ConsensusZ:F3}, centroidZ={CentroidZ:F3}, " +
+                "bestProtoZ={BestZ:F3}, top2Z={Top2Z:F3}, earlyCleared={EarlyCleared}, finalCleared={FinalCleared}, " +
+                "echoBlocked={EchoBlocked}, shadowWouldMatch={ShadowWouldMatch}.",
+                query.Purpose,
+                query.CandidateId.Value,
+                query.StreamEpoch,
+                shadowAsNorm.CohortVersion,
+                result.Status,
+                result.Score,
+                shadowAsNorm.BestConsensusZ,
+                shadowAsNorm.BestCentroidZ,
+                shadowAsNorm.BestPrototypeZ,
+                shadowAsNorm.BestTop2Z,
+                shadowAsNorm.EarlyWindowCleared,
+                shadowAsNorm.FinalWindowCleared,
+                shadowAsNorm.BlockedByEchoDominance,
+                shadowAsNorm.WouldMatch);
+        }
+
         long previousSummary = Volatile.Read(ref _lastSummary);
         if (Stopwatch.GetElapsedTime(previousSummary, now) >= TimeSpan.FromSeconds(1) &&
             Interlocked.CompareExchange(ref _lastSummary, now, previousSummary) == previousSummary)
@@ -112,15 +149,33 @@ internal sealed class SpeakerVerificationDiagnostics
             _candidates.Remove(id);
     }
 
-    private void RecordFinalCandidateOnceLocked(SpeakerCandidateId candidateId)
+    private bool RecordFinalCandidateOnceLocked(in SpeakerEvidenceQuery query, in SpeakerVerificationResult result, in SpeakerAsNormShadowSummary shadowAsNorm)
     {
-        if (!_finalizedIds.Add(candidateId))
-            return;
+        var key = new FinalCandidateKey(query.StreamEpoch, query.CandidateId, query.Purpose);
+        if (!_finalizedKeys.Add(key))
+            return false;
 
-        _finalizedOrder.Enqueue(candidateId);
+        _finalizedOrder.Enqueue(key);
         if (_finalizedOrder.Count > MaxTrackedCandidates)
-            _finalizedIds.Remove(_finalizedOrder.Dequeue());
+            _finalizedKeys.Remove(_finalizedOrder.Dequeue());
         Interlocked.Increment(ref _finalCandidates);
+
+        if (shadowAsNorm.HasScore)
+        {
+            _lastShadowSummary = shadowAsNorm;
+            Interlocked.Increment(ref _asNormShadowCandidates);
+            if (shadowAsNorm.WouldMatch)
+                Interlocked.Increment(ref _asNormShadowWouldMatch);
+            bool cosineMatched = result.Status == SpeakerVerificationStatus.Match;
+            if (cosineMatched == shadowAsNorm.WouldMatch)
+                Interlocked.Increment(ref _asNormShadowAgreeWithCosine);
+            else if (shadowAsNorm.WouldMatch)
+                Interlocked.Increment(ref _asNormShadowMatchCosineReject);
+            else
+                Interlocked.Increment(ref _asNormShadowRejectCosineMatch);
+        }
+
+        return true;
     }
 
     public void LogSummary()
@@ -257,7 +312,12 @@ internal sealed class SpeakerVerificationDiagnostics
             QueueWaitMilliseconds: Volatile.Read(ref _queueWaitTicks) * 1000d / Stopwatch.Frequency / Math.Max(1, Volatile.Read(ref _queueWaitCount)),
             MissingSamples: Volatile.Read(ref _missingSamples),
             QualityRejected: Volatile.Read(ref _qualityRejected),
-            FinalCandidates: Volatile.Read(ref _finalCandidates));
+            FinalCandidates: Volatile.Read(ref _finalCandidates),
+            AsNormShadowCandidates: Volatile.Read(ref _asNormShadowCandidates),
+            AsNormShadowWouldMatch: Volatile.Read(ref _asNormShadowWouldMatch),
+            AsNormShadowAgreeWithCosine: Volatile.Read(ref _asNormShadowAgreeWithCosine),
+            AsNormShadowMatchCosineReject: Volatile.Read(ref _asNormShadowMatchCosineReject),
+            AsNormShadowRejectCosineMatch: Volatile.Read(ref _asNormShadowRejectCosineMatch));
 
     private static double Milliseconds(long ticks) => ticks * 1000d / Stopwatch.Frequency;
 

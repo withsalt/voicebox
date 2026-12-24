@@ -2,14 +2,16 @@ using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.Speaker.Profiles;
 using VoiceBox.Core.Services.SpeakerService;
 
 namespace VoiceBox.Assistant.SpeakerEnrollment;
 
 /// <summary>
-/// Builds prototype banks, scores independent confirmation segments using the multi-prototype
-/// agreement rule, validates existing profiles, and persists the assembled v2 profile.
+/// Builds prototype banks, scores independent confirmation segments via the narrow public online
+/// confirmation evaluator (with zeroed prior/session state), validates existing profiles, and
+/// persists the assembled profile.
 /// </summary>
 internal sealed class SpeakerEnrollmentProfileAssembler
 {
@@ -18,6 +20,7 @@ internal sealed class SpeakerEnrollmentProfileAssembler
     private readonly SpeakerEnrollmentOptions _options;
     private readonly SpeakerProfileBuilder _builder;
     private readonly float _threshold;
+    private readonly VoiceAssistantSpeakerOptions _speakerOptions;
     private readonly ILogger _logger;
 
     public SpeakerEnrollmentProfileAssembler(
@@ -26,7 +29,8 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         SpeakerEnrollmentOptions options,
         SpeakerProfileBuilder builder,
         float threshold,
-        ILogger logger)
+        ILogger logger,
+        VoiceAssistantSpeakerOptions? speakerOptions = null)
     {
         _speaker = speaker;
         _descriptor = descriptor;
@@ -34,6 +38,10 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         _builder = builder;
         _threshold = threshold;
         _logger = logger;
+        _speakerOptions = speakerOptions ?? new VoiceAssistantSpeakerOptions
+        {
+            Threshold = threshold,
+        };
     }
 
     public bool HasUsableProfile(string profilePath, bool requireDoubleTalkBank)
@@ -69,7 +77,6 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         ISpeakerEnrollmentPacer? pacer,
         CancellationToken ct)
     {
-        float threshold = purpose.Threshold ?? _threshold;
         SpeakerEnrollmentSegmentEvaluation evaluation = default;
         for (int attempt = 1; attempt <= _options.MaxAttemptsPerSegment; attempt++)
         {
@@ -83,40 +90,58 @@ internal sealed class SpeakerEnrollmentProfileAssembler
             throw new SpeakerEnrollmentException(SpeakerEnrollmentReasonCode.TooManyRetries, $"{condition} 确认段未通过质量门（{evaluation.Reason}）。", stage, 0);
         }
 
-        // Same multi-prototype rule as online verification: every accepted window is scored against
-        // the bank, and confirmation passes only when enough windows match the normal threshold.
-        float[][] windows = evaluation.Embedding!.WindowEmbeddings;
-        int matched = 0;
-        float minScore = float.PositiveInfinity;
-        foreach (float[] window in windows)
+        bool isDoubleTalk = condition == SpeakerEnrollmentCondition.DoubleTalk;
+        SpeakerEnrollmentSegmentEmbedding accepted = evaluation.Embedding!;
+        SpeakerConfirmationEvaluation outcome;
+        if (accepted.SpeechRuns is { Count: > 0 })
         {
-            bool isMatch = EvaluateMultiPrototypeWindow(bank, window, threshold, out float reported);
-            minScore = Math.Min(minScore, reported);
-            if (isMatch)
-                matched++;
+            outcome = SpeakerConfirmationEvaluator.Evaluate(_speaker, bank, accepted.SpeechRuns, _speakerOptions, isDoubleTalk);
+        }
+        else
+        {
+            float threshold = purpose.Threshold ?? _threshold;
+            int matched = 0;
+            float bestScore = float.NegativeInfinity;
+            foreach (float[] window in accepted.WindowEmbeddings)
+            {
+                bool isMatch = EvaluateMultiPrototypeWindow(bank, window, threshold, out float reported);
+                if (reported > bestScore)
+                    bestScore = reported;
+                if (isMatch)
+                    matched++;
+            }
+            int requiredMatches = Math.Min(accepted.WindowEmbeddings.Length, Math.Max(1, purpose.RequiredMatches));
+            bool passed = accepted.WindowEmbeddings.Length > 0 && matched >= requiredMatches;
+            outcome = new SpeakerConfirmationEvaluation(
+                passed,
+                float.IsFinite(bestScore) ? bestScore : 0f,
+                threshold,
+                accepted.WindowEmbeddings.Length,
+                matched,
+                requiredMatches,
+                passed ? "MajorityMatch" : "MajorityMismatch");
         }
 
-        int requiredMatches = Math.Max(1, (int)Math.Ceiling(windows.Length * purpose.RequiredMatches / (double)Math.Max(1, purpose.WindowCount)));
-        bool passed = windows.Length > 0 && matched >= Math.Min(windows.Length, requiredMatches);
         _logger.LogInformation(
-            "Enrollment confirmation: condition={Condition}, windows={Windows}, matched={Matched}, required={Required}, minScore={MinScore:F4}, threshold={Threshold:F4}, passed={Passed}.",
+            "Enrollment confirmation: condition={Condition}, windows={Windows}, matched={Matched}, required={Required}, score={Score:F4}, threshold={Threshold:F4}, reason={Reason}, passed={Passed}.",
             condition,
-            windows.Length,
-            matched,
-            requiredMatches,
-            minScore,
-            threshold,
-            passed);
-        if (!passed)
+            outcome.ObservedWindows,
+            outcome.MatchedWindows,
+            outcome.RequiredMatches,
+            outcome.Score,
+            outcome.Threshold,
+            outcome.Reason,
+            outcome.Passed);
+        if (!outcome.Passed)
         {
             throw new SpeakerEnrollmentException(
                 SpeakerEnrollmentReasonCode.ConfirmationFailed,
-                $"{condition} 独立确认未通过：matched={matched}/{windows.Length}, minScore={minScore:F4}, threshold={threshold:F4}。将重试该确认段。",
+                $"{condition} 独立确认未通过：matched={outcome.MatchedWindows}/{outcome.ObservedWindows}, score={outcome.Score:F4}, threshold={outcome.Threshold:F4}, reason={outcome.Reason}。将重试该确认段。",
                 stage,
                 0);
         }
 
-        return float.IsFinite(minScore) ? minScore : 0;
+        return float.IsFinite(outcome.Score) ? outcome.Score : 0;
     }
 
     public async Task<SpeakerEnrollmentResult> SaveProfileAsync(
@@ -126,7 +151,8 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         double cleanConfirmation,
         double doubleTalkConfirmation,
         int retriedSegments,
-        CancellationToken ct)
+        CancellationToken ct,
+        SpeakerBankBuildResult? wakeupPhraseBank = null)
     {
         var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>
         {
@@ -134,12 +160,22 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         };
         if (doubleTalkBank is not null)
             banks[SpeakerPurposeBank.DoubleTalkNearEnd] = doubleTalkBank.Bank;
+        if (wakeupPhraseBank is not null && wakeupPhraseBank.Bank.IsUsable)
+            banks[SpeakerPurposeBank.WakeupPhrase] = wakeupPhraseBank.Bank;
 
-        double confirmationMin = doubleTalkBank is null ? cleanConfirmation : Math.Min(cleanConfirmation, doubleTalkConfirmation);
+        double confirmationMin = doubleTalkBank is null || !double.IsFinite(doubleTalkConfirmation)
+            ? cleanConfirmation
+            : Math.Min(cleanConfirmation, doubleTalkConfirmation);
         double maxSpread = Math.Max(cleanBank.WithinSpeakerSpread, doubleTalkBank?.WithinSpeakerSpread ?? 0);
         int retainedTotal = cleanBank.Retained.Count + (doubleTalkBank?.Retained.Count ?? 0);
         int discardedTotal = cleanBank.Discarded.Count + (doubleTalkBank?.Discarded.Count ?? 0);
 
+        float[] isolatedConditioning = ComputeIsolatedConditioningEmbedding(cleanBank);
+        float[]? channelMeanFbank = ExtractCleanChannelMeanFbank(cleanBank.Retained, out int channelMeanFrames);
+        string? captureDeviceId = !string.IsNullOrWhiteSpace(_descriptor.CaptureDeviceId)
+            && !string.Equals(_descriptor.CaptureDeviceId, SpeakerCaptureDescriptor.Unknown, StringComparison.OrdinalIgnoreCase)
+            ? _descriptor.CaptureDeviceId
+            : null;
         var variant = new OwnerSpeakerProfileVariant(
             Guid.NewGuid().ToString("N"),
             _descriptor.FrontendFingerprint,
@@ -152,9 +188,24 @@ internal sealed class SpeakerEnrollmentProfileAssembler
                 cleanBank.PairwiseP10,
                 cleanBank.PairwiseMedian,
                 confirmationMin,
-                maxSpread));
+                maxSpread),
+            ConditioningEmbedding: isolatedConditioning,
+            ChannelMeanFbank: channelMeanFbank,
+            CaptureDeviceId: captureDeviceId,
+            ChannelMeanFrameCount: channelMeanFrames);
 
-        // Bug #10 fix: preserve other enrolled acoustic front-end variants when updating an existing profile for the same provider.
+        if (SpeakerProfileStore.TryPeekProfileVersion(profilePath, out int existingFormat, out string? existingSchema)
+            && existingFormat > SpeakerProfileStore.CurrentFormatVersion)
+        {
+            _logger.LogWarning(
+                "Existing speaker profile '{Path}' uses newer format {FormatVersion} ('{Schema}'); preserving a .bak copy before writing format {CurrentVersion}.",
+                profilePath,
+                existingFormat,
+                existingSchema ?? "unknown",
+                SpeakerProfileStore.CurrentFormatVersion);
+        }
+
+        // Preserve other enrolled acoustic front-end variants when updating an existing profile for the same provider.
         OwnerSpeakerProfile? existing = TryLoadCompatibleProfile(profilePath);
         OwnerSpeakerProfile profile = existing is not null
             ? existing.WithVariant(variant)
@@ -189,30 +240,99 @@ internal sealed class SpeakerEnrollmentProfileAssembler
     }
 
     internal bool EvaluateMultiPrototypeWindow(SpeakerPrototypeBank bank, ReadOnlySpan<float> embedding, float threshold, out float reported)
-    {
-        if (!bank.IsUsable)
-            throw new InvalidOperationException("Speaker prototype bank needs at least two prototypes and a centroid.");
+        => SpeakerConfirmationEvaluator.EvaluateWindow(bank, embedding, threshold, out reported);
 
-        float centroid = _speaker.CompareEmbeddings(embedding, bank.Centroid);
-        float best = float.NegativeInfinity;
-        float second = float.NegativeInfinity;
-        foreach (SpeakerPrototype prototype in bank.Prototypes)
+    private float[]? ExtractCleanChannelMeanFbank(IReadOnlyList<SpeakerEnrollmentSegmentEmbedding> retainedClean, out int totalFrames)
+    {
+        totalFrames = 0;
+        if (_speaker is not ISpeakerFeatureService featureService)
+            return null;
+        int dim = featureService.FeatureDim;
+        int frameLen = featureService.FrameLengthSamples;
+        int frameShift = featureService.FrameShiftSamples;
+        if (dim <= 0 || frameLen <= 0 || frameShift <= 0)
+            return null;
+
+        var sum = new double[dim];
+        double minEnergy = (double)_options.MinimumRms * _options.MinimumRms;
+        for (int s = 0; s < retainedClean.Count; s++)
         {
-            float score = _speaker.CompareEmbeddings(embedding, prototype.Embedding);
-            if (score > best)
+            IReadOnlyList<float[]>? runs = retainedClean[s].SpeechRuns;
+            if (runs is null)
+                continue;
+            for (int r = 0; r < runs.Count; r++)
             {
-                second = best;
-                best = score;
-            }
-            else if (score > second)
-            {
-                second = score;
+                float[] run = runs[r];
+                if (run is null || run.Length < frameLen)
+                    continue;
+                int maxFrames = (run.Length - frameLen) / frameShift + 1;
+                if (maxFrames <= 0)
+                    continue;
+
+                var features = new float[maxFrames * dim];
+                featureService.ComputeRawFrameFeatures(run, features, out int computed);
+                for (int f = 0; f < computed; f++)
+                {
+                    int sampleStart = f * frameShift;
+                    double energy = 0;
+                    bool pcmFinite = true;
+                    for (int k = 0; k < frameLen; k++)
+                    {
+                        float sample = run[sampleStart + k];
+                        if (!float.IsFinite(sample))
+                        {
+                            pcmFinite = false;
+                            break;
+                        }
+                        energy += (double)sample * sample;
+                    }
+                    if (!pcmFinite || energy / frameLen < minEnergy)
+                        continue;
+
+                    int featOffset = f * dim;
+                    bool featFinite = true;
+                    for (int d = 0; d < dim; d++)
+                    {
+                        if (!float.IsFinite(features[featOffset + d]))
+                        {
+                            featFinite = false;
+                            break;
+                        }
+                    }
+                    if (!featFinite)
+                        continue;
+
+                    for (int d = 0; d < dim; d++)
+                        sum[d] += features[featOffset + d];
+                    totalFrames++;
+                }
             }
         }
 
-        float top2 = (best + second) / 2f;
-        reported = Math.Max(top2, centroid);
-        return float.IsFinite(centroid) && float.IsFinite(best) && float.IsFinite(top2) && (top2 >= threshold || (centroid >= threshold && best >= threshold));
+        if (totalFrames < 20)
+        {
+            totalFrames = 0;
+            return null;
+        }
+
+        // Unnormalized arithmetic mean in raw log-mel FBank space (never L2-normalized).
+        var mean = new float[dim];
+        for (int d = 0; d < dim; d++)
+            mean[d] = (float)(sum[d] / totalFrames);
+        return mean;
+    }
+
+    private static float[] ComputeIsolatedConditioningEmbedding(SpeakerBankBuildResult cleanBank)
+    {
+        float[]? isolated = null;
+        if (cleanBank.Retained.Count > 0)
+        {
+            float[][] retainedEmbeddings = cleanBank.Retained.Select(static s => s.Embedding).ToArray();
+            float[] mean = SpeakerEmbeddingMath.NormalizedMean(retainedEmbeddings);
+            if (mean.Length > 0)
+                isolated = mean;
+        }
+        return isolated ?? (float[])cleanBank.Bank.Centroid.Clone();
     }
 
     private OwnerSpeakerProfile? TryLoadCompatibleProfile(string profilePath)

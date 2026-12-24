@@ -156,7 +156,15 @@ internal sealed class SpeakerVerificationPolicy
             scoringOptions.MaxCompetitorPrototypes,
             scoringOptions.CmnShrinkageReferenceSeconds,
             scoringOptions.ShortUtterancePriorThresholdRelaxation,
-            scoringOptions.EnableSessionOwnerAdaptation);
+            scoringOptions.EnableSessionOwnerAdaptation,
+            scoringOptions.EnableChannelMeanPrior,
+            scoringOptions.ChannelMeanPriorWeightFrames,
+            scoringOptions.EnableAsNormShadow,
+            scoringOptions.AsNormCohortPath,
+            scoringOptions.AsNormTopK,
+            scoringOptions.AsNormMinStd,
+            scoringOptions.AsNormShadowEarlyThreshold,
+            scoringOptions.AsNormShadowLateThreshold);
 
         return new SpeakerVerificationPolicy(
             speaker.SampleRate,

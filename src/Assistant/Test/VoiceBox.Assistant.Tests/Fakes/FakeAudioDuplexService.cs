@@ -19,8 +19,10 @@ internal sealed class FakeAudioDuplexService : IAudioDuplexService
     public event EventHandler<AudioXrunEventArgs>? OnXrun { add { } remove { } }
     public event EventHandler? OnPlaybackCompleted { add { } remove { } }
     public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow { add { } remove { } }
-    public event DuplexAudioFrameHandler? OnDuplexAudioFrame { add { } remove { } }
+    public event DuplexAudioFrameHandler? OnDuplexAudioFrame;
     public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
+
+    public void EmitDuplexFrame(in DuplexAudioFrame frame) => OnDuplexAudioFrame?.Invoke(in frame);
 
     public void EmitProcessedCapture(float[] audio)
     {
