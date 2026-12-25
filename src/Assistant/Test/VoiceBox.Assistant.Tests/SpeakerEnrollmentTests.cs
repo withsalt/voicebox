@@ -688,6 +688,8 @@ public sealed class SpeakerEnrollmentTests
             var enrollOptions = new SpeakerEnrollmentOptions
             {
                 CleanSegmentCount = 5,
+                WakeupPhraseSegmentCount = 3,
+                WakeupPhraseSpeech = TimeSpan.FromMilliseconds(550),
                 DoubleTalkSegmentCount = 2,
                 ConfirmDoubleTalkBank = false,
                 SegmentSpeech = TimeSpan.FromSeconds(1.0),
@@ -700,6 +702,7 @@ public sealed class SpeakerEnrollmentTests
 
             var coordinator = new SpeakerEnrollmentCoordinator(audio, vad, speaker, speakerOptions, enrollOptions, stimulus);
             int cleanRecorded = 0;
+            int wakeupRecorded = 0;
             int dtRecorded = 0;
             int confirmRecorded = 0;
             long streamEpoch = 1;
@@ -718,6 +721,11 @@ public sealed class SpeakerEnrollmentTests
                     bool outlier = cleanRecorded is 2 or 4;
                     speaker.SetCaptureEmbedding(outlier ? [0f, 0f, 0f, 1f] : [0.99f, 0.05f * (cleanRecorded % 3 - 1), 0f, 0f]);
                 }
+                else if (e.Stage == SpeakerEnrollmentStage.WakeupPhraseEnrollment)
+                {
+                    wakeupRecorded++;
+                    speaker.SetCaptureEmbedding([0.85f, 0.52f, 0.04f * (wakeupRecorded - 2), 0f]);
+                }
                 else if (e.Stage == SpeakerEnrollmentStage.DoubleTalkEnrollment)
                 {
                     dtRecorded++;
@@ -733,16 +741,20 @@ public sealed class SpeakerEnrollmentTests
                 _ = Task.Run(async () =>
                 {
                     await Task.Delay(15);
-                    float[] speech = CreateSine(sampleRate + 3200, sampleRate, 0.25f);
+                    int len = e.Stage == SpeakerEnrollmentStage.WakeupPhraseEnrollment ? 11200 : sampleRate + 3200;
+                    float[] speech = CreateSine(len, sampleRate, 0.25f);
                     EmitPcmInBlocks(audio, speech, sampleRate, 256, epoch, 0, renderAmplitude: isDt ? 0.20f : 0f);
                 });
             };
 
             SpeakerEnrollmentResult result = await coordinator.EnrollAsync();
             Assert.Equal(7, cleanRecorded); // 5 initial - 2 outliers + 2 targeted supplements (3 good segments kept!)
+            Assert.Equal(3, wakeupRecorded);
             Assert.Equal(2, dtRecorded);
             Assert.Equal(1, confirmRecorded);
             Assert.True(result.CleanSegmentsRetained >= 4);
+            Assert.Equal(3, result.WakeupPhraseSegmentsRetained);
+            Assert.True(result.WakeupPhrasePrototypeCount >= 2);
             Assert.Equal(2, result.DoubleTalkSegmentsRetained);
             Assert.Equal(2, stimulus.StartCount);
             Assert.True(stimulus.StopCount >= 2);
@@ -772,6 +784,7 @@ public sealed class SpeakerEnrollmentTests
             {
                 CleanSegmentCount = 2,
                 MinCleanSegmentsRetained = 2,
+                WakeupPhraseSegmentCount = 0,
                 DoubleTalkSegmentCount = 2,
                 MinDoubleTalkSegmentsRetained = 2,
                 SegmentSpeech = TimeSpan.FromSeconds(1.0),
@@ -999,6 +1012,95 @@ public sealed class SpeakerEnrollmentTests
             Assert.Equal(3, cleanCount);
             Assert.Equal(2, wakeupCount);
             Assert.Equal(3, result.CleanSegmentsRetained);
+
+            OwnerSpeakerProfile loaded = SpeakerProfileStore.Load(speaker, profilePath);
+            OwnerSpeakerProfileVariant variant = loaded.Variants[0];
+            Assert.True(variant.TryGetBank(SpeakerPurposeBank.WakeupPhrase, out SpeakerPrototypeBank? wakeupBank));
+            Assert.True(wakeupBank!.IsUsable);
+            Assert.NotNull(variant.ConditioningEmbedding);
+            Assert.True(SpeakerEmbeddingMath.CosineSimilarity(cleanEmb, variant.ConditioningEmbedding!) > 0.99999f);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Coordinator_DefaultWakeupPhraseOptions_3x550ms_WorksWithWeSpeaker7920WindowAndPreservesDtdIsolation()
+    {
+        const int sampleRate = 16000;
+        var defaults = new SpeakerEnrollmentOptions();
+        Assert.Equal(3, defaults.WakeupPhraseSegmentCount);
+        Assert.Equal(TimeSpan.FromMilliseconds(550), defaults.WakeupPhraseSpeech);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-enroll-wk550-{Guid.NewGuid():N}");
+        string profilePath = Path.Combine(tempDir, "owner-wk.json");
+        try
+        {
+            using var audio = new FakeAudioDuplexService();
+            using var vad = new FireRedFrameProbabilityVad(sampleRate, frameLengthSamples: 400, frameShiftSamples: 160, energyThreshold: 0.02f);
+            // Exact WeSpeaker geometry: 7920-sample (495ms) window, 3200-sample (200ms) hop.
+            using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 7920, hopSamples: 3200, threshold: 0.65f);
+            var speakerOptions = new VoiceAssistantSpeakerOptions
+            {
+                ProfilePath = profilePath,
+                Threshold = 0.65f,
+                Confirmation =
+                {
+                    Enable = true,
+                    WindowCount = 3,
+                    RequiredMatches = 2,
+                    MinimumSpeechMs = 220,
+                },
+            };
+            var enrollOptions = new SpeakerEnrollmentOptions
+            {
+                CleanSegmentCount = 2,
+                MinCleanSegmentsRetained = 2,
+                DoubleTalkSegmentCount = 0,
+                SegmentSpeech = TimeSpan.FromSeconds(1.0),
+                ConfirmationSpeech = TimeSpan.FromSeconds(1.0),
+                SegmentTimeout = TimeSpan.FromSeconds(5),
+            };
+
+            var coordinator = new SpeakerEnrollmentCoordinator(audio, vad, speaker, speakerOptions, enrollOptions);
+            int wakeupCount = 0;
+            long streamEpoch = 1;
+            float[] cleanEmb = FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]);
+            float[] wakeupEmb = FakeSpeakerService.Normalize([0.75f, 0.6614f, 0f, 0f]);
+
+            coordinator.ProgressChanged += (_, e) =>
+            {
+                if (e.Kind != SpeakerEnrollmentProgressKind.SegmentStarted)
+                    return;
+
+                bool isWakeup = e.Stage == SpeakerEnrollmentStage.WakeupPhraseEnrollment;
+                if (isWakeup)
+                {
+                    wakeupCount++;
+                    speaker.SetCaptureEmbedding(wakeupEmb);
+                }
+                else
+                {
+                    speaker.SetCaptureEmbedding(cleanEmb);
+                }
+
+                long epoch = Interlocked.Increment(ref streamEpoch);
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(10);
+                    // One ~0.70s wakeup call (11200 samples) naturally satisfies 0.55s (8800 >= 7920 WeSpeaker window).
+                    int pcmLen = isWakeup ? 11200 : sampleRate + 2400;
+                    EmitPcmInBlocks(audio, CreateSine(pcmLen, sampleRate, 0.25f), sampleRate, 256, epoch, 0, 0f);
+                });
+            };
+
+            SpeakerEnrollmentResult result = await coordinator.EnrollAsync();
+            Assert.Equal(3, wakeupCount);
+            Assert.Equal(3, result.WakeupPhraseSegmentsRetained);
+            Assert.True(result.WakeupPhrasePrototypeCount >= 2);
 
             OwnerSpeakerProfile loaded = SpeakerProfileStore.Load(speaker, profilePath);
             OwnerSpeakerProfileVariant variant = loaded.Variants[0];

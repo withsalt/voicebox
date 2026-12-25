@@ -13,6 +13,14 @@ internal sealed class ConsoleInput
         _interactive = interactive;
     }
 
+    public void FlushPendingKeys()
+    {
+        if (!_interactive)
+            return;
+        while (Console.KeyAvailable)
+            Console.ReadKey(intercept: true);
+    }
+
     public async Task<ConsoleKey> ReadKeyAsync(CancellationToken cancellationToken = default)
     {
         while (true)

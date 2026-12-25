@@ -14,4 +14,6 @@ public sealed record SpeakerEnrollmentResult(
     double PairwiseP10,
     double ConfirmationMinScore,
     double WithinSpeakerSpread,
-    float Threshold);
+    float Threshold,
+    int WakeupPhrasePrototypeCount = 0,
+    int WakeupPhraseSegmentsRetained = 0);

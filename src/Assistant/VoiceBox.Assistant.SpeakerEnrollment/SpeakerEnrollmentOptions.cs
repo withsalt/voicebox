@@ -8,11 +8,11 @@ public sealed class SpeakerEnrollmentOptions
     /// <summary>Double-talk segments to record; 0 skips the doubleTalkNearEnd bank. Default 2.</summary>
     public int DoubleTalkSegmentCount { get; set; } = 2;
 
-    /// <summary>Optional independent wakeup-phrase segments to populate the wakeupPhrase secondary bank; 0 disables (default 0, or &gt;= 2 to enable).</summary>
-    public int WakeupPhraseSegmentCount { get; set; }
+    /// <summary>Independent wakeup-phrase segments to populate the wakeupPhrase secondary bank; 0 disables, or &gt;= 2 to enable. Default 3.</summary>
+    public int WakeupPhraseSegmentCount { get; set; } = 3;
 
-    /// <summary>Owner speech per optional wakeup-phrase segment. Default 1.2s.</summary>
-    public TimeSpan WakeupPhraseSpeech { get; set; } = TimeSpan.FromSeconds(1.2);
+    /// <summary>Owner speech per wakeup-phrase segment (fits one natural wakeup call and >= 1 WeSpeaker 495ms window). Default 0.55s.</summary>
+    public TimeSpan WakeupPhraseSpeech { get; set; } = TimeSpan.FromMilliseconds(550);
 
     /// <summary>
     /// Controlled A/B switch: when true, starts clean enrollment with <see cref="AdaptiveCleanInitialSegments"/> segments

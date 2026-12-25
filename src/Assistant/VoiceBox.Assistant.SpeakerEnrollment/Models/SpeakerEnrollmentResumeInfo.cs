@@ -9,4 +9,5 @@ public readonly record struct SpeakerEnrollmentResumeInfo(
     int SegmentIndex,
     int AcceptedCleanSegments,
     int AcceptedDoubleTalkSegments,
-    bool CleanConfirmationPassed);
+    bool CleanConfirmationPassed,
+    int AcceptedWakeupPhraseSegments = 0);

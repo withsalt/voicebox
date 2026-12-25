@@ -17,7 +17,7 @@ internal sealed class SpeakerEnrollmentCheckpoint
     public bool DoubleTalkConfirmationPassed { get; set; }
     public double DoubleTalkConfirmationScore { get; set; }
 
-    public SpeakerEnrollmentResumeInfo ToResumeInfo() => new(NextStage, NextIndex, Clean.Count, DoubleTalk.Count, CleanConfirmationPassed);
+    public SpeakerEnrollmentResumeInfo ToResumeInfo() => new(NextStage, NextIndex, Clean.Count, DoubleTalk.Count, CleanConfirmationPassed, WakeupPhrase.Count);
 
     public void ResetCleanForRebuild()
     {

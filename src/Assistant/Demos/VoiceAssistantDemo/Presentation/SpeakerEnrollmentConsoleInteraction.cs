@@ -3,7 +3,7 @@ using VoiceBox.Assistant.SpeakerEnrollment;
 
 namespace VoiceAssistantDemo.Presentation;
 
-/// <summary>声纹注册的进度展示、零按键自动推进引导、后台 TTS 预热与按句重试交互。</summary>
+/// <summary>声纹注册的进度展示、段间按键确认引导、后台 TTS 预热与按句重试交互。</summary>
 internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPacer
 {
     private static readonly string[] EnrollmentSentences =
@@ -15,10 +15,20 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
         "这本书讲的是一位老木匠和他的孙女在小镇上度过的一个夏天。",
     ];
 
+    private static readonly string[] WakeupHints =
+    [
+        "请用平时正常音量和语速喊一遍",
+        "请稍微提高音量或自然拉远一点距离喊一遍",
+        "请用略微轻快的日常呼唤语气再喊一遍",
+    ];
+
     private readonly ConsoleDisplay _display;
     private readonly ConsoleInput _input;
     private readonly string _wakeupWord;
     private TtsCalibrationStimulusPlayer? _calibrationStimulus;
+    private CancellationTokenSource? _activeRunCts;
+    private CancellationTokenSource? _captureWatcherCts;
+    private Task? _captureWatcherTask;
 
     public SpeakerEnrollmentConsoleInteraction(ConsoleDisplay display, ConsoleInput input, string wakeupWord)
     {
@@ -51,17 +61,21 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
             while (true)
             {
                 using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                using var cancelKeyWatcherCts = CancellationTokenSource.CreateLinkedTokenSource(runCts.Token);
-                Task? cancelWatcher = StartCancelKeyWatcher(runCts, cancelKeyWatcherCts.Token);
+                _activeRunCts = runCts;
                 try
                 {
-                    // 在朗读安静段的同时后台异步加载 TTS 与合成双讲校准语音，消除启动冷等待。
+                    // 注册开始即后台异步加载 TTS 并合成双讲校准语音，不阻塞安静段与唤醒词段开始。
                     calibrationStimulus.StartBackgroundWarmup(runCts.Token);
 
                     SpeakerEnrollmentResult result = await enrollment.EnrollAsync(this, runCts.Token);
+                    await StopCaptureCancelWatcherAsync();
                     _display.CompleteResponse(string.Empty);
+                    string wakeupSummary = result.WakeupPhrasePrototypeCount > 0
+                        ? $"唤醒词段 {result.WakeupPhraseSegmentsRetained} 段/{result.WakeupPhrasePrototypeCount} 原型, "
+                        : string.Empty;
                     _display.WriteLines(
                         $"  [Speaker] 注册完成: 清晰段 {result.CleanSegmentsRetained} 段/{result.CleanPrototypeCount} 原型, " +
+                        wakeupSummary +
                         $"双讲段 {result.DoubleTalkSegmentsRetained} 段/{result.DoubleTalkPrototypeCount} 原型, " +
                         $"重录 {result.RetriedSegments} 次, 剔除离群 {result.DiscardedSegments} 段, " +
                         $"独立确认得分 {result.ConfirmationMinScore:F4} (阈值 {result.Threshold:F4})。缓存: {result.ProfilePath}",
@@ -70,19 +84,15 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
                 }
                 catch (OperationCanceledException) when (runCts.IsCancellationRequested)
                 {
+                    await StopCaptureCancelWatcherAsync();
                     throw new OperationCanceledException("用户取消了本人声纹注册。", cancellationToken);
                 }
                 catch (Exception ex)
                 {
-                    cancelKeyWatcherCts.Cancel();
-                    if (cancelWatcher is not null)
-                    {
-                        try { await cancelWatcher; } catch { }
-                        cancelWatcher = null;
-                    }
-
+                    await StopCaptureCancelWatcherAsync();
                     _display.CompleteResponse(string.Empty);
                     _display.WriteLines(string.Empty, $"  [Speaker] 注册失败：{ex.Message}", RetryPrompt(enrollment));
+                    _input.FlushPendingKeys();
                     ConsoleKey key = await _input.ReadKeyAsync(cancellationToken);
                     if (key is ConsoleKey.Q or ConsoleKey.Escape)
                         throw new OperationCanceledException("用户取消了本人声纹注册。", ex, cancellationToken);
@@ -98,11 +108,8 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
                 }
                 finally
                 {
-                    cancelKeyWatcherCts.Cancel();
-                    if (cancelWatcher is not null)
-                    {
-                        try { await cancelWatcher; } catch { }
-                    }
+                    await StopCaptureCancelWatcherAsync();
+                    _activeRunCts = null;
                 }
             }
         }
@@ -117,9 +124,12 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
     public async Task WaitForSegmentStartAsync(SpeakerEnrollmentProgressEventArgs segment, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // 先停止上一段采音期取消监听，确保绝不与段间按键等待争抢控制台输入。
+        await StopCaptureCancelWatcherAsync();
+
         var lines = new List<string> { string.Empty };
         if (segment.Stage == SpeakerEnrollmentStage.CleanEnrollment && segment.SegmentIndex == 0 && segment.Attempt == 1)
-            lines.Add("  首次使用需要注册本人声纹，全程自动采集无需按键（随时按 Q 或 Esc 可退出）。");
+            lines.Add("  首次使用需要注册本人声纹，分为安静朗读段、唤醒词段、双讲段与独立确认；每段开始前需按键确认，说完一段后再开始下一段。");
 
         if (segment.Stage == SpeakerEnrollmentStage.DoubleTalkEnrollment && _calibrationStimulus is { IsPrepared: false })
         {
@@ -132,36 +142,50 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
         lines.Add(segment.Stage switch
         {
             SpeakerEnrollmentStage.CleanEnrollment =>
-                $"  安静环境段 {segment.SegmentIndex + 1}/{segment.SegmentCount}{attempt}，请直接自然朗读: {EnrollmentSentences[segment.SegmentIndex % EnrollmentSentences.Length]}",
+                $"  安静环境段 {segment.SegmentIndex + 1}/{segment.SegmentCount}{attempt}，请自然朗读: {EnrollmentSentences[segment.SegmentIndex % EnrollmentSentences.Length]}",
             SpeakerEnrollmentStage.WakeupPhraseEnrollment =>
-                $"  唤醒词段 {segment.SegmentIndex + 1}/{segment.SegmentCount}{attempt}，请自然清晰地说出唤醒词：“{_wakeupWord}”",
+                $"  唤醒词段 {segment.SegmentIndex + 1}/{segment.SegmentCount}{attempt}，{WakeupHints[segment.SegmentIndex % WakeupHints.Length]}：“{_wakeupWord}”",
             SpeakerEnrollmentStage.DoubleTalkEnrollment =>
-                $"  双讲段 {segment.SegmentIndex + 1}/{segment.SegmentCount}{attempt}，扬声器将同时播放校准语音，请直接朗读（无需等待停播）: {EnrollmentSentences[(segment.SegmentIndex + 2) % EnrollmentSentences.Length]}",
+                $"  双讲段 {segment.SegmentIndex + 1}/{segment.SegmentCount}{attempt}，扬声器会同时播放校准语音，请不要等它停，直接朗读: {EnrollmentSentences[(segment.SegmentIndex + 2) % EnrollmentSentences.Length]}",
             SpeakerEnrollmentStage.CleanConfirmation =>
-                $"  独立确认，请直接自然朗读：“{_wakeupWord}，我想出去玩，可以帮我查一下今天的天气怎么样吗”",
+                $"  独立确认，请完整朗读：“{_wakeupWord}，我想出去玩，可以帮我查一下今天的天气怎么样吗”",
             SpeakerEnrollmentStage.DoubleTalkConfirmation =>
-                $"  双讲确认，请在播报同时直接打断说：“{_wakeupWord}，我听到你说话了，可以停一下吗”",
+                $"  双讲确认，请在播报同时像打断助手一样说：“{_wakeupWord}，我听到你说话了，可以停一下吗”",
             _ => $"  [Speaker] {DescribeStage(segment.Stage)}",
         });
+        lines.Add("  准备好后按 空格 / Enter / S 开始收集，按 Q 或 Esc 退出...");
         _display.CompleteResponse(string.Empty);
         _display.WriteLines(lines.ToArray());
 
-        int transitionMs = segment.Stage == SpeakerEnrollmentStage.CleanEnrollment && segment.SegmentIndex == 0 && segment.Attempt == 1 ? 400 : 250;
-        await Task.Delay(transitionMs, cancellationToken);
+        _input.FlushPendingKeys();
+        while (true)
+        {
+            ConsoleKey key = await _input.ReadKeyAsync(cancellationToken);
+            if (key is ConsoleKey.Spacebar or ConsoleKey.Enter or ConsoleKey.S)
+                break;
+            if (key is ConsoleKey.Q or ConsoleKey.Escape)
+                throw new OperationCanceledException("用户取消了本人声纹注册。", cancellationToken);
+        }
+
+        // 进入采音阶段后再启动后台 Q/Esc 取消监听。
+        if (_activeRunCts is { } runCts)
+            StartCaptureCancelWatcher(runCts);
     }
 
-    private Task? StartCancelKeyWatcher(CancellationTokenSource runCts, CancellationToken watcherToken)
+    private void StartCaptureCancelWatcher(CancellationTokenSource runCts)
     {
         if (Console.IsInputRedirected)
-            return null;
+            return;
 
-        return Task.Run(async () =>
+        var watcherCts = CancellationTokenSource.CreateLinkedTokenSource(runCts.Token);
+        _captureWatcherCts = watcherCts;
+        _captureWatcherTask = Task.Run(async () =>
         {
             try
             {
-                while (!watcherToken.IsCancellationRequested)
+                while (!watcherCts.IsCancellationRequested)
                 {
-                    ConsoleKey key = await _input.ReadKeyAsync(watcherToken);
+                    ConsoleKey key = await _input.ReadKeyAsync(watcherCts.Token);
                     if (key is ConsoleKey.Q or ConsoleKey.Escape)
                     {
                         runCts.Cancel();
@@ -171,6 +195,23 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
             }
             catch (OperationCanceledException) { }
         }, CancellationToken.None);
+    }
+
+    private async Task StopCaptureCancelWatcherAsync()
+    {
+        CancellationTokenSource? cts = _captureWatcherCts;
+        Task? task = _captureWatcherTask;
+        _captureWatcherCts = null;
+        _captureWatcherTask = null;
+        if (cts is null)
+            return;
+
+        cts.Cancel();
+        if (task is not null)
+        {
+            try { await task; } catch { }
+        }
+        cts.Dispose();
     }
 
     private void OnProgressChanged(object? sender, SpeakerEnrollmentProgressEventArgs e)
@@ -187,7 +228,7 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
         {
             SpeakerEnrollmentProgressKind.SegmentOutcome => e.ReasonCode == SpeakerEnrollmentReasonCode.SegmentAccepted
                 ? $"  [Speaker] 第 {e.SegmentIndex + 1} 段已接受 (rms={e.QualitySnapshot?.Rms:F3}, 有效语音占比={e.QualitySnapshot?.SpeechRatio:P0})。"
-                : $"  [Speaker] 第 {e.SegmentIndex + 1} 段未通过 ({DescribeReason(e.ReasonCode)}), 将自动重录该段。",
+                : $"  [Speaker] 第 {e.SegmentIndex + 1} 段未通过 ({DescribeReason(e.ReasonCode)}), 将重录该段。",
             SpeakerEnrollmentProgressKind.StageChanged
                 when e.Stage is SpeakerEnrollmentStage.BuildingProfile or SpeakerEnrollmentStage.SavingProfile =>
                 $"  [Speaker] {DescribeStage(e.Stage)}...",
@@ -205,11 +246,11 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
     private static string RetryPrompt(SpeakerEnrollmentCoordinator enrollment)
     {
         if (enrollment.PendingResume is { } resume &&
-            (resume.AcceptedCleanSegments > 0 || resume.AcceptedDoubleTalkSegments > 0 ||
+            (resume.AcceptedCleanSegments > 0 || resume.AcceptedWakeupPhraseSegments > 0 || resume.AcceptedDoubleTalkSegments > 0 ||
              resume.Stage != SpeakerEnrollmentStage.CleanEnrollment || resume.SegmentIndex > 0))
         {
             return $"  按 R 从{DescribeResume(resume.Stage, resume.SegmentIndex)}继续" +
-                $"（已保留安静环境 {resume.AcceptedCleanSegments} 段、双讲 {resume.AcceptedDoubleTalkSegments} 段），" +
+                $"（已保留安静环境 {resume.AcceptedCleanSegments} 段、唤醒词 {resume.AcceptedWakeupPhraseSegments} 段、双讲 {resume.AcceptedDoubleTalkSegments} 段），" +
                 "按 N 重新开始，按 Q 或 Esc 退出。";
         }
         return "  按 R 重试，按 N 重新开始，按 Q 或 Esc 退出。";

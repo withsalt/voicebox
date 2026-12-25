@@ -167,8 +167,8 @@ internal sealed class SpeakerEnrollmentProfileAssembler
             ? cleanConfirmation
             : Math.Min(cleanConfirmation, doubleTalkConfirmation);
         double maxSpread = Math.Max(cleanBank.WithinSpeakerSpread, doubleTalkBank?.WithinSpeakerSpread ?? 0);
-        int retainedTotal = cleanBank.Retained.Count + (doubleTalkBank?.Retained.Count ?? 0);
-        int discardedTotal = cleanBank.Discarded.Count + (doubleTalkBank?.Discarded.Count ?? 0);
+        int retainedTotal = cleanBank.Retained.Count + (wakeupPhraseBank?.Retained.Count ?? 0) + (doubleTalkBank?.Retained.Count ?? 0);
+        int discardedTotal = cleanBank.Discarded.Count + (wakeupPhraseBank?.Discarded.Count ?? 0) + (doubleTalkBank?.Discarded.Count ?? 0);
 
         float[] isolatedConditioning = ComputeIsolatedConditioningEmbedding(cleanBank);
         float[]? channelMeanFbank = ExtractCleanChannelMeanFbank(cleanBank.Retained, out int channelMeanFrames);
@@ -236,7 +236,9 @@ internal sealed class SpeakerEnrollmentProfileAssembler
             cleanBank.PairwiseP10,
             confirmationMin,
             maxSpread,
-            _threshold);
+            _threshold,
+            wakeupPhraseBank?.Bank.Prototypes.Count ?? 0,
+            wakeupPhraseBank?.Retained.Count ?? 0);
     }
 
     internal bool EvaluateMultiPrototypeWindow(SpeakerPrototypeBank bank, ReadOnlySpan<float> embedding, float threshold, out float reported)
