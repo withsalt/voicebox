@@ -30,10 +30,15 @@ internal sealed class RenderAwareDetectorMetrics
     private double _lastCorrelationFallbackDelayMs = double.NaN;
     private double _minimumCorrelationFallbackDelayMs = double.PositiveInfinity;
     private double _maximumCorrelationFallbackDelayMs = double.NegativeInfinity;
-    private RuntimeEchoProfileSnapshot _lastEchoProfile;
+    private double _lastEchoProfileRenderRms;
+    private bool _hasEchoProfileSample;
     private long _trustedEchoObservationCount;
     private long _preservedNearEndObservationCount;
     private bool _lastObservationPreservedNearEnd;
+
+    public bool HasEchoProfileSample => _hasEchoProfileSample;
+
+    public double LastEchoProfileRenderRms => _lastEchoProfileRenderRms;
 
     public void RecordDelaySelection(in RenderDelayEstimate localEstimate, in RenderDelayEstimate selectedEstimate)
     {
@@ -94,16 +99,18 @@ internal sealed class RenderAwareDetectorMetrics
             _preservedNearEndObservationCount++;
     }
 
-    public void RecordEchoProfile(in RuntimeEchoProfileSnapshot profile, bool trustedEchoObserved)
+    public void RecordEchoProfileSample(double renderRms, bool trustedEchoObserved)
     {
         if (trustedEchoObserved)
             _trustedEchoObservationCount++;
-        _lastEchoProfile = profile;
+        _lastEchoProfileRenderRms = renderRms;
+        _hasEchoProfileSample = true;
     }
 
     public void ResetEchoStats()
     {
-        _lastEchoProfile = default;
+        _lastEchoProfileRenderRms = 0d;
+        _hasEchoProfileSample = false;
         _trustedEchoObservationCount = 0;
         _preservedNearEndObservationCount = 0;
         _lastObservationPreservedNearEnd = false;
@@ -153,7 +160,8 @@ internal sealed class RenderAwareDetectorMetrics
         float targetProbability = 0f,
         float smoothedTargetProbability = 0f,
         bool targetNearEndSpeech = false,
-        bool linearAecMainActive = false)
+        bool linearAecMainActive = false,
+        RuntimeEchoProfileSnapshot echoProfile = default)
     {
         long remainingGuardSamples = pathChangeGuard.RemainingSamplesAt(nextTargetSample);
         return new RenderAwareBargeInSnapshot(
@@ -192,12 +200,12 @@ internal sealed class RenderAwareDetectorMetrics
             _lastCorrelationFallbackDelayMs,
             double.IsFinite(_minimumCorrelationFallbackDelayMs) ? _minimumCorrelationFallbackDelayMs : double.NaN,
             double.IsFinite(_maximumCorrelationFallbackDelayMs) ? _maximumCorrelationFallbackDelayMs : double.NaN,
-            _lastEchoProfile.Reliability,
-            _lastEchoProfile.TrustedEchoDurationMs,
-            _lastEchoProfile.RelevantEchoDurationMs,
-            _lastEchoProfile.PredictedCaptureRms,
-            _lastEchoProfile.PredictedPostAecRms,
-            _lastEchoProfile.PredictedResidualRatio,
+            echoProfile.Reliability,
+            echoProfile.TrustedEchoDurationMs,
+            echoProfile.RelevantEchoDurationMs,
+            echoProfile.PredictedCaptureRms,
+            echoProfile.PredictedPostAecRms,
+            echoProfile.PredictedResidualRatio,
             _trustedEchoObservationCount,
             _preservedNearEndObservationCount,
             _lastObservationPreservedNearEnd,

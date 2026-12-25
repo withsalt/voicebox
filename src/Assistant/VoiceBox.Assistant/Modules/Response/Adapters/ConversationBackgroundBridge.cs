@@ -1,27 +1,23 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
-using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 
 namespace VoiceBox.Assistant.Modules.Response.Adapters;
 
 /// <summary>
 /// Consumes results the conversation produces after a request's foreground stream ended and hands
-/// each text to the existing public text surface and background playback scheduler. It never writes
-/// history or calls the model itself.
+/// each text to the background playback scheduler (which publishes text strictly after Speaking
+/// transition). It never writes history or calls the model itself.
 /// </summary>
 internal sealed class ConversationBackgroundBridge(
     IConversationBackgroundOutput output,
     ConversationResponseAdapter conversation,
     BackgroundResponsePlayback playback,
-    AssistantEventPublisher textStream,
     ILogger logger)
 {
     private readonly IConversationBackgroundOutput _output = output ?? throw new ArgumentNullException(nameof(output));
     private readonly ConversationResponseAdapter _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
     private readonly BackgroundResponsePlayback _playback = playback ?? throw new ArgumentNullException(nameof(playback));
-    private readonly AssistantEventPublisher _textStream = textStream ?? throw new ArgumentNullException(nameof(textStream));
     private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -49,11 +45,6 @@ internal sealed class ConversationBackgroundBridge(
                     await _conversation.WaitForForegroundBoundaryAsync(
                         message.OriginatingRequestId,
                         cancellationToken).ConfigureAwait(false);
-                    _textStream.PublishAssistantText(new AssistantTextEventArgs
-                    {
-                        Delta = message.Text,
-                        IsThinking = false,
-                    });
                     await _playback.PlayAsync(message.Text, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

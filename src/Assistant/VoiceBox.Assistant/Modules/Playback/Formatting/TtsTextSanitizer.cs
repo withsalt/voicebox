@@ -89,7 +89,7 @@ namespace VoiceBox.Assistant.Modules.Playback.Formatting
                 }
             }
 
-            return -1;
+            return firstUnpairedSurrogate;
         }
 
         private static bool IsBlockedSupplementary(int cp) => cp >= 0x1F000 && cp <= 0x1FFFF;

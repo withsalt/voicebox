@@ -250,8 +250,8 @@ public sealed class RenderAwareAcousticGoldenTests
         RenderAwareBargeInSnapshot echoSnap = detector.GetSnapshot();
         Assert.Equal(0, nearEndInEcho);
         Assert.Equal(0, echoSnap.NearEndObservationCount);
-        Assert.Equal(10, echoSnap.ObservationCount);
-        Assert.Equal(10, echoSnap.TrustedEchoObservationCount);
+        Assert.Equal(11, echoSnap.ObservationCount);
+        Assert.Equal(11, echoSnap.TrustedEchoObservationCount);
 
         // Phase B: 10 strong near-end double-talk hops (200ms) -> deterministic positive confirmation.
         int nearEndInDoubleTalk = 0;
@@ -281,7 +281,7 @@ public sealed class RenderAwareAcousticGoldenTests
         RenderAwareBargeInSnapshot dtSnap = detector.GetSnapshot();
         Assert.Equal(10, nearEndInDoubleTalk);
         Assert.Equal(10, dtSnap.NearEndObservationCount);
-        Assert.Equal(20, dtSnap.ObservationCount);
+        Assert.Equal(21, dtSnap.ObservationCount);
         Assert.True(dtSnap.LatestNearEndSpeech);
         Assert.Equal(0.90f, dtSnap.LatestProbability);
     }

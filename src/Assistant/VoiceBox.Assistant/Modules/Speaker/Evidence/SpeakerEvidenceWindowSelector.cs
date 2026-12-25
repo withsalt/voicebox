@@ -74,7 +74,8 @@ internal sealed class SpeakerEvidenceWindowSelector
         SpeakerEvidenceCache cache,
         Span<SelectedWindow> destination,
         out int skippedIneligible,
-        out long latestEvaluatedWindowStart)
+        out long latestEvaluatedWindowStart,
+        SpeakerInferenceMode rawMode = SpeakerInferenceMode.RawWindow)
     {
         skippedIneligible = 0;
         latestEvaluatedWindowStart = -1;
@@ -93,7 +94,7 @@ internal sealed class SpeakerEvidenceWindowSelector
                 : (rentedCandidates = ArrayPool<WindowCandidate>.Shared.Rent(totalComplete)).AsSpan(0, totalComplete);
             rentedEvidence = ArrayPool<SpeakerWindowEvidence?>.Shared.Rent(totalComplete);
             Span<SpeakerWindowEvidence?> cachedEvidence = rentedEvidence.AsSpan(0, totalComplete);
-            PopulateCandidates(in query, in geometry, isWakeup, timeline, cache, candidates, cachedEvidence, out latestEvaluatedWindowStart);
+            PopulateCandidates(in query, in geometry, isWakeup, timeline, cache, candidates, cachedEvidence, out latestEvaluatedWindowStart, rawMode);
             if (isWakeup)
                 return SelectWakeupWindows(in query, maxPick, candidates, cachedEvidence, destination);
 
@@ -118,12 +119,13 @@ internal sealed class SpeakerEvidenceWindowSelector
         SpeakerEvidenceCache cache,
         Span<WindowCandidate> candidates,
         Span<SpeakerWindowEvidence?> cachedEvidence,
-        out long latestEvaluatedWindowStart)
+        out long latestEvaluatedWindowStart,
+        SpeakerInferenceMode rawMode = SpeakerInferenceMode.RawWindow)
     {
         latestEvaluatedWindowStart = -1;
         int windowSamples = _policy.WindowSamples;
         int hopSamples = _policy.HopSamples;
-        cache.LookupRawWindows(query.StreamEpoch, geometry.EarliestWindowStart, hopSamples, windowSamples, cachedEvidence);
+        cache.LookupRawWindows(query.StreamEpoch, geometry.EarliestWindowStart, hopSamples, windowSamples, cachedEvidence, rawMode);
         for (int i = 0; i < candidates.Length; i++)
         {
             long start = checked(geometry.EarliestWindowStart + (long)i * hopSamples);

@@ -18,6 +18,12 @@ internal sealed class AudioPlayOutputAdapter(IAudioPlayService play) : IAssistan
 
     public AudioServiceState State => play.State;
 
+    public event EventHandler? OnPlaybackCompleted
+    {
+        add => play.OnPlaybackCompleted += value;
+        remove => play.OnPlaybackCompleted -= value;
+    }
+
     public bool TryEnqueue(ReadOnlySpan<float> samples, out int droppedSamples) => play.TryEnqueue(samples, out droppedSamples);
 
     public void ClearQueue() => play.ClearQueue();

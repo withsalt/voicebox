@@ -26,6 +26,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     private readonly SpeakerCaptureDescriptor _descriptor;
     private readonly SpeakerVerificationPolicy _policy;
     private readonly ILogger _logger;
+    private readonly TimeProvider _timeProvider;
     private readonly SpeakerAudioTimelineBuffer _timeline;
     private readonly SpeakerEvidenceCache _cache;
     private readonly SpeakerInferenceScheduler _scheduler;
@@ -52,13 +53,15 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         SpeakerVerificationPolicy policy,
         OwnerSpeakerProfileVariant variant,
         SpeakerCaptureDescriptor descriptor,
-        ILogger logger)
+        ILogger logger,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(speaker);
         _policy = policy ?? throw new ArgumentNullException(nameof(policy));
         ArgumentNullException.ThrowIfNull(variant);
         _descriptor = descriptor ?? throw new ArgumentNullException(nameof(descriptor));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _diagnostics = new SpeakerVerificationDiagnostics(logger);
         Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank> banks = variant.Banks
             .Where(static pair => pair.Value.IsUsable)
@@ -108,7 +111,8 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         SpeakerCaptureDescriptor descriptor,
         int audioSampleRate,
         int audioChannels,
-        ILogger logger)
+        ILogger logger,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(speaker);
         ArgumentNullException.ThrowIfNull(options);
@@ -124,7 +128,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         string profilePath = options.ResolveProfilePath();
         OwnerSpeakerProfile profile = SpeakerProfileStore.Load(speaker, profilePath);
         OwnerSpeakerProfileVariant variant = SpeakerProfileStore.RequireVariant(profile, descriptor, policy.RequiredBanks, profilePath);
-        return new SpeakerVerifier(speaker, policy, variant, descriptor, logger);
+        return new SpeakerVerifier(speaker, policy, variant, descriptor, logger, timeProvider);
     }
 
     public SpeakerCaptureDescriptor Descriptor => _descriptor;
@@ -221,7 +225,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         }
 
         _prefetch.Observe(in frame);
-        _cache.NotifyAudioAvailable();
+        _cache.NotifyAudioProgress(epoch, frame.SourceRange.EndSampleExclusive);
     }
 
     public void ObserveNearEndQuality(in SpeakerNearEndFrameQuality quality)
@@ -278,7 +282,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         if (timeout < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout));
 
-        long startedAt = Stopwatch.GetTimestamp();
+        long startedAt = _timeProvider.GetTimestamp();
         while (true)
         {
             Task update = _cache.UpdateSignal;
@@ -286,13 +290,59 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             if (result.IsFinal)
                 return result;
 
-            TimeSpan remaining = timeout - Stopwatch.GetElapsedTime(startedAt);
+            TimeSpan remaining = timeout - _timeProvider.GetElapsedTime(startedAt);
             if (remaining <= TimeSpan.Zero)
                 return ObserveInferenceTimeout(in query, in result);
 
-            try { await update.WaitAsync(remaining, cancellationToken).ConfigureAwait(false); }
+            Task waitSignal = update;
+            if (result.Reason is SpeakerVerificationReason.WaitingForEvidence or SpeakerVerificationReason.CollectingCandidate)
+            {
+                bool hasBounds = _timeline.TryGetBounds(out long preEpoch, out _, out long segmentOrigin, out long preRetainedEnd);
+                long targetEnd = ComputeAudioWaitTarget(in query, in result, hasBounds, preEpoch, segmentOrigin, preRetainedEnd);
+                bool waitingForMoreAudio = !hasBounds || (preEpoch == query.StreamEpoch && targetEnd > preRetainedEnd);
+                if (waitingForMoreAudio)
+                {
+                    Task audioSignal = _cache.WaitForAudioTarget(query.StreamEpoch, targetEnd);
+                    // Re-check timeline bounds after arming the waiter so audio arriving concurrently cannot be missed.
+                    if (_timeline.TryGetBounds(out long postEpoch, out _, out _, out long postRetainedEnd)
+                        && (postEpoch != query.StreamEpoch || postRetainedEnd >= targetEnd))
+                    {
+                        continue;
+                    }
+                    waitSignal = Task.WhenAny(update, audioSignal);
+                }
+            }
+
+            try { await waitSignal.WaitAsync(remaining, _timeProvider, cancellationToken).ConfigureAwait(false); }
             catch (TimeoutException) { return ObserveInferenceTimeout(in query, in result); }
         }
+    }
+
+    private long ComputeAudioWaitTarget(
+        in SpeakerEvidenceQuery query,
+        in SpeakerVerificationResult result,
+        bool hasBounds,
+        long currentEpoch,
+        long segmentOrigin,
+        long retainedEnd)
+    {
+        long upperBound = result.RequiredEvidenceEndSampleExclusive > 0 && (!hasBounds || result.RequiredEvidenceEndSampleExclusive > retainedEnd)
+            ? Math.Min(query.CandidateEndSampleExclusive, result.RequiredEvidenceEndSampleExclusive)
+            : query.CandidateEndSampleExclusive;
+        long alignedStart = query.CandidateStartSample;
+        if (hasBounds && currentEpoch == query.StreamEpoch)
+        {
+            long offset = query.CandidateStartSample - segmentOrigin;
+            alignedStart = offset <= 0
+                ? segmentOrigin
+                : checked(segmentOrigin + ((offset + _policy.HopSamples - 1) / _policy.HopSamples) * _policy.HopSamples);
+        }
+
+        long firstWindowEnd = checked(alignedStart + _policy.WindowSamples);
+        long nextMilestone = !hasBounds || currentEpoch != query.StreamEpoch || retainedEnd < firstWindowEnd
+            ? firstWindowEnd
+            : checked(firstWindowEnd + ((retainedEnd - firstWindowEnd) / _policy.HopSamples + 1) * _policy.HopSamples);
+        return Math.Min(upperBound, nextMilestone);
     }
 
     public void Dispose()
@@ -322,6 +372,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             if (decision.Kind != SpeakerEvaluationDecisionKind.NeedsInference || decision.IsExistingCandidateJob)
                 break;
 
+            SpeakerInferenceMode jobMode = decision.RequestedMode == SpeakerInferenceMode.RawWindow ? read.RawWindowMode : decision.RequestedMode;
             var job = new SpeakerInferenceJob(
                 query.StreamEpoch,
                 decision.PendingWindow.StartSample,
@@ -329,7 +380,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
                 CandidatePriority(query.Purpose),
                 query.CandidateId,
                 IsPrefetch: false,
-                Mode: decision.RequestedMode);
+                Mode: jobMode);
             SpeakerScheduleReceipt receipt = _scheduler.TrySchedule(in job);
             if (receipt.Result == SpeakerScheduleResult.AlreadyKnown && !receipt.HasPendingWindow && attempt + 1 < MaxAlreadyKnownRereadAttempts)
                 continue;

@@ -72,7 +72,8 @@ internal static class AssistantRuntimeFactory
                     identityTap,
                     audioFormat.AudioSampleRate,
                     audioFormat.AudioChannels,
-                    logger);
+                    logger,
+                    timeProvider);
                 ConfigureSpeakerConditionedDtd(detector, speaker, logger);
             }
 
@@ -266,7 +267,6 @@ internal static class AssistantRuntimeFactory
                     backgroundOutput,
                     conversation,
                     new BackgroundResponsePlayback(snapshots, mailbox, responses, lifecycle),
-                    events,
                     logger)
                 : null;
 

@@ -24,6 +24,8 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
     private readonly Queue<CriticalItem> _critical = new(CriticalCapacity);
     private readonly Queue<NormalItem> _normal = new(CompletionCapacity + 2);
     private readonly SemaphoreSlim _completionSlots = new(CompletionCapacity, CompletionCapacity);
+    private readonly CancellationTokenSource _disposeCts = new();
+    private int _slotUsers = 1; // 1 for the mailbox lifetime; decremented by Dispose() and each active slot waiter.
 
     private IControlMailboxHandler? _handler;
     private Task _loopTask = Task.CompletedTask;
@@ -143,19 +145,40 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
         if (!CanAcceptSignals)
             return ControlVerdict.Rejected;
 
-        try
-        {
-            await _completionSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (ObjectDisposedException)
-        {
+        if (!TryAcquireSlotUser())
             return ControlVerdict.Rejected;
-        }
 
         TaskCompletionSource<ControlVerdict> completion;
         bool enqueued = false;
+        bool slotAcquired = false;
         try
         {
+            CancellationToken waitToken = _disposeCts.Token;
+            CancellationTokenSource? linked = null;
+            try
+            {
+                if (cancellationToken.CanBeCanceled)
+                {
+                    linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, waitToken);
+                    waitToken = linked.Token;
+                }
+
+                await _completionSlots.WaitAsync(waitToken).ConfigureAwait(false);
+                slotAcquired = true;
+            }
+            catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
+            {
+                return ControlVerdict.Rejected;
+            }
+            catch (ObjectDisposedException)
+            {
+                return ControlVerdict.Rejected;
+            }
+            finally
+            {
+                linked?.Dispose();
+            }
+
             lock (_gate)
             {
                 if (!CanAcceptSignalsLocked())
@@ -169,8 +192,9 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
         }
         finally
         {
-            if (!enqueued)
+            if (slotAcquired && !enqueued)
                 ReleaseCompletionSlot();
+            ReleaseSlotUser();
         }
 
         return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -343,11 +367,31 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
         }
 
         DrainAndAbandonRemaining();
+        try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
         try { loopTask.GetAwaiter().GetResult(); } catch { }
         DrainAndAbandonRemaining();
-        // _completionSlots is deliberately not disposed: concurrent EnqueueAsync callers unwinding
-        // from WaitAsync still release their slots so queued WaitAsync(CancellationToken.None)
-        // waiters wake and return Rejected instead of hanging forever.
+        ReleaseSlotUser();
+    }
+
+    private bool TryAcquireSlotUser()
+    {
+        while (true)
+        {
+            int current = Volatile.Read(ref _slotUsers);
+            if (current <= 0)
+                return false;
+            if (Interlocked.CompareExchange(ref _slotUsers, current + 1, current) == current)
+                return true;
+        }
+    }
+
+    private void ReleaseSlotUser()
+    {
+        if (Interlocked.Decrement(ref _slotUsers) == 0)
+        {
+            _completionSlots.Dispose();
+            _disposeCts.Dispose();
+        }
     }
 
     private void RunConsumer(TaskCompletionSource completion)

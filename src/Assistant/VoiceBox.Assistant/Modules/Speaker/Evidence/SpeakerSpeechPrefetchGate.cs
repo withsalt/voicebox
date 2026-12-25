@@ -128,10 +128,13 @@ internal sealed class SpeakerSpeechPrefetchGate
             priority = PrefetchPriority;
         }
 
+        SpeakerInferenceMode prefetchMode = priority == SpeakerInferencePriority.BargeInPrefetch && _timeline.HasLinearAecStream(epoch)
+            ? SpeakerInferenceMode.RawLinearAec
+            : SpeakerInferenceMode.RawWindow;
         for (int i = 0; i < count; i++)
         {
             long end = ends[i];
-            var job = new SpeakerInferenceJob(epoch, end - _windows.WindowSamples, end, priority, default, IsPrefetch: true);
+            var job = new SpeakerInferenceJob(epoch, end - _windows.WindowSamples, end, priority, default, IsPrefetch: true, Mode: prefetchMode);
             _ = _scheduler.TrySchedule(in job);
         }
     }

@@ -4,6 +4,8 @@ internal sealed class SpeechPlaybackRequest : IDisposable
 {
     private int _writeClosed;
     private int _writeOverlappedClose;
+    private int _inFlightWrites;
+    private int _stopClearCompleted;
 
     public SpeechPlaybackRequest(
         long requestId,
@@ -39,15 +41,32 @@ internal sealed class SpeechPlaybackRequest : IDisposable
 
     public bool WriteOverlappedClose => Volatile.Read(ref _writeOverlappedClose) != 0;
 
+    public bool IsStopClearCompleted => Volatile.Read(ref _stopClearCompleted) != 0;
+
     public void CloseWrites() => Interlocked.Exchange(ref _writeClosed, 1);
 
-    public bool TryEnterWrite() => Volatile.Read(ref _writeClosed) == 0;
+    public void MarkStopClearCompleted() => Interlocked.Exchange(ref _stopClearCompleted, 1);
+
+    public bool TryEnterWrite()
+    {
+        if (Volatile.Read(ref _writeClosed) != 0)
+            return false;
+
+        Interlocked.Increment(ref _inFlightWrites);
+        if (Volatile.Read(ref _writeClosed) != 0)
+        {
+            Interlocked.Decrement(ref _inFlightWrites);
+            return false;
+        }
+        return true;
+    }
 
     public bool ExitWrite()
     {
-        bool closed = Interlocked.CompareExchange(ref _writeClosed, 0, 0) != 0;
+        Interlocked.Decrement(ref _inFlightWrites);
+        bool closed = Volatile.Read(ref _writeClosed) != 0;
         if (closed)
-            Volatile.Write(ref _writeOverlappedClose, 1);
+            Interlocked.Exchange(ref _writeOverlappedClose, 1);
         return closed;
     }
 

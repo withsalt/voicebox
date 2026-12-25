@@ -45,7 +45,7 @@ internal sealed class TtsPlaybackPump
     {
         _tts = tts ?? throw new ArgumentNullException(nameof(tts));
         _ttsOptions = ttsOptions;
-        _playbackWriter = new BoundedPlaybackWriter(playback, logger, ownerTurnId, onPlaybackStarted, request);
+        _playbackWriter = new BoundedPlaybackWriter(playback, logger, ownerTurnId, onPlaybackStarted, request, timeProvider);
         _drainWaiter = new PlaybackDrainWaiter(playback, logger, tailBufferMs, timeProvider);
         _minSentenceChars = minSentenceChars;
         _prerollMs = prerollMs;

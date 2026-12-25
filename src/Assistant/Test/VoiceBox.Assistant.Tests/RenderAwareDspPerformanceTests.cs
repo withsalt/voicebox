@@ -294,13 +294,13 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
         mono.Append(CaptureSignalTimeline.FromWholeBuffer(in r2, c2.Length), c2, 16000, 1, 0, 1, dst);
         mono.Append(CaptureSignalTimeline.FromWholeBuffer(in r3, c3.Length), c3, 16000, 1, 0, 1, dst);
 
-        // Total 8 samples fed -> 7 emitted (0..6, leaving sample 7 as _previous).
-        Assert.Equal(7, dst.Count);
-        var actualMono = new float[7];
+        // Total 8 samples fed -> all 8 emitted immediately with zero 1-sample holdback at 16 kHz mono.
+        Assert.Equal(8, dst.Count);
+        var actualMono = new float[8];
         Assert.True(dst.TryRead(0, actualMono));
-        Assert.Equal([0.1f, 0.2f, 0.3f, 0.4f, 0f, 0.6f, 0f], actualMono);
+        Assert.Equal([0.1f, 0.2f, 0.3f, 0.4f, 0f, 0.6f, 0f, 0.8f], actualMono);
 
-        // TimelinePairResampler: verify exact same chunking and non-finite sanitization.
+        // TimelinePairResampler: verify exact same chunking and non-finite sanitization with zero holdback.
         var pair = new TimelinePairResampler();
         var outMic = new List<float>();
         var outRen = new List<float>();
@@ -308,8 +308,8 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
         pair.Append(c1, [1f, 2f, 3f, 4f], 1, 16000, cb);
         pair.Append(c2, [5f], 1, 16000, cb);
         pair.Append(c3, [6f, float.NegativeInfinity, 8f], 1, 16000, cb);
-        Assert.Equal([0.1f, 0.2f, 0.3f, 0.4f, 0f, 0.6f, 0f], outMic);
-        Assert.Equal([1f, 2f, 3f, 4f, 5f, 6f, 0f], outRen);
+        Assert.Equal([0.1f, 0.2f, 0.3f, 0.4f, 0f, 0.6f, 0f, 0.8f], outMic);
+        Assert.Equal([1f, 2f, 3f, 4f, 5f, 6f, 0f, 8f], outRen);
     }
 
     private static double ReferencePreEmphasizedCorrelation(ReadOnlySpan<float> target, ReadOnlySpan<float> render, int maxLag)

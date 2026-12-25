@@ -14,6 +14,10 @@ internal sealed class SpeakerEvidenceCache
     private readonly HashSet<WindowKey> _inFlight = new();
     private readonly List<WindowKey> _trimScratch = [];
     private TaskCompletionSource<bool>? _updateSignal;
+    private TaskCompletionSource<bool>? _audioSignal;
+    private long _audioWaitEpoch;
+    private long _audioWaitTargetEnd = long.MaxValue;
+    private int _hasAudioWaiter;
     private long _minCachedStart = long.MaxValue;
     private long _minCachedEpoch;
     private long _clearGeneration;
@@ -28,7 +32,13 @@ internal sealed class SpeakerEvidenceCache
     }
 
     /// <summary>Looks up a contiguous sequence of raw hop-aligned windows under one lock acquisition.</summary>
-    public void LookupRawWindows(long streamEpoch, long earliestStart, int hopSamples, int windowSamples, Span<SpeakerWindowEvidence?> results)
+    public void LookupRawWindows(
+        long streamEpoch,
+        long earliestStart,
+        int hopSamples,
+        int windowSamples,
+        Span<SpeakerWindowEvidence?> results,
+        SpeakerInferenceMode mode = SpeakerInferenceMode.RawWindow)
     {
         if (results.IsEmpty)
             return;
@@ -45,7 +55,7 @@ internal sealed class SpeakerEvidenceCache
             {
                 long start = checked(earliestStart + (long)i * hopSamples);
                 long end = checked(start + windowSamples);
-                var key = new WindowKey(streamEpoch, start, end, SpeakerInferenceMode.RawWindow);
+                var key = new WindowKey(streamEpoch, start, end, mode);
                 results[i] = _entries.TryGetValue(key, out SpeakerWindowEvidence? found) ? found : null;
             }
         }
@@ -182,6 +192,7 @@ internal sealed class SpeakerEvidenceCache
             _minCachedEpoch = 0;
             _minCachedStart = long.MaxValue;
             PulseLocked();
+            PulseAudioWaiterLocked();
         }
     }
 
@@ -208,6 +219,48 @@ internal sealed class SpeakerEvidenceCache
         }
     }
 
+    /// <summary>
+    /// Registers a threshold-gated audio waiter that only wakes when timeline capture reaches
+    /// <paramref name="targetEndSample"/> (or switches stream epoch / clears), preventing 100 Hz
+    /// spurious wakeups while waiting for worker inference.
+    /// </summary>
+    public Task WaitForAudioTarget(long streamEpoch, long targetEndSample)
+    {
+        lock (_lock)
+        {
+            TaskCompletionSource<bool>? signal = _audioSignal;
+            if (signal is null)
+            {
+                signal = NewSignal();
+                Volatile.Write(ref _audioSignal, signal);
+                _audioWaitEpoch = streamEpoch;
+                _audioWaitTargetEnd = targetEndSample;
+            }
+            else if (streamEpoch != _audioWaitEpoch || targetEndSample < _audioWaitTargetEnd)
+            {
+                _audioWaitEpoch = streamEpoch;
+                _audioWaitTargetEnd = targetEndSample;
+            }
+
+            Volatile.Write(ref _hasAudioWaiter, 1);
+            return signal.Task;
+        }
+    }
+
+    public void NotifyAudioProgress(long streamEpoch, long endSampleExclusive)
+    {
+        if (Volatile.Read(ref _hasAudioWaiter) == 0)
+            return;
+
+        lock (_lock)
+        {
+            if (_audioSignal is null)
+                return;
+            if (streamEpoch != _audioWaitEpoch || endSampleExclusive >= _audioWaitTargetEnd)
+                PulseAudioWaiterLocked();
+        }
+    }
+
     public void NotifyAudioAvailable() => Pulse();
 
     public void Pulse()
@@ -226,6 +279,18 @@ internal sealed class SpeakerEvidenceCache
         if (previous is null)
             return;
         Volatile.Write(ref _updateSignal, null);
+        previous.TrySetResult(true);
+    }
+
+    private void PulseAudioWaiterLocked()
+    {
+        TaskCompletionSource<bool>? previous = _audioSignal;
+        Volatile.Write(ref _hasAudioWaiter, 0);
+        if (previous is null)
+            return;
+        Volatile.Write(ref _audioSignal, null);
+        _audioWaitEpoch = 0;
+        _audioWaitTargetEnd = long.MaxValue;
         previous.TrySetResult(true);
     }
 

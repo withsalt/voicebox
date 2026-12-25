@@ -256,9 +256,9 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         Assert.Equal(0, afterDelayedResolve.FrameCount);
         Assert.Equal(BargeInAction.Continue, afterDelayedResolve.Action);
 
-        // Verify post-reset enabled observations still accumulate without any pre-reset pending observations ([0, 3520)) leaking in.
-        // Because TimelinePairResampler retains 1 causal interpolation sample, frames 0..11 enqueue 11 pre-reset observations
-        // covering [0, 3520); Push(i=12) after ResetDecisionState() completes the first post-reset observation [3520, 3840).
+        // Verify post-reset enabled observations still accumulate without any pre-reset pending observations ([0, 3840)) leaking in.
+        // At 16 kHz mono with zero holdback, frames 0..11 enqueue all 12 pre-reset observations covering [0, 3840);
+        // Push(i=12) after ResetDecisionState() completes the first post-reset observation [3840, 4160).
         using var recoveryDtd = new StubNearEndDtd();
         using var recoveryDetector = new RenderAwarePlaybackBargeInDetector(
             new VoiceAssistantRenderAwareDtdOptions(),
@@ -276,17 +276,17 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             recoveryDetector.Push(in frame, new RenderDelayHint(0, i + 1, IsStable: true), decisionEnabled: true, echoLearningEnabled: false);
             if (i == 23)
             {
-                // All 11 pre-reset pending observations ([0, 3520)) have resolved by i=23; none may enter _decisions.
+                // All 12 pre-reset pending observations ([0, 3840)) have resolved by i=23; none may enter _decisions.
                 BargeInDecision midDecision = recoveryDetector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0.03f);
                 Assert.Equal(0, midDecision.FrameCount);
             }
         }
 
-        // By i=34, exactly 11 post-reset observations ([3520, 7040) = 220 ms < 360 ms window) have resolved.
+        // By i=34, exactly 11 post-reset observations ([3840, 7360) = 220 ms < 360 ms window) have resolved.
         BargeInDecision recoveredDecision = recoveryDetector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0.03f);
         Assert.Equal(BargeInAction.Interrupt, recoveredDecision.Action);
         Assert.Equal(11, recoveredDecision.FrameCount);
-        Assert.Equal(11 * hop, recoveredDecision.StartSample);
+        Assert.Equal(12 * hop, recoveredDecision.StartSample);
 
         // Verify delayed pre-reset echo frames still feed echo learning after ResetDecisionState while staying out of _decisions.
         using var echoDtd = new AlternatingEchoSpeechDtd(echoCount: 20);
@@ -388,17 +388,18 @@ public sealed class RenderAwarePathGuardAndDuckingTests
                     drained.Add(batch[k]);
             }
 
-            // 5 hops resolved (0..4); frames 0..1 are echo, frames 2..4 are near-end speech with no echo mis-tag.
-            Assert.Equal(5, drained.Count);
+            // 6 hops resolved (0..5) with zero holdback; frames 0..1 are echo, frames 2..5 are near-end speech with no echo mis-tag.
+            Assert.Equal(6, drained.Count);
             Assert.Equal(new ResolvedNearEndQuality(1, 0, 320, 0.05f, false, true), drained[0]);
             Assert.Equal(new ResolvedNearEndQuality(1, 320, 640, 0.05f, false, true), drained[1]);
             Assert.Equal(new ResolvedNearEndQuality(1, 640, 960, 0.99f, true, false), drained[2]);
             Assert.Equal(new ResolvedNearEndQuality(1, 960, 1280, 0.99f, true, false), drained[3]);
             Assert.Equal(new ResolvedNearEndQuality(1, 1280, 1600, 0.99f, true, false), drained[4]);
+            Assert.Equal(new ResolvedNearEndQuality(1, 1600, 1920, 0.99f, true, false), drained[5]);
             Assert.Equal(0, delayedDetector.DrainResolvedQualities(batch));
         }
 
-        // 2. Zero-delay multi-hop callback (4 x 20 ms -> 3 complete hops in one Push) through RenderReferencePipeline -> ISpeakerVerifier.
+        // 2. Zero-delay multi-hop callback (4 x 20 ms -> 4 complete hops in one Push) through RenderReferencePipeline -> ISpeakerVerifier.
         using var multiDetector = new RenderAwarePlaybackBargeInDetector(new(), new(), new AlternatingEchoSpeechDtd(echoCount: 1));
         var recordingSpeaker = new RecordingSpeakerVerifier();
         var record = new FakeAudioRecordService();
@@ -479,7 +480,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             Array.Copy(h == 0 ? cancelled : signal, 0, multiPost, h * hop, hop);
         }
 
-        // First callback holds back 1 causal interpolation sample, so 4 x 20 ms = 1280 samples yields 3 complete hops in one Push.
+        // At 16 kHz mono with zero holdback, 4 x 20 ms = 1280 samples yields all 4 complete hops in one Push.
         long baseTicks = TimeProvider.System.GetTimestamp();
         metricsSource.TimestampTicks = baseTicks;
         var multiRaw = new CaptureSignalTimeline(new CaptureRange(1, 1, 1, 0, hop * 4, baseTicks), 0, hop * 4);
@@ -500,10 +501,11 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             new DuplexCaptureTimeline(multiRaw, multiRaw, multiRaw));
         pipeline.OnRenderReference(in multiFrame);
 
-        Assert.Equal(3, recordingSpeaker.Observed.Count);
+        Assert.Equal(4, recordingSpeaker.Observed.Count);
         Assert.Equal(new SpeakerNearEndFrameQuality(1, 0, 320, 0.05f, false, true), recordingSpeaker.Observed[0]);
         Assert.Equal(new SpeakerNearEndFrameQuality(1, 320, 640, 0.99f, true, false), recordingSpeaker.Observed[1]);
         Assert.Equal(new SpeakerNearEndFrameQuality(1, 640, 960, 0.99f, true, false), recordingSpeaker.Observed[2]);
+        Assert.Equal(new SpeakerNearEndFrameQuality(1, 960, 1280, 0.99f, true, false), recordingSpeaker.Observed[3]);
 
         // Steady-state zero allocation check across subsequent 20 ms callbacks.
         long beforeBytes = GC.GetAllocatedBytesForCurrentThread();
@@ -531,7 +533,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             pipeline.OnRenderReference(in stepFrame);
         }
         long afterBytes = GC.GetAllocatedBytesForCurrentThread();
-        Assert.Equal(13, recordingSpeaker.Observed.Count);
+        Assert.Equal(14, recordingSpeaker.Observed.Count);
         Assert.Equal(0L, afterBytes - beforeBytes);
 
         // 3. During PlaybackStartupGuard with an active endpoint-VAD pending candidate (decisionEnabled=false AND echoLearningEnabled=false),
@@ -565,8 +567,8 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         }
 
         Assert.Equal(countBeforeGuard + 3, recordingSpeaker.Observed.Count);
-        Assert.Equal(13 * hop, recordingSpeaker.Observed[countBeforeGuard].StartSample);
-        Assert.Equal(16 * hop, recordingSpeaker.Observed[^1].EndSampleExclusive);
+        Assert.Equal(14 * hop, recordingSpeaker.Observed[countBeforeGuard].StartSample);
+        Assert.Equal(17 * hop, recordingSpeaker.Observed[^1].EndSampleExclusive);
 
         Assert.True(playback.StopOwnedPlayback(1));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => playbackResult.Completion);

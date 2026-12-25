@@ -316,9 +316,9 @@ public sealed class RenderAwareDelayAlignmentTests
         Assert.Equal(reuse, snapshot.HasObservation);
         if (reuse)
         {
-            // The last completed hop is first + 3. The 40 ms delay selects first + 1.
-            Assert.Equal(CreateHop(first + 1).RenderReference.Span[0], dtd.LastRenderSample);
-            Assert.Equal(1, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), 180, 0).FrameCount);
+            // All 5 pushed hops complete immediately at 16 kHz mono; the last completed hop is first + 4 and the 40 ms delay selects first + 2.
+            Assert.Equal(CreateHop(first + 2).RenderReference.Span[0], dtd.LastRenderSample);
+            Assert.Equal(2, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), 180, 0).FrameCount);
         }
     }
 
@@ -387,13 +387,13 @@ public sealed class RenderAwareDelayAlignmentTests
         using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), new StubDtd());
         EstablishDelay(detector);
         detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
-        // The pair resampler needs the next source sample to finish each 20 ms hop.
-        for (int i = 11; i < 62; i++)
+        // At 16 kHz mono, 50 hops (i = 11..60) cover the exact 1000 ms (16000-sample) holdover window with zero holdback.
+        for (int i = 11; i < 61; i++)
             detector.Push(CreateHop(i), null, decisionEnabled: true);
 
         Assert.True(detector.GetSnapshot().HasObservation);
         Assert.True(detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), 180, 0).LatestFrameAccepted);
-        DtdProcessBatch expired = detector.Push(CreateHop(62), null, decisionEnabled: true);
+        DtdProcessBatch expired = detector.Push(CreateHop(61), null, decisionEnabled: true);
         Assert.True(expired.StateReset);
         Assert.False(expired.HasObservation);
         Assert.Equal(0, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), 180, 0).FrameCount);
@@ -417,7 +417,7 @@ public sealed class RenderAwareDelayAlignmentTests
         Assert.Equal(0, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), 180, 0).FrameCount);
         detector.Push(CreateHop(21), null, decisionEnabled: true);
         detector.Push(CreateHop(22), null, decisionEnabled: true);
-        Assert.Equal(CreateHop(21).RenderReference.Span[0], dtd.LastRenderSample);
+        Assert.Equal(CreateHop(22).RenderReference.Span[0], dtd.LastRenderSample);
     }
 
     [Theory]

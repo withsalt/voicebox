@@ -129,8 +129,9 @@ internal sealed class BoundedPlaybackQueue : IDisposable
         {
             pending = [.. _requests];
             _requests.Clear();
-            for (int i = 0; i < pending.Length; i++)
-                _availableItems.Wait(0);
+            while (_availableItems.Wait(0))
+            {
+            }
         }
 
         foreach (SpeechPlaybackRequest request in pending)
@@ -145,12 +146,22 @@ internal sealed class BoundedPlaybackQueue : IDisposable
 
     public void Dispose()
     {
+        SpeechPlaybackRequest[] remaining;
         lock (_lock)
         {
             if (_disposed)
                 return;
             _disposed = true;
             _open = false;
+            remaining = [.. _requests];
+            _requests.Clear();
+            _admittedTurnIds.Clear();
+        }
+
+        foreach (SpeechPlaybackRequest request in remaining)
+        {
+            request.TrySetCanceled();
+            request.Dispose();
         }
 
         _availableItems.Dispose();

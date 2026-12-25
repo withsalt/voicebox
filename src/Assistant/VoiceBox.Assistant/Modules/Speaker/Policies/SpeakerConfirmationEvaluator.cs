@@ -60,6 +60,7 @@ public static class SpeakerConfirmationEvaluator
         bool latestScoredMatched = false;
         bool latestScoredHighConfidence = false;
         SpeakerSampleRange latestScoredRange = SpeakerSampleRange.Empty;
+        SpeakerWindowScore latestScoredScore = default;
         SpeakerSampleRange firstMatchedRange = SpeakerSampleRange.Empty;
         SpeakerSampleRange latestMatchedRange = SpeakerSampleRange.Empty;
         SpeakerSampleRange firstRejectedRange = SpeakerSampleRange.Empty;
@@ -122,6 +123,7 @@ public static class SpeakerConfirmationEvaluator
 
                     hasLatestScored = true;
                     latestScoredRange = range;
+                    latestScoredScore = score;
                     latestScoredMatched = false;
                     latestScoredHighConfidence = false;
                     if (!hasBestScore || score.Reported > bestWindowScore.Reported)
@@ -259,7 +261,9 @@ public static class SpeakerConfirmationEvaluator
             fusedIsHighConfidence,
             cumulativeLlr,
             HasEchoDominatedEvidence: false,
-            LatestScoredEchoDominated: false);
+            LatestScoredEchoDominated: false,
+            LatestScoredScore: latestScoredScore,
+            HasLatestScoredScore: hasLatestScored);
 
         int fullCoverageSpeech = checked((int)Math.Min(
             policy.Scoring.MaxEvaluationWindowSamples,

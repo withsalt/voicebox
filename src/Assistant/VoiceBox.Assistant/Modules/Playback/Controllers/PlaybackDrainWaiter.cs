@@ -5,9 +5,9 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers;
 
 internal sealed class PlaybackDrainWaiter
 {
+    private const int RequiredIdleSamples = 3;
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(50);
     private const double MaxSafetyTimeoutMs = 24 * 60 * 60 * 1000.0;
-    private const int RequiredIdleSamples = 3;
 
     private readonly IAssistantAudioOutput _playback;
     private readonly ILogger _logger;
@@ -27,34 +27,66 @@ internal sealed class PlaybackDrainWaiter
         double expectedMs = sampleRate > 0 && totalSamples > 0 ? totalSamples * 1000.0 / sampleRate : 0;
         double safetyTimeoutMs = double.IsFinite(expectedMs) ? Math.Min(expectedMs * 2 + 5000, MaxSafetyTimeoutMs) : MaxSafetyTimeoutMs;
         TimeSpan safetyTimeout = TimeSpan.FromMilliseconds(safetyTimeoutMs);
-        int idleStreak = 0;
         long startTimestamp = _timeProvider.GetTimestamp();
         bool drained = false;
+        int consecutiveIdle = 0;
+        int completedEvents = 0;
+        int completedBaseline = 0;
 
-        while (true)
+        TaskCompletionSource<bool>? completedSignal = null;
+        void OnCompleted(object? sender, EventArgs args)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            bool idle = _playback.CurrentQueueSize == 0 && !_playback.IsPlaying;
-            if (idle)
+            Interlocked.Increment(ref completedEvents);
+            Volatile.Read(ref completedSignal)?.TrySetResult(true);
+        }
+
+        _playback.OnPlaybackCompleted += OnCompleted;
+        try
+        {
+            while (true)
             {
-                if (++idleStreak >= RequiredIdleSamples)
+                cancellationToken.ThrowIfCancellationRequested();
+                var nextSignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Volatile.Write(ref completedSignal, nextSignal);
+
+                int completedBeforeCheck = Volatile.Read(ref completedEvents);
+                if (_playback.CurrentQueueSize == 0 && !_playback.IsPlaying)
                 {
-                    drained = true;
+                    // OnPlaybackCompleted confirms the hardware backend actually finished draining,
+                    // allowing immediate exit. Without the event (e.g. MiniAudio/PortAudio brief gap
+                    // between dequeuing a buffer and setting IsPlaying = true), require 3 consecutive
+                    // idle polls to confirm playback truly settled.
+                    if (Volatile.Read(ref completedEvents) > completedBaseline || ++consecutiveIdle >= RequiredIdleSamples)
+                    {
+                        drained = true;
+                        break;
+                    }
+                }
+                else
+                {
+                    consecutiveIdle = 0;
+                    completedBaseline = completedBeforeCheck;
+                }
+
+                TimeSpan elapsed = _timeProvider.GetElapsedTime(startTimestamp);
+                if (elapsed >= safetyTimeout)
                     break;
+
+                TimeSpan remaining = safetyTimeout - elapsed;
+                TimeSpan delay = remaining < PollInterval ? remaining : PollInterval;
+                try
+                {
+                    await nextSignal.Task.WaitAsync(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
                 }
             }
-            else
-            {
-                idleStreak = 0;
-            }
-
-            TimeSpan elapsed = _timeProvider.GetElapsedTime(startTimestamp);
-            if (elapsed >= safetyTimeout)
-                break;
-
-            TimeSpan remaining = safetyTimeout - elapsed;
-            TimeSpan delay = remaining < PollInterval ? remaining : PollInterval;
-            await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _playback.OnPlaybackCompleted -= OnCompleted;
+            Volatile.Write(ref completedSignal, null);
         }
 
         if (!drained)

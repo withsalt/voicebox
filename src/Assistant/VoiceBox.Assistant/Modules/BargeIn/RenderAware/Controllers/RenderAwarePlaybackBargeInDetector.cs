@@ -414,6 +414,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            RuntimeEchoProfileSnapshot latestEchoProfile = _metrics.HasEchoProfileSample ? _echoProfile.Snapshot(_metrics.LastEchoProfileRenderRms) : default;
             return _metrics.BuildSnapshot(
                 _hasObservation,
                 _probability,
@@ -432,7 +433,8 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 _targetProbability,
                 _smoothedTargetProbability,
                 _targetNearEndSpeech,
-                _linearAec?.IsMainFilterActive ?? false);
+                _linearAec?.IsMainFilterActive ?? false,
+                latestEchoProfile);
         }
     }
 
@@ -859,19 +861,10 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             Math.Max(observation.RenderRms, _echoProfile.EffectiveRenderRms) > 1e-5 &&
             observation.CaptureRms > 1e-4 &&
             strongestCorrelation >= GuardedEchoLearningMinimumCorrelation;
-        if (evidenceDecision.TrustedEcho || guardedEchoLearning)
-        {
+        bool observedEcho = evidenceDecision.TrustedEcho || guardedEchoLearning;
+        if (observedEcho)
             _echoProfile.ObserveEcho(in evidence, evidenceDecision.TrustedEcho, 20.0);
-            RuntimeEchoProfileSnapshot updatedProfile = _echoProfile.Snapshot(observation.RenderRms);
-            _metrics.RecordEchoProfile(in updatedProfile, trustedEchoObserved: true);
-        }
-        else
-        {
-            // Nothing between the pre-policy snapshot and here mutated the profile, and
-            // the query RMS is the same, so re-snapshotting would reproduce `profile`
-            // bit for bit. Most frames take this path.
-            _metrics.RecordEchoProfile(in profile, trustedEchoObserved: false);
-        }
+        _metrics.RecordEchoProfileSample(observation.RenderRms, trustedEchoObserved: observedEcho);
     }
 
     private void ClearPendingObservations()

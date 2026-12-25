@@ -122,7 +122,10 @@ internal sealed class SpeakerFeatureCache
         float renderActiveRms,
         Span<float> destination,
         out int frameCount,
-        out Models.SpeakerTimelineFailure failure)
+        out Models.SpeakerTimelineFailure failure,
+        ReadOnlySpan<float> preloadedPcm = default,
+        long preloadedStartSample = 0,
+        int preloadedResetGeneration = int.MinValue)
     {
         frameCount = 0;
         failure = Models.SpeakerTimelineFailure.None;
@@ -134,7 +137,10 @@ internal sealed class SpeakerFeatureCache
         if (destination.Length < checked(frames * _dim))
             return false;
 
-        EnsureStream(streamEpoch, timeline.ResetGeneration);
+        int currentResetGen = timeline.ResetGeneration;
+        EnsureStream(streamEpoch, currentResetGen);
+        if (!preloadedPcm.IsEmpty && (preloadedResetGeneration == int.MinValue || preloadedResetGeneration != currentResetGen))
+            preloadedPcm = default;
 
         int idx = 0;
         while (idx < frames)
@@ -164,7 +170,10 @@ internal sealed class SpeakerFeatureCache
                 minFrameRms,
                 renderActiveRms,
                 destination.Slice(runStart * _dim, runFrames * _dim),
-                out failure))
+                out failure,
+                preloadedPcm,
+                preloadedStartSample,
+                preloadedResetGeneration))
             {
                 return false;
             }
@@ -271,26 +280,82 @@ internal sealed class SpeakerFeatureCache
         float minFrameRms,
         float renderActiveRms,
         Span<float> destination,
-        out Models.SpeakerTimelineFailure failure)
+        out Models.SpeakerTimelineFailure failure,
+        ReadOnlySpan<float> preloadedPcm = default,
+        long preloadedStartSample = 0,
+        int preloadedResetGeneration = int.MinValue)
     {
-        float[] pcmBuffer = ArrayPool<float>.Shared.Rent(pcmLen);
+        failure = Models.SpeakerTimelineFailure.None;
+        bool hasPreloaded = !preloadedPcm.IsEmpty
+            && preloadedResetGeneration != int.MinValue
+            && pcmStart >= preloadedStartSample
+            && pcmStart + pcmLen <= preloadedStartSample + preloadedPcm.Length;
+        float[]? pcmBuffer = null;
+        byte[]? rentedCleanFlags = null;
         try
         {
-            int genBefore = timeline.ResetGeneration;
-            Span<float> pcm = pcmBuffer.AsSpan(0, pcmLen);
-            if (!timeline.TrySnapshot(streamEpoch, pcmStart, pcmStart + pcmLen, pcm, out failure))
-                return false;
-            if (timeline.ResetGeneration != genBefore)
+            int snapGen;
+            ReadOnlySpan<float> pcm;
+            if (hasPreloaded && timeline.ResetGeneration == preloadedResetGeneration)
             {
-                failure = Models.SpeakerTimelineFailure.TimelineGap;
-                return false;
+                snapGen = preloadedResetGeneration;
+                pcm = preloadedPcm.Slice(checked((int)(pcmStart - preloadedStartSample)), pcmLen);
+            }
+            else
+            {
+                pcmBuffer = ArrayPool<float>.Shared.Rent(pcmLen);
+                Span<float> snapshotSpan = pcmBuffer.AsSpan(0, pcmLen);
+                if (!timeline.TrySnapshot(streamEpoch, pcmStart, pcmStart + pcmLen, snapshotSpan, out failure, out snapGen))
+                    return false;
+                pcm = snapshotSpan;
             }
 
             _featureService.ComputeRawFrameFeatures(pcm, destination, out int computed);
             if (computed < expectedFrames)
                 return false;
 
-            if (timeline.ResetGeneration != genBefore)
+            if (timeline.ResetGeneration != snapGen)
+            {
+                failure = Models.SpeakerTimelineFailure.TimelineGap;
+                return false;
+            }
+
+            EnsureStream(streamEpoch, snapGen);
+
+            int firstChannelMeanIdx = expectedFrames;
+            if (updateChannelMean)
+            {
+                for (int i = 0; i < expectedFrames; i++)
+                {
+                    if (pcmStart + (long)i * _frameShift > _lastChannelMeanSample)
+                    {
+                        firstChannelMeanIdx = i;
+                        break;
+                    }
+                }
+            }
+
+            int cleanCount = expectedFrames - firstChannelMeanIdx;
+            Span<byte> cleanFlags = cleanCount <= 0
+                ? Span<byte>.Empty
+                : cleanCount <= 256
+                    ? stackalloc byte[cleanCount]
+                    : (rentedCleanFlags = ArrayPool<byte>.Shared.Rent(cleanCount)).AsSpan(0, cleanCount);
+            if (cleanCount > 0)
+            {
+                timeline.ClassifyCleanActiveSpeechFrames(
+                    streamEpoch,
+                    pcmStart + (long)firstChannelMeanIdx * _frameShift,
+                    _frameShift,
+                    cleanCount,
+                    minFrameRms,
+                    renderActiveRms,
+                    cleanFlags,
+                    pcm,
+                    pcmStart);
+            }
+
+            if (timeline.ResetGeneration != snapGen)
             {
                 failure = Models.SpeakerTimelineFailure.TimelineGap;
                 return false;
@@ -302,20 +367,18 @@ internal sealed class SpeakerFeatureCache
                 ReadOnlySpan<float> feat = destination.Slice(i * _dim, _dim);
                 StoreFrame(frameStart, feat);
 
-                if (updateChannelMean && frameStart > _lastChannelMeanSample)
-                {
-                    if (timeline.IsCleanActiveSpeechFrame(streamEpoch, frameStart, _frameShift, minFrameRms, renderActiveRms))
-                    {
-                        ObserveCleanSpeechFrame(frameStart, feat);
-                    }
-                }
+                if (i >= firstChannelMeanIdx && cleanFlags[i - firstChannelMeanIdx] != 0)
+                    ObserveCleanSpeechFrame(frameStart, feat);
             }
 
             return true;
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(pcmBuffer);
+            if (rentedCleanFlags is not null)
+                ArrayPool<byte>.Shared.Return(rentedCleanFlags);
+            if (pcmBuffer is not null)
+                ArrayPool<float>.Shared.Return(pcmBuffer);
         }
     }
 

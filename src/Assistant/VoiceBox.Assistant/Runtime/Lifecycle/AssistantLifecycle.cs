@@ -141,15 +141,9 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
 
             using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(ct, runCts.Token);
             await StartModulesAsync(runtime, startupCts.Token).ConfigureAwait(false);
-            if (runtime.BackgroundBridge is not null)
-                _ = _tasks.Track(runtime.BackgroundBridge.RunAsync(runCts.Token), "conversation.background-output", ownerTurnId: null);
             _ = _tasks.Track(runtime.Playback.Start(runCts.Token), "playback.logical-queue", ownerTurnId: null);
 
             startupCts.Token.ThrowIfCancellationRequested();
-            bool stateChanged = TryTransitionPublishedState(AssistantState.Idle, out AssistantState oldState);
-            if (stateChanged)
-                runtime.Events.PublishStateChanged(oldState, AssistantState.Idle);
-
             if (runtime.Wakeup is not null)
             {
                 _ = await runtime.Mailbox.EnqueueAsync(
@@ -167,6 +161,8 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
                 Volatile.Write(ref _lifecycleState, (int)AssistantRuntimeLifecycleState.Running);
             }
 
+            if (runtime.BackgroundBridge is not null)
+                _ = _tasks.Track(runtime.BackgroundBridge.RunAsync(runCts.Token), "conversation.background-output", ownerTurnId: null);
             runtime.Gate.Open();
             _logger.LogInformation(AssistantRuntimeEventIds.Started, "VoiceAssistant started.");
             startupCompletion.TrySetResult();
@@ -181,7 +177,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
             runtime.Mailbox.FailPendingSignals();
             try { await runtime.Mailbox.DrainAndCloseIngressAsync().ConfigureAwait(false); } catch { }
             runtime.Mailbox.RequestStop();
-            try { runtime.Mailbox.WaitForCompletion(); } catch { }
+            try { await runtime.Mailbox.WaitForCompletionAsync().ConfigureAwait(false); } catch { }
             try { await runtime.Playback.StopAsync().ConfigureAwait(false); } catch { }
             await RollbackStartedModulesAsync(runtime).ConfigureAwait(false);
             await _tasks.WaitForCompletionAsync().ConfigureAwait(false);

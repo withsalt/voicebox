@@ -245,15 +245,25 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             _activeStopCompletion = completion;
         }
 
+        Exception? clearFailure = null;
+        try
+        {
+            _audioOutput.ClearQueue();
+            active.MarkStopClearCompleted();
+        }
+        catch (Exception exception)
+        {
+            clearFailure = exception;
+        }
+
         Exception? cancellationFailure = null;
         try { active.Cancellation.Cancel(); }
         catch (ObjectDisposedException) { }
         catch (Exception exception) { cancellationFailure = exception; }
 
-        try { _audioOutput.ClearQueue(); }
-        catch (Exception exception)
+        if (clearFailure is not null)
         {
-            Exception failure = cancellationFailure is null ? exception : new AggregateException(cancellationFailure, exception);
+            Exception failure = cancellationFailure is null ? clearFailure : new AggregateException(cancellationFailure, clearFailure);
             completion.TrySetException(failure);
             ExceptionDispatchInfo.Throw(failure);
         }
@@ -428,15 +438,15 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
                     {
                         try
                         {
+                            float? restoreGain = null;
                             try
                             {
-                                await ClearActiveAsync(request, cancelled, failure).ConfigureAwait(false);
+                                restoreGain = await ClearActiveAsync(request, cancelled, failure).ConfigureAwait(false);
                             }
                             finally
                             {
-                                if (request.RestoreGain is { } gain)
+                                if (restoreGain is { } gain)
                                 {
-                                    request.RestoreGain = null;
                                     try { _audioOutput.SetGain(gain); }
                                     catch (Exception gainEx)
                                     {
@@ -487,14 +497,17 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         }
     }
 
-    private async Task ClearActiveAsync(SpeechPlaybackRequest request, bool cancelled, Exception? failure)
+    private async Task<float?> ClearActiveAsync(SpeechPlaybackRequest request, bool cancelled, Exception? failure)
     {
         bool clearDevice;
         Task barrier;
+        float? restoreGain;
         lock (_gate)
         {
             if (ReferenceEquals(_active, request))
                 _active = null;
+            restoreGain = request.RestoreGain;
+            request.RestoreGain = null;
             request.CloseWrites();
             barrier = _activeStopCompletion?.Task ?? Task.CompletedTask;
             _activeStopCompletion = null;
@@ -539,5 +552,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
                 cancelled,
                 failure is not null);
         }
+
+        return restoreGain;
     }
 }

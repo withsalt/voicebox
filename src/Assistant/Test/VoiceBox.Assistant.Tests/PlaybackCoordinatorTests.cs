@@ -440,6 +440,8 @@ public sealed class PlaybackCoordinatorTests
         public int ClearQueueCount { get { lock (_lock) return _clearCount; } }
         public int EnqueuedAfterLastClear { get { lock (_lock) return _enqueuedAfterLastClear; } }
 
+        public event EventHandler? OnPlaybackCompleted;
+
         public bool TryEnqueue(ReadOnlySpan<float> samples, out int droppedSamples)
         {
             droppedSamples = 0;
@@ -497,6 +499,8 @@ public sealed class PlaybackCoordinatorTests
                 _queueSize = 0;
                 _isPlaying = false;
             }
+
+            OnPlaybackCompleted?.Invoke(this, EventArgs.Empty);
         }
 
         public void SetGain(float gain) { }

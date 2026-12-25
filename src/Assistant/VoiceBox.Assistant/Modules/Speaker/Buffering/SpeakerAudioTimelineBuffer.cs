@@ -84,15 +84,11 @@ internal sealed class SpeakerAudioTimelineBuffer
                 _segmentStart = range.StartSample;
                 _end = range.StartSample;
                 _hasLinearAecStream = false;
-            _linearAecEpoch = 0;
-            _linearAecRetainedStart = 0;
-            _linearAecEnd = 0;
-            _gapGeneration++;
-                _resetGeneration++;
-                _hasLinearAecStream = false;
                 _linearAecEpoch = 0;
                 _linearAecRetainedStart = 0;
                 _linearAecEnd = 0;
+                _gapGeneration++;
+                _resetGeneration++;
                 _qualityRing.ResetFrames();
                 _qualityRing.ResetPendingIfEpochMismatch(_streamEpoch);
             }
@@ -103,10 +99,6 @@ internal sealed class SpeakerAudioTimelineBuffer
                 {
                     _retainedStart = range.StartSample;
                     _end = range.StartSample;
-                    _hasLinearAecStream = false;
-                    _linearAecEpoch = 0;
-                    _linearAecRetainedStart = 0;
-                    _linearAecEnd = 0;
                     _qualityRing.ResetFrames();
                     _qualityRing.ResetPending();
                     _resetGeneration++;
@@ -115,10 +107,10 @@ internal sealed class SpeakerAudioTimelineBuffer
 
                 _segmentStart = range.StartSample;
                 _hasLinearAecStream = false;
-            _linearAecEpoch = 0;
-            _linearAecRetainedStart = 0;
-            _linearAecEnd = 0;
-            _gapGeneration++;
+                _linearAecEpoch = 0;
+                _linearAecRetainedStart = 0;
+                _linearAecEnd = 0;
+                _gapGeneration++;
                 _diagnostics?.RecordTimelineGap(missing);
             }
 
@@ -408,7 +400,11 @@ internal sealed class SpeakerAudioTimelineBuffer
     }
 
     public bool TrySnapshot(long streamEpoch, long start, long end, Span<float> destination, out SpeakerTimelineFailure failure)
+        => TrySnapshot(streamEpoch, start, end, destination, out failure, out _);
+
+    public bool TrySnapshot(long streamEpoch, long start, long end, Span<float> destination, out SpeakerTimelineFailure failure, out int resetGeneration)
     {
+        resetGeneration = 0;
         if (end <= start || destination.Length < end - start)
         {
             failure = SpeakerTimelineFailure.RangeInvalid;
@@ -422,6 +418,7 @@ internal sealed class SpeakerAudioTimelineBuffer
                 return false;
 
             CopyOut(destination.Slice(0, checked((int)(end - start))), start);
+            resetGeneration = _resetGeneration;
             return true;
         }
     }
@@ -536,6 +533,15 @@ internal sealed class SpeakerAudioTimelineBuffer
         }
     }
 
+    public bool HasLinearAecStream(long streamEpoch)
+    {
+        if (streamEpoch <= 0)
+            return false;
+
+        lock (_lock)
+            return _hasLinearAecStream && _linearAecEpoch == streamEpoch && _linearAecEnd > _linearAecRetainedStart;
+    }
+
     public bool IsCleanActiveSpeechFrame(long streamEpoch, long frameStart, int frameLength, float minFrameRms, float renderActiveRms)
     {
         if (frameLength <= 0)
@@ -555,6 +561,72 @@ internal sealed class SpeakerAudioTimelineBuffer
             double minEnergy = (double)minFrameRms * minFrameRms;
             return SpeakerSpeechCompactor.CountRingFrameSpeechSamples(_ring, frameStart, frameLength, minEnergy) > 0;
         }
+    }
+
+    /// <summary>
+    /// Classifies clean active speech across a contiguous run of frames under a single lock acquisition,
+    /// avoiding per-frame lock thrashing during feature-cache channel-mean updates.
+    /// </summary>
+    public void ClassifyCleanActiveSpeechFrames(
+        long streamEpoch,
+        long firstFrameStart,
+        int frameShift,
+        int frameCount,
+        float minFrameRms,
+        float renderActiveRms,
+        Span<byte> cleanFlags,
+        ReadOnlySpan<float> preloadedPcm = default,
+        long preloadedStartSample = 0)
+    {
+        cleanFlags.Clear();
+        if (frameShift <= 0 || frameCount <= 0 || cleanFlags.Length < frameCount)
+            return;
+
+        long runEnd = checked(firstFrameStart + (long)frameCount * frameShift);
+        double minEnergy = (double)minFrameRms * minFrameRms;
+        bool usePreloaded = !preloadedPcm.IsEmpty
+            && firstFrameStart >= preloadedStartSample
+            && runEnd <= preloadedStartSample + preloadedPcm.Length;
+
+        lock (_lock)
+        {
+            if (ClassifyLocked(streamEpoch, firstFrameStart, runEnd) != SpeakerTimelineFailure.None)
+                return;
+
+            for (int i = 0; i < frameCount; i++)
+            {
+                long frameStart = firstFrameStart + (long)i * frameShift;
+                if (_qualityRing.TryGetFrameMeta(frameStart + frameShift / 2, out NearEndQualityRing.FrameMeta meta))
+                {
+                    if (meta.RenderRms >= renderActiveRms || NearEndQualityRing.IsEchoLike(in meta))
+                        continue;
+                }
+
+                if (usePreloaded)
+                {
+                    int offset = checked((int)(frameStart - preloadedStartSample));
+                    if (IsActiveEnergySpan(preloadedPcm.Slice(offset, frameShift), minEnergy))
+                        cleanFlags[i] = 1;
+                }
+                else if (SpeakerSpeechCompactor.CountRingFrameSpeechSamples(_ring, frameStart, frameShift, minEnergy) > 0)
+                {
+                    cleanFlags[i] = 1;
+                }
+            }
+        }
+    }
+
+    private static bool IsActiveEnergySpan(ReadOnlySpan<float> frame, double minEnergy)
+    {
+        double sumSq = 0;
+        for (int i = 0; i < frame.Length; i++)
+        {
+            float s = frame[i];
+            if (!float.IsFinite(s))
+                return false;
+            sumSq += (double)s * s;
+        }
+        return sumSq >= minEnergy * frame.Length;
     }
 
     public bool TryClassifyCompactedFrames(

@@ -383,7 +383,7 @@ internal static class SpeakerDecisionPolicy
         {
             supportingRange = summary.LatestScoredRange;
             priorEvidenceEnd = summary.LatestMatchedRange.IsValid ? summary.LatestMatchedRange.EndSampleExclusive : summary.LatestScoredRange.EndSampleExclusive;
-            score = summary.BestWindowScore;
+            score = summary.HasLatestScoredScore ? summary.LatestScoredScore : summary.BestWindowScore;
             return true;
         }
 

@@ -11,7 +11,7 @@ internal sealed class TimelinePairResampler
     private uint _sampleRate;
     private uint _channels;
     private long _inputPosition;
-    private double _nextOutputPosition;
+    private long _nextOutputSample;
     private float _previousMicrophone;
     private float _previousRender;
     private bool _hasPrevious;
@@ -32,50 +32,33 @@ internal sealed class TimelinePairResampler
         long inputEnd = checked(_inputPosition + frameCount);
         if (sampleRate == 16000 && channels == 1)
         {
-            if (frameCount > 0)
+            for (int i = 0; i < frameCount; i++)
             {
-                long nextPos = (long)_nextOutputPosition;
-                if (nextPos == _inputPosition - 1 && _hasPrevious)
-                {
-                    handler(_previousMicrophone, _previousRender);
-                    nextPos = _inputPosition;
-                }
-
-                int emitCount = frameCount - 1;
-                int startIdx = checked((int)(nextPos - _inputPosition));
-                for (int i = startIdx; i < emitCount; i++)
-                {
-                    float mic = microphone[i];
-                    float ren = render[i];
-                    handler(float.IsFinite(mic) ? mic : 0f, float.IsFinite(ren) ? ren : 0f);
-                }
-
-                if (startIdx < emitCount)
-                    nextPos = checked(_inputPosition + emitCount);
-                _nextOutputPosition = nextPos;
-
-                float lastMic = microphone[frameCount - 1];
-                float lastRen = render[frameCount - 1];
-                _previousMicrophone = float.IsFinite(lastMic) ? lastMic : 0f;
-                _previousRender = float.IsFinite(lastRen) ? lastRen : 0f;
-                _hasPrevious = true;
+                float mic = microphone[i];
+                float ren = render[i];
+                handler(float.IsFinite(mic) ? mic : 0f, float.IsFinite(ren) ? ren : 0f);
             }
 
+            _nextOutputSample = inputEnd;
             _inputPosition = inputEnd;
             return;
         }
 
         double sourceStep = (double)sampleRate / 16000.0;
-        while (_nextOutputPosition + 1.0 < (double)inputEnd)
+        while (true)
         {
-            long baseFrame = (long)Math.Floor(_nextOutputPosition);
-            double fraction = _nextOutputPosition - (double)baseFrame;
+            double outputPosition = _nextOutputSample * sourceStep;
+            if (outputPosition + 1.0 >= (double)inputEnd)
+                break;
+
+            long baseFrame = (long)Math.Floor(outputPosition);
+            double fraction = outputPosition - (double)baseFrame;
             float mic0 = Read(microphone, baseFrame, _inputPosition, channels, _previousMicrophone, _hasPrevious);
             float ren0 = Read(render, baseFrame, _inputPosition, channels, _previousRender, _hasPrevious);
             float mic1 = Read(microphone, baseFrame + 1, _inputPosition, channels, 0f, hasPrevious: false);
             float ren1 = Read(render, baseFrame + 1, _inputPosition, channels, 0f, hasPrevious: false);
             handler(mic0 + (mic1 - mic0) * (float)fraction, ren0 + (ren1 - ren0) * (float)fraction);
-            _nextOutputPosition += sourceStep;
+            _nextOutputSample = checked(_nextOutputSample + 1);
         }
 
         if (frameCount > 0)
@@ -93,7 +76,7 @@ internal sealed class TimelinePairResampler
         _sampleRate = 0u;
         _channels = 0u;
         _inputPosition = 0L;
-        _nextOutputPosition = 0.0;
+        _nextOutputSample = 0L;
         _previousMicrophone = 0f;
         _previousRender = 0f;
         _hasPrevious = false;

@@ -31,7 +31,9 @@ internal readonly record struct SpeakerEvidenceSummary(
     bool FusedIsHighConfidence = false,
     float CumulativeLlr = 0f,
     bool HasEchoDominatedEvidence = false,
-    bool LatestScoredEchoDominated = false)
+    bool LatestScoredEchoDominated = false,
+    SpeakerWindowScore LatestScoredScore = default,
+    bool HasLatestScoredScore = false)
 {
     public int ObservedWindows => MatchedWindows + RejectedWindows + AmbiguousWindows;
 

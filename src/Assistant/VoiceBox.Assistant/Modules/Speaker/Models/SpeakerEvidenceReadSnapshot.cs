@@ -9,4 +9,5 @@ internal readonly record struct SpeakerEvidenceReadSnapshot(
     SpeakerCandidateProgress Progress,
     SpeakerEvidenceSummary Summary,
     float[]? BestCleanOwnerEmbedding = null,
-    SpeakerAsNormShadowSummary ShadowAsNorm = default);
+    SpeakerAsNormShadowSummary ShadowAsNorm = default,
+    SpeakerInferenceMode RawWindowMode = SpeakerInferenceMode.RawWindow);

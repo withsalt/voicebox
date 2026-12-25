@@ -114,7 +114,8 @@ internal sealed class SpeakerInferenceExecutor
             return Failed(in job, SpeakerVerificationReason.CandidateRangeInvalid);
 
         Span<float> audio = scratch.AsSpan(0, length);
-        bool preferLinearAec = job.Priority is SpeakerInferencePriority.BargeInCommandCandidate or SpeakerInferencePriority.BargeInPrefetch;
+        bool preferLinearAec = job.Mode == SpeakerInferenceMode.RawLinearAec
+            || job.Priority is SpeakerInferencePriority.BargeInCommandCandidate or SpeakerInferencePriority.BargeInPrefetch;
         if (preferLinearAec &&
             _timeline.TrySnapshotLinearAec(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, audio, MinLinearAecCoverageRatio, out bool usedLinearAec, out _) &&
             usedLinearAec)
@@ -131,7 +132,13 @@ internal sealed class SpeakerInferenceExecutor
             return ExtractLinearAecEmbedding(in job, audio, in linearQuality, in linearStats, out embeddingTicks);
         }
 
-        if (!_timeline.TrySnapshot(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, audio, out SpeakerTimelineFailure failure))
+        if (!_timeline.TrySnapshot(
+            job.StreamEpoch,
+            job.StartSample,
+            job.EndSampleExclusive,
+            audio,
+            out SpeakerTimelineFailure failure,
+            out int snapshotResetGeneration))
         {
             _diagnostics?.RecordTimelineFailure(failure);
             return Failed(in job, SpeakerInferenceScheduler.MapTimelineFailure(failure));
@@ -148,7 +155,7 @@ internal sealed class SpeakerInferenceExecutor
         SpeakerCompactedAudioStats stats = _timeline.MeasureWindowStats(job.StreamEpoch, job.StartSample, job.EndSampleExclusive, _policy.Scoring.RenderActiveRms, in quality);
         if (_featureService is not null && _featureCache is not null)
         {
-            return ExtractRawWindowViaFeatureCache(in job, in quality, in stats, audio, out embeddingTicks);
+            return ExtractRawWindowViaFeatureCache(in job, in quality, in stats, audio, snapshotResetGeneration, out embeddingTicks);
         }
 
         return ExtractEmbedding(in job, audio, in quality, in stats, out embeddingTicks);
@@ -270,6 +277,7 @@ internal sealed class SpeakerInferenceExecutor
         in SpeakerWindowQuality quality,
         in SpeakerCompactedAudioStats stats,
         ReadOnlySpan<float> fallbackAudio,
+        int snapshotResetGeneration,
         out long embeddingTicks)
     {
         embeddingTicks = 0;
@@ -297,8 +305,17 @@ internal sealed class SpeakerInferenceExecutor
                 _policy.Scoring.RenderActiveRms,
                 rented.AsSpan(0, featureCount),
                 out int extractedFrames,
-                out _))
+                out SpeakerTimelineFailure featureFailure,
+                preloadedPcm: fallbackAudio,
+                preloadedStartSample: job.StartSample,
+                preloadedResetGeneration: snapshotResetGeneration))
             {
+                if (featureFailure != SpeakerTimelineFailure.None)
+                {
+                    _diagnostics?.RecordTimelineFailure(featureFailure);
+                    return Failed(in job, SpeakerInferenceScheduler.MapTimelineFailure(featureFailure));
+                }
+
                 return ExtractEmbedding(in job, fallbackAudio, in quality, in stats, out embeddingTicks);
             }
 

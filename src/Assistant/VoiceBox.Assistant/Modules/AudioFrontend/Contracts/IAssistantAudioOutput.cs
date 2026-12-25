@@ -20,6 +20,12 @@ internal interface IAssistantAudioOutput
 
     AudioServiceState State { get; }
 
+    event EventHandler? OnPlaybackCompleted
+    {
+        add { }
+        remove { }
+    }
+
     bool TryEnqueue(ReadOnlySpan<float> samples, out int droppedSamples);
 
     void ClearQueue();

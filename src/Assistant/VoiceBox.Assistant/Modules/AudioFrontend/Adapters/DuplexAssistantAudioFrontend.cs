@@ -12,21 +12,23 @@ internal sealed class DuplexAssistantAudioFrontend : IAssistantAudioFrontend
     private readonly IAudioDuplexService _audio;
     private readonly AudioRecordInputAdapter _input;
     private readonly AudioPlayOutputAdapter _output;
-    private readonly SpeakerCaptureDescriptor _speakerCapture;
+    private readonly Lazy<SpeakerCaptureDescriptor> _speakerCapture;
 
     public DuplexAssistantAudioFrontend(IAudioDuplexService audio, IAcousticProcessingMetricsSource? acousticDiagnostics = null)
     {
         _audio = audio ?? throw new ArgumentNullException(nameof(audio));
         _input = new AudioRecordInputAdapter(_audio);
         _output = new AudioPlayOutputAdapter(_audio);
-        _speakerCapture = SpeakerCaptureDescriptor.FromDuplexService(_audio, acousticDiagnostics);
+        _speakerCapture = new Lazy<SpeakerCaptureDescriptor>(
+            () => SpeakerCaptureDescriptor.FromDuplexService(_audio, acousticDiagnostics),
+            LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
     public IAssistantAudioInput Input => _input;
 
     public IAssistantAudioOutput Output => _output;
 
-    public SpeakerCaptureDescriptor? SpeakerCapture => _speakerCapture;
+    public SpeakerCaptureDescriptor? SpeakerCapture => _speakerCapture.Value;
 
     public bool SupportsSimultaneousCapturePlayback => true;
 

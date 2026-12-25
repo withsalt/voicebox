@@ -14,6 +14,9 @@ internal sealed class NearEndSpeakerCandidate
     private long _boundGeneration;
 
     public long BoundGeneration => _boundGeneration;
+    public long CandidateId { get; private set; }
+    public long OwnerTurnId { get; private set; }
+    public long StreamEpoch { get; private set; }
     public bool Active => _boundGeneration != 0;
     public bool IsActiveVolatile => Volatile.Read(ref _boundGeneration) != 0;
     public bool Authorized { get; private set; }
@@ -24,9 +27,12 @@ internal sealed class NearEndSpeakerCandidate
     public long DeniedAnchorEpoch { get; private set; }
     public long DeniedAnchorFloor { get; private set; }
 
-    public void Begin(long generation, in BargeInDecision decision)
+    public void Begin(long generation, long candidateId, long ownerTurnId, long streamEpoch, in BargeInDecision decision)
     {
         Volatile.Write(ref _boundGeneration, generation);
+        CandidateId = candidateId;
+        OwnerTurnId = ownerTurnId;
+        StreamEpoch = streamEpoch;
         Authorized = false;
         Decision = decision;
         AuthorizedDecision = default;
@@ -37,6 +43,9 @@ internal sealed class NearEndSpeakerCandidate
     public void Clear()
     {
         Volatile.Write(ref _boundGeneration, 0);
+        CandidateId = 0;
+        OwnerTurnId = 0;
+        StreamEpoch = 0;
         Authorized = false;
         Decision = default;
         AuthorizedDecision = default;

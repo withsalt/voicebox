@@ -82,18 +82,10 @@ internal sealed class TimelineMonoResampler
         if (sampleRate == 16000 && channels == 1)
         {
             long targetSourceFrame = checked(originFrame + _nextTargetSample);
-            if (targetSourceFrame == sourceStartFrame - 1 && _hasPrevious && sourceStartFrame < sourceEndFrame)
-            {
-                destination.Append(_previous, _nextTargetSample);
-                _nextTargetSample = checked(_nextTargetSample + 1);
-                targetSourceFrame = sourceStartFrame;
-            }
-
-            long lastEmittableExclusive = sourceEndFrame - 1;
-            if (targetSourceFrame < lastEmittableExclusive)
+            if (targetSourceFrame < sourceEndFrame)
             {
                 int startIdx = checked((int)(targetSourceFrame - sourceStartFrame));
-                int take = checked((int)(lastEmittableExclusive - targetSourceFrame));
+                int take = checked((int)(sourceEndFrame - targetSourceFrame));
                 ReadOnlySpan<float> slice = validSpan.Slice(startIdx, take);
                 if (AllFinite(slice))
                 {
@@ -110,8 +102,6 @@ internal sealed class TimelineMonoResampler
                 _nextTargetSample = checked(_nextTargetSample + take);
             }
 
-            _previous = ReadMono(validSpan, sourceEndFrame - 1, sourceStartFrame, channels: 1);
-            _hasPrevious = true;
             _expectedSourceFrame = sourceEndFrame;
             return;
         }

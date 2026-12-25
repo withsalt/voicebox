@@ -177,7 +177,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 _capture.ActiveTurnId,
                 _journal.LastCandidateOutcome,
                 _journal.HasQueued,
-                _speakerSession?.CandidateId.Value ?? 0,
+                _speakerCandidate?.CandidateId ?? 0,
                 _speakerCandidate?.DtdInterruptObserved ?? false);
         }
     }
@@ -440,12 +440,22 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
     public void ObserveUnownedEndpointSpeechEnded()
     {
+        bool markInputComplete = false;
+        long streamEpoch = 0;
+        long endSample = 0;
         lock (_stateLock)
         {
             _timeline.RecordUnowned(_timeline.Generation, _timeline.StreamEpoch, _timeline.EndSample);
             if (_speakerCandidate is { Active: true, Authorized: false })
-                _speakerSession?.TryMarkInputComplete(_timeline.StreamEpoch, _timeline.EndSample);
+            {
+                markInputComplete = true;
+                streamEpoch = _timeline.StreamEpoch;
+                endSample = _timeline.EndSample;
+            }
         }
+
+        if (markInputComplete)
+            _speakerSession?.TryMarkInputComplete(streamEpoch, endSample);
     }
 
     public void ObserveEndpointSpeechEnded(bool captureCommittedAfterEndpoint = false)
@@ -719,7 +729,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
             if (playbackTurnId > 0)
             {
-                bool sameOwner = (_speakerSession is { IsActive: true } ss && ss.OwnerTurnId == playbackTurnId) ||
+                bool sameOwner = (_speakerCandidate is { Active: true } sc && sc.OwnerTurnId == playbackTurnId) ||
                                  (_journal.TryPeekActive(out NearEndConfirmationLease queued) && queued.OwnerTurnId == playbackTurnId);
                 if (sameOwner)
                     return;
@@ -868,9 +878,10 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
     internal void ObserveSpeakerCandidateDecision(in BargeInDecision decision, bool strongNearEnd, out bool active, out bool authorized, out long generation)
     {
+        bool markStrong = false;
         lock (_stateLock)
         {
-            if (_speakerCandidate is not { } sc || _speakerSession is not { } ss)
+            if (_speakerCandidate is not { } sc || _speakerSession is null)
             {
                 active = false;
                 authorized = false;
@@ -881,9 +892,12 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             active = sc.Active;
             authorized = sc.Authorized;
             generation = sc.BoundGeneration;
-            if (active && ss.TryGetSnapshot(generation, out SpeakerCandidateSnapshot snapshot) && sc.ObserveDecision(in decision, snapshot.StreamEpoch, strongNearEnd))
-                ss.MarkStrongUpstreamEvidence(generation);
+            if (active && sc.ObserveDecision(in decision, sc.StreamEpoch, strongNearEnd))
+                markStrong = true;
         }
+
+        if (markStrong)
+            _speakerSession!.MarkStrongUpstreamEvidence(generation);
     }
 
     internal bool CanOpenSpeakerCandidate(in BargeInDecision decision, long frameEndSampleExclusive)
@@ -933,7 +947,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 StrongUpstreamEvidence: strongNearEnd,
                 OwnerTurnId: ownerTurnId);
             generation = ss.BeginDeferred(candidateId, in anchor, out retirement);
-            sc.Begin(generation, in decision);
+            sc.Begin(generation, candidateId.Value, ownerTurnId, decision.StreamEpoch, in decision);
             _journal.LastCandidateOutcome = "awaiting-speaker";
             mainStartSample = anchorSample;
             strongUpstreamEvidence = strongNearEnd;
@@ -1020,7 +1034,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 StrongUpstreamEvidence: true,
                 OwnerTurnId: ownerTurnId);
             generation = ss.BeginDeferred(newCandidateId, in anchor, out retirement);
-            sc.Begin(generation, in decision);
+            sc.Begin(generation, newCandidateId.Value, ownerTurnId, streamEpoch, in decision);
             verdict = new SpeakerVerificationResult(
                 SpeakerVerificationStatus.Match,
                 Score: decision.PeakSmoothedTargetProbability,
@@ -1105,7 +1119,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
     internal void ClearCandidateOnTriggerInactive(string outcome)
     {
-        bool hasCandidate = (_speakerCandidate is not null && _speakerCandidate.IsActiveVolatile) || (_speakerSession is not null && _speakerSession.IsActive);
+        bool hasCandidate = _speakerCandidate is not null && _speakerCandidate.IsActiveVolatile;
         bool isDucked = _duckingPolicy is not null && _duckingPolicy.IsDuckedVolatile;
         if (!hasCandidate && !isDucked)
             return;

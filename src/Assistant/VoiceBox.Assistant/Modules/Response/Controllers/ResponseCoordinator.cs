@@ -294,6 +294,11 @@ internal sealed class ResponseCoordinator : IDisposable
     {
         if (!await TryTransitionToSpeakingAsync(operation, streamCancellation).ConfigureAwait(false))
             throw new OperationCanceledException(streamCancellation);
+        _textStream.PublishAssistantText(new AssistantTextEventArgs
+        {
+            Delta = text,
+            IsThinking = false,
+        });
         yield return new SpeakableTextDelta(text);
     }
 
@@ -350,10 +355,9 @@ internal sealed class ResponseCoordinator : IDisposable
             return false;
         }
 
-        // EO-08 (R7): fence first visible AssistantText until StateChanged(Thinking -> Speaking) is delivered.
-        if (verdict.StateChanged)
-            await _textStream.DrainAsync(cancellationToken).ConfigureAwait(false);
-
+        // EO-08 (R7): AssistantEventPublisher is a single-reader FIFO channel and HandleResponseSpeakableStarted
+        // has already enqueued StateChanged(Thinking -> Speaking) before EnqueueAsync returned, so the subsequent
+        // AssistantText is strictly ordered after StateChanged without blocking the response thread on subscribers.
         return true;
     }
 
