@@ -1,22 +1,22 @@
 namespace VoiceBox.Assistant.Api.Configuration;
 
 /// <summary>
-/// 声纹评估机制（扩张紧凑窗、近端掩码）与打分后端（TTS 负类正交去回声、QMF 质量校准）参数。
-/// 所有参数均提供保守可靠的默认值，默认启用紧凑扩张窗、TTS 负类与 QMF 校准。
+/// 声纹评估机制（扩张紧凑窗、近端掩码）与 AS-Norm 打分后端（背景库、TTS 负类向量正交去回声、QMF 质量校准）参数。
+/// 所有参数均提供保守可靠的默认值，在线验证强制启用 AS-Norm（缺失或不匹配背景库时构建期失败）。
 /// </summary>
 public sealed class SpeakerScoringOptions
 {
-    /// <summary>TTS 负类子空间正交投影的正则化下限，防止高回声占比时放大噪声。默认 0.55。</summary>
+    /// <summary>TTS 负类子空间向量正交投影的正则化下限，防止高回声占比时放大噪声。默认 0.55。</summary>
     public float TtsOrthogonalFloor { get; set; } = 0.55f;
 
-    /// <summary>触发回声主导判定的最低 TTS 负类余弦相似度。默认 0.45。</summary>
+    /// <summary>触发回声主导判定的最低 TTS 负类原始余弦相似度。默认 0.45。</summary>
     public float TtsEchoDominanceMinScore { get; set; } = 0.45f;
 
-    /// <summary>触发回声主导判定所需的 TTS 相似度超出原始主人相似度的最小裕度。默认 0.12。</summary>
+    /// <summary>触发回声主导判定所需的 TTS 原始相似度超出主人原始相似度的最小裕度。默认 0.12。</summary>
     public float TtsEchoDominanceMargin { get; set; } = 0.12f;
 
-    /// <summary>未通过正交去回声挽救的超额 TTS 亲和度惩罚权重。默认 0.35。</summary>
-    public float TtsCompetitorPenaltyWeight { get; set; } = 0.35f;
+    /// <summary>未通过正交去回声挽救的超额 TTS 亲和度在 AS-Norm Z-score 尺度上的惩罚权重。默认 1.50。</summary>
+    public float TtsCompetitorPenaltyWeight { get; set; } = 1.50f;
 
     /// <summary>QMF 时长置信度达到 1.0 的参考有效语音时长（秒）。默认 1.0。</summary>
     public float QmfDurationReferenceSeconds { get; set; } = 1.0f;
@@ -51,32 +51,20 @@ public sealed class SpeakerScoringOptions
     /// <summary>注册期信道均值先验的等效帧权重（10ms/帧）。0 表示停用预热。默认 100。</summary>
     public float ChannelMeanPriorWeightFrames { get; set; } = 100f;
 
-    /// <summary>
-    /// 是否在 SingleTalk 路径启用逐原型 AS-Norm 旁路观测（Shadow）。开启后保留原余弦授权逻辑 100% 不变，
-    /// 仅在独立 Z-score 尺度记录旁路得分与假设判定；关闭时零额外计算且结果与原版逐位一致。默认关闭。
-    /// </summary>
-    public bool EnableAsNormShadow { get; set; }
-
-    /// <summary>可选外部 AS-Norm 背景库（VBXC 二进制格式）路径；为空时自动使用当前 speaker provider 随模型携带的背景库。</summary>
+    /// <summary>可选外部 AS-Norm 背景库（VBXC 二进制格式）路径；为空时必须使用当前 speaker provider 随模型携带的背景库。</summary>
     public string? AsNormCohortPath { get; set; }
 
     /// <summary>AS-Norm 取最相似背景说话人数 Top-K；0 表示采用背景库文件头默认值（如 50）。</summary>
     public int AsNormTopK { get; set; }
 
-    /// <summary>AS-Norm 背景库标准差下限，低于该值视为异常并退出旁路归一化。默认 0.001。</summary>
+    /// <summary>AS-Norm 背景库标准差下限，低于该值视为异常并拒绝该窗口或 bank。默认 0.001。</summary>
     public float AsNormMinStd { get; set; } = 1e-3f;
 
-    /// <summary>AS-Norm 旁路早段检查点独立 Z-score 阈值（不与 [-1,1] 余弦阈值混用）。默认 2.20。</summary>
-    public float AsNormShadowEarlyThreshold { get; set; } = 2.20f;
-
-    /// <summary>AS-Norm 旁路终态/融合检查点独立 Z-score 阈值（不与 [-1,1] 余弦阈值混用）。默认 1.55。</summary>
-    public float AsNormShadowLateThreshold { get; set; } = 1.55f;
-
     /// <summary>
-    /// 连续对话存在有效近期主人先验时，针对短语音（&lt; QmfDurationReferenceSeconds）的最大阈值放宽量。
-    /// 仅在已建立近期主人先验且无竞争者/回声主导时生效；0 表示关闭。默认 0.06。
+    /// 连续对话存在有效近期主人先验时，针对短语音（&lt; QmfDurationReferenceSeconds）的最大 AS-Norm Z-score 阈值放宽量。
+    /// 仅在已建立近期主人先验且无竞争者/回声主导时生效；0 表示关闭。默认 0.30。
     /// </summary>
-    public float ShortUtterancePriorThresholdRelaxation { get; set; } = 0.06f;
+    public float ShortUtterancePriorThresholdRelaxation { get; set; } = 0.30f;
 
     /// <summary>
     /// 是否启用仅驻留内存的会话级主人原型自适应（仅在高置信、无回声的本人匹配后更新，
@@ -100,12 +88,9 @@ public sealed class SpeakerScoringOptions
         CmnShrinkageReferenceSeconds = CmnShrinkageReferenceSeconds,
         EnableChannelMeanPrior = EnableChannelMeanPrior,
         ChannelMeanPriorWeightFrames = ChannelMeanPriorWeightFrames,
-        EnableAsNormShadow = EnableAsNormShadow,
         AsNormCohortPath = AsNormCohortPath,
         AsNormTopK = AsNormTopK,
         AsNormMinStd = AsNormMinStd,
-        AsNormShadowEarlyThreshold = AsNormShadowEarlyThreshold,
-        AsNormShadowLateThreshold = AsNormShadowLateThreshold,
         ShortUtterancePriorThresholdRelaxation = ShortUtterancePriorThresholdRelaxation,
         EnableSessionOwnerAdaptation = EnableSessionOwnerAdaptation,
     };

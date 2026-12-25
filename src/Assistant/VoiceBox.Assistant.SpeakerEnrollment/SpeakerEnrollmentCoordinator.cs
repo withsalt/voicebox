@@ -4,6 +4,7 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.SpeakerService;
@@ -61,9 +62,10 @@ public sealed class SpeakerEnrollmentCoordinator
         _frames = new SpeakerCaptureFrameFactory(_descriptor);
         _quality = new SpeakerEnrollmentQualityEvaluator(_speaker, _options);
         var builder = new SpeakerProfileBuilder(_speaker, _options);
-        float threshold = _speakerOptions.Confirmation.Threshold ?? _speakerOptions.Threshold ?? _speaker.Threshold;
-        if (!float.IsFinite(threshold) || threshold is < -1f or > 1f)
-            throw new ArgumentException($"Speaker threshold {threshold} must be within [-1, 1].", nameof(speakerOptions));
+        float threshold = _speakerOptions.Confirmation.Threshold ?? _speakerOptions.Threshold ?? SpeakerConfirmationOptions.DefaultThreshold;
+        if (!float.IsFinite(threshold) || threshold is < -5f or > 20f)
+            throw new ArgumentException($"Speaker AS-Norm Z-score threshold {threshold} must be within [-5, 20].", nameof(speakerOptions));
+        SpeakerConfirmationEvaluator.ValidateCohort(_speaker, _speakerOptions);
         _assembler = new SpeakerEnrollmentProfileAssembler(_speaker, _descriptor, _options, builder, threshold, _logger, _speakerOptions);
     }
 
@@ -126,6 +128,16 @@ public sealed class SpeakerEnrollmentCoordinator
             Interlocked.Exchange(ref _running, 0);
             throw new InvalidOperationException(
                 "Double-talk enrollment requires an ISpeakerEnrollmentStimulusPlayer; pass DoubleTalkSegmentCount = 0 to enroll the clean bank only.");
+        }
+
+        try
+        {
+            SpeakerConfirmationEvaluator.ValidateCohort(_speaker, _speakerOptions);
+        }
+        catch
+        {
+            Interlocked.Exchange(ref _running, 0);
+            throw;
         }
 
         var captureSession = new SpeakerEnrollmentCaptureSession(_audio, _vad, _speaker.SampleRate, _options, _stimulus, _frames, _quality, _logger);
@@ -550,8 +562,7 @@ public sealed class SpeakerEnrollmentCoordinator
         double score;
         try
         {
-            score = await _assembler.ConfirmBankAsync(captureSession, stage, condition, bank, _speakerOptions.Confirmation, confirmationSamples, pacer, ct)
-                .ConfigureAwait(false);
+            score = await _assembler.ConfirmBankAsync(captureSession, stage, condition, bank, confirmationSamples, pacer, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is SpeakerEnrollmentException or OperationCanceledException)
         {

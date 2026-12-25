@@ -72,7 +72,6 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         SpeakerEnrollmentStage stage,
         SpeakerEnrollmentCondition condition,
         SpeakerPrototypeBank bank,
-        SpeakerConfirmationOptions purpose,
         int requiredSamples,
         ISpeakerEnrollmentPacer? pacer,
         CancellationToken ct)
@@ -92,38 +91,12 @@ internal sealed class SpeakerEnrollmentProfileAssembler
 
         bool isDoubleTalk = condition == SpeakerEnrollmentCondition.DoubleTalk;
         SpeakerEnrollmentSegmentEmbedding accepted = evaluation.Embedding!;
-        SpeakerConfirmationEvaluation outcome;
-        if (accepted.SpeechRuns is { Count: > 0 })
-        {
-            outcome = SpeakerConfirmationEvaluator.Evaluate(_speaker, bank, accepted.SpeechRuns, _speakerOptions, isDoubleTalk);
-        }
-        else
-        {
-            float threshold = purpose.Threshold ?? _threshold;
-            int matched = 0;
-            float bestScore = float.NegativeInfinity;
-            foreach (float[] window in accepted.WindowEmbeddings)
-            {
-                bool isMatch = EvaluateMultiPrototypeWindow(bank, window, threshold, out float reported);
-                if (reported > bestScore)
-                    bestScore = reported;
-                if (isMatch)
-                    matched++;
-            }
-            int requiredMatches = Math.Min(accepted.WindowEmbeddings.Length, Math.Max(1, purpose.RequiredMatches));
-            bool passed = accepted.WindowEmbeddings.Length > 0 && matched >= requiredMatches;
-            outcome = new SpeakerConfirmationEvaluation(
-                passed,
-                float.IsFinite(bestScore) ? bestScore : 0f,
-                threshold,
-                accepted.WindowEmbeddings.Length,
-                matched,
-                requiredMatches,
-                passed ? "MajorityMatch" : "MajorityMismatch");
-        }
+        SpeakerConfirmationEvaluation outcome = accepted.SpeechRuns is { Count: > 0 }
+            ? SpeakerConfirmationEvaluator.Evaluate(_speaker, bank, accepted.SpeechRuns, _speakerOptions, isDoubleTalk)
+            : SpeakerConfirmationEvaluator.EvaluateEmbeddings(_speaker, bank, accepted.WindowEmbeddings, _speakerOptions, isDoubleTalk);
 
         _logger.LogInformation(
-            "Enrollment confirmation: condition={Condition}, windows={Windows}, matched={Matched}, required={Required}, score={Score:F4}, threshold={Threshold:F4}, reason={Reason}, passed={Passed}.",
+            "Enrollment confirmation: condition={Condition}, windows={Windows}, matched={Matched}, required={Required}, scoreZ={Score:F3}, thresholdZ={Threshold:F3}, reason={Reason}, passed={Passed}.",
             condition,
             outcome.ObservedWindows,
             outcome.MatchedWindows,
@@ -136,7 +109,7 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         {
             throw new SpeakerEnrollmentException(
                 SpeakerEnrollmentReasonCode.ConfirmationFailed,
-                $"{condition} 独立确认未通过：matched={outcome.MatchedWindows}/{outcome.ObservedWindows}, score={outcome.Score:F4}, threshold={outcome.Threshold:F4}, reason={outcome.Reason}。将重试该确认段。",
+                $"{condition} 独立确认未通过：matched={outcome.MatchedWindows}/{outcome.ObservedWindows}, scoreZ={outcome.Score:F3}, thresholdZ={outcome.Threshold:F3}, reason={outcome.Reason}。将重试该确认段。",
                 stage,
                 0);
         }
@@ -162,6 +135,8 @@ internal sealed class SpeakerEnrollmentProfileAssembler
             banks[SpeakerPurposeBank.DoubleTalkNearEnd] = doubleTalkBank.Bank;
         if (wakeupPhraseBank is not null && wakeupPhraseBank.Bank.IsUsable)
             banks[SpeakerPurposeBank.WakeupPhrase] = wakeupPhraseBank.Bank;
+
+        SpeakerConfirmationEvaluator.ValidateBanksForCohort(_speaker, banks, _speakerOptions);
 
         double confirmationMin = doubleTalkBank is null || !double.IsFinite(doubleTalkConfirmation)
             ? cleanConfirmation
@@ -242,7 +217,26 @@ internal sealed class SpeakerEnrollmentProfileAssembler
     }
 
     internal bool EvaluateMultiPrototypeWindow(SpeakerPrototypeBank bank, ReadOnlySpan<float> embedding, float threshold, out float reported)
-        => SpeakerConfirmationEvaluator.EvaluateWindow(bank, embedding, threshold, out reported);
+    {
+        SpeakerScoringOptions? scoring = _speakerOptions.Scoring;
+        VoiceAssistantSpeakerOptions evalOptions = new()
+        {
+            ProfilePath = _speakerOptions.ProfilePath,
+            Threshold = threshold,
+            Confirmation =
+            {
+                Enable = true,
+                Threshold = threshold,
+            },
+            Scoring =
+            {
+                AsNormCohortPath = scoring?.AsNormCohortPath,
+                AsNormTopK = scoring?.AsNormTopK ?? 0,
+                AsNormMinStd = scoring?.AsNormMinStd ?? 1e-3f,
+            },
+        };
+        return SpeakerConfirmationEvaluator.EvaluateWindow(_speaker, bank, embedding, evalOptions, out reported);
+    }
 
     private float[]? ExtractCleanChannelMeanFbank(IReadOnlyList<SpeakerEnrollmentSegmentEmbedding> retainedClean, out int totalFrames)
     {

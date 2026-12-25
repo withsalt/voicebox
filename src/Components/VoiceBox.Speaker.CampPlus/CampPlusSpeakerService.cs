@@ -31,6 +31,7 @@ namespace VoiceBox.Speaker.CampPlus
         private readonly ILogger<CampPlusSpeakerService> _logger;
         private readonly CampPlusModelConfig _config;
         private readonly string _modelDigest;
+        private readonly string? _cohortPath;
         private readonly CampPlusOnnxRunner _runner;
         private readonly StreamingKaldiFbank _fbank;
         private readonly Dictionary<string, float[]> _profiles = new(StringComparer.Ordinal);
@@ -87,6 +88,9 @@ namespace VoiceBox.Speaker.CampPlus
         public string? ModelDigest => _modelDigest;
 
         /// <inheritdoc/>
+        public string? CohortPath => _cohortPath;
+
+        /// <inheritdoc/>
         public IReadOnlyCollection<string> EnrolledSpeakers
         {
             get { lock (_lock) return _profiles.Keys.ToArray(); }
@@ -132,6 +136,8 @@ namespace VoiceBox.Speaker.CampPlus
                 throw new FileNotFoundException($"CampPlus model file not found: {modelPath}");
             using (FileStream digestStream = File.OpenRead(modelPath))
                 _modelDigest = Convert.ToHexString(SHA256.HashData(digestStream)).ToLowerInvariant();
+            string candidateCohort = Path.Combine(modelDir, "cohort.bin");
+            _cohortPath = File.Exists(candidateCohort) ? candidateCohort : null;
 
             _threshold = effectiveOptions.Threshold ?? _config.Threshold;
             _scoreSmoothing = effectiveOptions.ScoreSmoothing;

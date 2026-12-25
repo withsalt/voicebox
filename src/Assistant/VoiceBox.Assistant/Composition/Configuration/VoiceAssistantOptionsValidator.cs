@@ -55,11 +55,8 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException("Speaker.WakeupPostTriggerEvidenceMs must be within [0, 60000].", optionsParameterName);
             if (speaker.WakeupStrongScoreMargin is < 0 or > 100)
                 throw new ArgumentException("Speaker.WakeupStrongScoreMargin must be within [0, 100].", optionsParameterName);
-            if (speaker.Threshold is { } speakerThreshold &&
-                (!float.IsFinite(speakerThreshold) || speakerThreshold < -1f || speakerThreshold > 1f))
-            {
-                throw new ArgumentException("Speaker.Threshold must be null, finite, and within [-1, 1].", optionsParameterName);
-            }
+            if (speaker.Threshold is { } speakerThreshold && (!float.IsFinite(speakerThreshold) || speakerThreshold is < -5f or > 20f))
+                throw new ArgumentException("Speaker.Threshold must be null, finite, and within [-5, 20].", optionsParameterName);
             ValidateConfirmation(speaker.Confirmation, speaker.Threshold, optionsParameterName);
             ValidateScoring(speaker.Scoring, optionsParameterName);
             if (options.TtsSpeed is { } ttsSpeed && (!float.IsFinite(ttsSpeed) || ttsSpeed <= 0))
@@ -148,10 +145,7 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException("BargeIn.RenderAlignment.MinimumAlignmentConfidence must be finite and within [0, 1].", optionsParameterName);
         }
 
-        private static void ValidateConfirmation(
-            SpeakerConfirmationOptions confirmation,
-            float? fallbackThreshold,
-            string optionsParameterName)
+        private static void ValidateConfirmation(SpeakerConfirmationOptions confirmation, float? fallbackThreshold, string optionsParameterName)
         {
             const string name = "Speaker.Confirmation";
             if (confirmation is null)
@@ -166,19 +160,18 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException($"{name}.InferenceTimeoutMs must be within [0, 60000].", optionsParameterName);
             if (confirmation.RecentOwnerPriorMs is < 0 or > 60000)
                 throw new ArgumentException($"{name}.RecentOwnerPriorMs must be within [0, 60000].", optionsParameterName);
-            if (!float.IsFinite(confirmation.IndeterminateScoreMargin) || confirmation.IndeterminateScoreMargin is < 0f or > 2f)
-                throw new ArgumentException($"{name}.IndeterminateScoreMargin must be finite and within [0, 2].", optionsParameterName);
-            if (confirmation.Threshold is { } threshold && (!float.IsFinite(threshold) || threshold < -1f || threshold > 1f))
-                throw new ArgumentException($"{name}.Threshold must be null, finite, and within [-1, 1].", optionsParameterName);
-            if (confirmation.HighConfidenceThreshold is { } high && (!float.IsFinite(high) || high < -1f || high > 1f))
-                throw new ArgumentException($"{name}.HighConfidenceThreshold must be null, finite, and within [-1, 1].", optionsParameterName);
-            float? effective = confirmation.Threshold ?? fallbackThreshold;
-            if (effective is { } normal && confirmation.HighConfidenceThreshold is { } highThreshold && highThreshold <= normal)
-            {
-                throw new ArgumentException(
-                    $"{name}.HighConfidenceThreshold must be greater than the effective normal threshold.",
-                    optionsParameterName);
-            }
+            if (!float.IsFinite(confirmation.IndeterminateScoreMargin) || confirmation.IndeterminateScoreMargin is < 0f or > 10f)
+                throw new ArgumentException($"{name}.IndeterminateScoreMargin must be finite and within [0, 10].", optionsParameterName);
+            if (confirmation.Threshold is { } threshold && (!float.IsFinite(threshold) || threshold is < -5f or > 20f))
+                throw new ArgumentException($"{name}.Threshold must be null, finite, and within [-5, 20].", optionsParameterName);
+            if (confirmation.HighConfidenceThreshold is { } high && (!float.IsFinite(high) || high is < -5f or > 20f))
+                throw new ArgumentException($"{name}.HighConfidenceThreshold must be null, finite, and within [-5, 20].", optionsParameterName);
+            float effective = confirmation.Threshold ?? fallbackThreshold ?? SpeakerConfirmationOptions.DefaultThreshold;
+            float effectiveHigh = confirmation.HighConfidenceThreshold ?? (effective + SpeakerConfirmationOptions.DefaultHighConfidenceMargin);
+            if (!float.IsFinite(effectiveHigh) || effectiveHigh is < -5f or > 20f)
+                throw new ArgumentException($"{name}.HighConfidenceThreshold (explicit or default) must be finite and within [-5, 20].", optionsParameterName);
+            if (effectiveHigh <= effective)
+                throw new ArgumentException($"{name}.HighConfidenceThreshold must be greater than the effective normal threshold.", optionsParameterName);
         }
 
         private static void ValidateScoring(SpeakerScoringOptions scoring, string optionsParameterName)
@@ -192,8 +185,8 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException($"{name}.TtsEchoDominanceMinScore must be finite and within [0, 1].", optionsParameterName);
             if (!float.IsFinite(scoring.TtsEchoDominanceMargin) || scoring.TtsEchoDominanceMargin is < 0f or > 1f)
                 throw new ArgumentException($"{name}.TtsEchoDominanceMargin must be finite and within [0, 1].", optionsParameterName);
-            if (!float.IsFinite(scoring.TtsCompetitorPenaltyWeight) || scoring.TtsCompetitorPenaltyWeight is < 0f or > 1f)
-                throw new ArgumentException($"{name}.TtsCompetitorPenaltyWeight must be finite and within [0, 1].", optionsParameterName);
+            if (!float.IsFinite(scoring.TtsCompetitorPenaltyWeight) || scoring.TtsCompetitorPenaltyWeight is < 0f or > 10f)
+                throw new ArgumentException($"{name}.TtsCompetitorPenaltyWeight must be finite and within [0, 10].", optionsParameterName);
             if (!float.IsFinite(scoring.QmfDurationReferenceSeconds) || scoring.QmfDurationReferenceSeconds is <= 0f or > 10f)
                 throw new ArgumentException($"{name}.QmfDurationReferenceSeconds must be finite and within (0, 10].", optionsParameterName);
             if (!float.IsFinite(scoring.QmfDurationFloor) || scoring.QmfDurationFloor is <= 0f or > 1f)
@@ -214,16 +207,12 @@ namespace VoiceBox.Assistant.Composition.Configuration
                 throw new ArgumentException($"{name}.CmnShrinkageReferenceSeconds must be finite and within [0, 10].", optionsParameterName);
             if (!float.IsFinite(scoring.ChannelMeanPriorWeightFrames) || scoring.ChannelMeanPriorWeightFrames is < 0f or > 1000f)
                 throw new ArgumentException($"{name}.ChannelMeanPriorWeightFrames must be finite and within [0, 1000].", optionsParameterName);
-            if (scoring.AsNormTopK is < 0 or > 4096)
-                throw new ArgumentException($"{name}.AsNormTopK must be within [0, 4096].", optionsParameterName);
+            if (scoring.AsNormTopK is < 0 or 1 or > 4096)
+                throw new ArgumentException($"{name}.AsNormTopK must be 0 or within [2, 4096].", optionsParameterName);
             if (!float.IsFinite(scoring.AsNormMinStd) || scoring.AsNormMinStd is <= 0f or > 1f)
                 throw new ArgumentException($"{name}.AsNormMinStd must be finite and within (0, 1].", optionsParameterName);
-            if (!float.IsFinite(scoring.AsNormShadowEarlyThreshold) || scoring.AsNormShadowEarlyThreshold is < -5f or > 20f)
-                throw new ArgumentException($"{name}.AsNormShadowEarlyThreshold must be finite and within [-5, 20].", optionsParameterName);
-            if (!float.IsFinite(scoring.AsNormShadowLateThreshold) || scoring.AsNormShadowLateThreshold is < -5f or > 20f)
-                throw new ArgumentException($"{name}.AsNormShadowLateThreshold must be finite and within [-5, 20].", optionsParameterName);
-            if (!float.IsFinite(scoring.ShortUtterancePriorThresholdRelaxation) || scoring.ShortUtterancePriorThresholdRelaxation is < 0f or > 0.25f)
-                throw new ArgumentException($"{name}.ShortUtterancePriorThresholdRelaxation must be finite and within [0, 0.25].", optionsParameterName);
+            if (!float.IsFinite(scoring.ShortUtterancePriorThresholdRelaxation) || scoring.ShortUtterancePriorThresholdRelaxation is < 0f or > 3f)
+                throw new ArgumentException($"{name}.ShortUtterancePriorThresholdRelaxation must be finite and within [0, 3].", optionsParameterName);
         }
 
         /// <summary>

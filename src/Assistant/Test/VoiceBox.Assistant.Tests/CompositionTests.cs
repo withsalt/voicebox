@@ -203,6 +203,43 @@ public sealed class CompositionTests
         Assert.Throws<ArgumentException>(() => nullOptionsBuilder.Build());
     }
 
+    [Fact]
+    public void Build_SpeakerAsNormThresholds_ValidatesZScoreScaleAndOrder()
+    {
+        VoiceAssistantBuilder CreateBuilder(Action<VoiceAssistantOptions> configure) => VoiceAssistant.CreateBuilder()
+            .UseAudio(new FakeAudioDuplexService())
+            .UseVad(new FakeVadService())
+            .UseAsr(new FakeAsrService())
+            .UseConversation(new FakeConversationSession())
+            .UseTts(new FakeTtsService())
+            .AddSpeakerVerification(new FakeSpeakerService())
+            .UseOptions(configure);
+
+        // Valid Z-score thresholds beyond [-1, 1] are accepted.
+        using VoiceAssistant valid = CreateBuilder(o =>
+        {
+            o.Speaker.Threshold = 1.80f;
+            o.Speaker.Confirmation.Threshold = 2.10f;
+            o.Speaker.Confirmation.HighConfidenceThreshold = 3.00f;
+            o.Speaker.Confirmation.IndeterminateScoreMargin = 0.50f;
+            o.Speaker.Scoring.ShortUtterancePriorThresholdRelaxation = 0.45f;
+        }).Build();
+        Assert.NotNull(valid);
+
+        // HighConfidenceThreshold <= effective normal threshold (default 1.60) is rejected.
+        Assert.Throws<ArgumentException>(() => CreateBuilder(o => o.Speaker.Confirmation.HighConfidenceThreshold = 1.50f).Build());
+
+        // Out-of-range Z-score threshold is rejected.
+        Assert.Throws<ArgumentException>(() => CreateBuilder(o => o.Speaker.Confirmation.Threshold = 25f).Build());
+        Assert.Throws<ArgumentException>(() => CreateBuilder(o => o.Speaker.Threshold = -6f).Build());
+
+        // Implicit default HighConfidenceThreshold (Threshold + 0.65) exceeding 20 is rejected at validation time.
+        Assert.Throws<ArgumentException>(() => CreateBuilder(o => o.Speaker.Confirmation.Threshold = 19.50f).Build());
+
+        // AsNormTopK == 1 is rejected consistently with cohort TopK >= 2 requirement.
+        Assert.Throws<ArgumentException>(() => CreateBuilder(o => o.Speaker.Scoring.AsNormTopK = 1).Build());
+    }
+
     private sealed class StubBargeInDetectorFactory : IPlaybackBargeInDetectorFactory
     {
         public IPlaybackBargeInDetector Create() => new StubBargeInDetector();

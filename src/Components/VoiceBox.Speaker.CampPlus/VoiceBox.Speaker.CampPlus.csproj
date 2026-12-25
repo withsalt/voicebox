@@ -17,10 +17,14 @@
   <ItemGroup>
     <None Remove="runtimes\models\speaker\campplus\**\*.onnx" />
     <None Remove="runtimes\models\speaker\campplus\**\*.ini" />
+    <None Remove="runtimes\models\speaker\campplus\**\*.bin" />
     <None Include="runtimes\models\speaker\campplus\**\*.onnx" Pack="true" PackagePath="runtimes\models\speaker\campplus\">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Include="runtimes\models\speaker\campplus\**\*.ini" Pack="true" PackagePath="runtimes\models\speaker\campplus\">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="runtimes\models\speaker\campplus\**\*.bin" Pack="true" PackagePath="runtimes\models\speaker\campplus\">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

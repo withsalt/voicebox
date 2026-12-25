@@ -1,14 +1,14 @@
 namespace VoiceBox.Assistant.Api.Configuration
 {
     /// <summary>
-    /// 本人说话人验证参数。在线身份认证由 <see cref="SpeakerConfirmationOptions.Enable"/> 统一开关：
+    /// 本人说话人验证参数（全链路基于 AS-Norm Z-score）。在线身份认证由 <see cref="SpeakerConfirmationOptions.Enable"/> 统一开关：
     /// 关闭时即使安装了 Speaker provider 也不创建在线 verifier、身份 feed 或身份门；独立注册仍可使用 provider。
     /// 开启后，已安装的唤醒、播放期打断与连续对话单讲共用 <see cref="Confirmation"/> 的裁决参数。
     /// </summary>
     public sealed class VoiceAssistantSpeakerOptions
     {
         /// <summary>
-        /// 本人 profile（owner-speaker-profile-v2）文件。相对路径以 <see cref="AppContext.BaseDirectory"/> 为基准。
+        /// 本人 profile（owner-speaker-profile-v3，读兼容 v2）文件。相对路径以 <see cref="AppContext.BaseDirectory"/> 为基准。
         /// </summary>
         public string ProfilePath { get; set; } = Path.Combine("tmp", "owner-speaker-v2.json");
 
@@ -39,8 +39,8 @@ namespace VoiceBox.Assistant.Api.Configuration
         public int WakeupStrongScoreMargin { get; set; } = 15;
 
         /// <summary>
-        /// 各 purpose 共用的后备本人判定阈值。null 表示使用
-        /// <see cref="Core.Services.SpeakerService.ISpeakerService.Threshold"/>。
+        /// 各 purpose 共用的后备本人判定 AS-Norm Z-score 阈值。null 表示采用
+        /// <see cref="SpeakerConfirmationOptions.DefaultThreshold"/>。
         /// <see cref="SpeakerConfirmationOptions.Threshold"/> 优先于本项。
         /// </summary>
         public float? Threshold { get; set; }
@@ -51,7 +51,7 @@ namespace VoiceBox.Assistant.Api.Configuration
         /// </summary>
         public SpeakerConfirmationOptions Confirmation { get; set; } = new();
 
-        /// <summary>紧凑扩张窗评估、双讲近端掩码与打分后端（TTS 负类、QMF 校准）参数。</summary>
+        /// <summary>紧凑扩张窗评估、双讲近端掩码与 AS-Norm 打分后端（背景库、TTS 正交去回声、QMF 校准）参数。</summary>
         public SpeakerScoringOptions Scoring { get; set; } = new();
 
         public string ResolveProfilePath()

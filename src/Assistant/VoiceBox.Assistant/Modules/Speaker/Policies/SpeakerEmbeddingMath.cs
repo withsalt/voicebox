@@ -97,20 +97,42 @@ public static class SpeakerEmbeddingMath
     }
 
     /// <summary>
-    /// Computes the regularized cosine similarity between <c>x</c> and <c>u</c> after projecting out
-    /// a known competitor axis <c>v</c>: <c>(s_xu - s_xv * s_uv) / (max(sqrt(1-s_xv^2), floor) * max(sqrt(1-s_uv^2), floor))</c>.
-    /// The floor prevents random noise amplification when <c>|s_xv|</c> approaches 1.
+    /// Projects unit <paramref name="vector"/> onto the subspace orthogonal to unit <paramref name="axis"/>
+    /// (<c>r = vector - cosine * axis</c>), writing the unit-normalized residual into <paramref name="destination"/>
+    /// and returning its pre-normalization L2 norm. Returns false when the residual is degenerate.
     /// </summary>
-    public static float RegularizedOrthogonalCosine(float similarityXU, float similarityXV, float similarityUV, float floor)
+    internal static bool TryComputeOrthogonalResidual(
+        ReadOnlySpan<float> vector,
+        ReadOnlySpan<float> axis,
+        float cosine,
+        Span<float> destination,
+        out float residualNorm)
     {
-        if (!float.IsFinite(similarityXU) || !float.IsFinite(similarityXV) || !float.IsFinite(similarityUV))
-            return float.NaN;
-        double safeFloor = Math.Clamp(floor, 0.25, 1.0);
-        double residualX = Math.Sqrt(Math.Max(0d, 1d - (double)similarityXV * similarityXV));
-        double residualU = Math.Sqrt(Math.Max(0d, 1d - (double)similarityUV * similarityUV));
-        double denom = Math.Max(residualX, safeFloor) * Math.Max(residualU, safeFloor);
-        double numerator = (double)similarityXU - (double)similarityXV * similarityUV;
-        return Math.Clamp((float)(numerator / denom), -1f, 1f);
+        residualNorm = 0f;
+        int len = vector.Length;
+        if (len == 0 || axis.Length != len || destination.Length != len || !float.IsFinite(cosine))
+            return false;
+
+        double c = Math.Clamp(cosine, -1.0, 1.0);
+        double sumSq = 0;
+        for (int i = 0; i < len; i++)
+        {
+            double v = vector[i] - c * axis[i];
+            if (!double.IsFinite(v))
+                return false;
+            destination[i] = (float)v;
+            sumSq += v * v;
+        }
+
+        double norm = Math.Sqrt(sumSq);
+        if (!double.IsFinite(norm) || norm < 1e-4)
+            return false;
+
+        residualNorm = (float)norm;
+        double inv = 1.0 / norm;
+        for (int i = 0; i < len; i++)
+            destination[i] = (float)(destination[i] * inv);
+        return true;
     }
 
     /// <summary>Equal-weight mean, L2-normalized. Returns an empty array when the mean is degenerate.</summary>

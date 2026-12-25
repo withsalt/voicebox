@@ -1060,6 +1060,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         public float Threshold => _inner.Threshold;
         public int StreamingWindowSamples => _inner.StreamingWindowSamples;
         public int StreamingHopSamples => _inner.StreamingHopSamples;
+        public string? CohortPath => _inner.CohortPath;
         public IReadOnlyCollection<string> EnrolledSpeakers => _inner.EnrolledSpeakers;
         public event EventHandler<SpeakerEventArgs>? OnResult
         {

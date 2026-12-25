@@ -200,10 +200,10 @@ public sealed class SpeakerEnrollmentTests
     [Fact]
     public void SpeakerEnrollmentProfileAssembler_EvaluateMultiPrototypeWindow_AppliesConsensusRule()
     {
-        using var service = new FakeSpeakerService(embeddingSize: 4, threshold: 0.65f);
+        using var service = new FakeSpeakerService(embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         var options = new SpeakerEnrollmentOptions();
-        var assembler = new SpeakerEnrollmentProfileAssembler(service, descriptor, options, new SpeakerProfileBuilder(service, options), 0.65f, NullLogger.Instance);
+        var assembler = new SpeakerEnrollmentProfileAssembler(service, descriptor, options, new SpeakerProfileBuilder(service, options), 1.60f, NullLogger.Instance);
 
         var bank = new SpeakerPrototypeBank(
             FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]),
@@ -212,11 +212,11 @@ public sealed class SpeakerEnrollmentTests
                 new SpeakerPrototype("p2", FakeSpeakerService.Normalize([0.99f, -0.14f, 0f, 0f]), 0.98f),
             ]);
 
-        Assert.True(assembler.EvaluateMultiPrototypeWindow(bank, FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]), 0.65f, out float ownerScore));
-        Assert.True(ownerScore > 0.95f);
+        Assert.True(assembler.EvaluateMultiPrototypeWindow(bank, FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]), 1.60f, out float ownerScore));
+        Assert.True(ownerScore > 2.0f);
 
-        Assert.False(assembler.EvaluateMultiPrototypeWindow(bank, FakeSpeakerService.Normalize([0f, 0f, 0f, 1f]), 0.65f, out float impostorScore));
-        Assert.True(impostorScore < 0.1f);
+        Assert.False(assembler.EvaluateMultiPrototypeWindow(bank, FakeSpeakerService.Normalize([0f, 0f, 0f, 1f]), 1.60f, out float impostorScore));
+        Assert.True(impostorScore < 0f);
     }
 
     [Fact]
@@ -630,7 +630,7 @@ public sealed class SpeakerEnrollmentTests
     public void SpeakerConfirmationEvaluator_UsesOnlineScoringAndDecision_WithZeroPrior()
     {
         const int sampleRate = 16000;
-        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
         var bank = new SpeakerPrototypeBank(
             FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]),
             [
@@ -639,7 +639,7 @@ public sealed class SpeakerEnrollmentTests
             ]);
         var options = new VoiceAssistantSpeakerOptions
         {
-            Threshold = 0.65f,
+            Threshold = 1.60f,
             Confirmation =
             {
                 Enable = true,
@@ -653,12 +653,33 @@ public sealed class SpeakerEnrollmentTests
         speaker.SetCaptureEmbedding([0.99f, 0.08f, 0f, 0f]);
         SpeakerConfirmationEvaluation ownerResult = SpeakerConfirmationEvaluator.Evaluate(speaker, bank, [speechRun], options);
         Assert.True(ownerResult.Passed);
-        Assert.True(ownerResult.Score >= 0.9f);
+        Assert.True(ownerResult.Score > 2.0f);
 
         speaker.SetCaptureEmbedding([0f, 0f, 0f, 1f]);
         SpeakerConfirmationEvaluation impostorResult = SpeakerConfirmationEvaluator.Evaluate(speaker, bank, [speechRun], options);
         Assert.False(impostorResult.Passed);
-        Assert.True(impostorResult.Score < 0.2f);
+        Assert.True(impostorResult.Score < 0f);
+
+        // Non-unit vectors passed to public EvaluateWindow / EvaluateEmbeddings normalize safely and match unit vectors.
+        float[] unitOwner = FakeSpeakerService.Normalize([0.99f, 0.08f, 0f, 0f]);
+        float[] scaledOwner = unitOwner.Select(static v => v * 5.0f).ToArray();
+        Assert.True(SpeakerConfirmationEvaluator.EvaluateWindow(speaker, bank, unitOwner, options, out float unitWinScore));
+        Assert.True(SpeakerConfirmationEvaluator.EvaluateWindow(speaker, bank, scaledOwner, options, out float scaledWinScore));
+        Assert.Equal(unitWinScore, scaledWinScore, precision: 4);
+
+        SpeakerConfirmationEvaluation embUnit = SpeakerConfirmationEvaluator.EvaluateEmbeddings(speaker, bank, [unitOwner, unitOwner], options);
+        SpeakerConfirmationEvaluation embScaled = SpeakerConfirmationEvaluator.EvaluateEmbeddings(speaker, bank, [scaledOwner, scaledOwner], options);
+        Assert.True(embUnit.Passed && embScaled.Passed);
+        Assert.Equal(embUnit.Score, embScaled.Score, precision: 4);
+
+        // Fail-closed: missing cohort must throw immediately across Evaluator and Coordinator construction.
+        speaker.CohortPath = null;
+        Assert.Throws<InvalidOperationException>(() => SpeakerConfirmationEvaluator.ValidateCohort(speaker, options));
+        Assert.Throws<InvalidOperationException>(() => SpeakerConfirmationEvaluator.Evaluate(speaker, bank, [speechRun], options));
+        Assert.Throws<InvalidOperationException>(() => SpeakerConfirmationEvaluator.EvaluateEmbeddings(speaker, bank, [unitOwner], options));
+        using var audio = new FakeAudioDuplexService();
+        using var vad = new FakeVadService();
+        Assert.Throws<InvalidOperationException>(() => new SpeakerEnrollmentCoordinator(audio, vad, speaker, options));
     }
 
     [Fact]
@@ -676,7 +697,7 @@ public sealed class SpeakerEnrollmentTests
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
                 ProfilePath = profilePath,
-                Threshold = 0.65f,
+                Threshold = 1.60f,
                 Confirmation =
                 {
                     Enable = true,
@@ -951,7 +972,7 @@ public sealed class SpeakerEnrollmentTests
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
                 ProfilePath = profilePath,
-                Threshold = 0.65f,
+                Threshold = 1.60f,
                 Confirmation =
                 {
                     Enable = true,
@@ -1046,7 +1067,7 @@ public sealed class SpeakerEnrollmentTests
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
                 ProfilePath = profilePath,
-                Threshold = 0.65f,
+                Threshold = 1.60f,
                 Confirmation =
                 {
                     Enable = true,

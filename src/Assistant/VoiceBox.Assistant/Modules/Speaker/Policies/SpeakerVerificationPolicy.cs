@@ -117,13 +117,13 @@ internal sealed class SpeakerVerificationPolicy
         if (!float.IsFinite(confirmOptions.IndeterminateScoreMargin) || confirmOptions.IndeterminateScoreMargin < 0f)
             throw new InvalidOperationException("Speaker.Confirmation.IndeterminateScoreMargin must be finite and non-negative.");
 
-        float threshold = confirmOptions.Threshold ?? options.Threshold ?? speaker.Threshold;
-        if (!float.IsFinite(threshold) || threshold is < -1f or > 1f)
-            throw new InvalidOperationException($"Speaker threshold {threshold} must be within [-1, 1].");
-        float highConfidence = confirmOptions.HighConfidenceThreshold ?? Math.Min(1f, threshold + 0.15f);
-        if (!float.IsFinite(highConfidence) || highConfidence is < -1f or > 1f)
-            throw new InvalidOperationException($"Speaker high-confidence threshold {highConfidence} must be within [-1, 1].");
-        if (confirmOptions.HighConfidenceThreshold.HasValue && highConfidence <= threshold)
+        float threshold = confirmOptions.Threshold ?? options.Threshold ?? SpeakerConfirmationOptions.DefaultThreshold;
+        if (!float.IsFinite(threshold) || threshold is < -5f or > 20f)
+            throw new InvalidOperationException($"Speaker AS-Norm Z-score threshold {threshold} must be within [-5, 20].");
+        float highConfidence = confirmOptions.HighConfidenceThreshold ?? (threshold + SpeakerConfirmationOptions.DefaultHighConfidenceMargin);
+        if (!float.IsFinite(highConfidence) || highConfidence is < -5f or > 20f)
+            throw new InvalidOperationException($"Speaker high-confidence AS-Norm Z-score threshold {highConfidence} must be within [-5, 20].");
+        if (highConfidence <= threshold)
             throw new InvalidOperationException("Speaker high-confidence threshold must be greater than the effective normal threshold.");
 
         long coverage = windowSamples + (long)(confirmOptions.WindowCount - 1) * hopSamples;
@@ -159,12 +159,9 @@ internal sealed class SpeakerVerificationPolicy
             scoringOptions.EnableSessionOwnerAdaptation,
             scoringOptions.EnableChannelMeanPrior,
             scoringOptions.ChannelMeanPriorWeightFrames,
-            scoringOptions.EnableAsNormShadow,
             scoringOptions.AsNormCohortPath,
             scoringOptions.AsNormTopK,
-            scoringOptions.AsNormMinStd,
-            scoringOptions.AsNormShadowEarlyThreshold,
-            scoringOptions.AsNormShadowLateThreshold);
+            scoringOptions.AsNormMinStd);
 
         return new SpeakerVerificationPolicy(
             speaker.SampleRate,

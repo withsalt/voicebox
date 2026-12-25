@@ -175,31 +175,63 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
         output.WriteLine($"SpeakerAsNormCohort.TryComputeStats (400 x 256, Top-50): {perWindowMs:F4} ms/window, meanSum={meanSum:F2}, steadyAlloc={steadyAlloc} B");
         Assert.True(perWindowMs < 0.25, $"Expected sub-0.25ms per window even under Debug build, got {perWindowMs:F4} ms.");
 
-        // Also validate bundled WeSpeaker cohort.bin file if present in repository tree.
-        string? repoCohort = LocateBundledWeSpeakerCohort();
-        if (repoCohort is not null)
+        // Also validate bundled WeSpeaker and CampPlus cohort.bin files if present in repository tree.
+        string? weSpeakerCohort = LocateBundledCohort("VoiceBox.Speaker.WeSpeaker", "wespeaker");
+        if (weSpeakerCohort is not null)
         {
-            Assert.True(SpeakerAsNormCohort.TryLoad(
-                repoCohort,
+            bool loaded = SpeakerAsNormCohort.TryLoad(
+                weSpeakerCohort,
                 expectedEmbeddingSize: 256,
                 expectedModelDigest: "78817ca21a9707ad886d50745162231027a09c997fbf2ecf741c5d8ff4db1bf8",
                 out SpeakerAsNormCohort? bundled,
-                out string? error), error);
+                out string? error);
+            Assert.True(loaded, error);
             Assert.NotNull(bundled);
             Assert.Equal(400, bundled!.Count);
             Assert.Equal(256, bundled.EmbeddingSize);
             Assert.Equal(50, bundled.DefaultTopK);
+            Assert.True(bundled.PriorMean is > 0.20f and < 0.35f, $"Unexpected WeSpeaker PriorMean={bundled.PriorMean}");
+            Assert.True(bundled.PriorStd is > 0.04f and < 0.12f, $"Unexpected WeSpeaker PriorStd={bundled.PriorStd}");
             Assert.True(bundled.TryComputeStats(test, topKOverride: 0, minStd: 1e-3f, out SpeakerAsNormStats bundledStats));
             Assert.True(bundledStats.IsValid);
+            Assert.True(bundledStats.Mean >= bundled.PriorMean);
+            Assert.True(bundledStats.Std >= bundled.PriorStd);
+        }
+
+        string? campPlusCohort = LocateBundledCohort("VoiceBox.Speaker.CampPlus", "campplus");
+        if (campPlusCohort is not null)
+        {
+            var campTest = new float[192];
+            for (int d = 0; d < campTest.Length; d++)
+                campTest[d] = (float)(rng.NextDouble() * 2.0 - 1.0);
+            Assert.True(SpeakerEmbeddingMath.TryNormalizeInPlace(campTest));
+
+            bool campLoaded = SpeakerAsNormCohort.TryLoad(
+                campPlusCohort,
+                expectedEmbeddingSize: 192,
+                expectedModelDigest: "e3d2554d2de4e27a6e3f2234cadb8ecab017b1ba46c552bd41971b2fa13ee961",
+                out SpeakerAsNormCohort? campBundled,
+                out string? campError);
+            Assert.True(campLoaded, campError);
+            Assert.NotNull(campBundled);
+            Assert.Equal(400, campBundled!.Count);
+            Assert.Equal(192, campBundled.EmbeddingSize);
+            Assert.Equal(50, campBundled.DefaultTopK);
+            Assert.True(campBundled.PriorMean is > 0.20f and < 0.35f, $"Unexpected CampPlus PriorMean={campBundled.PriorMean}");
+            Assert.True(campBundled.PriorStd is > 0.04f and < 0.12f, $"Unexpected CampPlus PriorStd={campBundled.PriorStd}");
+            Assert.True(campBundled.TryComputeStats(campTest, topKOverride: 0, minStd: 1e-3f, out SpeakerAsNormStats campStats));
+            Assert.True(campStats.IsValid);
+            Assert.True(campStats.Mean >= campBundled.PriorMean);
+            Assert.True(campStats.Std >= campBundled.PriorStd);
         }
     }
 
-    private static string? LocateBundledWeSpeakerCohort()
+    private static string? LocateBundledCohort(string projectDir, string modelSubDir)
     {
         DirectoryInfo? dir = new(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            string candidate = Path.Combine(dir.FullName, "src", "Components", "VoiceBox.Speaker.WeSpeaker", "runtimes", "models", "speaker", "wespeaker", "cohort.bin");
+            string candidate = Path.Combine(dir.FullName, "src", "Components", projectDir, "runtimes", "models", "speaker", modelSubDir, "cohort.bin");
             if (File.Exists(candidate))
                 return candidate;
             dir = dir.Parent;

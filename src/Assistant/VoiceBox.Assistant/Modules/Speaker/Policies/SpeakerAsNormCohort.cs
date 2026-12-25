@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Core.Services.SpeakerService;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 
@@ -24,13 +25,23 @@ internal sealed class SpeakerAsNormCohort
     private readonly float[] _vectors; // Flat [Count * EmbeddingSize], unit L2-normalized
     private long _computeCount;
 
-    private SpeakerAsNormCohort(string cohortId, string modelDigest, int count, int embeddingSize, int defaultTopK, float[] unitVectors)
+    private SpeakerAsNormCohort(
+        string cohortId,
+        string modelDigest,
+        int count,
+        int embeddingSize,
+        int defaultTopK,
+        float priorMean,
+        float priorStd,
+        float[] unitVectors)
     {
         CohortId = cohortId;
         ModelDigest = modelDigest;
         Count = count;
         EmbeddingSize = embeddingSize;
         DefaultTopK = defaultTopK;
+        PriorMean = priorMean;
+        PriorStd = priorStd;
         CohortVersion = $"{cohortId}:{modelDigest[..Math.Min(12, modelDigest.Length)]}";
         _vectors = unitVectors;
     }
@@ -47,10 +58,30 @@ internal sealed class SpeakerAsNormCohort
 
     public int DefaultTopK { get; }
 
+    /// <summary>
+    /// Calibrated 500ms-window background Top-K mean prior from the cohort header. When
+    /// <see cref="PriorStd"/> is positive, floors empirical <c>mean</c> under domain shift
+    /// (room reverb / microphone / APM) so same-room impostors cannot exploit clean-cohort mean collapse.
+    /// </summary>
+    public float PriorMean { get; }
+
+    /// <summary>
+    /// Calibrated 500ms-window background Top-K std prior from the cohort header. When positive,
+    /// floors empirical <c>std</c> after fail-closed degeneracy validation so short or out-of-domain
+    /// windows cannot trigger denominator-collapse Z-score inflation.
+    /// </summary>
+    public float PriorStd { get; }
+
     /// <summary>Total number of cohort scans performed; used in tests to assert cache reuse without redundant scans.</summary>
     public long ComputeCount => Volatile.Read(ref _computeCount);
 
-    public static SpeakerAsNormCohort CreateFromVectors(string cohortId, string modelDigest, int defaultTopK, IReadOnlyList<float[]> vectors)
+    public static SpeakerAsNormCohort CreateFromVectors(
+        string cohortId,
+        string modelDigest,
+        int defaultTopK,
+        IReadOnlyList<float[]> vectors,
+        float priorMean = 0f,
+        float priorStd = 0f)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cohortId);
         ArgumentNullException.ThrowIfNull(vectors);
@@ -59,8 +90,10 @@ internal sealed class SpeakerAsNormCohort
         int dim = vectors[0]?.Length ?? 0;
         if (dim <= 0)
             throw new InvalidDataException($"AS-Norm cohort '{cohortId}' has invalid embedding dimension.");
-        if (defaultTopK < 1 || defaultTopK > vectors.Count)
-            throw new InvalidDataException($"AS-Norm cohort '{cohortId}' TopK {defaultTopK} must be within [1, {vectors.Count}].");
+        if (defaultTopK < 2 || defaultTopK > vectors.Count)
+            throw new InvalidDataException($"AS-Norm cohort '{cohortId}' TopK {defaultTopK} must be within [2, {vectors.Count}].");
+        if (!float.IsFinite(priorMean) || !float.IsFinite(priorStd) || priorStd < 0f)
+            throw new InvalidDataException($"AS-Norm cohort '{cohortId}' has invalid prior metadata ({priorMean}, {priorStd}).");
 
         var flat = new float[checked(vectors.Count * dim)];
         for (int i = 0; i < vectors.Count; i++)
@@ -75,7 +108,7 @@ internal sealed class SpeakerAsNormCohort
         }
 
         string digest = string.IsNullOrWhiteSpace(modelDigest) ? "unknown" : modelDigest.Trim().ToLowerInvariant();
-        return new SpeakerAsNormCohort(cohortId.Trim(), digest, vectors.Count, dim, defaultTopK, flat);
+        return new SpeakerAsNormCohort(cohortId.Trim(), digest, vectors.Count, dim, defaultTopK, priorMean, priorStd, flat);
     }
 
     public static bool TryLoad(string path, int expectedEmbeddingSize, string? expectedModelDigest, out SpeakerAsNormCohort? cohort, out string? error)
@@ -94,11 +127,57 @@ internal sealed class SpeakerAsNormCohort
             cohort = ParseBinary(bytes, expectedEmbeddingSize, expectedModelDigest, path);
             return true;
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or OverflowException)
         {
             error = ex.Message;
             return false;
         }
+    }
+
+    /// <summary>
+    /// Resolves and loads the mandatory model-bound AS-Norm cohort (fail-closed). Throws
+    /// <see cref="InvalidOperationException"/> when no cohort is configured/bundled or when
+    /// binary validation, embedding dimension, or model SHA-256 digest fails.
+    /// </summary>
+    public static SpeakerAsNormCohort LoadRequired(ISpeakerService speaker, string? configuredCohortPath)
+    {
+        ArgumentNullException.ThrowIfNull(speaker);
+        string? cohortPath = !string.IsNullOrWhiteSpace(configuredCohortPath) ? configuredCohortPath : speaker.CohortPath;
+        if (string.IsNullOrWhiteSpace(cohortPath))
+        {
+            throw new InvalidOperationException(
+                $"AS-Norm cohort is required for speaker verification, but '{speaker.GetType().Name}' provides no bundled CohortPath "
+                + "and Speaker.Scoring.AsNormCohortPath is not configured.");
+        }
+
+        if (!TryLoad(cohortPath, speaker.EmbeddingSize, speaker.ModelDigest, out SpeakerAsNormCohort? cohort, out string? error) || cohort is null)
+        {
+            throw new InvalidOperationException(
+                $"Failed to load required AS-Norm cohort '{cohortPath}' for '{speaker.GetType().Name}': {error ?? "unknown error"}");
+        }
+
+        return cohort;
+    }
+
+    public Dictionary<SpeakerPurposeBank, SpeakerAsNormBankStats> ComputeRequiredBankStats(
+        IReadOnlyDictionary<SpeakerPurposeBank, SpeakerPrototypeBank> banks,
+        int topKOverride,
+        float minStd)
+    {
+        ArgumentNullException.ThrowIfNull(banks);
+        var precomputed = new Dictionary<SpeakerPurposeBank, SpeakerAsNormBankStats>(banks.Count);
+        foreach ((SpeakerPurposeBank kind, SpeakerPrototypeBank bank) in banks)
+        {
+            if (!bank.IsUsable)
+                continue;
+            if (!TryComputeBankStats(bank, topKOverride, minStd, out SpeakerAsNormBankStats? stats) || stats is null)
+            {
+                throw new InvalidOperationException(
+                    $"Failed to compute AS-Norm cohort statistics for bank '{kind}' against cohort '{CohortId}' (minStd={minStd}).");
+            }
+            precomputed[kind] = stats;
+        }
+        return precomputed;
     }
 
     public static void SaveBinary(string path, SpeakerAsNormCohort cohort, bool useFloat16 = true)
@@ -121,8 +200,8 @@ internal sealed class SpeakerAsNormCohort
         BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(pos, 4), (uint)cohort.Count); pos += 4;
         BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(pos, 4), (uint)cohort.EmbeddingSize); pos += 4;
         BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(pos, 4), (uint)cohort.DefaultTopK); pos += 4;
-        BinaryPrimitives.WriteSingleLittleEndian(span.Slice(pos, 4), 0f); pos += 4;
-        BinaryPrimitives.WriteSingleLittleEndian(span.Slice(pos, 4), 0f); pos += 4;
+        BinaryPrimitives.WriteSingleLittleEndian(span.Slice(pos, 4), cohort.PriorMean); pos += 4;
+        BinaryPrimitives.WriteSingleLittleEndian(span.Slice(pos, 4), cohort.PriorStd); pos += 4;
         BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(pos, 4), (uint)idBytes.Length); pos += 4;
         idBytes.CopyTo(span.Slice(pos, idBytes.Length)); pos += idBytes.Length;
         BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(pos, 4), (uint)digestBytes.Length); pos += 4;
@@ -183,6 +262,13 @@ internal sealed class SpeakerAsNormCohort
         if (k < 2 || k > Count)
             return false;
 
+        double normSq = SumOfSquares(unitEmbedding);
+        if (!double.IsFinite(normSq) || normSq <= 0d)
+            return false;
+        float invNorm = Math.Abs(normSq - 1.0) <= 1e-4 ? 1f : (float)(1.0 / Math.Sqrt(normSq));
+        if (!float.IsFinite(invNorm))
+            return false;
+
         Interlocked.Increment(ref _computeCount);
 
         Span<float> top = k <= MaxStackTopK ? stackalloc float[k] : new float[k];
@@ -194,7 +280,7 @@ internal sealed class SpeakerAsNormCohort
         ReadOnlySpan<float> matrix = _vectors;
         for (int row = 0; row < Count; row++)
         {
-            float sim = DotClamped(unitEmbedding, matrix.Slice(row * dim, dim));
+            float sim = DotClamped(unitEmbedding, matrix.Slice(row * dim, dim), invNorm);
             if (!float.IsFinite(sim))
                 return false;
 
@@ -238,11 +324,44 @@ internal sealed class SpeakerAsNormCohort
         if (!double.IsFinite(mean) || !double.IsFinite(std) || std < minStd)
             return false;
 
-        stats = new SpeakerAsNormStats((float)mean, (float)std, CohortVersion);
+        bool hasPrior = PriorStd > 0f;
+        float effectiveMean = hasPrior ? Math.Max((float)mean, PriorMean) : (float)mean;
+        float effectiveStd = hasPrior ? Math.Max((float)std, PriorStd) : (float)std;
+        stats = new SpeakerAsNormStats(effectiveMean, effectiveStd, CohortVersion);
         return true;
     }
 
-    private static float DotClamped(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+    private static double SumOfSquares(ReadOnlySpan<float> values)
+    {
+        double sumSq = 0;
+        int i = 0;
+        int len = values.Length;
+        ref float srcRef = ref MemoryMarshal.GetReference(values);
+        if (Vector.IsHardwareAccelerated && len >= Vector<float>.Count)
+        {
+            Vector<double> accLo = Vector<double>.Zero;
+            Vector<double> accHi = Vector<double>.Zero;
+            int step = Vector<float>.Count;
+            int limit = len - step;
+            for (; i <= limit; i += step)
+            {
+                Vector<float> v = Vector.LoadUnsafe(ref srcRef, (nuint)i);
+                Vector.Widen(v, out Vector<double> lo, out Vector<double> hi);
+                accLo += lo * lo;
+                accHi += hi * hi;
+            }
+            sumSq = Vector.Sum(accLo + accHi);
+        }
+
+        for (; i < len; i++)
+        {
+            double value = Unsafe.Add(ref srcRef, i);
+            sumSq += value * value;
+        }
+        return sumSq;
+    }
+
+    private static float DotClamped(ReadOnlySpan<float> a, ReadOnlySpan<float> b, float invNormA)
     {
         float dot = 0f;
         int i = 0;
@@ -262,7 +381,8 @@ internal sealed class SpeakerAsNormCohort
         for (; i < len; i++)
             dot += Unsafe.Add(ref refA, i) * Unsafe.Add(ref refB, i);
 
-        return float.IsFinite(dot) ? Math.Clamp(dot, -1f, 1f) : float.NaN;
+        float scaled = invNormA == 1f ? dot : dot * invNormA;
+        return float.IsFinite(scaled) ? Math.Clamp(scaled, -1f, 1f) : float.NaN;
     }
 
     private static byte[] ReadBoundedBytes(string path)
@@ -291,17 +411,24 @@ internal sealed class SpeakerAsNormCohort
         if (dtype is not (DTypeFloat16 or DTypeFloat32))
             throw new InvalidDataException($"AS-Norm cohort '{source}' dtype {dtype} is unsupported.");
 
-        int count = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos, 4))); pos += 4;
-        int dim = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos, 4))); pos += 4;
-        int topK = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos, 4))); pos += 4;
-        pos += 8; // default mean & std metadata floats
+        uint rawCount = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos, 4)); pos += 4;
+        uint rawDim = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos, 4)); pos += 4;
+        uint rawTopK = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos, 4)); pos += 4;
+        float priorMean = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(pos, 4)); pos += 4;
+        float priorStd = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(pos, 4)); pos += 4;
 
-        if (count < 2)
-            throw new InvalidDataException($"AS-Norm cohort '{source}' count {count} must be >= 2.");
-        if (dim != expectedEmbeddingSize)
-            throw new InvalidDataException($"AS-Norm cohort '{source}' dim {dim} does not match model dim {expectedEmbeddingSize}.");
-        if (topK < 2 || topK > count)
-            throw new InvalidDataException($"AS-Norm cohort '{source}' TopK {topK} is out of range [2, {count}].");
+        if (!float.IsFinite(priorMean) || !float.IsFinite(priorStd) || priorStd < 0f)
+            throw new InvalidDataException($"AS-Norm cohort '{source}' has invalid prior metadata ({priorMean}, {priorStd}).");
+
+        if (rawCount < 2 || rawCount > MaxCohortBytes)
+            throw new InvalidDataException($"AS-Norm cohort '{source}' count {rawCount} is out of valid range.");
+        if (rawDim != (uint)expectedEmbeddingSize)
+            throw new InvalidDataException($"AS-Norm cohort '{source}' dim {rawDim} does not match model dim {expectedEmbeddingSize}.");
+        if (rawTopK < 2 || rawTopK > rawCount)
+            throw new InvalidDataException($"AS-Norm cohort '{source}' TopK {rawTopK} is out of range [2, {rawCount}].");
+        int count = (int)rawCount;
+        int dim = (int)rawDim;
+        int topK = (int)rawTopK;
 
         string cohortId = ReadLengthPrefixedUtf8(span, ref pos, source, "cohortId");
         string modelDigest = ReadLengthPrefixedUtf8(span, ref pos, source, "modelDigest").Trim().ToLowerInvariant();
@@ -339,17 +466,18 @@ internal sealed class SpeakerAsNormCohort
                 throw new InvalidDataException($"AS-Norm cohort '{source}' speaker #{row} is degenerate (zero norm).");
         }
 
-        return new SpeakerAsNormCohort(cohortId, string.IsNullOrWhiteSpace(modelDigest) ? "unknown" : modelDigest, count, dim, topK, flat);
+        return new SpeakerAsNormCohort(cohortId, string.IsNullOrWhiteSpace(modelDigest) ? "unknown" : modelDigest, count, dim, topK, priorMean, priorStd, flat);
     }
 
     private static string ReadLengthPrefixedUtf8(ReadOnlySpan<byte> span, ref int pos, string source, string fieldName)
     {
         if (pos + 4 > span.Length)
             throw new InvalidDataException($"AS-Norm cohort '{source}' truncated while reading {fieldName} length.");
-        int len = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos, 4)));
+        uint rawLen = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos, 4));
         pos += 4;
-        if (len < 0 || len > 512 || pos + len > span.Length)
-            throw new InvalidDataException($"AS-Norm cohort '{source}' has invalid {fieldName} length {len}.");
+        if (rawLen > 512 || pos + (int)rawLen > span.Length)
+            throw new InvalidDataException($"AS-Norm cohort '{source}' has invalid {fieldName} length {rawLen}.");
+        int len = (int)rawLen;
         string text = Encoding.UTF8.GetString(span.Slice(pos, len));
         pos += len;
         return text;

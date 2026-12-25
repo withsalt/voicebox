@@ -11,7 +11,8 @@ internal readonly record struct SpeakerCompactedObservation(
     bool IsHighConfidence,
     bool IsRejected,
     SpeakerVerificationReason FailureReason,
-    bool HasEchoMasking = false)
+    bool HasEchoMasking = false,
+    bool IsFullWindow = true)
 {
     public static SpeakerCompactedObservation NotApplicable => new(
         SpeakerCompactedObservationState.NotApplicable,
@@ -23,5 +24,6 @@ internal readonly record struct SpeakerCompactedObservation(
         false,
         false,
         SpeakerVerificationReason.None,
+        false,
         false);
 }

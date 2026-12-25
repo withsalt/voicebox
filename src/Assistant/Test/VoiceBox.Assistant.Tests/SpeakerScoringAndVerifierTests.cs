@@ -28,15 +28,21 @@ public sealed class SpeakerScoringAndVerifierTests
     {
         SpeakerPrototypeBank bank = CreateOwnerBank();
         SpeakerScoringPolicy scoring = CreateDefaultScoringPolicy();
+        SpeakerAsNormCohort cohort = TestSpeakerCohort.GetOrCreate(4);
+        Assert.True(cohort.TryComputeBankStats(bank, topKOverride: 0, scoring.AsNormMinStd, out SpeakerAsNormBankStats? bankStats));
         var competitors = new SpeakerCompetitorBank(maxPrototypes: 4);
         competitors.ObservePrototype(TtsCompetitor);
 
         float[] ownerWithStrongTts = FakeSpeakerService.Normalize([0.20f, 0f, 0.98f, 0f]);
+        Assert.True(cohort.TryComputeStats(ownerWithStrongTts, topKOverride: 0, scoring.AsNormMinStd, out SpeakerAsNormStats echoTestStats));
         SpeakerWindowScore echoScore = SpeakerScoringBackend.Score(
             ownerWithStrongTts,
+            in echoTestStats,
             bank,
-            threshold: 0.65f,
-            indeterminateMargin: 0.10f,
+            bankStats!,
+            cohort,
+            threshold: 1.60f,
+            indeterminateMargin: 0.40f,
             scoring,
             competitors.Snapshot,
             speechDurationSeconds: 0.6f,
@@ -44,15 +50,19 @@ public sealed class SpeakerScoringAndVerifierTests
             isDoubleTalkContext: true);
 
         Assert.True(echoScore.IsEchoDominated);
-        Assert.False(echoScore.IsMatch(0.65f));
-        Assert.True(echoScore.IsRejected(0.65f, 0.10f));
+        Assert.False(echoScore.IsMatch(1.60f));
+        Assert.True(echoScore.IsRejected(1.60f, 0.40f));
         Assert.True(echoScore.LogLikelihoodRatio <= -2.0f);
 
+        Assert.True(cohort.TryComputeStats(OwnerBase, topKOverride: 0, scoring.AsNormMinStd, out SpeakerAsNormStats ownerTestStats));
         SpeakerWindowScore shortOwner = SpeakerScoringBackend.Score(
             OwnerBase,
+            in ownerTestStats,
             bank,
-            threshold: 0.65f,
-            indeterminateMargin: 0.10f,
+            bankStats!,
+            cohort,
+            threshold: 1.60f,
+            indeterminateMargin: 0.40f,
             scoring,
             competitors: null,
             speechDurationSeconds: 0.15f,
@@ -60,26 +70,30 @@ public sealed class SpeakerScoringAndVerifierTests
             isDoubleTalkContext: false);
         SpeakerWindowScore longOwner = SpeakerScoringBackend.Score(
             OwnerBase,
+            in ownerTestStats,
             bank,
-            threshold: 0.65f,
-            indeterminateMargin: 0.10f,
+            bankStats!,
+            cohort,
+            threshold: 1.60f,
+            indeterminateMargin: 0.40f,
             scoring,
             competitors: null,
             speechDurationSeconds: 1.50f,
             meanNearEndProbability: float.NaN,
             isDoubleTalkContext: false);
 
-        Assert.True(shortOwner.IsMatch(0.65f));
-        Assert.True(longOwner.IsHighConfidence(0.65f, 0.80f));
+        Assert.True(shortOwner.IsMatch(1.60f));
+        Assert.True(longOwner.IsHighConfidence(1.60f, 2.25f));
         Assert.True(longOwner.QualityWeight > shortOwner.QualityWeight);
         Assert.True(longOwner.LogLikelihoodRatio > shortOwner.LogLikelihoodRatio);
+        Assert.True(longOwner.RawCosineScore > 0.95f);
     }
 
     [Fact]
     public async Task SpeakerVerifier_LazyScoring_ReactsToLiveCompetitorWithoutReExtractingEmbedding()
     {
-        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
-        // Raw cosine with OwnerBase is ~0.55 (< 0.65 threshold), while orthogonalized cosine wrt TtsCompetitor is ~1.0!
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
+        // Mixed owner + TTS vector fails AS-Norm threshold before competitor learning, while vector-space orthogonal de-echoing rescues OwnerBase.
         service.SetCaptureEmbedding([0.55f, 0f, 0.835f, 0f]);
 
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
@@ -88,9 +102,9 @@ public sealed class SpeakerScoringAndVerifierTests
         options.Confirmation.WindowCount = 1;
         options.Confirmation.RequiredMatches = 1;
         options.Confirmation.MinimumSpeechMs = 150;
-        options.Confirmation.Threshold = 0.65f;
-        options.Confirmation.HighConfidenceThreshold = 0.80f;
-        options.Confirmation.IndeterminateScoreMargin = 0.08f;
+        options.Confirmation.Threshold = 1.60f;
+        options.Confirmation.HighConfidenceThreshold = 2.40f;
+        options.Confirmation.IndeterminateScoreMargin = 0.40f;
 
         var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: true, SingleTalk: false);
         SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, purposes);
@@ -123,7 +137,7 @@ public sealed class SpeakerScoringAndVerifierTests
             SpeakerVerificationResult afterCompetitor = verifier.Evaluate(in query);
             Assert.Equal(extractsBefore, service.ExtractCallCount);
             Assert.Equal(SpeakerVerificationStatus.Match, afterCompetitor.Status);
-            Assert.True(afterCompetitor.OrthogonalOwnerScore > 0.90f);
+            Assert.True(afterCompetitor.OrthogonalOwnerScore > 2.20f);
         }
         finally
         {
@@ -134,7 +148,7 @@ public sealed class SpeakerScoringAndVerifierTests
     [Fact]
     public async Task SpeakerVerifier_SingleTalk_SlidingDeferred_DoesNotRejectBeforeInputComplete()
     {
-        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
         service.SetCaptureEmbedding(Impostor);
 
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
@@ -143,8 +157,8 @@ public sealed class SpeakerScoringAndVerifierTests
         options.Confirmation.WindowCount = 1;
         options.Confirmation.RequiredMatches = 1;
         options.Confirmation.MinimumSpeechMs = 150;
-        options.Confirmation.Threshold = 0.65f;
-        options.Confirmation.HighConfidenceThreshold = 0.80f;
+        options.Confirmation.Threshold = 1.60f;
+        options.Confirmation.HighConfidenceThreshold = 2.40f;
 
         var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: false, SingleTalk: true);
         SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, purposes);
@@ -203,17 +217,17 @@ public sealed class SpeakerScoringAndVerifierTests
     [Fact]
     public void SpeakerDecisionPolicy_AllBranches_PreserveFullMetadataAndPriorEvidenceEnd()
     {
-        var policy = new SpeakerPurposePolicy(0.65f, 0.80f, 0.08f, 3, 2, 2400, TimeSpan.FromMilliseconds(500), 16000, AllowStrongUpstreamOneVote: true);
+        var policy = new SpeakerPurposePolicy(1.60f, 2.25f, 0.40f, 3, 2, 2400, TimeSpan.FromMilliseconds(500), 16000, AllowStrongUpstreamOneVote: true);
         var query = new SpeakerEvidenceQuery(SpeakerVerificationPurpose.BargeInCommand, 7, 1000, 9000, InputComplete: false, CandidateId: new SpeakerCandidateId(42));
         var rangeA = new SpeakerSampleRange(1000, 5000);
         var rangeB = new SpeakerSampleRange(3000, 7000);
         var rangeC = new SpeakerSampleRange(5000, 9000);
-        var hiScore = new SpeakerWindowScore(0.86f, 0.91f, 0.88f, 0.89f, 3.2f, 0.12f, 0.90f, IsEchoDominated: false);
-        var matchScore = new SpeakerWindowScore(0.70f, 0.76f, 0.73f, 0.74f, 1.4f, 0.18f, 0.77f, IsEchoDominated: false);
-        var fusedScore = new SpeakerWindowScore(0.71f, 0.75f, 0.72f, 0.73f, 1.9f, 0.21f, 0.76f, IsEchoDominated: false);
-        var echoScore = new SpeakerWindowScore(0.32f, 0.35f, 0.33f, 0.28f, -3.5f, 0.92f, 0.20f, IsEchoDominated: true);
-        var rejectScore = new SpeakerWindowScore(0.25f, 0.30f, 0.27f, 0.26f, -2.4f, 0.15f, 0.29f, IsEchoDominated: false);
-        var ambigScore = new SpeakerWindowScore(0.61f, 0.63f, 0.62f, 0.62f, 0.1f, 0.25f, 0.64f, IsEchoDominated: false);
+        var hiScore = new SpeakerWindowScore(2.86f, 3.11f, 2.98f, 2.98f, 3.2f, 0.12f, 3.10f, IsEchoDominated: false, RawCosineScore: 0.91f);
+        var matchScore = new SpeakerWindowScore(1.80f, 2.10f, 1.95f, 1.95f, 1.4f, 0.18f, 2.15f, IsEchoDominated: false, RawCosineScore: 0.74f);
+        var fusedScore = new SpeakerWindowScore(1.82f, 2.05f, 1.92f, 1.92f, 1.9f, 0.21f, 2.08f, IsEchoDominated: false, RawCosineScore: 0.75f);
+        var echoScore = new SpeakerWindowScore(-0.32f, -0.15f, -0.24f, -0.30f, -3.5f, 0.92f, -0.50f, IsEchoDominated: true, RawCosineScore: 0.30f);
+        var rejectScore = new SpeakerWindowScore(-1.25f, -0.95f, -1.10f, -1.10f, -2.4f, 0.15f, -1.05f, IsEchoDominated: false, RawCosineScore: 0.26f);
+        var ambigScore = new SpeakerWindowScore(1.38f, 1.50f, 1.44f, 1.44f, 0.1f, 0.25f, 1.48f, IsEchoDominated: false, RawCosineScore: 0.62f);
 
         SpeakerVerificationResult Eval(
             in SpeakerCandidateProgress progress,
@@ -419,7 +433,7 @@ public sealed class SpeakerScoringAndVerifierTests
     [Fact]
     public async Task SpeakerVerifier_SameEpochBackwardTimelineJump_InvalidatesCachedOwnerEmbeddingAndPrior()
     {
-        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
         service.SetCaptureEmbedding(OwnerBase);
 
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
@@ -428,8 +442,8 @@ public sealed class SpeakerScoringAndVerifierTests
         options.Confirmation.WindowCount = 1;
         options.Confirmation.RequiredMatches = 1;
         options.Confirmation.MinimumSpeechMs = 150;
-        options.Confirmation.Threshold = 0.65f;
-        options.Confirmation.HighConfidenceThreshold = 0.80f;
+        options.Confirmation.Threshold = 1.60f;
+        options.Confirmation.HighConfidenceThreshold = 2.25f;
 
         var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: true, SingleTalk: false);
         SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, purposes);
@@ -509,7 +523,7 @@ public sealed class SpeakerScoringAndVerifierTests
         var cache = new SpeakerEvidenceCache();
         var quality = new SpeakerWindowQualityEvaluator(policy.MinFrameRms, policy.SampleRate);
         var competitors = new SpeakerCompetitorBank(maxPrototypes: 2);
-        var executor = new SpeakerInferenceExecutor(blocker, timeline, cache, quality, policy, competitors, NullLogger.Instance);
+        var executor = new SpeakerInferenceExecutor(blocker, timeline, cache, quality, policy, competitors, TestSpeakerCohort.GetOrCreate(4), NullLogger.Instance);
         using var scheduler = new SpeakerInferenceScheduler(executor, cache, scratchLength: 16000, capacity: 8);
         scheduler.Start();
         try
@@ -610,7 +624,7 @@ public sealed class SpeakerScoringAndVerifierTests
         var cache = new SpeakerEvidenceCache();
         var quality = new SpeakerWindowQualityEvaluator(policy.MinFrameRms, policy.SampleRate);
         var competitors = new SpeakerCompetitorBank(maxPrototypes: 2);
-        var executor = new SpeakerInferenceExecutor(service, timeline, cache, quality, policy, competitors, NullLogger.Instance);
+        var executor = new SpeakerInferenceExecutor(service, timeline, cache, quality, policy, competitors, TestSpeakerCohort.GetOrCreate(4), NullLogger.Instance);
         using var scheduler = new SpeakerInferenceScheduler(executor, cache, scratchLength: 16000, capacity: 4);
         scheduler.Start();
         try
@@ -653,6 +667,7 @@ public sealed class SpeakerScoringAndVerifierTests
         public float Threshold => 0.65f;
         public int StreamingWindowSamples => 4000;
         public int StreamingHopSamples => 2000;
+        public string? CohortPath => TestSpeakerCohort.GetOrCreatePath(EmbeddingSize);
         public IReadOnlyCollection<string> EnrolledSpeakers => Array.Empty<string>();
         public event EventHandler<SpeakerEventArgs>? OnResult;
 
@@ -802,7 +817,7 @@ public sealed class SpeakerScoringAndVerifierTests
     }
 
     [Fact]
-    public async Task SpeakerVerifier_AsNormShadow_CachesTestStats_ComputesFreshForFused_CountsCandidateOnce_AndFailsSafeOnBadCohort()
+    public async Task SpeakerVerifier_AsNorm_CachesTestStats_ComputesFreshForFused_CountsCandidateOnce_AndFailsClosedOnBadCohort()
     {
         const string digest = "78817ca21a9707ad886d50745162231027a09c997fbf2ecf741c5d8ff4db1bf8";
         string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-asnorm-test-{Guid.NewGuid():N}");
@@ -824,103 +839,107 @@ public sealed class SpeakerScoringAndVerifierTests
             SpeakerAsNormCohort created = SpeakerAsNormCohort.CreateFromVectors("unit-cohort-24", digest, defaultTopK: 8, cohortVectors);
             SpeakerAsNormCohort.SaveBinary(cohortPath, created, useFloat16: true);
 
-            using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f)
+            using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000)
             {
                 ModelId = "wespeaker_cnceleb_resnet34",
                 ModelDigest = digest,
+                CohortPath = null,
             };
             service.SetCaptureEmbedding(OwnerBase);
             SpeakerCaptureDescriptor descriptor = CreateDescriptor();
             OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
 
-            // 1. Switch-off vs Switch-on produces identical cosine decision.
-            var offOptions = new VoiceAssistantSpeakerOptions();
-            offOptions.Confirmation.Enable = true;
-            offOptions.Confirmation.WindowCount = 2;
-            offOptions.Confirmation.RequiredMatches = 2;
-            offOptions.Confirmation.MinimumSpeechMs = 150;
-            offOptions.Confirmation.RecentOwnerPriorMs = 0;
-            offOptions.Scoring.EnableAsNormShadow = false;
-            offOptions.Scoring.AsNormCohortPath = cohortPath;
-            SpeakerVerificationPolicy offPolicy = SpeakerVerificationPolicy.Create(service, offOptions, 16000, 1, new SpeakerPurposeSet(false, false, true));
+            var options = new VoiceAssistantSpeakerOptions();
+            options.Confirmation.Enable = true;
+            options.Confirmation.WindowCount = 2;
+            options.Confirmation.RequiredMatches = 2;
+            options.Confirmation.MinimumSpeechMs = 150;
+            options.Confirmation.RecentOwnerPriorMs = 0;
+            options.Confirmation.Threshold = 1.10f;
+            options.Confirmation.HighConfidenceThreshold = 2.20f;
+            options.Scoring.AsNormCohortPath = cohortPath;
+            SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
 
-            var onOptions = offOptions.Clone();
-            onOptions.Scoring.EnableAsNormShadow = true;
-            onOptions.Scoring.AsNormShadowEarlyThreshold = 1.2f;
-            onOptions.Scoring.AsNormShadowLateThreshold = 1.0f;
-            SpeakerVerificationPolicy onPolicy = SpeakerVerificationPolicy.Create(service, onOptions, 16000, 1, new SpeakerPurposeSet(false, false, true));
-
-            SpeakerVerificationResult offResult;
-            using (var offVerifier = new SpeakerVerifier(service, offPolicy, variant, descriptor, NullLogger.Instance))
+            using (var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance))
             {
-                Assert.False(offVerifier.IsAsNormShadowActive);
-                offVerifier.Start();
-                try
-                {
-                    offVerifier.OnSpeakerCapture(CreateFrame(1, 0, CreateSpeechSamples(6000, 0.25f), descriptor.FrontendFingerprint));
-                    offResult = await offVerifier.WaitForDecisionAsync(
-                        new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 0, 6000, InputComplete: true, CandidateId: offVerifier.NewCandidateId()),
-                        TimeSpan.FromSeconds(2));
-                }
-                finally { await offVerifier.StopAsync(); }
-            }
-
-            using (var onVerifier = new SpeakerVerifier(service, onPolicy, variant, descriptor, NullLogger.Instance))
-            {
-                Assert.True(onVerifier.IsAsNormShadowActive);
-                SpeakerAsNormCohort cohort = onVerifier.AsNormCohort!;
+                SpeakerAsNormCohort cohort = verifier.AsNormCohort;
                 long scansAfterStartup = cohort.ComputeCount; // Enroll-side precomputation only.
                 Assert.True(scansAfterStartup >= 3);
 
-                onVerifier.Start();
+                verifier.Start();
                 try
                 {
-                    onVerifier.OnSpeakerCapture(CreateFrame(1, 0, CreateSpeechSamples(4000, 0.25f), descriptor.FrontendFingerprint));
-                    SpeakerCandidateId candId = onVerifier.NewCandidateId();
+                    verifier.OnSpeakerCapture(CreateFrame(1, 0, CreateSpeechSamples(4000, 0.25f), descriptor.FrontendFingerprint));
+                    SpeakerCandidateId candId = verifier.NewCandidateId();
                     var singleWinQuery = new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 0, 4000, InputComplete: true, CandidateId: candId);
-                    SpeakerVerificationResult onResult1 = await onVerifier.WaitForDecisionAsync(singleWinQuery, TimeSpan.FromSeconds(2));
-                    Assert.Equal(offResult.Status, onResult1.Status);
-                    Assert.Equal(offResult.Score, onResult1.Score);
+                    SpeakerVerificationResult res1 = await verifier.WaitForDecisionAsync(singleWinQuery, TimeSpan.FromSeconds(2));
+                    Assert.Equal(SpeakerVerificationStatus.Match, res1.Status);
+                    Assert.True(res1.Score > 2.0f);
 
-                    // Worker computed cohort stats ONCE for [0,4000); re-evaluating the cached window MUST NOT trigger any new cohort scans!
+                    // Worker computed cohort stats ONCE for [0,4000); re-evaluating the cached window MUST NOT trigger any new cohort scans.
                     long scansAfterFirst = cohort.ComputeCount;
                     Assert.Equal(scansAfterStartup + 1, scansAfterFirst);
-                    _ = onVerifier.Evaluate(singleWinQuery);
-                    _ = onVerifier.Evaluate(singleWinQuery);
+                    _ = verifier.Evaluate(singleWinQuery);
+                    _ = verifier.Evaluate(singleWinQuery);
                     Assert.Equal(scansAfterFirst, cohort.ComputeCount);
 
-                    // Final shadow diagnostics MUST count the candidate strictly ONCE despite repeated Evaluate() calls.
-                    SpeakerVerificationDiagnosticsSnapshot snap = onVerifier.Diagnostics.Snapshot();
-                    Assert.Equal(1, snap.AsNormShadowCandidates);
-                    Assert.True(onVerifier.Diagnostics.LastShadowSummary.HasScore);
+                    // Final diagnostics MUST count the candidate strictly ONCE despite repeated Evaluate() calls.
+                    Assert.Equal(1, verifier.Diagnostics.Snapshot().FinalCandidates);
 
-                    // Adding a second window on a borderline (non-HC) candidate triggers Window 2 inference
-                    // AND multi-window fusion, which computes its OWN fresh cohort stats on the fused vector.
-                    service.SetCaptureEmbedding([0.72f, 0.6939f, 0f, 0f]);
-                    onVerifier.OnSpeakerCapture(CreateFrame(1, 6000, CreateSpeechSamples(6000, 0.25f), descriptor.FrontendFingerprint));
-                    var twoWinQuery = new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 6000, 12000, InputComplete: true, CandidateId: onVerifier.NewCandidateId());
-                    SpeakerVerificationResult fusedRes = await onVerifier.WaitForDecisionAsync(twoWinQuery, TimeSpan.FromSeconds(2));
-                    Assert.Equal(SpeakerVerificationStatus.Match, fusedRes.Status);
-                    Assert.True(fusedRes.ObservedWindows >= 2);
-                    // Two new raw windows (+2) + fused embedding fresh scan (+1) >= scansAfterFirst + 3.
-                    Assert.True(cohort.ComputeCount >= scansAfterFirst + 3);
-                    Assert.Equal(2, onVerifier.Diagnostics.Snapshot().AsNormShadowCandidates);
+                    // A borderline (non-HC) vector triggers Window 2 inference AND multi-window fusion, computing fresh cohort stats for the fused vector.
+                    float[] borderline = FakeSpeakerService.Normalize([0.82f, 0.57f, 0f, 0f]);
+                    SpeakerPrototypeBank cleanBank = variant.Banks[SpeakerPurposeBank.CleanNearEnd];
+                    Assert.True(cohort.TryComputeBankStats(cleanBank, 0, 1e-3f, out SpeakerAsNormBankStats? cleanStats));
+                    Assert.True(cohort.TryComputeStats(borderline, 0, 1e-3f, out SpeakerAsNormStats bStats));
+                    float borderlineZ = SpeakerAsNormScorer.Score(borderline, cleanBank, cleanStats!, in bStats, false, 1e-3f).ConsensusZ;
+                    var twoWinOptions = options.Clone();
+                    twoWinOptions.Confirmation.Threshold = borderlineZ - 0.15f;
+                    twoWinOptions.Confirmation.HighConfidenceThreshold = borderlineZ + 0.60f;
+                    SpeakerVerificationPolicy twoWinPolicy = SpeakerVerificationPolicy.Create(service, twoWinOptions, 16000, 1, new SpeakerPurposeSet(false, false, true));
+
+                    using var twoWinVerifier = new SpeakerVerifier(service, twoWinPolicy, variant, descriptor, NullLogger.Instance);
+                    SpeakerAsNormCohort twoWinCohort = twoWinVerifier.AsNormCohort;
+                    long twoWinStartupScans = twoWinCohort.ComputeCount;
+                    twoWinVerifier.Start();
+                    try
+                    {
+                        service.SetCaptureEmbedding(borderline);
+                        twoWinVerifier.OnSpeakerCapture(CreateFrame(1, 6000, CreateSpeechSamples(6000, 0.25f), descriptor.FrontendFingerprint));
+                        var twoWinQuery = new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 6000, 12000, InputComplete: true, CandidateId: twoWinVerifier.NewCandidateId());
+                        SpeakerVerificationResult fusedRes = await twoWinVerifier.WaitForDecisionAsync(twoWinQuery, TimeSpan.FromSeconds(2));
+                        Assert.Equal(SpeakerVerificationStatus.Match, fusedRes.Status);
+                        Assert.True(fusedRes.ObservedWindows >= 2);
+                        // Two raw windows (+2) + fused embedding fresh scan (+1) >= startup + 3.
+                        Assert.True(twoWinCohort.ComputeCount >= twoWinStartupScans + 3);
+                        Assert.Equal(1, twoWinVerifier.Diagnostics.Snapshot().FinalCandidates);
+                    }
+                    finally { await twoWinVerifier.StopAsync(); }
                 }
-                finally { await onVerifier.StopAsync(); }
+                finally { await verifier.StopAsync(); }
             }
 
-            // 2. Model digest mismatch safely disables AS-Norm shadow without breaking cosine verification.
+            // 1. Model digest mismatch MUST fail closed instead of falling back to raw cosine.
             service.ModelDigest = "0000000000000000000000000000000000000000000000000000000000000000";
-            using (var badDigestVerifier = new SpeakerVerifier(service, onPolicy, variant, descriptor, NullLogger.Instance))
-                Assert.False(badDigestVerifier.IsAsNormShadowActive);
+            Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance));
 
-            // 3. Missing cohort path safely disables AS-Norm shadow.
-            var missingOptions = onOptions.Clone();
+            // 2. Missing cohort path MUST fail closed.
+            var missingOptions = options.Clone();
             missingOptions.Scoring.AsNormCohortPath = Path.Combine(tempDir, "does-not-exist.bin");
             SpeakerVerificationPolicy missingPolicy = SpeakerVerificationPolicy.Create(service, missingOptions, 16000, 1, new SpeakerPurposeSet(false, false, true));
             service.ModelDigest = digest;
-            using (var missingVerifier = new SpeakerVerifier(service, missingPolicy, variant, descriptor, NullLogger.Instance))
-                Assert.False(missingVerifier.IsAsNormShadowActive);
+            Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(service, missingPolicy, variant, descriptor, NullLogger.Instance));
+
+            // 3. No bundled CohortPath and no configured AsNormCohortPath MUST fail closed.
+            var noCohortOptions = options.Clone();
+            noCohortOptions.Scoring.AsNormCohortPath = null;
+            SpeakerVerificationPolicy noCohortPolicy = SpeakerVerificationPolicy.Create(service, noCohortOptions, 16000, 1, new SpeakerPurposeSet(false, false, true));
+            Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(service, noCohortPolicy, variant, descriptor, NullLogger.Instance));
+
+            // 4. Unusable bank statistics (std below minStd) MUST fail closed.
+            var highMinStdOptions = options.Clone();
+            highMinStdOptions.Scoring.AsNormMinStd = 0.99f;
+            SpeakerVerificationPolicy highMinStdPolicy = SpeakerVerificationPolicy.Create(service, highMinStdOptions, 16000, 1, new SpeakerPurposeSet(false, false, true));
+            Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(service, highMinStdPolicy, variant, descriptor, NullLogger.Instance));
         }
         finally
         {
@@ -969,5 +988,472 @@ public sealed class SpeakerScoringAndVerifierTests
         Assert.True(evalC.EvaluatedFar < 0.01);
         Assert.True(evalC.EvaluatedFrr < 0.05);
         Assert.True(evalC.TargetEarlyAcceptRate > 0.50);
+    }
+
+    [Fact]
+    public async Task SpeakerVerifier_DegenerateTestCohortStd_FailsWindowClosedWithoutCosineFallback()
+    {
+        const string digest = "1111111111111111111111111111111111111111111111111111111111111111";
+        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-asnorm-deg-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string cohortPath = Path.Combine(tempDir, "cohort.bin");
+        try
+        {
+            // Cohort vectors have healthy spread along axis 0 (owner), but identical 0 projection along axis 3 (test vector):
+            // bank stats along OwnerBase succeed, while Impostor=[0,0,0,1] yields std=0 < minStd and must fail as InvalidEmbedding.
+            var vectors = new List<float[]>(8)
+            {
+                FakeSpeakerService.Normalize([0.90f, 0.4359f, 0f, 0f]),
+                FakeSpeakerService.Normalize([0.70f, 0.7141f, 0f, 0f]),
+                FakeSpeakerService.Normalize([0.50f, 0.8660f, 0f, 0f]),
+                FakeSpeakerService.Normalize([0.30f, 0.9539f, 0f, 0f]),
+                FakeSpeakerService.Normalize([0.10f, 0.9950f, 0f, 0f]),
+                FakeSpeakerService.Normalize([-0.20f, 0.9798f, 0f, 0f]),
+                FakeSpeakerService.Normalize([-0.50f, 0.8660f, 0f, 0f]),
+                FakeSpeakerService.Normalize([-0.80f, 0.6000f, 0f, 0f]),
+            };
+            SpeakerAsNormCohort.SaveBinary(cohortPath, SpeakerAsNormCohort.CreateFromVectors("deg-cohort", digest, defaultTopK: 4, vectors), useFloat16: false);
+
+            using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000)
+            {
+                ModelDigest = digest,
+                CohortPath = null,
+            };
+            service.SetCaptureEmbedding(Impostor);
+
+            SpeakerCaptureDescriptor descriptor = CreateDescriptor();
+            OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+            var options = new VoiceAssistantSpeakerOptions();
+            options.Confirmation.Enable = true;
+            options.Confirmation.WindowCount = 1;
+            options.Confirmation.RequiredMatches = 1;
+            options.Confirmation.MinimumSpeechMs = 150;
+            options.Scoring.AsNormCohortPath = cohortPath;
+            options.Scoring.AsNormMinStd = 1e-3f;
+            SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
+
+            using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+            verifier.Start();
+            try
+            {
+                verifier.OnSpeakerCapture(CreateFrame(1, 0, CreateSpeechSamples(4000, 0.25f), descriptor.FrontendFingerprint));
+                SpeakerVerificationResult res = await verifier.WaitForDecisionAsync(
+                    new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 0, 4000, InputComplete: true, CandidateId: verifier.NewCandidateId()),
+                    TimeSpan.FromSeconds(2));
+                Assert.Equal(SpeakerVerificationStatus.Unavailable, res.Status);
+                Assert.Equal(SpeakerVerificationReason.InvalidEmbedding, res.Reason);
+            }
+            finally { await verifier.StopAsync(); }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SpeakerWindowScore_DefaultAndInvalidBackendScore_FailClosedAndNeverMatchOrReject()
+    {
+        SpeakerWindowScore zeroDefault = default;
+        Assert.False(zeroDefault.IsFinite);
+        Assert.False(zeroDefault.IsMatch(-2.0f));
+        Assert.False(zeroDefault.IsHighConfidence(-2.0f, -1.0f));
+        Assert.False(zeroDefault.IsRejected(1.60f, 0.40f));
+
+        SpeakerPrototypeBank bank = CreateOwnerBank();
+        SpeakerScoringPolicy scoring = CreateDefaultScoringPolicy();
+        SpeakerAsNormCohort cohort = TestSpeakerCohort.GetOrCreate(4);
+        Assert.True(cohort.TryComputeBankStats(bank, 0, scoring.AsNormMinStd, out SpeakerAsNormBankStats? bankStats));
+
+        // Mismatched cohort version or invalid testStats must return an invalid score (IsFinite == false), even for negative thresholds.
+        var badStats = new SpeakerAsNormStats(0.1f, 0.2f, "other-cohort-version");
+        SpeakerWindowScore invalidScore = SpeakerScoringBackend.Score(
+            OwnerBase,
+            in badStats,
+            bank,
+            bankStats!,
+            cohort,
+            threshold: -2.0f,
+            indeterminateMargin: 0.40f,
+            scoring,
+            competitors: null,
+            speechDurationSeconds: 0.5f,
+            meanNearEndProbability: float.NaN,
+            isDoubleTalkContext: false);
+
+        Assert.False(invalidScore.IsFinite);
+        Assert.False(invalidScore.IsMatch(-2.0f));
+        Assert.False(invalidScore.IsRejected(1.60f, 0.40f));
+    }
+
+    [Fact]
+    public void SpeakerScoringBackend_HighTtsDampingZero_StillAppliesUnrescuedPenalty()
+    {
+        SpeakerPrototypeBank bank = CreateOwnerBank();
+        SpeakerScoringPolicy scoring = CreateDefaultScoringPolicy();
+        SpeakerAsNormCohort cohort = TestSpeakerCohort.GetOrCreate(4);
+        Assert.True(cohort.TryComputeBankStats(bank, 0, scoring.AsNormMinStd, out SpeakerAsNormBankStats? bankStats));
+
+        // Competitor correlated with owner so rCentroidTts = 0.60, test vector has bestTts = 0.94 (>= 0.92 damping zero)
+        // and rawOwner ~= 0.84 (bestTts - rawOwner = 0.10 < 0.12 echo-dominance margin), so rescueWeight == 0 and unrescued penalty MUST apply.
+        float[] corrCompetitor = FakeSpeakerService.Normalize([0.60f, 0f, 0.80f, 0f]);
+        var competitors = new SpeakerCompetitorBank(maxPrototypes: 4);
+        competitors.ObservePrototype(corrCompetitor);
+        float[] testVec = FakeSpeakerService.Normalize([0.84f, 0f, 0.5426f, 0f]);
+        Assert.True(SpeakerEmbeddingMath.CosineSimilarity(testVec, corrCompetitor) >= 0.92f);
+        Assert.True(cohort.TryComputeStats(testVec, 0, scoring.AsNormMinStd, out SpeakerAsNormStats testStats));
+
+        SpeakerWindowScore withoutCompetitor = SpeakerScoringBackend.Score(
+            testVec,
+            in testStats,
+            bank,
+            bankStats!,
+            cohort,
+            threshold: 1.00f,
+            indeterminateMargin: 0.40f,
+            scoring,
+            competitors: null,
+            speechDurationSeconds: 0.5f,
+            meanNearEndProbability: 0.8f,
+            isDoubleTalkContext: true);
+        SpeakerWindowScore withCompetitor = SpeakerScoringBackend.Score(
+            testVec,
+            in testStats,
+            bank,
+            bankStats!,
+            cohort,
+            threshold: 1.00f,
+            indeterminateMargin: 0.40f,
+            scoring,
+            competitors.Snapshot,
+            speechDurationSeconds: 0.5f,
+            meanNearEndProbability: 0.8f,
+            isDoubleTalkContext: true);
+
+        Assert.False(withCompetitor.IsEchoDominated);
+        Assert.True(withCompetitor.Reported < withoutCompetitor.Reported);
+    }
+
+    [Fact]
+    public async Task SpeakerVerifier_DoubleTalkPollingAndDualBank_CachesOrthogonalDeEchoCohortScan()
+    {
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
+        service.SetCaptureEmbedding([0.55f, 0f, 0.835f, 0f]);
+        SpeakerCaptureDescriptor descriptor = CreateDescriptor();
+        var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>
+        {
+            [SpeakerPurposeBank.CleanNearEnd] = CreateOwnerBank(),
+            [SpeakerPurposeBank.DoubleTalkNearEnd] = CreateOwnerBank(),
+        };
+        var variant = new OwnerSpeakerProfileVariant(
+            "v1",
+            descriptor.FrontendFingerprint,
+            descriptor.TapId,
+            DateTimeOffset.UtcNow,
+            banks,
+            OwnerSpeakerProfileQuality.Empty);
+
+        var options = new VoiceAssistantSpeakerOptions();
+        options.Confirmation.Enable = true;
+        options.Confirmation.WindowCount = 1;
+        options.Confirmation.RequiredMatches = 1;
+        options.Confirmation.MinimumSpeechMs = 150;
+        options.Confirmation.Threshold = 1.60f;
+        options.Confirmation.HighConfidenceThreshold = 2.40f;
+        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, true, false));
+
+        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        SpeakerAsNormCohort cohort = verifier.AsNormCohort;
+        long baselineScans = cohort.ComputeCount;
+        verifier.Start();
+        try
+        {
+            Assert.True(verifier.Competitors.ObservePrototype(TtsCompetitor));
+            verifier.OnSpeakerCapture(CreateFrame(1, 0, CreateSpeechSamples(4000, 0.25f), descriptor.FrontendFingerprint));
+            var query = new SpeakerEvidenceQuery(SpeakerVerificationPurpose.BargeInCommand, 1, 0, 4000, InputComplete: true, CandidateId: verifier.NewCandidateId());
+            SpeakerVerificationResult first = await verifier.WaitForDecisionAsync(query, TimeSpan.FromSeconds(2));
+            Assert.Equal(SpeakerVerificationStatus.Match, first.Status);
+
+            long scansAfterFirst = cohort.ComputeCount;
+            // Exactly 1 raw test window scan + 1 shared orthogonal de-echo scan across BOTH CleanNearEnd and DoubleTalkNearEnd banks.
+            Assert.Equal(baselineScans + 2, scansAfterFirst);
+            for (int i = 0; i < 10; i++)
+                _ = verifier.Evaluate(in query);
+            Assert.Equal(scansAfterFirst, cohort.ComputeCount);
+        }
+        finally { await verifier.StopAsync(); }
+    }
+
+    [Fact]
+    public async Task SpeakerVerifier_ShortUtterancePriorRelaxation_DisabledInDoubleTalkAndActiveCompetitors()
+    {
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
+        SpeakerCaptureDescriptor descriptor = CreateDescriptor();
+        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+        SpeakerAsNormCohort cohort = TestSpeakerCohort.GetOrCreate(4);
+        SpeakerPrototypeBank cleanBank = variant.Banks[SpeakerPurposeBank.CleanNearEnd];
+        float[] borderline = FakeSpeakerService.Normalize([0.74f, 0.6726f, 0f, 0f]);
+        Assert.True(cohort.TryComputeBankStats(cleanBank, 0, 1e-3f, out SpeakerAsNormBankStats? cleanStats));
+        Assert.True(cohort.TryComputeStats(borderline, 0, 1e-3f, out SpeakerAsNormStats borderlineStats));
+        float borderlineZ = SpeakerAsNormScorer.Score(borderline, cleanBank, cleanStats!, in borderlineStats, false, 1e-3f).ConsensusZ;
+
+        var options = new VoiceAssistantSpeakerOptions();
+        options.Confirmation.Enable = true;
+        options.Confirmation.WindowCount = 1;
+        options.Confirmation.RequiredMatches = 1;
+        options.Confirmation.MinimumSpeechMs = 150;
+        options.Confirmation.Threshold = borderlineZ + 0.15f;
+        options.Confirmation.HighConfidenceThreshold = borderlineZ + 1.00f;
+        options.Confirmation.RecentOwnerPriorMs = 10000;
+        options.Scoring.ShortUtterancePriorThresholdRelaxation = 0.40f;
+        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, true, true));
+
+        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        verifier.Start();
+        try
+        {
+            float[] speech = CreateSpeechSamples(4000, 0.25f);
+            // Establish clean owner prior.
+            service.SetCaptureEmbedding(OwnerBase);
+            verifier.OnSpeakerCapture(CreateFrame(1, 0, speech, descriptor.FrontendFingerprint));
+            SpeakerVerificationResult initMatch = await verifier.WaitForDecisionAsync(
+                new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 0, 4000, InputComplete: true, CandidateId: verifier.NewCandidateId()),
+                TimeSpan.FromSeconds(2));
+            Assert.Equal(SpeakerVerificationStatus.Match, initMatch.Status);
+
+            // Double-talk BargeInCommand must NOT apply short-utterance threshold relaxation even when recent owner prior exists.
+            service.SetCaptureEmbedding(borderline);
+            verifier.OnSpeakerCapture(CreateFrame(1, 4000, speech, descriptor.FrontendFingerprint));
+            SpeakerVerificationResult dtRes = await verifier.WaitForDecisionAsync(
+                new SpeakerEvidenceQuery(SpeakerVerificationPurpose.BargeInCommand, 1, 4000, 8000, InputComplete: true, CandidateId: verifier.NewCandidateId()),
+                TimeSpan.FromSeconds(2));
+            Assert.NotEqual(SpeakerVerificationStatus.Match, dtRes.Status);
+
+            // Active TTS competitors also disable short-utterance threshold relaxation on SingleTalk.
+            Assert.True(verifier.Competitors.ObservePrototype(TtsCompetitor));
+            verifier.OnSpeakerCapture(CreateFrame(1, 8000, speech, descriptor.FrontendFingerprint));
+            SpeakerVerificationResult compRes = await verifier.WaitForDecisionAsync(
+                new SpeakerEvidenceQuery(SpeakerVerificationPurpose.SingleTalk, 1, 8000, 12000, InputComplete: true, CandidateId: verifier.NewCandidateId()),
+                TimeSpan.FromSeconds(2));
+            Assert.NotEqual(SpeakerVerificationStatus.Match, compRes.Status);
+        }
+        finally { await verifier.StopAsync(); }
+    }
+
+    [Fact]
+    public void SpeakerAsNormCohort_UnnormalizedVectorMatchesUnitVector_AndOverflowHeaderReturnsFalse()
+    {
+        SpeakerAsNormCohort cohort = TestSpeakerCohort.GetOrCreate(4);
+        float[] unit = FakeSpeakerService.Normalize([0.8f, 0.4f, 0.2f, 0.1f]);
+        float[] scaled = unit.Select(static v => v * 7.5f).ToArray();
+
+        Assert.True(cohort.TryComputeStats(unit, 0, 1e-3f, out SpeakerAsNormStats unitStats));
+        Assert.True(cohort.TryComputeStats(scaled, 0, 1e-3f, out SpeakerAsNormStats scaledStats));
+        Assert.Equal(unitStats.Mean, scaledStats.Mean, precision: 5);
+        Assert.Equal(unitStats.Std, scaledStats.Std, precision: 5);
+        Assert.False(cohort.TryComputeStats([0f, 0f, 0f, 0f], 0, 1e-3f, out _));
+
+        // Corrupt binary header with uint > int.MaxValue must return false instead of throwing OverflowException.
+        string tempPath = Path.Combine(Path.GetTempPath(), $"vbx-corrupt-cohort-{Guid.NewGuid():N}.bin");
+        try
+        {
+            var corrupt = new byte[48];
+            corrupt[0] = (byte)'V'; corrupt[1] = (byte)'B'; corrupt[2] = (byte)'X'; corrupt[3] = (byte)'C';
+            corrupt[4] = 1; corrupt[5] = 0; // version 1
+            corrupt[6] = 1; corrupt[7] = 0; // FP16
+            corrupt[8] = 0xFF; corrupt[9] = 0xFF; corrupt[10] = 0xFF; corrupt[11] = 0xFF; // count = uint.MaxValue
+            File.WriteAllBytes(tempPath, corrupt);
+
+            Assert.False(SpeakerAsNormCohort.TryLoad(tempPath, expectedEmbeddingSize: 4, expectedModelDigest: null, out SpeakerAsNormCohort? loaded, out string? error));
+            Assert.Null(loaded);
+            Assert.False(string.IsNullOrWhiteSpace(error));
+        }
+        finally
+        {
+            try { File.Delete(tempPath); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SpeakerAsNormCohort_PriorMetadataRoundTrip_FloorsOutOfDomainWithoutClampingInDomain()
+    {
+        var vectors = new List<float[]>
+        {
+            FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]),
+            FakeSpeakerService.Normalize([0.92f, 0.39f, 0f, 0f]),
+            FakeSpeakerService.Normalize([0.85f, -0.52f, 0f, 0f]),
+            FakeSpeakerService.Normalize([0.40f, 0.91f, 0f, 0f]),
+            FakeSpeakerService.Normalize([0.30f, -0.95f, 0f, 0f]),
+            FakeSpeakerService.Normalize([0f, 0f, 0.99f, 0.14f]),
+            FakeSpeakerService.Normalize([0f, 0f, 0.98f, -0.20f]),
+            FakeSpeakerService.Normalize([0f, 0f, -0.99f, 0.14f]),
+        };
+
+        const float priorMean = 0.30f;
+        const float priorStd = 0.08f;
+        SpeakerAsNormCohort created = SpeakerAsNormCohort.CreateFromVectors("prior-test-v1", "abcdef123456", defaultTopK: 3, vectors, priorMean, priorStd);
+        string tempPath = Path.Combine(Path.GetTempPath(), $"vbx-prior-cohort-{Guid.NewGuid():N}.bin");
+        try
+        {
+            SpeakerAsNormCohort.SaveBinary(tempPath, created, useFloat16: true);
+            bool ok = SpeakerAsNormCohort.TryLoad(
+                tempPath,
+                expectedEmbeddingSize: 4,
+                expectedModelDigest: "abcdef123456",
+                out SpeakerAsNormCohort? loaded,
+                out string? err);
+            Assert.True(ok, err);
+            Assert.NotNull(loaded);
+            Assert.Equal(priorMean, loaded!.PriorMean, precision: 6);
+            Assert.Equal(priorStd, loaded.PriorStd, precision: 6);
+
+            // Out-of-domain vector orthogonal to the first 5 cohort entries has low Top-3 mean & small std -> floored to (priorMean, priorStd).
+            float[] outOfDomain = FakeSpeakerService.Normalize([0f, 0f, 0.05f, 0.998f]);
+            Assert.True(loaded.TryComputeStats(outOfDomain, topKOverride: 0, minStd: 1e-3f, out SpeakerAsNormStats oodStats));
+            Assert.Equal(priorMean, oodStats.Mean, precision: 5);
+            Assert.Equal(priorStd, oodStats.Std, precision: 5);
+
+            // In-domain high-similarity vector exceeds both priorMean and priorStd -> empirical stats preserved without clamping.
+            float[] inDomain = FakeSpeakerService.Normalize([0.99f, 0.14f, 0f, 0f]);
+            SpeakerAsNormCohort unfloored = SpeakerAsNormCohort.CreateFromVectors("prior-test-v1", "abcdef123456", defaultTopK: 3, vectors);
+            Assert.True(unfloored.TryComputeStats(inDomain, topKOverride: 0, minStd: 1e-3f, out SpeakerAsNormStats rawInDomain));
+            Assert.True(loaded.TryComputeStats(inDomain, topKOverride: 0, minStd: 1e-3f, out SpeakerAsNormStats flooredInDomain));
+            Assert.True(rawInDomain.Mean > priorMean);
+            Assert.Equal(rawInDomain.Mean, flooredInDomain.Mean, precision: 2);
+        }
+        finally
+        {
+            try { File.Delete(tempPath); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SpeakerDecisionPolicy_SubWindowCompacted_BlocksEarlyOneShotAcceptUntilFullWindowOrExhausted()
+    {
+        var policy = new SpeakerPurposePolicy(2.50f, 3.30f, 0.45f, 3, 2, 3200, TimeSpan.FromMilliseconds(500), 16000, AllowStrongUpstreamOneVote: true);
+        var range = new SpeakerSampleRange(0, 3520);
+        var strongScore = new SpeakerWindowScore(4.20f, 4.50f, 4.35f, 4.35f, LogLikelihoodRatio: 2.5f);
+
+        // Sub-window (220ms < 495ms) compacted segment while input is still open must NOT fire HighConfidence, RecentOwnerPrior, or early-LLR match.
+        var subWindowCompacted = new SpeakerCompactedObservation(
+            SpeakerCompactedObservationState.Scored,
+            range,
+            SpeakerInferenceMode.CompactedNearEnd,
+            CompactedSpeechSamples: 3520,
+            strongScore,
+            IsMatch: true,
+            IsHighConfidence: false,
+            IsRejected: false,
+            SpeakerVerificationReason.None,
+            HasEchoMasking: false,
+            IsFullWindow: false);
+        var summary = SpeakerEvidenceSummary.Empty with
+        {
+            HasBestScore = true,
+            BestWindowScore = strongScore,
+            Compacted = subWindowCompacted,
+        };
+        var openWithPrior = new SpeakerCandidateProgress(
+            InputComplete: false,
+            RingCaughtUp: true,
+            SpeechSamples: 3520,
+            SpeechSufficient: true,
+            SelectedWindowCount: 0,
+            TargetWindowCount: 3,
+            RequiredEvidenceEnd: 14320,
+            HasFocusInterval: false,
+            StrongUpstreamEvidence: false,
+            HasRecentOwnerPrior: true,
+            ActiveCandidateJob: SpeakerSampleRange.Empty,
+            FullCoverageSpeechSamples: 11120);
+
+        SpeakerEvaluationDecision openDecision = SpeakerDecisionPolicy.Decide(
+            in openWithPrior,
+            in summary,
+            policy,
+            SpeakerPurposeCompletionMode.SlidingRealtime);
+        Assert.Equal(SpeakerVerificationStatus.Pending, openDecision.Status);
+
+        // Once the short utterance finishes (InputComplete = true -> CandidateExhausted), the sub-window compacted match IS accepted.
+        var exhaustedWithPrior = openWithPrior with { InputComplete = true };
+        SpeakerEvaluationDecision exhaustedDecision = SpeakerDecisionPolicy.Decide(
+            in exhaustedWithPrior,
+            in summary,
+            policy,
+            SpeakerPurposeCompletionMode.SlidingRealtime);
+        Assert.Equal(SpeakerVerificationStatus.Match, exhaustedDecision.Status);
+
+        // Once a full window has accumulated (IsFullWindow = true), HighConfidenceMatch fires immediately even while open.
+        var fullWindowSummary = summary with
+        {
+            Compacted = subWindowCompacted with
+            {
+                CompactedSpeechSamples = 8000,
+                IsHighConfidence = true,
+                IsFullWindow = true,
+            },
+        };
+        SpeakerEvaluationDecision fullDecision = SpeakerDecisionPolicy.Decide(
+            in openWithPrior,
+            in fullWindowSummary,
+            policy,
+            SpeakerPurposeCompletionMode.SlidingRealtime);
+        Assert.Equal(SpeakerVerificationStatus.Match, fullDecision.Status);
+        Assert.Equal(SpeakerVerificationReason.HighConfidenceMatch, fullDecision.Reason);
+    }
+
+    [Fact]
+    public async Task SpeakerVerifier_SubWindowCompacted_DoesNotOneShotHighConfidenceBeforeFullWindow()
+    {
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 8000, hopSamples: 3200);
+        service.SetCaptureEmbedding(OwnerBase);
+        SpeakerCaptureDescriptor descriptor = CreateDescriptor();
+        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+
+        var options = new VoiceAssistantSpeakerOptions();
+        options.Confirmation.Enable = true;
+        options.Confirmation.WindowCount = 3;
+        options.Confirmation.RequiredMatches = 2;
+        options.Confirmation.MinimumSpeechMs = 200;
+        options.Confirmation.Threshold = 1.60f;
+        options.Confirmation.HighConfidenceThreshold = 2.40f;
+        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, true, false));
+
+        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        verifier.Start();
+        try
+        {
+            // Feed only 250ms (4000 samples < 8000 WindowSamples) of speech while InputComplete = false.
+            verifier.OnSpeakerCapture(CreateFrame(1, 0, CreateSpeechSamples(4000, 0.25f), descriptor.FrontendFingerprint));
+            var openQuery = new SpeakerEvidenceQuery(
+                SpeakerVerificationPurpose.BargeInCommand,
+                1,
+                0,
+                4000,
+                InputComplete: false,
+                CandidateId: verifier.NewCandidateId());
+            SpeakerVerificationResult scheduled = verifier.Evaluate(in openQuery);
+            long checkpointEnd = scheduled.PendingWindowEndSampleExclusive;
+            Assert.True(checkpointEnd is > 0 and < 8000);
+
+            DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+            while (!verifier.Cache.TryGet(1, 0, checkpointEnd, out _, SpeakerInferenceMode.CompactedNearEnd))
+            {
+                TimeSpan remaining = deadline - DateTime.UtcNow;
+                Assert.True(remaining > TimeSpan.Zero, "Expected sub-window CompactedNearEnd inference to complete.");
+                await verifier.EvidenceChanged.WaitAsync(remaining);
+            }
+
+            // Even with a high owner Z-score, sub-window compacted must stay Pending while speech is still ongoing.
+            SpeakerVerificationResult openResult = verifier.Evaluate(in openQuery);
+            Assert.Equal(SpeakerVerificationStatus.Pending, openResult.Status);
+
+            // Once the utterance ends (InputComplete = true), the completed short utterance matches cleanly.
+            var closedQuery = openQuery with { InputComplete = true };
+            SpeakerVerificationResult closedResult = await verifier.WaitForDecisionAsync(closedQuery, TimeSpan.FromSeconds(2));
+            Assert.Equal(SpeakerVerificationStatus.Match, closedResult.Status);
+        }
+        finally { await verifier.StopAsync(); }
     }
 }

@@ -1,5 +1,10 @@
 namespace VoiceBox.Assistant.Modules.Speaker.Models;
 
+/// <summary>
+/// Speaker verification outcome on the AS-Norm Z-score scale. <see cref="Score"/>,
+/// <see cref="Threshold"/>, <see cref="CentroidScore"/>, <see cref="BestPrototypeScore"/>,
+/// <see cref="Top2MeanScore"/>, and <see cref="OrthogonalOwnerScore"/> are symmetric Z-scores.
+/// </summary>
 internal readonly record struct SpeakerVerificationResult(
     SpeakerVerificationStatus Status,
     float Score,
@@ -28,7 +33,8 @@ internal readonly record struct SpeakerVerificationResult(
     long LatestEvaluatedWindowStartSample = -1,
     float LogLikelihoodRatio = 0f,
     float CompetitorScore = float.NaN,
-    float OrthogonalOwnerScore = float.NaN)
+    float OrthogonalOwnerScore = float.NaN,
+    float RawCosineScore = float.NaN)
 {
     public bool IsFinal => Status != SpeakerVerificationStatus.Pending;
 

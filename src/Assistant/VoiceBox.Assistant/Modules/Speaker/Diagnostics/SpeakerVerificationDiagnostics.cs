@@ -1,6 +1,6 @@
-using VoiceBox.Assistant.Modules.Speaker.Models;
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
+using VoiceBox.Assistant.Modules.Speaker.Models;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Diagnostics;
 
@@ -20,12 +20,6 @@ internal sealed class SpeakerVerificationDiagnostics
     private readonly Dictionary<SpeakerCandidateId, CandidateObservation> _candidates = [];
     private readonly HashSet<FinalCandidateKey> _finalizedKeys = [];
     private readonly Queue<FinalCandidateKey> _finalizedOrder = [];
-    private long _asNormShadowCandidates;
-    private long _asNormShadowWouldMatch;
-    private long _asNormShadowAgreeWithCosine;
-    private long _asNormShadowMatchCosineReject;
-    private long _asNormShadowRejectCosineMatch;
-    private SpeakerAsNormShadowSummary _lastShadowSummary;
     private long _lastSummary;
     private long _queueWaitTicks;
     private long _queueWaitCount;
@@ -55,19 +49,14 @@ internal sealed class SpeakerVerificationDiagnostics
 
     public SpeakerVerificationDiagnostics(ILogger logger) => _logger = logger;
 
-    public SpeakerAsNormShadowSummary LastShadowSummary
-    {
-        get { lock (_candidateLock) return _lastShadowSummary; }
-    }
-
-    public void ObserveDecision(in SpeakerEvidenceQuery query, in SpeakerVerificationResult result, in SpeakerAsNormShadowSummary shadowAsNorm = default)
+    public void ObserveDecision(in SpeakerEvidenceQuery query, in SpeakerVerificationResult result)
     {
         if (!_logger.IsEnabled(LogLevel.Debug))
         {
             if (result.IsFinal)
             {
                 lock (_candidateLock)
-                    RecordFinalCandidateOnceLocked(in query, in result, in shadowAsNorm);
+                    RecordFinalCandidateOnceLocked(in query);
             }
             return;
         }
@@ -75,7 +64,6 @@ internal sealed class SpeakerVerificationDiagnostics
         long now;
         CandidateObservation observation;
         bool changed;
-        bool finalizedNow = false;
         lock (_candidateLock)
         {
             now = Stopwatch.GetTimestamp();
@@ -90,7 +78,7 @@ internal sealed class SpeakerVerificationDiagnostics
             observation = (exists ? previous : new CandidateObservation(now)).Observe(in result, now);
             _candidates[query.CandidateId] = observation;
             if (result.IsFinal)
-                finalizedNow = RecordFinalCandidateOnceLocked(in query, in result, in shadowAsNorm);
+                RecordFinalCandidateOnceLocked(in query);
         }
 
         if (changed)
@@ -98,41 +86,35 @@ internal sealed class SpeakerVerificationDiagnostics
             _logger.LogDebug(
                 "Speaker candidate: purpose={Purpose}, candidate={CandidateId}, owner={OwnerTurnId}, epoch={Epoch}, " +
                 "range=[{Start},{End}), status={Status}, reason={Reason}, observed={Observed}, matched={Matched}/{Required}, " +
-                "invalid={Invalid}, missing={Missing}, score={Score:F4}, elapsedMs={ElapsedMs:F1}, collectingMs={CollectingMs:F1}, " +
-                "evidenceWaitMs={EvidenceWaitMs:F1}, inferenceWaitMs={InferenceWaitMs:F1}, " +
-                "firstInferenceReadyMs={FirstInferenceReadyMs:F1}, inferenceElapsedMs={InferenceElapsedMs:F1}, " +
-                "requiredEnd={RequiredEnd}, pendingWindow=[{PendingStart},{PendingEnd}).",
-                query.Purpose, query.CandidateId.Value, query.OwnerTurnId, query.StreamEpoch,
-                query.CandidateStartSample, query.CandidateEndSampleExclusive, result.Status, result.Reason,
-                result.ObservedWindows, result.MatchedWindows, result.RequiredMatches, result.InvalidWindows, result.MissingWindows,
-                result.Score, Milliseconds(now - observation.Started), Milliseconds(observation.CollectingTicks),
-                Milliseconds(observation.EvidenceWaitTicks), Milliseconds(observation.InferenceWaitTicks),
-                observation.FirstInferenceReadyAt < 0 ? -1 : Milliseconds(observation.FirstInferenceReadyAt - observation.Started),
-                observation.FirstInferenceReadyAt < 0 ? -1 : Milliseconds(now - observation.FirstInferenceReadyAt),
-                result.RequiredEvidenceEndSampleExclusive, result.PendingWindowStartSample, result.PendingWindowEndSampleExclusive);
-        }
-
-        if (finalizedNow && shadowAsNorm.HasScore)
-        {
-            _logger.LogDebug(
-                "Speaker AS-Norm shadow: purpose={Purpose}, candidate={CandidateId}, epoch={Epoch}, cohort={Cohort}, " +
-                "cosineStatus={CosineStatus}, cosineScore={CosineScore:F4}, consensusZ={ConsensusZ:F3}, centroidZ={CentroidZ:F3}, " +
-                "bestProtoZ={BestZ:F3}, top2Z={Top2Z:F3}, earlyCleared={EarlyCleared}, finalCleared={FinalCleared}, " +
-                "echoBlocked={EchoBlocked}, shadowWouldMatch={ShadowWouldMatch}.",
+                "invalid={Invalid}, missing={Missing}, scoreZ={Score:F3}, thresholdZ={Threshold:F3}, rawCos={RawCos:F4}, " +
+                "elapsedMs={ElapsedMs:F1}, collectingMs={CollectingMs:F1}, evidenceWaitMs={EvidenceWaitMs:F1}, " +
+                "inferenceWaitMs={InferenceWaitMs:F1}, firstInferenceReadyMs={FirstInferenceReadyMs:F1}, " +
+                "inferenceElapsedMs={InferenceElapsedMs:F1}, requiredEnd={RequiredEnd}, pendingWindow=[{PendingStart},{PendingEnd}).",
                 query.Purpose,
                 query.CandidateId.Value,
+                query.OwnerTurnId,
                 query.StreamEpoch,
-                shadowAsNorm.CohortVersion,
+                query.CandidateStartSample,
+                query.CandidateEndSampleExclusive,
                 result.Status,
+                result.Reason,
+                result.ObservedWindows,
+                result.MatchedWindows,
+                result.RequiredMatches,
+                result.InvalidWindows,
+                result.MissingWindows,
                 result.Score,
-                shadowAsNorm.BestConsensusZ,
-                shadowAsNorm.BestCentroidZ,
-                shadowAsNorm.BestPrototypeZ,
-                shadowAsNorm.BestTop2Z,
-                shadowAsNorm.EarlyWindowCleared,
-                shadowAsNorm.FinalWindowCleared,
-                shadowAsNorm.BlockedByEchoDominance,
-                shadowAsNorm.WouldMatch);
+                result.Threshold,
+                result.RawCosineScore,
+                Milliseconds(now - observation.Started),
+                Milliseconds(observation.CollectingTicks),
+                Milliseconds(observation.EvidenceWaitTicks),
+                Milliseconds(observation.InferenceWaitTicks),
+                observation.FirstInferenceReadyAt < 0 ? -1 : Milliseconds(observation.FirstInferenceReadyAt - observation.Started),
+                observation.FirstInferenceReadyAt < 0 ? -1 : Milliseconds(now - observation.FirstInferenceReadyAt),
+                result.RequiredEvidenceEndSampleExclusive,
+                result.PendingWindowStartSample,
+                result.PendingWindowEndSampleExclusive);
         }
 
         long previousSummary = Volatile.Read(ref _lastSummary);
@@ -149,33 +131,16 @@ internal sealed class SpeakerVerificationDiagnostics
             _candidates.Remove(id);
     }
 
-    private bool RecordFinalCandidateOnceLocked(in SpeakerEvidenceQuery query, in SpeakerVerificationResult result, in SpeakerAsNormShadowSummary shadowAsNorm)
+    private void RecordFinalCandidateOnceLocked(in SpeakerEvidenceQuery query)
     {
         var key = new FinalCandidateKey(query.StreamEpoch, query.CandidateId, query.Purpose);
         if (!_finalizedKeys.Add(key))
-            return false;
+            return;
 
         _finalizedOrder.Enqueue(key);
         if (_finalizedOrder.Count > MaxTrackedCandidates)
             _finalizedKeys.Remove(_finalizedOrder.Dequeue());
         Interlocked.Increment(ref _finalCandidates);
-
-        if (shadowAsNorm.HasScore)
-        {
-            _lastShadowSummary = shadowAsNorm;
-            Interlocked.Increment(ref _asNormShadowCandidates);
-            if (shadowAsNorm.WouldMatch)
-                Interlocked.Increment(ref _asNormShadowWouldMatch);
-            bool cosineMatched = result.Status == SpeakerVerificationStatus.Match;
-            if (cosineMatched == shadowAsNorm.WouldMatch)
-                Interlocked.Increment(ref _asNormShadowAgreeWithCosine);
-            else if (shadowAsNorm.WouldMatch)
-                Interlocked.Increment(ref _asNormShadowMatchCosineReject);
-            else
-                Interlocked.Increment(ref _asNormShadowRejectCosineMatch);
-        }
-
-        return true;
     }
 
     public void LogSummary()
@@ -312,12 +277,7 @@ internal sealed class SpeakerVerificationDiagnostics
             QueueWaitMilliseconds: Volatile.Read(ref _queueWaitTicks) * 1000d / Stopwatch.Frequency / Math.Max(1, Volatile.Read(ref _queueWaitCount)),
             MissingSamples: Volatile.Read(ref _missingSamples),
             QualityRejected: Volatile.Read(ref _qualityRejected),
-            FinalCandidates: Volatile.Read(ref _finalCandidates),
-            AsNormShadowCandidates: Volatile.Read(ref _asNormShadowCandidates),
-            AsNormShadowWouldMatch: Volatile.Read(ref _asNormShadowWouldMatch),
-            AsNormShadowAgreeWithCosine: Volatile.Read(ref _asNormShadowAgreeWithCosine),
-            AsNormShadowMatchCosineReject: Volatile.Read(ref _asNormShadowMatchCosineReject),
-            AsNormShadowRejectCosineMatch: Volatile.Read(ref _asNormShadowRejectCosineMatch));
+            FinalCandidates: Volatile.Read(ref _finalCandidates));
 
     private static double Milliseconds(long ticks) => ticks * 1000d / Stopwatch.Frequency;
 

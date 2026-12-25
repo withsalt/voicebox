@@ -44,7 +44,7 @@ namespace VoiceAssistantDemo
                 $"  [TTS] 已加载, 输出 {tts.OutputSampleRate}Hz/{tts.OutputChannels}ch, 使用音色: {ttsVoiceName}",
                 $"  [TTS] 可选音色: {string.Join(", ", availableVoices.Select(v => v.Name))}");
 
-            // Confirmation.Enable 统一打开唤醒、播放期打断与单讲的本人确认。
+            // Confirmation.Enable 统一打开唤醒、播放期打断与单讲的本人确认（全链路 AS-Norm Z-score）。
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
                 ProfilePath = Path.Combine("tmp", "owner-speaker.json"),
@@ -54,11 +54,6 @@ namespace VoiceAssistantDemo
                     WindowCount = 3,
                     RequiredMatches = 2,
                     MinimumSpeechMs = 220,
-                },
-                Scoring =
-                {
-                    // P1 旁路观测：保持原有余弦授权 100% 不变，仅在 SingleTalk 路径记录逐原型 AS-Norm Z-score 观测日志。
-                    EnableAsNormShadow = true,
                 },
             };
             if (speakerOptions.Confirmation.Enable)

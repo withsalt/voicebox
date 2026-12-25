@@ -31,7 +31,7 @@ internal sealed class SpeakerInferenceExecutor
     private readonly SpeakerCompetitorBank _competitors;
     private readonly ILogger _logger;
     private readonly SpeakerVerificationDiagnostics? _diagnostics;
-    private readonly SpeakerAsNormCohort? _asNormCohort;
+    private readonly SpeakerAsNormCohort _asNormCohort;
     private readonly float _cmnShrinkageReferenceFrames;
 
     public SpeakerInferenceExecutor(
@@ -41,11 +41,11 @@ internal sealed class SpeakerInferenceExecutor
         SpeakerWindowQualityEvaluator quality,
         SpeakerVerificationPolicy policy,
         SpeakerCompetitorBank competitors,
+        SpeakerAsNormCohort asNormCohort,
         ILogger logger,
         SpeakerVerificationDiagnostics? diagnostics = null,
         float[]? enrolledChannelMeanPrior = null,
-        float enrolledChannelMeanWeightFrames = 0f,
-        SpeakerAsNormCohort? asNormCohort = null)
+        float enrolledChannelMeanWeightFrames = 0f)
     {
         _speaker = speaker ?? throw new ArgumentNullException(nameof(speaker));
         _timeline = timeline ?? throw new ArgumentNullException(nameof(timeline));
@@ -53,9 +53,9 @@ internal sealed class SpeakerInferenceExecutor
         _quality = quality ?? throw new ArgumentNullException(nameof(quality));
         _policy = policy ?? throw new ArgumentNullException(nameof(policy));
         _competitors = competitors ?? throw new ArgumentNullException(nameof(competitors));
+        _asNormCohort = asNormCohort ?? throw new ArgumentNullException(nameof(asNormCohort));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _diagnostics = diagnostics;
-        _asNormCohort = asNormCohort;
         if (speaker is ISpeakerFeatureService featureService &&
             featureService.FeatureDim > 0 &&
             featureService.FrameShiftSamples == Math.Max(1, policy.SampleRate / 100))
@@ -611,7 +611,9 @@ internal sealed class SpeakerInferenceExecutor
         if (embedding is null || embedding.Length != _speaker.EmbeddingSize || !SpeakerEmbeddingMath.TryNormalizeInPlace(embedding))
             return Failed(in job, SpeakerVerificationReason.InvalidEmbedding, quality, stats);
 
-        SpeakerAsNormStats? cohortStats = TryComputeWorkerCohortStats(embedding);
+        if (!_asNormCohort.TryComputeStats(embedding, _policy.Scoring.AsNormTopK, _policy.Scoring.AsNormMinStd, out SpeakerAsNormStats cohortStats))
+            return Failed(in job, SpeakerVerificationReason.InvalidEmbedding, quality, stats);
+
         return new SpeakerWindowEvidence(
             job.StreamEpoch,
             job.StartSample,
@@ -652,7 +654,9 @@ internal sealed class SpeakerInferenceExecutor
         if (embedding is null || embedding.Length != _speaker.EmbeddingSize || !SpeakerEmbeddingMath.TryNormalizeInPlace(embedding))
             return Failed(in job, SpeakerVerificationReason.InvalidEmbedding, quality, stats);
 
-        SpeakerAsNormStats? cohortStats = TryComputeWorkerCohortStats(embedding);
+        if (!_asNormCohort.TryComputeStats(embedding, _policy.Scoring.AsNormTopK, _policy.Scoring.AsNormMinStd, out SpeakerAsNormStats cohortStats))
+            return Failed(in job, SpeakerVerificationReason.InvalidEmbedding, quality, stats);
+
         return new SpeakerWindowEvidence(
             job.StreamEpoch,
             job.StartSample,
@@ -664,15 +668,6 @@ internal sealed class SpeakerInferenceExecutor
             embedding,
             stats,
             cohortStats);
-    }
-
-    private SpeakerAsNormStats? TryComputeWorkerCohortStats(ReadOnlySpan<float> unitEmbedding)
-    {
-        if (_asNormCohort is null)
-            return null;
-        return _asNormCohort.TryComputeStats(unitEmbedding, _policy.Scoring.AsNormTopK, _policy.Scoring.AsNormMinStd, out SpeakerAsNormStats stats)
-            ? stats
-            : null;
     }
 
     private static SpeakerWindowEvidence Failed(in SpeakerInferenceJob job, SpeakerVerificationReason reason, SpeakerWindowQuality quality = default, SpeakerCompactedAudioStats stats = default)

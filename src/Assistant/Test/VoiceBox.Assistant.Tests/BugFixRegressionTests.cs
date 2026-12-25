@@ -331,8 +331,9 @@ public sealed class BugFixRegressionTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
-            service.SetCaptureEmbedding([0.72f, 0.6939f, 0f, 0f]);
+            using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
+            float[] borderline = FakeSpeakerService.Normalize([0.82f, 0.57f, 0f, 0f]);
+            service.SetCaptureEmbedding(borderline);
             string digest = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
             service.ModelDigest = digest;
 
@@ -351,20 +352,26 @@ public sealed class BugFixRegressionTests
             SpeakerAsNormCohort created = SpeakerAsNormCohort.CreateFromVectors("bug09b-cohort", digest, defaultTopK: 8, cohortVectors);
             SpeakerAsNormCohort.SaveBinary(cohortPath, created, useFloat16: true);
 
+            SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
+            OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
+            SpeakerPrototypeBank cleanBank = variant.Banks[SpeakerPurposeBank.CleanNearEnd];
+            Assert.True(created.TryComputeBankStats(cleanBank, 0, 1e-3f, out SpeakerAsNormBankStats? cleanStats));
+            Assert.True(created.TryComputeStats(borderline, 0, 1e-3f, out SpeakerAsNormStats borderlineStats));
+            float borderlineZ = SpeakerAsNormScorer.Score(borderline, cleanBank, cleanStats!, in borderlineStats, false, 1e-3f).ConsensusZ;
+
             var options = new VoiceAssistantSpeakerOptions();
             options.Confirmation.Enable = true;
             options.Confirmation.WindowCount = 2;
             options.Confirmation.RequiredMatches = 2;
             options.Confirmation.MinimumSpeechMs = 150;
             options.Confirmation.RecentOwnerPriorMs = 0;
-            options.Scoring.EnableAsNormShadow = true;
+            options.Confirmation.Threshold = borderlineZ - 0.15f;
+            options.Confirmation.HighConfidenceThreshold = borderlineZ + 0.60f;
             options.Scoring.AsNormCohortPath = cohortPath;
             SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
-            SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
-            OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
 
             using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
-            SpeakerAsNormCohort cohort = verifier.AsNormCohort!;
+            SpeakerAsNormCohort cohort = verifier.AsNormCohort;
             verifier.Start();
             try
             {
@@ -495,9 +502,9 @@ public sealed class BugFixRegressionTests
     public void Bug10b_SpeakerDecisionPolicy_TrySelectPositiveSource_MatchesLatestScoredRangeWithLatestScoredScore()
     {
         var policy = new SpeakerPurposePolicy(
-            Threshold: 0.65f,
-            HighConfidenceThreshold: 0.77f,
-            IndeterminateScoreMargin: 0.05f,
+            Threshold: 1.60f,
+            HighConfidenceThreshold: 2.25f,
+            IndeterminateScoreMargin: 0.40f,
             WindowCount: 2,
             RequiredMatches: 2,
             MinimumSpeechSamples: 1600,
@@ -517,8 +524,8 @@ public sealed class BugFixRegressionTests
             HasRecentOwnerPrior: false,
             ActiveCandidateJob: SpeakerSampleRange.Empty,
             FullCoverageSpeechSamples: 1600);
-        var bestScore = new SpeakerWindowScore(0.95f, 0.95f, 0.95f, 0.95f, 0.95f, 0f, 3.0f);
-        var latestScore = new SpeakerWindowScore(0.84f, 0.84f, 0.84f, 0.84f, 0.84f, 0f, 1.9f);
+        var bestScore = new SpeakerWindowScore(3.20f, 3.20f, 3.20f, 3.20f, 3.0f, 0f, 3.40f);
+        var latestScore = new SpeakerWindowScore(2.50f, 2.50f, 2.50f, 2.50f, 1.9f, 0f, 2.60f);
         var latestRange = new SpeakerSampleRange(2000, 6000);
         var summary = new SpeakerEvidenceSummary(
             MatchedWindows: 1,

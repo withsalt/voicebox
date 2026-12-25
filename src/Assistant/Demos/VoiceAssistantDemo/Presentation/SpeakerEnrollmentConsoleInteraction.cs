@@ -78,7 +78,7 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
                         wakeupSummary +
                         $"双讲段 {result.DoubleTalkSegmentsRetained} 段/{result.DoubleTalkPrototypeCount} 原型, " +
                         $"重录 {result.RetriedSegments} 次, 剔除离群 {result.DiscardedSegments} 段, " +
-                        $"独立确认得分 {result.ConfirmationMinScore:F4} (阈值 {result.Threshold:F4})。缓存: {result.ProfilePath}",
+                        $"独立确认得分 {result.ConfirmationMinScore:F3}Z (阈值 {result.Threshold:F3}Z)。缓存: {result.ProfilePath}",
                         string.Empty);
                     return;
                 }

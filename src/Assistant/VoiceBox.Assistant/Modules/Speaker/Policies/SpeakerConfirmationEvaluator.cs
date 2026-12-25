@@ -5,25 +5,161 @@ using VoiceBox.Core.Services.SpeakerService;
 namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 
 /// <summary>
-/// Narrow public verification entry point for independent enrollment confirmation. Reuses the exact
-/// online <see cref="SpeakerScoringBackend"/> and <see cref="SpeakerDecisionPolicy"/> with zeroed
+/// Narrow public verification entry point for independent enrollment confirmation (pure AS-Norm,
+/// fail-closed on missing or mismatched cohort). Reuses the exact online
+/// <see cref="SpeakerScoringBackend"/> and <see cref="SpeakerDecisionPolicy"/> with zeroed
 /// recent-owner prior, session adaptation, and strong-upstream shortcuts so enrollment confirmation
 /// stays faithful to cold-start online verification without exposing internal runtime types.
 /// </summary>
 public static class SpeakerConfirmationEvaluator
 {
-    public static bool EvaluateWindow(SpeakerPrototypeBank bank, ReadOnlySpan<float> embedding, float threshold, out float reported)
+    public static void ValidateCohort(ISpeakerService speaker, VoiceAssistantSpeakerOptions options)
     {
+        ArgumentNullException.ThrowIfNull(speaker);
+        ArgumentNullException.ThrowIfNull(options);
+        SpeakerScoringOptions scoring = options.Scoring ?? new SpeakerScoringOptions();
+        _ = SpeakerAsNormCohort.LoadRequired(speaker, scoring.AsNormCohortPath);
+    }
+
+    public static void ValidateBanksForCohort(
+        ISpeakerService speaker,
+        IReadOnlyDictionary<SpeakerPurposeBank, SpeakerPrototypeBank> banks,
+        VoiceAssistantSpeakerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(speaker);
+        ArgumentNullException.ThrowIfNull(banks);
+        ArgumentNullException.ThrowIfNull(options);
+
+        SpeakerScoringOptions scoring = options.Scoring ?? new SpeakerScoringOptions();
+        SpeakerAsNormCohort cohort = SpeakerAsNormCohort.LoadRequired(speaker, scoring.AsNormCohortPath);
+        _ = cohort.ComputeRequiredBankStats(banks, scoring.AsNormTopK, scoring.AsNormMinStd);
+    }
+
+    public static bool EvaluateWindow(
+        ISpeakerService speaker,
+        SpeakerPrototypeBank bank,
+        ReadOnlySpan<float> embedding,
+        VoiceAssistantSpeakerOptions options,
+        out float reported)
+    {
+        ArgumentNullException.ThrowIfNull(speaker);
         ArgumentNullException.ThrowIfNull(bank);
+        ArgumentNullException.ThrowIfNull(options);
         if (!bank.IsUsable)
             throw new InvalidOperationException("Speaker prototype bank needs at least two prototypes and a centroid.");
-        if (!float.IsFinite(threshold) || threshold is < -1f or > 1f)
-            throw new ArgumentOutOfRangeException(nameof(threshold));
 
-        var scoring = new SpeakerScoringPolicy(0.55f, 0.45f, 0.12f, 0.35f, 1.0f, 0.40f, 32000, 3200, 0.30f, 0.01f, 0, 1.0f, 0f, false);
-        SpeakerWindowScore score = SpeakerScoringBackend.Score(embedding, bank, threshold, 0.05f, scoring, competitors: null, 0.5f, float.NaN, isDoubleTalkContext: false);
+        var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: false, SingleTalk: true);
+        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(speaker, options, speaker.SampleRate, audioChannels: 1, purposes);
+        SpeakerAsNormCohort cohort = SpeakerAsNormCohort.LoadRequired(speaker, policy.Scoring.AsNormCohortPath);
+        if (!cohort.TryComputeBankStats(bank, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormBankStats? bankStats)
+            || bankStats is null)
+        {
+            throw new InvalidOperationException($"Failed to compute AS-Norm cohort statistics for enrollment bank against cohort '{cohort.CohortId}'.");
+        }
+
+        if (embedding.Length != bank.Centroid.Length
+            || !SpeakerEmbeddingMath.IsFiniteNonZero(embedding)
+            || !cohort.TryComputeStats(embedding, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormStats testStats))
+        {
+            reported = float.NaN;
+            return false;
+        }
+
+        SpeakerWindowScore score = SpeakerScoringBackend.Score(
+            embedding,
+            in testStats,
+            bank,
+            bankStats,
+            cohort,
+            policy.Confirmation.Threshold,
+            policy.Confirmation.IndeterminateScoreMargin,
+            policy.Scoring,
+            competitors: null,
+            speechDurationSeconds: 0.5f,
+            meanNearEndProbability: float.NaN,
+            isDoubleTalkContext: false);
+        if (!score.IsFinite)
+        {
+            reported = float.NaN;
+            return false;
+        }
+
         reported = score.Reported;
-        return score.IsMatch(threshold);
+        return score.IsMatch(policy.Confirmation.Threshold);
+    }
+
+    public static SpeakerConfirmationEvaluation EvaluateEmbeddings(
+        ISpeakerService speaker,
+        SpeakerPrototypeBank bank,
+        IReadOnlyList<float[]> windowEmbeddings,
+        VoiceAssistantSpeakerOptions options,
+        bool isDoubleTalkContext = false)
+    {
+        ArgumentNullException.ThrowIfNull(speaker);
+        ArgumentNullException.ThrowIfNull(bank);
+        ArgumentNullException.ThrowIfNull(windowEmbeddings);
+        ArgumentNullException.ThrowIfNull(options);
+        if (!bank.IsUsable)
+            throw new InvalidOperationException("Speaker prototype bank needs at least two prototypes and a centroid.");
+
+        var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: isDoubleTalkContext, SingleTalk: !isDoubleTalkContext);
+        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(speaker, options, speaker.SampleRate, audioChannels: 1, purposes);
+        SpeakerPurposePolicy confirm = policy.Confirmation;
+        SpeakerAsNormCohort cohort = SpeakerAsNormCohort.LoadRequired(speaker, policy.Scoring.AsNormCohortPath);
+        if (!cohort.TryComputeBankStats(bank, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormBankStats? bankStats)
+            || bankStats is null)
+        {
+            throw new InvalidOperationException($"Failed to compute AS-Norm cohort statistics for enrollment bank against cohort '{cohort.CohortId}'.");
+        }
+
+        int matched = 0;
+        int observed = 0;
+        float bestScore = float.NegativeInfinity;
+        float windowDurationSec = policy.WindowSamples / (float)policy.SampleRate;
+        for (int i = 0; i < windowEmbeddings.Count; i++)
+        {
+            float[] emb = windowEmbeddings[i];
+            if (emb is null
+                || emb.Length != bank.Centroid.Length
+                || !SpeakerEmbeddingMath.IsFiniteNonZero(emb)
+                || !cohort.TryComputeStats(emb, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormStats testStats))
+            {
+                continue;
+            }
+
+            SpeakerWindowScore score = SpeakerScoringBackend.Score(
+                emb,
+                in testStats,
+                bank,
+                bankStats,
+                cohort,
+                confirm.Threshold,
+                confirm.IndeterminateScoreMargin,
+                policy.Scoring,
+                competitors: null,
+                windowDurationSec,
+                float.NaN,
+                isDoubleTalkContext);
+            if (!score.IsFinite)
+                continue;
+
+            observed++;
+            if (score.Reported > bestScore)
+                bestScore = score.Reported;
+            if (score.IsMatch(confirm.Threshold))
+                matched++;
+        }
+
+        int requiredMatches = observed > 0 ? Math.Min(observed, Math.Max(1, confirm.RequiredMatches)) : confirm.RequiredMatches;
+        bool passed = observed > 0 && matched >= requiredMatches;
+        return new SpeakerConfirmationEvaluation(
+            passed,
+            float.IsFinite(bestScore) ? bestScore : float.NaN,
+            confirm.Threshold,
+            observed,
+            matched,
+            requiredMatches,
+            passed ? nameof(SpeakerVerificationReason.MajorityMatch) : nameof(SpeakerVerificationReason.MajorityMismatch));
     }
 
     public static SpeakerConfirmationEvaluation Evaluate(
@@ -44,6 +180,23 @@ public static class SpeakerConfirmationEvaluator
         var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: isDoubleTalkContext, SingleTalk: !isDoubleTalkContext);
         SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(speaker, options, speaker.SampleRate, audioChannels: 1, purposes);
         SpeakerPurposePolicy confirm = policy.Confirmation;
+        SpeakerAsNormCohort cohort = SpeakerAsNormCohort.LoadRequired(speaker, policy.Scoring.AsNormCohortPath);
+        if (!cohort.TryComputeBankStats(bank, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormBankStats? primaryBankStats)
+            || primaryBankStats is null)
+        {
+            throw new InvalidOperationException($"Failed to compute AS-Norm cohort statistics for enrollment bank against cohort '{cohort.CohortId}'.");
+        }
+
+        SpeakerAsNormBankStats? secondaryBankStats = null;
+        if (secondaryBank is not null && !ReferenceEquals(secondaryBank, bank) && secondaryBank.IsUsable)
+        {
+            if (!cohort.TryComputeBankStats(secondaryBank, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out secondaryBankStats)
+                || secondaryBankStats is null)
+            {
+                throw new InvalidOperationException($"Failed to compute AS-Norm cohort statistics for secondary bank against cohort '{cohort.CohortId}'.");
+            }
+        }
+
         var qualityEvaluator = new SpeakerWindowQualityEvaluator(policy.MinFrameRms, policy.SampleRate);
 
         int windowSamples = policy.WindowSamples;
@@ -104,7 +257,10 @@ public static class SpeakerConfirmationEvaluator
                     }
 
                     float[] embedding = speaker.ExtractEmbedding(slice);
-                    if (embedding is null || embedding.Length != bank.Centroid.Length || !SpeakerEmbeddingMath.IsFiniteNonZero(embedding))
+                    if (embedding is null
+                        || embedding.Length != bank.Centroid.Length
+                        || !SpeakerEmbeddingMath.TryNormalizeInPlace(embedding)
+                        || !cohort.TryComputeStats(embedding, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormStats testStats))
                     {
                         failed++;
                         latestFailure = SpeakerVerificationReason.InvalidEmbedding;
@@ -113,7 +269,18 @@ public static class SpeakerConfirmationEvaluator
 
                     var range = new SpeakerSampleRange(cursorSample + start, cursorSample + start + windowSamples);
                     float durationSec = sliceQuality.SpeechSamples / (float)policy.SampleRate;
-                    SpeakerWindowScore score = ScoreAcrossBanks(embedding, bank, secondaryBank, confirm, policy.Scoring, durationSec, isDoubleTalkContext);
+                    SpeakerWindowScore score = ScoreAcrossBanks(
+                        embedding,
+                        in testStats,
+                        bank,
+                        primaryBankStats,
+                        secondaryBank,
+                        secondaryBankStats,
+                        cohort,
+                        confirm,
+                        policy.Scoring,
+                        durationSec,
+                        isDoubleTalkContext);
                     if (!score.IsFinite)
                     {
                         failed++;
@@ -171,10 +338,22 @@ public static class SpeakerConfirmationEvaluator
         if (scoredEmbeddings.Count >= 2)
         {
             var fused = new float[bank.Centroid.Length];
-            if (SpeakerEmbeddingMath.TryWeightedNormalizedMean(scoredEmbeddings.ToArray(), scoredWeights.ToArray(), fused))
+            if (SpeakerEmbeddingMath.TryWeightedNormalizedMean(scoredEmbeddings.ToArray(), scoredWeights.ToArray(), fused)
+                && cohort.TryComputeStats(fused, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormStats fusedStats))
             {
                 float fusedDurationSec = Math.Min(policy.Scoring.MaxEvaluationWindowSamples, totalSpeechSamples) / (float)policy.SampleRate;
-                fusedScore = ScoreAcrossBanks(fused, bank, secondaryBank, confirm, policy.Scoring, fusedDurationSec, isDoubleTalkContext);
+                fusedScore = ScoreAcrossBanks(
+                    fused,
+                    in fusedStats,
+                    bank,
+                    primaryBankStats,
+                    secondaryBank,
+                    secondaryBankStats,
+                    cohort,
+                    confirm,
+                    policy.Scoring,
+                    fusedDurationSec,
+                    isDoubleTalkContext);
                 hasFusedScore = fusedScore.IsFinite;
                 if (hasFusedScore)
                 {
@@ -198,14 +377,29 @@ public static class SpeakerConfirmationEvaluator
             if (qualityEvaluator.IsEligible(in compactedQuality))
             {
                 float[] compactedEmb = speaker.ExtractEmbedding(compactedSlice);
-                if (compactedEmb is not null && compactedEmb.Length == bank.Centroid.Length && SpeakerEmbeddingMath.IsFiniteNonZero(compactedEmb))
+                if (compactedEmb is not null
+                    && compactedEmb.Length == bank.Centroid.Length
+                    && SpeakerEmbeddingMath.TryNormalizeInPlace(compactedEmb)
+                    && cohort.TryComputeStats(compactedEmb, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormStats compactedStats))
                 {
                     float compactedSec = compactedQuality.SpeechSamples / (float)policy.SampleRate;
-                    SpeakerWindowScore compactedScore = ScoreAcrossBanks(compactedEmb, bank, secondaryBank, confirm, policy.Scoring, compactedSec, isDoubleTalkContext);
+                    SpeakerWindowScore compactedScore = ScoreAcrossBanks(
+                        compactedEmb,
+                        in compactedStats,
+                        bank,
+                        primaryBankStats,
+                        secondaryBank,
+                        secondaryBankStats,
+                        cohort,
+                        confirm,
+                        policy.Scoring,
+                        compactedSec,
+                        isDoubleTalkContext);
                     if (compactedScore.IsFinite)
                     {
+                        bool isFullWindow = compactedQuality.SpeechSamples >= windowSamples;
                         bool isMatch = compactedScore.IsMatch(confirm.Threshold);
-                        bool isHc = compactedScore.IsHighConfidence(confirm.Threshold, confirm.HighConfidenceThreshold);
+                        bool isHc = isFullWindow && compactedScore.IsHighConfidence(confirm.Threshold, confirm.HighConfidenceThreshold);
                         bool isRej = !isMatch && compactedScore.IsRejected(confirm.Threshold, confirm.IndeterminateScoreMargin);
                         var compactedRange = new SpeakerSampleRange(longestRunStart, longestRunStart + compactedLen);
                         compacted = new SpeakerCompactedObservation(
@@ -218,7 +412,8 @@ public static class SpeakerConfirmationEvaluator
                             isHc,
                             isRej,
                             SpeakerVerificationReason.None,
-                            HasEchoMasking: false);
+                            HasEchoMasking: false,
+                            IsFullWindow: isFullWindow);
                         if (!hasBestScore || compactedScore.Reported > bestWindowScore.Reported)
                         {
                             hasBestScore = true;
@@ -296,8 +491,12 @@ public static class SpeakerConfirmationEvaluator
 
     private static SpeakerWindowScore ScoreAcrossBanks(
         ReadOnlySpan<float> embedding,
+        in SpeakerAsNormStats testStats,
         SpeakerPrototypeBank primaryBank,
+        SpeakerAsNormBankStats primaryBankStats,
         SpeakerPrototypeBank? secondaryBank,
+        SpeakerAsNormBankStats? secondaryBankStats,
+        SpeakerAsNormCohort cohort,
         SpeakerPurposePolicy confirm,
         SpeakerScoringPolicy scoring,
         float durationSec,
@@ -305,7 +504,10 @@ public static class SpeakerConfirmationEvaluator
     {
         SpeakerWindowScore best = SpeakerScoringBackend.Score(
             embedding,
+            in testStats,
             primaryBank,
+            primaryBankStats,
+            cohort,
             confirm.Threshold,
             confirm.IndeterminateScoreMargin,
             scoring,
@@ -314,11 +516,18 @@ public static class SpeakerConfirmationEvaluator
             float.NaN,
             isDoubleTalkContext);
 
-        if (secondaryBank is not null && !ReferenceEquals(secondaryBank, primaryBank) && secondaryBank.IsUsable && secondaryBank.Centroid.Length == embedding.Length)
+        if (secondaryBank is not null
+            && secondaryBankStats is { IsValid: true }
+            && !ReferenceEquals(secondaryBank, primaryBank)
+            && secondaryBank.IsUsable
+            && secondaryBank.Centroid.Length == embedding.Length)
         {
             SpeakerWindowScore alt = SpeakerScoringBackend.Score(
                 embedding,
+                in testStats,
                 secondaryBank,
+                secondaryBankStats,
+                cohort,
                 confirm.Threshold,
                 confirm.IndeterminateScoreMargin,
                 scoring,

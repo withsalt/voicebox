@@ -134,8 +134,8 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
         options.Confirmation.WindowCount = 2;
         options.Confirmation.RequiredMatches = 1;
         options.Confirmation.MinimumSpeechMs = 150;
-        options.Confirmation.Threshold = 0.65f;
-        options.Confirmation.HighConfidenceThreshold = 0.85f;
+        options.Confirmation.Threshold = 1.60f;
+        options.Confirmation.HighConfidenceThreshold = 2.40f;
 
         SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(speakerService, options, 16000, 1, new SpeakerPurposeSet(false, true, true));
         var cleanBank = new SpeakerPrototypeBank(ownerEmb, [new SpeakerPrototype("c1", ownerEmb, 1f), new SpeakerPrototype("c2", ownerEmb, 1f)]);
@@ -460,6 +460,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
         public int FeatureDim => 8;
         public int FrameLengthSamples => 400;
         public int FrameShiftSamples => 160;
+        public string? CohortPath => TestSpeakerCohort.GetOrCreatePath(EmbeddingSize);
         public IReadOnlyCollection<string> EnrolledSpeakers => Array.Empty<string>();
         public event EventHandler<SpeakerEventArgs>? OnResult;
 

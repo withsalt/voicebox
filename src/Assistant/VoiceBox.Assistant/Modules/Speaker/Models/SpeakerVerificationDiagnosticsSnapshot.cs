@@ -26,12 +26,7 @@ internal readonly record struct SpeakerVerificationDiagnosticsSnapshot(
     double QueueWaitMilliseconds,
     long MissingSamples,
     long QualityRejected,
-    long FinalCandidates,
-    long AsNormShadowCandidates = 0,
-    long AsNormShadowWouldMatch = 0,
-    long AsNormShadowAgreeWithCosine = 0,
-    long AsNormShadowMatchCosineReject = 0,
-    long AsNormShadowRejectCosineMatch = 0)
+    long FinalCandidates)
 {
     public double AverageInferenceMilliseconds => InferenceCompleted == 0 ? 0 : InferenceLatencyTicks * 1000d / Stopwatch.Frequency / InferenceCompleted;
 

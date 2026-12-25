@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging;
-using System.Diagnostics;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Buffering;
@@ -15,9 +14,9 @@ using VoiceBox.Core.Services.SpeakerService;
 namespace VoiceBox.Assistant.Modules.Speaker.Controllers;
 
 /// <summary>
-/// Online owner-speaker verifier imperative shell. Owns lifecycle, identity-tap frame ingress,
-/// online TTS competitor tracking, waiter coordination, and fixed-stage query orchestration
-/// (single-pass evidence read -> static lossless <see cref="SpeakerDecisionPolicy"/> -> bounded schedule -> prior &amp; diagnostics).
+/// Online owner-speaker verifier imperative shell (pure AS-Norm, fail-closed on missing or
+/// mismatched cohort). Owns lifecycle, identity-tap frame ingress, online TTS competitor tracking,
+/// waiter coordination, and fixed-stage query orchestration.
 /// </summary>
 internal sealed class SpeakerVerifier : ISpeakerVerifier
 {
@@ -36,7 +35,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     private readonly SpeakerCompetitorBank _competitors;
     private readonly SpeakerCompetitorTracker _competitorTracker;
     private readonly SessionOwnerPrototypeBank _sessionOwner;
-    private readonly SpeakerAsNormCohort? _asNormCohort;
+    private readonly SpeakerAsNormCohort _asNormCohort;
     private readonly SpeakerEvidenceReader _reader;
     private readonly float[] _ownerConditioningEmbedding;
     private readonly string? _ownerConditioningModelId;
@@ -66,6 +65,26 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank> banks = variant.Banks
             .Where(static pair => pair.Value.IsUsable)
             .ToDictionary(static pair => pair.Key, static pair => pair.Value);
+        if (banks.Count == 0)
+            throw new InvalidOperationException("Speaker profile variant has no usable prototype banks.");
+
+        _asNormCohort = SpeakerAsNormCohort.LoadRequired(speaker, policy.Scoring.AsNormCohortPath);
+        Dictionary<SpeakerPurposeBank, SpeakerAsNormBankStats> asNormBankStats = _asNormCohort.ComputeRequiredBankStats(
+            banks,
+            policy.Scoring.AsNormTopK,
+            policy.Scoring.AsNormMinStd);
+
+        logger.LogDebug(
+            "AS-Norm speaker verifier initialized: cohort={CohortId}, speakers={Count}, dim={Dim}, topK={TopK}, priorMean={PriorMean:F4}, priorStd={PriorStd:F4}, thresholdZ={Threshold:F2}, highConfidenceZ={HighZ:F2}.",
+            _asNormCohort.CohortId,
+            _asNormCohort.Count,
+            _asNormCohort.EmbeddingSize,
+            policy.Scoring.AsNormTopK > 0 ? policy.Scoring.AsNormTopK : _asNormCohort.DefaultTopK,
+            _asNormCohort.PriorMean,
+            _asNormCohort.PriorStd,
+            policy.Confirmation.Threshold,
+            policy.Confirmation.HighConfidenceThreshold);
+
         _timeline = new SpeakerAudioTimelineBuffer(checked((int)Math.Max(policy.RetentionSamples, policy.WindowSamples * 2L)), policy.SampleRate, _diagnostics);
         _cache = new SpeakerEvidenceCache();
         var quality = new SpeakerWindowQualityEvaluator(policy.MinFrameRms, policy.SampleRate);
@@ -73,8 +92,18 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         _competitors = new SpeakerCompetitorBank(policy.Scoring.MaxCompetitorPrototypes);
         _competitorTracker = new SpeakerCompetitorTracker(policy.SampleRate, policy.WindowSamples, policy.Scoring.RenderActiveRms, policy.Scoring.MaxCompetitorPrototypes);
         float[]? priorMean = ResolveEligibleChannelMeanPrior(speaker, policy, variant, descriptor, logger, out float priorWeightFrames);
-        _asNormCohort = TryInitializeAsNormShadow(speaker, policy, banks, logger, out Dictionary<SpeakerPurposeBank, SpeakerAsNormBankStats>? asNormBankStats);
-        var executor = new SpeakerInferenceExecutor(speaker, _timeline, _cache, quality, policy, _competitors, logger, _diagnostics, priorMean, priorWeightFrames, _asNormCohort);
+        var executor = new SpeakerInferenceExecutor(
+            speaker,
+            _timeline,
+            _cache,
+            quality,
+            policy,
+            _competitors,
+            _asNormCohort,
+            logger,
+            _diagnostics,
+            priorMean,
+            priorWeightFrames);
         HasEnrolledChannelMeanPrior = executor.HasEnrolledChannelMeanPrior;
         _scheduler = new SpeakerInferenceScheduler(executor, _cache, Math.Max(_timeline.Capacity, policy.Scoring.MaxEvaluationWindowSamples), policy.InferenceQueueCapacity, _diagnostics);
         _prefetch = new SpeakerSpeechPrefetchGate(_timeline, windows, quality, _scheduler, policy.PrefetchMaxWindows, hangoverSamples: policy.HopSamples * 2);
@@ -88,7 +117,12 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         _ownerConditioningModelId = speaker.ModelId;
         _ownerConditioningModelDigest = speaker.ModelDigest;
         _ownerConditioningWindowMs = speaker.SampleRate > 0 ? (int)Math.Round(speaker.StreamingWindowSamples * 1000.0 / speaker.SampleRate) : 0;
-        _sessionOwner = new SessionOwnerPrototypeBank(policy.Scoring.EnableSessionOwnerAdaptation, cleanCentroid);
+        _sessionOwner = new SessionOwnerPrototypeBank(
+            policy.Scoring.EnableSessionOwnerAdaptation,
+            cleanCentroid,
+            _asNormCohort,
+            policy.Scoring.AsNormTopK,
+            policy.Scoring.AsNormMinStd);
         _reader = new SpeakerEvidenceReader(
             policy,
             banks,
@@ -99,9 +133,9 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             _recentOwnerMatch,
             _competitors,
             _diagnostics,
-            _sessionOwner,
             _asNormCohort,
-            asNormBankStats);
+            asNormBankStats,
+            _sessionOwner);
     }
 
     public static SpeakerVerifier Create(
@@ -145,9 +179,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
 
     public bool HasEnrolledChannelMeanPrior { get; }
 
-    public bool IsAsNormShadowActive => _asNormCohort is not null;
-
-    internal SpeakerAsNormCohort? AsNormCohort => _asNormCohort;
+    internal SpeakerAsNormCohort AsNormCohort => _asNormCohort;
 
     public ReadOnlyMemory<float> OwnerConditioningEmbedding => _ownerConditioningEmbedding;
 
@@ -271,9 +303,9 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     public SpeakerVerificationResult Evaluate(in SpeakerEvidenceQuery query)
     {
         _diagnostics.RecordQuery();
-        SpeakerVerificationResult result = EvaluateCore(in query, out SpeakerAsNormShadowSummary shadowAsNorm);
+        SpeakerVerificationResult result = EvaluateCore(in query);
         _diagnostics.RecordResult(result.Status, result.Reason);
-        _diagnostics.ObserveDecision(in query, in result, in shadowAsNorm);
+        _diagnostics.ObserveDecision(in query, in result);
         return result;
     }
 
@@ -353,9 +385,8 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         _scheduler.Dispose();
     }
 
-    private SpeakerVerificationResult EvaluateCore(in SpeakerEvidenceQuery query, out SpeakerAsNormShadowSummary shadowAsNorm)
+    private SpeakerVerificationResult EvaluateCore(in SpeakerEvidenceQuery query)
     {
-        shadowAsNorm = SpeakerAsNormShadowSummary.Empty;
         SpeakerPurposePolicy confirmation = _policy.Confirmation;
         if (!_policy.IsEnabled(query.Purpose) || Volatile.Read(ref _disposed) != 0 || !_scheduler.IsStarted)
             return SpeakerVerificationResult.Unavailable(confirmation.Threshold, in query, SpeakerVerificationReason.NotReady, confirmation.RequiredMatches);
@@ -365,7 +396,6 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         for (int attempt = 0; attempt < MaxAlreadyKnownRereadAttempts; attempt++)
         {
             read = _reader.Read(in query, recordCacheDiagnostics: attempt == 0);
-            shadowAsNorm = read.ShadowAsNorm;
             SpeakerCandidateProgress progress = read.Progress;
             SpeakerEvidenceSummary summary = read.Summary;
             decision = SpeakerDecisionPolicy.Decide(in progress, in summary, read.PurposePolicy, read.CompletionMode, read.FailureReason);
@@ -398,17 +428,20 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             if (_logger.IsEnabled(LogLevel.Trace))
             {
                 _logger.LogTrace(
-                    "本人说话人验证通过: purpose={Purpose}, candidate={CandidateId}, reason={Reason}, score={Score:F4} "
-                    + "(centroid={Centroid:F4}, best={Best:F4}, top2={Top2:F4}, llr={Llr:F2}, tts={Tts:F3}, ortho={Ortho:F3}), "
-                    + "observed={Observed}, matched={Matched}/{Required}, ambiguous={Ambiguous}, rejected={Rejected}, invalid={Invalid}, missing={Missing}, "
-                    + "epoch={Epoch}, evidence=[{Start},{End}).",
+                    "本人说话人验证通过: purpose={Purpose}, candidate={CandidateId}, reason={Reason}, cohort={Cohort}, "
+                    + "scoreZ={Score:F3}/th={Threshold:F3} (centroidZ={Centroid:F3}, bestZ={Best:F3}, top2Z={Top2:F3}, rawCos={RawCos:F4}, "
+                    + "llr={Llr:F2}, ttsCos={Tts:F3}, orthoZ={Ortho:F3}), observed={Observed}, matched={Matched}/{Required}, "
+                    + "ambiguous={Ambiguous}, rejected={Rejected}, invalid={Invalid}, missing={Missing}, epoch={Epoch}, evidence=[{Start},{End}).",
                     query.Purpose,
                     query.CandidateId,
                     result.Reason,
+                    _asNormCohort.CohortVersion,
                     result.Score,
+                    result.Threshold,
                     result.CentroidScore,
                     result.BestPrototypeScore,
                     result.Top2MeanScore,
+                    result.RawCosineScore,
                     result.LogLikelihoodRatio,
                     result.CompetitorScore,
                     result.OrthogonalOwnerScore,
@@ -439,60 +472,6 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         _diagnostics.RecordResult(result.Status, result.Reason);
         _diagnostics.ObserveDecision(in query, in result);
         return result;
-    }
-
-    private static SpeakerAsNormCohort? TryInitializeAsNormShadow(
-        ISpeakerService speaker,
-        SpeakerVerificationPolicy policy,
-        IReadOnlyDictionary<SpeakerPurposeBank, SpeakerPrototypeBank> banks,
-        ILogger logger,
-        out Dictionary<SpeakerPurposeBank, SpeakerAsNormBankStats>? bankStats)
-    {
-        bankStats = null;
-        if (!policy.Scoring.EnableAsNormShadow)
-            return null;
-
-        string? cohortPath = !string.IsNullOrWhiteSpace(policy.Scoring.AsNormCohortPath)
-            ? policy.Scoring.AsNormCohortPath
-            : speaker.CohortPath;
-        if (string.IsNullOrWhiteSpace(cohortPath))
-        {
-            logger.LogDebug("AS-Norm shadow disabled: no cohort file configured or bundled with speaker service.");
-            return null;
-        }
-
-        if (!SpeakerAsNormCohort.TryLoad(cohortPath, speaker.EmbeddingSize, speaker.ModelDigest, out SpeakerAsNormCohort? cohort, out string? error)
-            || cohort is null)
-        {
-            logger.LogWarning("AS-Norm shadow disabled due to cohort load failure ({Path}): {Error}", cohortPath, error ?? "unknown error");
-            return null;
-        }
-
-        var precomputed = new Dictionary<SpeakerPurposeBank, SpeakerAsNormBankStats>(banks.Count);
-        foreach ((SpeakerPurposeBank kind, SpeakerPrototypeBank bank) in banks)
-        {
-            if (cohort.TryComputeBankStats(bank, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormBankStats? stats)
-                && stats is not null)
-            {
-                precomputed[kind] = stats;
-            }
-            else
-            {
-                logger.LogWarning("AS-Norm shadow disabled: failed to precompute cohort statistics for bank {Bank} (minStd={MinStd}).", kind, policy.Scoring.AsNormMinStd);
-                return null;
-            }
-        }
-
-        bankStats = precomputed;
-        logger.LogDebug(
-            "AS-Norm shadow enabled for SingleTalk: cohort={CohortId}, speakers={Count}, dim={Dim}, topK={TopK}, earlyZ={EarlyZ:F2}, lateZ={LateZ:F2}.",
-            cohort.CohortId,
-            cohort.Count,
-            cohort.EmbeddingSize,
-            policy.Scoring.AsNormTopK > 0 ? policy.Scoring.AsNormTopK : cohort.DefaultTopK,
-            policy.Scoring.AsNormShadowEarlyThreshold,
-            policy.Scoring.AsNormShadowLateThreshold);
-        return cohort;
     }
 
     private static float[]? ResolveEligibleChannelMeanPrior(

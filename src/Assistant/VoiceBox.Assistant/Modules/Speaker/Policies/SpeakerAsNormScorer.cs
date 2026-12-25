@@ -18,7 +18,37 @@ internal static class SpeakerAsNormScorer
         in SpeakerAsNormStats testStats,
         bool isEchoDominated,
         float minStd)
+        => ScoreCore(embedding, bank, bankStats, in testStats, isEchoDominated, minStd, out _);
+
+    public static SpeakerAsNormWindowScore ScoreWithRawCosine(
+        ReadOnlySpan<float> embedding,
+        SpeakerPrototypeBank bank,
+        SpeakerAsNormBankStats bankStats,
+        in SpeakerAsNormStats testStats,
+        bool isEchoDominated,
+        float minStd,
+        out float rawReportedCosine)
+        => ScoreCore(embedding, bank, bankStats, in testStats, isEchoDominated, minStd, out rawReportedCosine);
+
+    public static float SymmetricZ(float rawScore, in SpeakerAsNormStats templateStats, in SpeakerAsNormStats testStats)
     {
+        if (!float.IsFinite(rawScore) || !templateStats.IsValid || !testStats.IsValid)
+            return float.NaN;
+        double zEnroll = (rawScore - templateStats.Mean) / templateStats.Std;
+        double zTest = (rawScore - testStats.Mean) / testStats.Std;
+        return (float)(0.5 * (zEnroll + zTest));
+    }
+
+    private static SpeakerAsNormWindowScore ScoreCore(
+        ReadOnlySpan<float> embedding,
+        SpeakerPrototypeBank bank,
+        SpeakerAsNormBankStats bankStats,
+        in SpeakerAsNormStats testStats,
+        bool isEchoDominated,
+        float minStd,
+        out float rawReportedCosine)
+    {
+        rawReportedCosine = float.NaN;
         ArgumentNullException.ThrowIfNull(bank);
         ArgumentNullException.ThrowIfNull(bankStats);
         if (!bank.IsUsable
@@ -42,6 +72,8 @@ internal static class SpeakerAsNormScorer
         if (!float.IsFinite(zCentroid))
             return default;
 
+        float rawBest = float.NegativeInfinity;
+        float rawSecond = float.NegativeInfinity;
         float zBest = float.NegativeInfinity;
         float zSecond = float.NegativeInfinity;
         int bestIdx = -1;
@@ -52,6 +84,16 @@ internal static class SpeakerAsNormScorer
                 return default;
 
             float rawProto = SpeakerEmbeddingMath.CosineSimilarity(embedding, bank.Prototypes[i].Embedding);
+            if (rawProto > rawBest)
+            {
+                rawSecond = rawBest;
+                rawBest = rawProto;
+            }
+            else if (rawProto > rawSecond)
+            {
+                rawSecond = rawProto;
+            }
+
             float zProto = SymmetricZ(rawProto, in protoStats, in testStats);
             if (!float.IsFinite(zProto))
                 return default;
@@ -71,17 +113,11 @@ internal static class SpeakerAsNormScorer
         if (!float.IsFinite(zBest) || !float.IsFinite(zSecond))
             return default;
 
+        float rawTop2 = 0.5f * (rawBest + rawSecond);
+        rawReportedCosine = Math.Max(rawTop2, rawCentroid);
+
         float zTop2 = 0.5f * (zBest + zSecond);
         float zConsensus = Math.Max(zTop2, Math.Min(zCentroid, zBest));
         return new SpeakerAsNormWindowScore(zCentroid, zBest, zSecond, zTop2, zConsensus, bestIdx, isEchoDominated, testStats.CohortVersion);
-    }
-
-    private static float SymmetricZ(float rawScore, in SpeakerAsNormStats templateStats, in SpeakerAsNormStats testStats)
-    {
-        if (!float.IsFinite(rawScore))
-            return float.NaN;
-        double zEnroll = (rawScore - templateStats.Mean) / templateStats.Std;
-        double zTest = (rawScore - testStats.Mean) / testStats.Std;
-        return (float)(0.5 * (zEnroll + zTest));
     }
 }

@@ -14,6 +14,8 @@ internal sealed class FakeSpeakerFeatureService : ISpeakerFeatureService
     private float[]? _lastChannelMean;
     private float _lastCmnShrinkageFrames;
     private float[] _captureEmbedding;
+    private bool _hasCohortPathOverride;
+    private string? _cohortPathOverride;
 
     public FakeSpeakerFeatureService(
         int sampleRate = 16000,
@@ -42,6 +44,17 @@ internal sealed class FakeSpeakerFeatureService : ISpeakerFeatureService
     public int FeatureDim { get; }
     public int FrameLengthSamples { get; }
     public int FrameShiftSamples { get; }
+    public string? ModelId { get; set; }
+    public string? ModelDigest { get; set; }
+    public string? CohortPath
+    {
+        get => _hasCohortPathOverride ? _cohortPathOverride : TestSpeakerCohort.GetOrCreatePath(EmbeddingSize, ModelDigest);
+        set
+        {
+            _hasCohortPathOverride = true;
+            _cohortPathOverride = value;
+        }
+    }
     public int WaveformExtractCallCount => Volatile.Read(ref _waveformExtractCallCount);
     public int FeatureExtractCallCount => Volatile.Read(ref _featureExtractCallCount);
     public int ComputedFrameCount => Volatile.Read(ref _computedFrameCount);

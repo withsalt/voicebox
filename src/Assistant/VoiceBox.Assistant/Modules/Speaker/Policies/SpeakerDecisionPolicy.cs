@@ -33,15 +33,30 @@ internal static class SpeakerDecisionPolicy
             && !(hasCompactedScored && summary.Compacted.Score.IsEchoDominated)
             && (summary.LatestScoredHighConfidence || (hasCompactedScored && summary.Compacted.IsHighConfidence));
         if (((summary.RejectedWindows == 0 && !summary.HasEchoDominatedEvidence) || canRecoverLeadingEchoHc) && speechSufficientOrFocus &&
-            TrySelectPositiveSource(in summary, hasCompactedScored, requireHighConfidence: true, out SpeakerSampleRange hcRange, out long hcPriorEnd, out SpeakerWindowScore hcScore))
+            TrySelectPositiveSource(
+                in summary,
+                hasCompactedScored,
+                requireHighConfidence: true,
+                allowSubWindowCompacted: false,
+                out SpeakerSampleRange hcRange,
+                out long hcPriorEnd,
+                out SpeakerWindowScore hcScore))
         {
             return SpeakerEvaluationDecision.Match(SpeakerVerificationReason.HighConfidenceMatch, requiredMatches: 1, hcRange, hcPriorEnd, hcScore, highConfidence: true);
         }
 
         bool strongUpstream = policy.AllowStrongUpstreamOneVote && progress.StrongUpstreamEvidence;
         bool recentOwnerPrior = progress.HasRecentOwnerPrior;
+        bool allowSubWindowOneVote = progress.CandidateExhausted || strongUpstream;
         if (summary.RejectedWindows == 0 && !summary.HasEchoDominatedEvidence && (strongUpstream || recentOwnerPrior) && speechSufficientOrFocus &&
-            TrySelectPositiveSource(in summary, hasCompactedScored, requireHighConfidence: false, out SpeakerSampleRange pRange, out long pPriorEnd, out SpeakerWindowScore pScore))
+            TrySelectPositiveSource(
+                in summary,
+                hasCompactedScored,
+                requireHighConfidence: false,
+                allowSubWindowOneVote,
+                out SpeakerSampleRange pRange,
+                out long pPriorEnd,
+                out SpeakerWindowScore pScore))
         {
             return SpeakerEvaluationDecision.Match(
                 strongUpstream ? SpeakerVerificationReason.StrongUpstreamMatch : SpeakerVerificationReason.RecentOwnerPriorMatch,
@@ -56,6 +71,7 @@ internal static class SpeakerDecisionPolicy
         if ((strongUpstream || recentOwnerPrior)
             && speechSufficientOrFocus
             && hasCompactedScored
+            && (summary.Compacted.IsFullWindow || allowSubWindowOneVote)
             && summary.Compacted.HasEchoMasking
             && summary.Compacted.IsMatch
             && !summary.Compacted.Score.IsEchoDominated)
@@ -85,7 +101,7 @@ internal static class SpeakerDecisionPolicy
             bool sufficientCompactedEvidence = progress.CandidateExhausted
                 || summary.Compacted.CompactedSpeechSamples >= fullCoverageSpeech
                 || summary.MatchedWindows >= policy.RequiredMatches
-                || summary.Compacted.Score.LogLikelihoodRatio >= earlyLlrTarget;
+                || (summary.Compacted.IsFullWindow && summary.Compacted.Score.LogLikelihoodRatio >= earlyLlrTarget);
             if (sufficientCompactedEvidence)
                 return SpeakerEvaluationDecision.Match(SpeakerVerificationReason.CompactedUtteranceMatch, requiredMatches: 1, summary.Compacted.Range, summary.Compacted.Range.EndSampleExclusive, summary.Compacted.Score);
         }
@@ -252,6 +268,7 @@ internal static class SpeakerDecisionPolicy
                 LogLikelihoodRatio = summary.CumulativeLlr,
                 CompetitorScore = summary.HasBestScore ? summary.BestWindowScore.CompetitorScore : float.NaN,
                 OrthogonalOwnerScore = summary.HasBestScore ? summary.BestWindowScore.OrthogonalOwnerScore : float.NaN,
+                RawCosineScore = summary.HasBestScore ? summary.BestWindowScore.RawCosineScore : float.NaN,
             };
         }
 
@@ -291,7 +308,8 @@ internal static class SpeakerDecisionPolicy
                     LatestEvaluatedWindowStartSample: summary.LatestEvaluatedWindowStartSample,
                     LogLikelihoodRatio: decision.ReportedScore.LogLikelihoodRatio,
                     CompetitorScore: decision.ReportedScore.CompetitorScore,
-                    OrthogonalOwnerScore: decision.ReportedScore.OrthogonalOwnerScore);
+                    OrthogonalOwnerScore: decision.ReportedScore.OrthogonalOwnerScore,
+                    RawCosineScore: decision.ReportedScore.RawCosineScore);
 
             case SpeakerVerificationStatus.InsufficientEvidence:
                 return SpeakerVerificationResult.InsufficientEvidence(
@@ -315,6 +333,7 @@ internal static class SpeakerDecisionPolicy
                     LogLikelihoodRatio = summary.CumulativeLlr,
                     CompetitorScore = decision.HasReportedScore ? decision.ReportedScore.CompetitorScore : float.NaN,
                     OrthogonalOwnerScore = decision.HasReportedScore ? decision.ReportedScore.OrthogonalOwnerScore : float.NaN,
+                    RawCosineScore = decision.HasReportedScore ? decision.ReportedScore.RawCosineScore : float.NaN,
                 };
 
             default:
@@ -375,6 +394,7 @@ internal static class SpeakerDecisionPolicy
         in SpeakerEvidenceSummary summary,
         bool hasCompactedScored,
         bool requireHighConfidence,
+        bool allowSubWindowCompacted,
         out SpeakerSampleRange supportingRange,
         out long priorEvidenceEnd,
         out SpeakerWindowScore score)
@@ -387,7 +407,9 @@ internal static class SpeakerDecisionPolicy
             return true;
         }
 
-        if (hasCompactedScored && (requireHighConfidence ? summary.Compacted.IsHighConfidence : summary.Compacted.IsMatch))
+        if (hasCompactedScored
+            && (summary.Compacted.IsFullWindow || allowSubWindowCompacted)
+            && (requireHighConfidence ? summary.Compacted.IsHighConfidence : summary.Compacted.IsMatch))
         {
             supportingRange = summary.Compacted.Range;
             priorEvidenceEnd = summary.Compacted.Range.EndSampleExclusive;
