@@ -40,6 +40,7 @@
   <Folder Name="/Test/">
     <Project Path="Test/VoiceBox.Assistant.AecChallenge.Benchmark/VoiceBox.Assistant.AecChallenge.Benchmark.csproj" />
     <Project Path="Test/VoiceBox.Assistant.Conversation.Tests/VoiceBox.Assistant.Conversation.Tests.csproj" />
+    <Project Path="Test/VoiceBox.Assistant.Speaker.Benchmark/VoiceBox.Assistant.Speaker.Benchmark.csproj" />
     <Project Path="Test/VoiceBox.Assistant.Tests/VoiceBox.Assistant.Tests.csproj" />
   </Folder>
   <Folder Name="/Solution Items/">
