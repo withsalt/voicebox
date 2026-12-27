@@ -10,4 +10,5 @@ internal sealed record SpeakerComparisonReport(
     IReadOnlyList<string> ComparabilityNotes,
     IReadOnlyList<SpeakerComparisonRunHeader> Runs,
     IReadOnlyList<SpeakerComparisonSliceRow> SliceRows,
-    IReadOnlyList<SpeakerComparisonTrialDiff> NotableTrialDiffs);
+    IReadOnlyList<SpeakerComparisonTrialDiff> NotableTrialDiffs,
+    IReadOnlyList<string>? ConfigurationDiffs = null);

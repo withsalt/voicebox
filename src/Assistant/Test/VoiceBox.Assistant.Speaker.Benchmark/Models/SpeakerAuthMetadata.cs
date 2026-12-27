@@ -17,4 +17,11 @@ internal sealed record SpeakerAuthMetadata(
     string? CohortSha256,
     string ExecutionProvider,
     bool SpeakerConditionedDtdEnabled,
-    bool LinearAecForSpeakerEnabled);
+    bool LinearAecForSpeakerEnabled,
+    string EvalLevel = "Component",
+    string EnrollmentProtocol = "production-aligned",
+    int InferenceTimeoutMs = 150,
+    bool RealVadEnabled = false,
+    bool RealKwsEnabled = false,
+    bool RecentOwnerPriorEnabled = true,
+    bool SessionOwnerAdaptationEnabled = true);

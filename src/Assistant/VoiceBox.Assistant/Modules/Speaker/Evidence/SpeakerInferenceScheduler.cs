@@ -34,6 +34,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
     private int _queuedPrefetchCount;
     private bool _competitorQueued;
     private bool _echoCompetitorQueued;
+    private int _executingJob;
 
     public SpeakerInferenceScheduler(
         SpeakerInferenceExecutor executor,
@@ -63,6 +64,15 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
     }
 
     public bool IsStarted => Volatile.Read(ref _isRunning) != 0;
+
+    internal bool IsIdle
+    {
+        get
+        {
+            lock (_lock)
+                return _queue.Count == 0 && Volatile.Read(ref _executingJob) == 0;
+        }
+    }
 
     public void Start()
     {
@@ -412,6 +422,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                         _competitorQueued = false;
                     else if (next.Value.Job.Mode == SpeakerInferenceMode.CompetitorEcho)
                         _echoCompetitorQueued = false;
+                    Volatile.Write(ref _executingJob, 1);
                     queueDepth = _queue.Count;
                 }
             }
@@ -426,7 +437,8 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
 
             if (queued.Job.Mode is SpeakerInferenceMode.CompetitorRender or SpeakerInferenceMode.CompetitorEcho)
             {
-                _executor.ExecuteCompetitorJob(queued.Job, scratch);
+                try { _executor.ExecuteCompetitorJob(queued.Job, scratch); }
+                finally { Volatile.Write(ref _executingJob, 0); }
                 continue;
             }
 
@@ -466,6 +478,7 @@ internal sealed class SpeakerInferenceScheduler : IDisposable
                 completedAt = Stopwatch.GetTimestamp();
                 _diagnostics?.RecordInferenceCompleted(completedAt - started);
                 RemoveCompletedCandidateWindows(queued.Job, cacheGeneration);
+                Volatile.Write(ref _executingJob, 0);
                 _cache.Pulse();
             }
 

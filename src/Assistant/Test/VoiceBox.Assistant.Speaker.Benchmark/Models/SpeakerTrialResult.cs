@@ -40,4 +40,11 @@ internal sealed record SpeakerTrialResult(
     double MaxInferenceMs,
     double TotalWallMs,
     string? Error = null,
-    string? Tag = null);
+    string? Tag = null,
+    string Split = "test",
+    double SourceDurationMs = 0,
+    bool? WarmupTurn1Matched = null,
+    bool? UpstreamDetected = null,
+    bool GatedAccepted = false,
+    int FalseAcceptEventCount = 0,
+    string? PairedGroupId = null);

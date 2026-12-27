@@ -37,7 +37,7 @@ internal static class DatasetCorpusScanner
         ScanThchs30Test(kwsRoot, speakers);
         ScanMobvoiPTest(kwsRoot, speakers);
         Scan3DSpeakerTest(spkRoot, speakers);
-        List<string> excludedAliSessions = ScanAliMeetingTest(spkRoot, speakers);
+        List<string> excludedAliSessions = ScanAliMeetingTest(spkRoot, speakers, out List<ScannedMeetingOverlapSegment> aliMultiOverlap);
         if (!string.IsNullOrWhiteSpace(options.CustomRealRoot) && Directory.Exists(options.CustomRealRoot))
             ScanCustomReal(options.CustomRealRoot, speakers);
 
@@ -46,8 +46,8 @@ internal static class DatasetCorpusScanner
         List<string> dnsTestNoises = ScanHashedBucketWavs(Path.Combine(kwsRoot, "ICASSP_2021_DNS_Challenge", "datasets", "datasets", "noise"), kwsRoot, modulo: 20, bucket: 0, limit: 160);
         List<string> musanNoises = ScanHashedBucketWavs(Path.Combine(kwsRoot, "musan", "noise"), kwsRoot, modulo: 20, bucket: 0, limit: 60);
         List<string> musanMusic = ScanHashedBucketWavs(Path.Combine(kwsRoot, "musan", "music"), kwsRoot, modulo: 20, bucket: 0, limit: 60);
-        List<string> wenetFarEnd = ScanWenetSpeechTestBucket(spkRoot, modulo: 20, bucket: 0, limit: 220);
-        List<ScannedRealEchoPair> aecRealEcho = ScanAecChallengeRealEcho(spkRoot, limit: 180);
+        List<string> wenetFarEnd = ScanWenetSpeechTestBucket(spkRoot, modulo: 20, bucket: 0, limit: 350);
+        List<ScannedRealEchoPair> aecRealEcho = ScanAecChallengeRealEcho(spkRoot, limit: 320);
 
         return new ScannedDatasetPool(
             speakers,
@@ -60,7 +60,8 @@ internal static class DatasetCorpusScanner
             wenetFarEnd,
             aecRealEcho,
             excludedRamcSessions,
-            excludedAliSessions);
+            excludedAliSessions,
+            aliMultiOverlap);
     }
 
     private static void ScanCnCeleb1Eval(string spkRoot, Dictionary<string, ScannedSpeaker> speakers)
@@ -243,14 +244,14 @@ internal static class DatasetCorpusScanner
                 if (overlaps)
                     continue;
 
-                var utt = new ScannedUtterance($"ramc:{sessId}:{i:D4}", wavPath, s, e, dur, ChannelIndex: 0, Genre: "dialog", SessionId: sessId);
-                if (dur is >= 0.22 and <= 0.78)
+                var utt = new ScannedUtterance($"magicdata_ramc:{sessId}:{i:D4}", wavPath, s, e, dur, ChannelIndex: 0, Genre: "dialog", SessionId: sessId);
+                if (dur is >= 0.25 and <= 0.80)
                 {
                     if (!shortBySpk.TryGetValue(spk, out List<ScannedUtterance>? list))
                         shortBySpk[spk] = list = [];
                     list.Add(utt);
                 }
-                else if (dur is >= 1.20 and <= 6.50)
+                else if (dur is >= 1.20 and <= 4.80)
                 {
                     if (!normalBySpk.TryGetValue(spk, out List<ScannedUtterance>? list))
                         normalBySpk[spk] = list = [];
@@ -267,10 +268,11 @@ internal static class DatasetCorpusScanner
             List<ScannedUtterance> shorts = shortBySpk.GetValueOrDefault(spk) ?? [];
             if (normals.Count < 10)
                 continue;
-            string key = $"ramc:{spk}";
+            // Canonical speaker key matches "{Corpus}:{RawSpeakerId}" unconditionally.
+            string key = $"magicdata_ramc:{spk}";
             List<string> partners = adj.TryGetValue(spk, out HashSet<string>? nbs)
                 ? nbs.Where(nb => testSpeakers.Contains(nb) && (normalBySpk.GetValueOrDefault(nb)?.Count ?? 0) >= 10)
-                    .Select(static nb => $"ramc:{nb}")
+                    .Select(static nb => $"magicdata_ramc:{nb}")
                     .OrderBy(static p => p, StringComparer.Ordinal)
                     .ToList()
                 : [];
@@ -428,7 +430,7 @@ internal static class DatasetCorpusScanner
         {
             if (utts.Count < 15)
                 continue;
-            string key = $"mobvoi:{rawId}";
+            string key = $"mobvoi_ptest:{rawId}";
             speakers[key] = new ScannedSpeaker(key, "mobvoi_ptest", rawId, gender, utts, [], [], []);
         }
     }
@@ -450,17 +452,18 @@ internal static class DatasetCorpusScanner
                 string? dev = m.Success ? $"Device{m.Groups[1].Value}" : null;
                 string? dist = m.Success ? $"Distance{m.Groups[2].Value}" : null;
                 string? dial = m.Success ? $"Dialect{m.Groups[3].Value}" : null;
-                utts.Add(new ScannedUtterance($"3dspeaker:{rawId}:{stem}", file, 0, -1, 0, Genre: "multi_device", Device: dev, Distance: dist, Dialect: dial));
+                utts.Add(new ScannedUtterance($"3dspeaker_test:{rawId}:{stem}", file, 0, -1, 0, Genre: "multi_device", Device: dev, Distance: dist, Dialect: dial));
             }
             if (utts.Count < 10)
                 continue;
-            string key = $"3dspeaker:{rawId}";
+            string key = $"3dspeaker_test:{rawId}";
             speakers[key] = new ScannedSpeaker(key, "3dspeaker_test", rawId, "U", utts, [], [], []);
         }
     }
 
-    private static List<string> ScanAliMeetingTest(string spkRoot, Dictionary<string, ScannedSpeaker> speakers)
+    private static List<string> ScanAliMeetingTest(string spkRoot, Dictionary<string, ScannedSpeaker> speakers, out List<ScannedMeetingOverlapSegment> multiOverlapSegments)
     {
+        multiOverlapSegments = [];
         string aliRoot = Path.Combine(spkRoot, "AliMeeting", "Test_Ali");
         string farAudDir = Path.Combine(aliRoot, "Test_Ali_far", "audio_dir");
         string farTgDir = Path.Combine(aliRoot, "Test_Ali_far", "textgrid_dir");
@@ -522,7 +525,7 @@ internal static class DatasetCorpusScanner
                         if (ovEnd > ovStart)
                         {
                             overlapDur += ovEnd - ovStart;
-                            partner ??= $"alimeeting:{sessionPrefix}:{allTurns[j].Spk}";
+                            partner ??= $"alimeeting_test:{sessionPrefix}_{allTurns[j].Spk}";
                         }
                     }
 
@@ -532,7 +535,7 @@ internal static class DatasetCorpusScanner
                         if (nearEnroll.Count < 10)
                         {
                             nearEnroll.Add(new ScannedUtterance(
-                                $"alimeeting:{sessionPrefix}:{tierSpk}:near:{i:D4}",
+                                $"alimeeting_test:{sessionPrefix}:{tierSpk}:near:{i:D4}",
                                 nearWav,
                                 s,
                                 clippedEnd,
@@ -544,7 +547,7 @@ internal static class DatasetCorpusScanner
                         else if (farClean.Count < 12)
                         {
                             farClean.Add(new ScannedUtterance(
-                                $"alimeeting:{sessionPrefix}:{tierSpk}:far_clean:{i:D4}",
+                                $"alimeeting_test:{sessionPrefix}:{tierSpk}:far_clean:{i:D4}",
                                 farWav,
                                 s,
                                 clippedEnd,
@@ -557,7 +560,7 @@ internal static class DatasetCorpusScanner
                     else if (overlapDur >= 0.40 && overlapDur <= clippedDur * 0.75 && farOverlap.Count < 10)
                     {
                         farOverlap.Add(new ScannedUtterance(
-                            $"alimeeting:{sessionPrefix}:{tierSpk}:far_overlap:{i:D4}",
+                            $"alimeeting_test:{sessionPrefix}:{tierSpk}:far_overlap:{i:D4}",
                             farWav,
                             s,
                             clippedEnd,
@@ -567,12 +570,29 @@ internal static class DatasetCorpusScanner
                             SessionId: sessionPrefix,
                             IsOverlap: true,
                             OverlapPartnerSpeakerId: partner));
+                        var participants = new HashSet<string>(StringComparer.Ordinal) { $"alimeeting_test:{sessionPrefix}_{tierSpk}" };
+                        for (int j = 0; j < allTurns.Count; j++)
+                        {
+                            if (allTurns[j].Start < clippedEnd && allTurns[j].End > s)
+                                participants.Add($"alimeeting_test:{sessionPrefix}_{allTurns[j].Spk}");
+                        }
+                        if (participants.Count >= 2 && multiOverlapSegments.Count < 400)
+                        {
+                            multiOverlapSegments.Add(new ScannedMeetingOverlapSegment(
+                                $"ali_ov:{sessionPrefix}:{tierSpk}:{i:D4}",
+                                sessionPrefix,
+                                farWav,
+                                s,
+                                clippedEnd,
+                                participants.OrderBy(static x => x, StringComparer.Ordinal).ToList()));
+                        }
                     }
                 }
 
                 if (nearEnroll.Count >= 5 && (farClean.Count >= 2 || farOverlap.Count >= 2))
                 {
-                    string key = $"alimeeting:{sessionPrefix}:{tierSpk}";
+                    string rawSpk = $"{sessionPrefix}_{tierSpk}";
+                    string key = $"alimeeting_test:{rawSpk}";
                     sessionSpkKeys.Add(key);
                     pendingSpks[key] = (nearEnroll, farClean, farOverlap);
                 }
@@ -585,7 +605,7 @@ internal static class DatasetCorpusScanner
                 combined.AddRange(parts.FarClean);
                 combined.AddRange(parts.FarOverlap);
                 List<string> partners = sessionSpkKeys.Where(k => k != key).ToList();
-                string rawSpk = key.Split(':')[^1];
+                string rawSpk = key["alimeeting_test:".Length..];
                 speakers[key] = new ScannedSpeaker(key, "alimeeting_test", rawSpk, "U", combined, [], partners, [sessionPrefix]);
             }
         }
@@ -606,15 +626,39 @@ internal static class DatasetCorpusScanner
                     continue;
                 foreach (string f in Directory.EnumerateFiles(roleDir, "*.wav").OrderBy(static p => p, StringComparer.Ordinal))
                 {
-                    utts.Add(new ScannedUtterance($"custom:{rawId}:{role}:{Path.GetFileNameWithoutExtension(f)}", f, 0, -1, 0, Genre: role));
+                    utts.Add(new ScannedUtterance($"custom_real:{rawId}:{role}:{Path.GetFileNameWithoutExtension(f)}", f, 0, -1, 0, Genre: role));
                 }
             }
             if (utts.Count > 0)
             {
-                string key = $"custom:{rawId}";
+                string key = $"custom_real:{rawId}";
                 speakers[key] = new ScannedSpeaker(key, "custom_real", rawId, "U", utts, [], [], []);
             }
         }
+    }
+
+    public static string ExtractPhysicalRoomId(string fullRirPath, string spkRoot, string kwsRoot)
+    {
+        string normalized = Path.GetFullPath(fullRirPath).Replace('\\', '/');
+        string butRoot = Path.GetFullPath(Path.Combine(spkRoot, "BUT_ReverbDB_rel_19_06_RIR-Only")).Replace('\\', '/').TrimEnd('/') + "/";
+        if (normalized.StartsWith(butRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            string rel = normalized[butRoot.Length..];
+            int slash = rel.IndexOf('/');
+            string room = slash > 0 ? rel[..slash] : rel;
+            return $"but:{room}";
+        }
+
+        string dnsRoot = Path.GetFullPath(Path.Combine(kwsRoot, "ICASSP_2021_DNS_Challenge")).Replace('\\', '/').TrimEnd('/') + "/";
+        if (normalized.StartsWith(dnsRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            string rel = normalized[dnsRoot.Length..];
+            string? dir = Path.GetDirectoryName(rel)?.Replace('\\', '/');
+            string roomFolder = string.IsNullOrWhiteSpace(dir) ? Path.GetFileNameWithoutExtension(rel) : dir;
+            return $"dns:{roomFolder}";
+        }
+
+        return $"room:{Path.GetFileNameWithoutExtension(fullRirPath)}";
     }
 
     private static List<string> ScanButTestRirs(string spkRoot, out List<string> roomsUsed)
@@ -698,28 +742,50 @@ internal static class DatasetCorpusScanner
             return [];
 
         var pairs = new List<ScannedRealEchoPair>();
-        string[] subSets = ["test_set_icassp2022", "blind_test_set_icassp2022", "blind_test_set_icassp2023", "blind_test_set", "test_set"];
-        foreach (string sub in subSets)
+        string[] dedicatedSubSets = ["test_set_icassp2022", "blind_test_set_icassp2022", "blind_test_set_icassp2023", "blind_test_set", "test_set"];
+        foreach (string sub in dedicatedSubSets)
         {
             string subDir = Path.Combine(aecRoot, sub);
             if (!Directory.Exists(subDir))
                 continue;
-            foreach (string micPath in Directory.EnumerateFiles(subDir, "*_mic.wav", SearchOption.AllDirectories).OrderBy(static p => p, StringComparer.Ordinal))
-            {
-                string lower = micPath.ToLowerInvariant();
-                if (!lower.Contains("farend", StringComparison.Ordinal) && !lower.Contains("fst", StringComparison.Ordinal))
-                    continue;
-                string lpbPath = micPath[..^"_mic.wav".Length] + "_lpb.wav";
-                if (!File.Exists(lpbPath))
-                    continue;
-                if (!WaveAudioCodec.TryGetWaveInfo(micPath, out _, out _, out double dur) || dur < 3.0)
-                    continue;
-                string pairId = $"{sub}:{Path.GetFileNameWithoutExtension(micPath)[..^4]}";
-                pairs.Add(new ScannedRealEchoPair(pairId, sub, micPath, lpbPath, dur));
-            }
+            CollectAecFarendPairs(subDir, sub, useTestBucket: false, pairs);
+        }
+
+        // If dedicated blind/test subsets are absent, carve a deterministic 10% session-disjoint test bucket from datasets/real.
+        if (pairs.Count < limit)
+        {
+            string realDir = Path.Combine(aecRoot, "real");
+            if (Directory.Exists(realDir))
+                CollectAecFarendPairs(realDir, "real", useTestBucket: true, pairs);
         }
 
         return DeterministicHash.StableShuffle(pairs, DeterministicHash.StableSeed(20261226, "aec_real_echo")).Take(limit).ToList();
+    }
+
+    private static void CollectAecFarendPairs(string subDir, string subName, bool useTestBucket, List<ScannedRealEchoPair> pairs)
+    {
+        foreach (string micPath in Directory.EnumerateFiles(subDir, "*_mic.wav", SearchOption.AllDirectories).OrderBy(static p => p, StringComparer.Ordinal))
+        {
+            string lower = Path.GetFileName(micPath).ToLowerInvariant();
+            if (!lower.Contains("farend", StringComparison.Ordinal) && !lower.Contains("fst", StringComparison.Ordinal))
+                continue;
+            string lpbPath = micPath[..^"_mic.wav".Length] + "_lpb.wav";
+            if (!File.Exists(lpbPath))
+                continue;
+
+            string stem = Path.GetFileNameWithoutExtension(micPath)[..^4];
+            if (useTestBucket)
+            {
+                int sep = stem.IndexOf("_farend", StringComparison.OrdinalIgnoreCase);
+                string sessionId = sep > 0 ? stem[..sep] : stem;
+                if (DeterministicHash.StableBucket($"aec_real_session:{sessionId}", 10) != 9)
+                    continue;
+            }
+
+            if (!WaveAudioCodec.TryGetWaveInfo(micPath, out _, out _, out double dur) || dur < 3.0)
+                continue;
+            pairs.Add(new ScannedRealEchoPair($"{subName}:{stem}", subName, micPath, lpbPath, dur));
+        }
     }
 
     private static Dictionary<string, List<(double Start, double End, string Text)>> ParseTextGridTiers(string path)

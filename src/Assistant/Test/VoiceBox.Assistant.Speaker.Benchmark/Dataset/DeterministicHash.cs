@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using VoiceBox.Assistant.Speaker.Benchmark.Audio;
+using VoiceBox.Assistant.Speaker.Benchmark.Models;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Dataset;
 
@@ -44,6 +46,19 @@ internal static class DeterministicHash
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+    }
+
+    public static string ComputePcm16Sha256(string wavPath)
+    {
+        WaveAudioData audio = WaveAudioCodec.LoadMono(wavPath, SpeakerBenchmarkOptions.TargetSampleRate);
+        float[] samples = audio.Samples;
+        var bytes = new byte[samples.Length * sizeof(short)];
+        for (int i = 0; i < samples.Length; i++)
+        {
+            short pcm = (short)Math.Clamp(Math.Round(samples[i] * 32767.0), short.MinValue, short.MaxValue);
+            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(i * sizeof(short), sizeof(short)), pcm);
+        }
+        return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     }
 
     public static string ComputeTextSha256(string text)

@@ -19,4 +19,6 @@ internal sealed record SpeakerBenchmarkReport(
     SpeakerSliceMetrics Overall,
     IReadOnlyList<SpeakerSliceMetrics> ScenarioSlices,
     IReadOnlyList<SpeakerSliceMetrics> DetailedSlices,
-    IReadOnlyList<SpeakerTrialResult> Trials);
+    IReadOnlyList<SpeakerTrialResult> Trials,
+    SpeakerEnrollmentAudit? EnrollmentAudit = null,
+    SpeakerSliceMetrics? OverallHumanImpostor = null);

@@ -175,6 +175,8 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
 
     public SpeakerVerificationDiagnostics Diagnostics => _diagnostics;
 
+    internal bool HasPendingBackgroundWork => !_scheduler.IsIdle;
+
     public SpeakerCompetitorBank Competitors => _competitors;
 
     public bool HasEnrolledChannelMeanPrior { get; }

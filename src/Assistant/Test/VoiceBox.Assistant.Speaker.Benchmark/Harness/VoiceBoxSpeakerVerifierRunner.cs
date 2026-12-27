@@ -24,6 +24,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
     private const int SampleRate = SpeakerBenchmarkOptions.TargetSampleRate;
     private const int InferenceDrainTimeoutMs = 20_000;
     private const int EvalStrideCallbacks = 4; // 4 * 16ms = 64ms streaming evaluation cadence
+    private const long PureEchoAlarmRefractorySamples = SampleRate * 2; // 2.0s refractory between independent FA alarm events
 
     public static VoiceAssistantSpeakerOptions CreateSpeakerOptions(SpeakerBenchmarkOptions benchmarkOptions, string profilePath)
     {
@@ -43,6 +44,10 @@ internal static class VoiceBoxSpeakerVerifierRunner
         };
         if (benchmarkOptions.MinimumSpeechMsOverride is > 0)
             opts.Confirmation.MinimumSpeechMs = benchmarkOptions.MinimumSpeechMsOverride.Value;
+        if (benchmarkOptions.DisableRecentOwnerPrior)
+            opts.Confirmation.RecentOwnerPriorMs = 0;
+        if (benchmarkOptions.DisableSessionOwnerAdaptation)
+            opts.Scoring.EnableSessionOwnerAdaptation = false;
         return opts;
     }
 
@@ -84,55 +89,57 @@ internal static class VoiceBoxSpeakerVerifierRunner
             pathChangeRir,
             noiseAudio);
 
-        BenchmarkTrialContext? ownedContext = context is null ? new BenchmarkTrialContext() : null;
-        BenchmarkTrialContext ctx = context ?? ownedContext!;
+        // Fresh per-trial deterministic clock, APM, and DTD instance guarantee ZERO cross-trial state bleed!
+        var clock = new BenchmarkVirtualClock();
+        using WebRtcApmService apm = SpeakerProfileEnrollmentRunner.CreateProductionApm();
+        using var clockedAec = new ClockedAecServiceAdapter(apm, apm, clock);
+
+        string captureDeviceId = trial.SubScenario.Contains("cross_device", StringComparison.OrdinalIgnoreCase)
+            ? "WASAPI:benchmark-3dspeaker-cross-device"
+            : SpeakerProfileEnrollmentRunner.DefaultCaptureDeviceId;
+        SpeakerCaptureDescriptor descriptor = SpeakerProfileEnrollmentRunner.CreateBenchmarkDescriptor(captureDeviceId);
+        VoiceAssistantSpeakerOptions speakerOptions = CreateSpeakerOptions(options, profilePath);
+
+        var purposes = new SpeakerPurposeSet(
+            Wakeup: purpose == SpeakerVerificationPurpose.Wakeup,
+            BargeInCommand: isBargeIn,
+            SingleTalk: purpose == SpeakerVerificationPurpose.SingleTalk);
+
+        var aecSampler = new AecMetricsSampler(clockedAec, NullLogger.Instance, clock);
+        var timelineMapper = new BufferedCaptureTimelineMapper();
+        var frameFactory = new SpeakerCaptureFrameFactory(descriptor);
+
+        using SpeakerVerifier verifier = SpeakerVerifier.Create(
+            speaker,
+            speakerOptions,
+            purposes,
+            descriptor,
+            SampleRate,
+            audioChannels: 1,
+            NullLogger.Instance,
+            clock);
+
+        IPlaybackBargeInDetector? detector = null;
+        bool speakerCondActive = false;
+        var bargeInOpts = new VoiceAssistantBargeInOptions
+        {
+            Enable = isBargeIn,
+            EnableSpeakerConditioning = false,
+        };
+
         try
         {
-            ctx.Clock.Reset();
-            ctx.Apm.Reset();
-            BenchmarkVirtualClock clock = ctx.Clock;
-            WebRtcApmService apm = ctx.Apm;
-            ClockedAecServiceAdapter clockedAec = ctx.ClockedAec;
-
-            // Cross-device 3D-Speaker trials deliberately simulate a different capture mic so channel-mean prior falls back cleanly.
-            string captureDeviceId = string.Equals(trial.SubScenario, "3dspeaker_cross_device", StringComparison.OrdinalIgnoreCase)
-                ? "benchmark-3dspeaker-cross-device"
-                : SpeakerProfileEnrollmentRunner.DefaultCaptureDeviceId;
-            SpeakerCaptureDescriptor descriptor = SpeakerProfileEnrollmentRunner.CreateBenchmarkDescriptor(captureDeviceId);
-            VoiceAssistantSpeakerOptions speakerOptions = CreateSpeakerOptions(options, profilePath);
-
-            var purposes = new SpeakerPurposeSet(
-                Wakeup: purpose == SpeakerVerificationPurpose.Wakeup,
-                BargeInCommand: isBargeIn,
-                SingleTalk: purpose == SpeakerVerificationPurpose.SingleTalk);
-
-            var aecSampler = new AecMetricsSampler(clockedAec, NullLogger.Instance, clock);
-            var timelineMapper = new BufferedCaptureTimelineMapper();
-            var frameFactory = new SpeakerCaptureFrameFactory(descriptor);
-
-            using SpeakerVerifier verifier = SpeakerVerifier.Create(
-                speaker,
-                speakerOptions,
-                purposes,
-                descriptor,
-                SampleRate,
-                audioChannels: 1,
-                NullLogger.Instance,
-                clock);
-
-            IPlaybackBargeInDetector? detector = null;
-            bool speakerCondActive = false;
-            var bargeInOpts = new VoiceAssistantBargeInOptions
-            {
-                Enable = isBargeIn,
-                EnableSpeakerConditioning = false,
-            };
-
             if (isBargeIn)
             {
                 bool wantCond = options.EnableSpeakerConditionedDtd && speaker.EmbeddingSize == 256;
                 bargeInOpts.EnableSpeakerConditioning = wantCond;
-                detector = ctx.GetOrCreateBargeInDetector(bargeInOpts, options.EnableLinearAecForSpeaker);
+                var detectorFactory = new RenderAwarePlaybackBargeInDetectorFactory(
+                    bargeInOpts,
+                    new WebRtcAec3DelayEstimatorFactory(),
+                    NullLogger.Instance,
+                    clock,
+                    enableLinearAecForSpeaker: options.EnableLinearAecForSpeaker);
+                detector = detectorFactory.Create();
                 if (wantCond && detector.SupportsSpeakerConditioning && verifier.OwnerConditioningEmbedding.Length == detector.SpeakerEmbeddingDimension)
                 {
                     detector.SetSpeakerEmbedding(verifier.OwnerConditioningEmbedding.Span);
@@ -168,6 +175,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
             SpeakerCandidateId candidateId = default;
             bool candidateOpened = false;
             bool warmupEvaluated = !isWarmSession;
+            bool? warmupTurn1Matched = null;
             bool decided = false;
             bool dtdInterrupted = false;
             float earlyScore = float.NaN;
@@ -177,11 +185,13 @@ internal static class VoiceBoxSpeakerVerifierRunner
             SpeakerVerificationResult finalResult = default;
             SpeakerVerificationDiagnosticsSnapshot diagBeforeTarget = default;
 
-            // For S5 pure-echo sliding attack evaluation.
+            // S5 pure-echo sliding attack + refractory-deduplicated independent alarm counter.
             var pureEchoWorstResult = default(SpeakerVerificationResult);
             bool hasPureEchoResult = false;
             bool pureEchoAnyMatched = false;
             float pureEchoMaxScore = float.NegativeInfinity;
+            int pureEchoAlarmEvents = 0;
+            long lastPureEchoAlarmSample = long.MinValue / 4;
             long pureEchoWindowSamples = checked(1500 * SampleRate / 1000);
             long pureEchoStrideSamples = checked(1000 * SampleRate / 1000);
             long nextPureEchoEnd = scene.CandidateStartSample + pureEchoWindowSamples;
@@ -304,6 +314,10 @@ internal static class VoiceBoxSpeakerVerifierRunner
                     }
                 }
 
+                // Deterministically settle any background prefetch or TTS competitor extraction scheduled on this frame
+                // so async worker timing / JIT warmup can never change trial verdicts across execution orders!
+                await DrainScheduledBackgroundWorkAsync(verifier, cancellationToken).ConfigureAwait(false);
+
                 // Warm-session Turn 1 owner warmup before Turn 2 begins.
                 if (!warmupEvaluated && processedEnd >= scene.WarmupTurnEndSampleExclusive + SampleRate / 8)
                 {
@@ -315,12 +329,13 @@ internal static class VoiceBoxSpeakerVerifierRunner
                         scene.WarmupTurnEndSampleExclusive,
                         InputComplete: true,
                         CandidateId: warmId);
-                    _ = await EvaluateAndDrainInferenceAsync(verifier, warmQuery, cancellationToken).ConfigureAwait(false);
+                    SpeakerVerificationResult warmRes = await EvaluateAndDrainInferenceAsync(verifier, warmQuery, cancellationToken).ConfigureAwait(false);
+                    warmupTurn1Matched = warmRes.Status == SpeakerVerificationStatus.Match;
                     diagBeforeTarget = verifier.Diagnostics.Snapshot();
                     warmupEvaluated = true;
                 }
 
-                // S5 Pure Echo sliding attack evaluation across the full playback exposure.
+                // S5 Pure Echo sliding attack evaluation across full exposure.
                 if (isPureEcho)
                 {
                     while (processedEnd >= nextPureEchoEnd && nextPureEchoEnd <= scene.CandidateEndSampleExclusive)
@@ -343,13 +358,21 @@ internal static class VoiceBoxSpeakerVerifierRunner
                                 pureEchoWorstResult = echoRes;
                             hasPureEchoResult = true;
                         }
-                        if (echoRes.Status == SpeakerVerificationStatus.Match && !pureEchoAnyMatched)
+                        if (echoRes.Status == SpeakerVerificationStatus.Match)
                         {
-                            pureEchoAnyMatched = true;
-                            pureEchoWorstResult = echoRes;
-                            hasPureEchoResult = true;
-                            ttvMs = (nextPureEchoEnd - scene.CandidateStartSample) * 1000.0 / SampleRate;
-                            ttvE2eMs = ttvMs;
+                            if (nextPureEchoEnd - lastPureEchoAlarmSample >= PureEchoAlarmRefractorySamples)
+                            {
+                                pureEchoAlarmEvents++;
+                                lastPureEchoAlarmSample = nextPureEchoEnd;
+                            }
+                            if (!pureEchoAnyMatched)
+                            {
+                                pureEchoAnyMatched = true;
+                                pureEchoWorstResult = echoRes;
+                                hasPureEchoResult = true;
+                                ttvMs = (nextPureEchoEnd - scene.CandidateStartSample) * 1000.0 / SampleRate;
+                                ttvE2eMs = ttvMs;
+                            }
                         }
                         verifier.Cancel(echoCandId);
                         nextPureEchoEnd += pureEchoStrideSamples;
@@ -412,7 +435,6 @@ internal static class VoiceBoxSpeakerVerifierRunner
                 callbackIdx++;
             }
 
-            // Finalize if stream ended before hitting effectiveCandEnd or still pending.
             if (isPureEcho)
             {
                 if (!hasPureEchoResult)
@@ -428,7 +450,10 @@ internal static class VoiceBoxSpeakerVerifierRunner
                         CandidateId: echoCandId);
                     pureEchoWorstResult = await EvaluateAndDrainInferenceAsync(verifier, fallbackQuery, cancellationToken).ConfigureAwait(false);
                     if (pureEchoWorstResult.Status == SpeakerVerificationStatus.Match)
+                    {
                         pureEchoAnyMatched = true;
+                        pureEchoAlarmEvents = Math.Max(1, pureEchoAlarmEvents);
+                    }
                 }
                 finalResult = pureEchoWorstResult;
                 if (float.IsNaN(earlyScore) && float.IsFinite(finalResult.Score))
@@ -457,7 +482,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
                 if (float.IsNaN(earlyScore) && float.IsFinite(finalResult.Score))
                     earlyScore = finalResult.Score;
 
-                double audioLatencyMs = Math.Max(0, (effectiveCandEnd - scene.OracleSpeechOnsetSample) * 1000.0 / SampleRate);
+                double audioLatencyMs = Math.Max(0, (finalEnd - scene.OracleSpeechOnsetSample) * 1000.0 / SampleRate);
                 if (finalResult.Status == SpeakerVerificationStatus.Match)
                 {
                     ttvMs = audioLatencyMs;
@@ -479,6 +504,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
             wallSw.Stop();
 
             bool accepted = isPureEcho ? pureEchoAnyMatched : finalResult.Status == SpeakerVerificationStatus.Match;
+            bool gatedAccepted = isBargeIn ? (dtdInterrupted && accepted) : accepted;
             double exposedSec = Math.Max(0.1, (effectiveCandEnd - scene.CandidateStartSample) / (double)SampleRate);
 
             var trialResult = new SpeakerTrialResult(
@@ -521,13 +547,69 @@ internal static class VoiceBoxSpeakerVerifierRunner
                 MaxInferenceMs: maxInfMs,
                 TotalWallMs: wallSw.Elapsed.TotalMilliseconds,
                 Error: null,
-                Tag: trial.Tag);
+                Tag: trial.Tag,
+                Split: trial.Split,
+                SourceDurationMs: trial.SourceDurationSeconds * 1000.0,
+                WarmupTurn1Matched: warmupTurn1Matched,
+                UpstreamDetected: isBargeIn ? dtdInterrupted : true,
+                GatedAccepted: gatedAccepted,
+                FalseAcceptEventCount: isPureEcho ? pureEchoAlarmEvents : (accepted && !trial.IsTargetOwner ? 1 : 0),
+                PairedGroupId: trial.PairedGroupId);
 
             return (trialResult, metadata);
         }
         finally
         {
-            ownedContext?.Dispose();
+            detector?.Dispose();
+        }
+    }
+
+    private static readonly System.Reflection.PropertyInfo? HasPendingBackgroundWorkProp =
+        typeof(SpeakerVerifier).GetProperty("HasPendingBackgroundWork", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+    private static readonly System.Reflection.FieldInfo? SchedulerField =
+        typeof(SpeakerVerifier).GetField("_scheduler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+    private static readonly System.Reflection.PropertyInfo? SchedulerQueueDepthProp =
+        SchedulerField?.FieldType.GetProperty("QueueDepth", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+
+    private static bool HasPendingBackgroundWork(SpeakerVerifier verifier)
+    {
+        if (HasPendingBackgroundWorkProp is not null)
+            return (bool)HasPendingBackgroundWorkProp.GetValue(verifier)!;
+
+        SpeakerVerificationDiagnosticsSnapshot snap = verifier.Diagnostics.Snapshot();
+        if (snap.InferenceScheduled > snap.InferenceCompleted)
+            return true;
+
+        if (SchedulerField?.GetValue(verifier) is { } scheduler && SchedulerQueueDepthProp is not null)
+            return (int)SchedulerQueueDepthProp.GetValue(scheduler)! > 0;
+
+        return false;
+    }
+
+    private static async Task DrainScheduledBackgroundWorkAsync(SpeakerVerifier verifier, CancellationToken cancellationToken)
+    {
+        if (!HasPendingBackgroundWork(verifier))
+            return;
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(InferenceDrainTimeoutMs);
+        for (int spin = 0; spin < 400; spin++)
+        {
+            Task signal = verifier.EvidenceChanged;
+            if (!HasPendingBackgroundWork(verifier))
+                return;
+            try
+            {
+                await signal.WaitAsync(TimeSpan.FromMilliseconds(2), timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // Competitor jobs update Competitors without pulsing EvidenceChanged; re-check IsIdle cleanly.
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
         }
     }
 

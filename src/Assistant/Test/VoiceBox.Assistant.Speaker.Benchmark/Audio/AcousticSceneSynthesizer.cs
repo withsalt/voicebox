@@ -40,8 +40,11 @@ internal static class AcousticSceneSynthesizer
             preparedNear = PrepareNearTrack(nearAudio!, trial.IsRealRecorded ? null : nearRir);
 
         int requiredNearEnd = hasNear ? onsetSample + preparedNear.Length : 0;
+        int targetPureEchoSamples = hasFarEnd && !hasNear && trial.SourceDurationSeconds > 0
+            ? checked((int)Math.Round(trial.SourceDurationSeconds * SampleRate)) + TrailingSilenceSamples
+            : 0;
         int baseMinDuration = hasFarEnd
-            ? Math.Max(checked((trial.WarmupDurationMs + 3500) * SampleRate / 1000), requiredNearEnd + TrailingSilenceSamples)
+            ? Math.Max(targetPureEchoSamples, Math.Max(checked((trial.WarmupDurationMs + 3500) * SampleRate / 1000), requiredNearEnd + TrailingSilenceSamples))
             : Math.Max(SampleRate, requiredNearEnd + TrailingSilenceSamples);
 
         float[] renderTrack = new float[baseMinDuration];
@@ -69,11 +72,14 @@ internal static class AcousticSceneSynthesizer
 
             if (pathChangeEchoRir is { Length: > 0 } && rawFar.Length > SampleRate * 2)
             {
-                // Cross-fade into second room impulse halfway through playback to test echo path change.
+                // Cross-fade into second room impulse during active playback (near speech onset for double-talk, or midpoint for pure echo).
                 float[] secondImpulse = BuildEchoImpulse(pathChangeEchoRir, trial.EchoDelayMs + 12);
                 float[] secondEcho = PartitionedFirConvolver.Convolve(speakerSignal, secondImpulse);
                 ScaleToActiveLevel(secondEcho, echoTargetActive);
-                int switchSample = Math.Min(rawFar.Length / 2, checked(trial.WarmupDurationMs * SampleRate / 1000) + SampleRate);
+                int warmupEndSample = checked(trial.WarmupDurationMs * SampleRate / 1000);
+                int switchSample = hasNear
+                    ? Math.Clamp(onsetSample - SampleRate / 5, warmupEndSample, Math.Max(warmupEndSample, rawFar.Length - SampleRate))
+                    : Math.Min(rawFar.Length / 2, warmupEndSample + SampleRate * 2);
                 int fadeSamples = SampleRate / 10; // 100ms smooth transition
                 int limit = Math.Min(echoTrack.Length, Math.Min(echoConvolved.Length, secondEcho.Length));
                 for (int i = 0; i < limit; i++)

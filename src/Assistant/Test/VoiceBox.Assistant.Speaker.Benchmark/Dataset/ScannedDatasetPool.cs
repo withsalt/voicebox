@@ -11,4 +11,5 @@ internal sealed record ScannedDatasetPool(
     IReadOnlyList<string> WenetTestFarEnd,
     IReadOnlyList<ScannedRealEchoPair> AecRealEchoPairs,
     IReadOnlyList<string> ExcludedRamcSessions,
-    IReadOnlyList<string> ExcludedAliMeetingSessions);
+    IReadOnlyList<string> ExcludedAliMeetingSessions,
+    IReadOnlyList<ScannedMeetingOverlapSegment> AliMeetingMultiOverlap);

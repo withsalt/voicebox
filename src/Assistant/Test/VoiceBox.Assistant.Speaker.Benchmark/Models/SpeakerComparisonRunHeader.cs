@@ -10,4 +10,11 @@ internal sealed record SpeakerComparisonRunHeader(
     string SpeakerProvider,
     string ModelId,
     float EffectiveThreshold,
-    float EffectiveHighConfidenceThreshold);
+    float EffectiveHighConfidenceThreshold,
+    string EvalLevel = "Component",
+    string EnrollmentProtocol = "production-aligned",
+    int WindowSamples = 0,
+    int HopSamples = 0,
+    bool SpeakerConditionedDtdEnabled = false,
+    bool LinearAecForSpeakerEnabled = false,
+    int InferenceTimeoutMs = 150);

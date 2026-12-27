@@ -18,4 +18,6 @@ internal sealed record SpeakerOwnerEntry(
     string? SessionId = null,
     string? PrimaryEnrollDevice = null,
     string? PrimaryEnrollDistance = null,
-    string? PrimaryEnrollDialect = null);
+    string? PrimaryEnrollDialect = null,
+    string CanonicalSpeakerKey = "",
+    string Split = "test");

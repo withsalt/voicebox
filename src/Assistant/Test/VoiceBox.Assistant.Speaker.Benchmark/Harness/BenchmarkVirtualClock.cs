@@ -4,6 +4,9 @@ namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 
 internal sealed class BenchmarkVirtualClock : TimeProvider
 {
+    private const long FixedOriginTimestampTicks = 1_000_000_000L;
+    private static readonly DateTimeOffset FixedOriginUtc = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private readonly object _timerSync = new();
     private readonly HashSet<BenchmarkVirtualTimer> _timers = [];
     private long _timestamp;
@@ -31,8 +34,10 @@ internal sealed class BenchmarkVirtualClock : TimeProvider
 
     public void Reset()
     {
-        Volatile.Write(ref _timestamp, Stopwatch.GetTimestamp());
-        _utcNow = DateTimeOffset.UtcNow;
+        lock (_timerSync)
+            _timers.Clear();
+        Volatile.Write(ref _timestamp, FixedOriginTimestampTicks);
+        _utcNow = FixedOriginUtc;
     }
 
     public void AdvanceSamples(int samples, int sampleRate)

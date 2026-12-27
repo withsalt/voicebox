@@ -28,12 +28,17 @@ internal static class SpeakerAuthMetadataInspector
         ISpeakerService speaker,
         SpeakerVerificationPolicy policy,
         SpeakerBenchmarkOptions options,
-        bool speakerConditionedDtdActive)
+        bool speakerConditionedDtdActive,
+        bool realVadEnabled = false,
+        bool realKwsEnabled = false)
     {
         string algorithmFamily = HasAsNormDefaultThreshold ? "as-norm" : "legacy-cosine";
         string scoreScale = HasAsNormDefaultThreshold ? "z-score" : "cosine";
         string? cohortPath = !string.IsNullOrWhiteSpace(options.CohortPath) ? options.CohortPath : speaker.CohortPath;
         string? cohortSha256 = !string.IsNullOrWhiteSpace(cohortPath) && File.Exists(cohortPath) ? ComputeFileSha256(cohortPath) : null;
+        string enrollProto = options.StrictProductionEnrollment
+            ? (options.AllowEnrollmentFallback ? "production-strict-with-fallback" : "production-strict")
+            : "lenient-legacy";
 
         return new SpeakerAuthMetadata(
             AlgorithmFamily: algorithmFamily,
@@ -52,7 +57,14 @@ internal static class SpeakerAuthMetadataInspector
             CohortSha256: cohortSha256,
             ExecutionProvider: options.ExecutionProvider.ToString(),
             SpeakerConditionedDtdEnabled: speakerConditionedDtdActive,
-            LinearAecForSpeakerEnabled: options.EnableLinearAecForSpeaker);
+            LinearAecForSpeakerEnabled: options.EnableLinearAecForSpeaker,
+            EvalLevel: options.EvalLevel.ToString(),
+            EnrollmentProtocol: enrollProto,
+            InferenceTimeoutMs: options.EvalLevel == SpeakerEvaluationLevel.EndToEnd ? options.InferenceTimeoutMs : 20_000,
+            RealVadEnabled: realVadEnabled,
+            RealKwsEnabled: realKwsEnabled,
+            RecentOwnerPriorEnabled: !options.DisableRecentOwnerPrior,
+            SessionOwnerAdaptationEnabled: !options.DisableSessionOwnerAdaptation);
     }
 
     public static string ComputeFileSha256(string path)

@@ -3,14 +3,17 @@ param(
     [string]$BaselineBranch = "main",
     [string[]]$CandidateBranches = @("HEAD"),
     [string[]]$Providers = @("wespeaker", "campplus"),
-    [ValidateSet("smoke", "full")]
+    [ValidateSet("smoke", "dev", "test", "full")]
     [string]$Suite = "smoke",
-    [string]$DatasetRoot = "E:\ML\Audio\benchmark\VoiceBox-Speaker-Evaluation-v1",
+    [ValidateSet("component", "e2e")]
+    [string]$EvalLevel = "component",
+    [string]$DatasetRoot = "E:\ML\Audio\benchmark\VoiceBox-Speaker-Evaluation-v2",
     [ValidateSet("cpu", "cuda")]
     [string]$ExecutionProvider = "cpu",
     [string]$OutputDir = "",
     [string]$Scenarios = "",
     [int]$MaxTrials = 0,
+    [string]$KwsModelDir = "",
     [switch]$ForcePrepareDataset
 )
 
@@ -52,11 +55,12 @@ function Invoke-BenchRun(
     $csvPath = Join-Path $OutputDir "$Label.csv"
     $mdPath = Join-Path $OutputDir "$Label.md"
 
-    Write-Host "`n>>> Running [$Label] (ref=$RefName, provider=$Provider, suite=$Suite, ep=$ExecutionProvider)..." -ForegroundColor Cyan
+    Write-Host "`n>>> Running [$Label] (ref=$RefName, provider=$Provider, level=$EvalLevel, suite=$Suite, ep=$ExecutionProvider)..." -ForegroundColor Cyan
 
     $runArgs = @(
         "run", "-c", "Release", "--no-build", "--project", $projPath, "--",
         "--mode", "evaluate",
+        "--eval-level", $EvalLevel,
         "--dataset", $DatasetRoot,
         "--suite", $Suite,
         "--provider", $Provider,
@@ -71,6 +75,9 @@ function Invoke-BenchRun(
     }
     if ($MaxTrials -gt 0) {
         $runArgs += @("--max-trials", "$MaxTrials")
+    }
+    if (-not [string]::IsNullOrWhiteSpace($KwsModelDir)) {
+        $runArgs += @("--kws-model-dir", $KwsModelDir)
     }
 
     Push-Location $WorkingRoot

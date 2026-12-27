@@ -34,4 +34,10 @@ internal sealed record SpeakerTrialCase(
     int WarmupDurationMs,
     bool StrongUpstreamEvidence,
     double SourceDurationSeconds,
-    string? Tag = null);
+    string? Tag = null,
+    string Split = "test",
+    string? NearRirRoomId = null,
+    double? NearRirDrrDb = null,
+    string? EchoRirRoomId = null,
+    double? EchoRirDrrDb = null,
+    string? PairedGroupId = null);

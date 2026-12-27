@@ -569,6 +569,31 @@ public sealed class RenderAwareDelayAlignmentTests
         return output;
     }
 
+    [Fact]
+    public void ResetStreamClearsStaleExternalDelayHint()
+    {
+        var clock = new ManualTimeProvider();
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), new StubDtd(), delayEstimator: null, logger: null, timeProvider: clock);
+        var frame0 = CreateHop(0) with { TimestampTicks = clock.GetTimestamp() };
+        var hint = new RenderDelayHint(40, frame0.TimestampTicks, IsStable: true);
+        detector.Push(in frame0, hint, decisionEnabled: true);
+        Assert.True(detector.GetSnapshot().AlignmentReady);
+
+        detector.ResetStream();
+        clock.Advance(TimeSpan.FromMilliseconds(20));
+        var frame1 = CreateHop(0) with { TimestampTicks = clock.GetTimestamp() };
+        detector.Push(in frame1, primaryAecDelay: null, decisionEnabled: true);
+        Assert.False(detector.GetSnapshot().AlignmentReady);
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks = TimeSpan.TicksPerSecond * 100;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan delta) => _ticks += delta.Ticks;
+    }
+
     private sealed class NullPrimaryDelayEstimator : IAcousticPathDelayEstimator
     {
         public bool TryEstimate(ReadOnlySpan<float> render, ReadOnlySpan<float> capture, out AcousticPathDelayEstimate estimate)

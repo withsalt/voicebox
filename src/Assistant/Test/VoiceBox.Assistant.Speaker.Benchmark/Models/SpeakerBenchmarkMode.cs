@@ -6,4 +6,5 @@ internal enum SpeakerBenchmarkMode
     PrepareDataset,
     Compare,
     SelfTest,
+    SweepThresholds,
 }

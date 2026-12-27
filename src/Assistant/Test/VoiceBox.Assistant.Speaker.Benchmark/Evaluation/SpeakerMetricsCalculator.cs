@@ -8,19 +8,26 @@ internal static class SpeakerMetricsCalculator
     private const double MinDcfCostMiss = 1.0;
     private const double MinDcfCostFa = 1.0;
     private const double Z95 = 1.959963984540054;
+    private const int ClusterBootstrapIterations = 1000;
 
     public static SpeakerSliceMetrics Compute(string sliceName, IReadOnlyList<SpeakerTrialResult> trials)
     {
         int total = trials.Count;
         int errorCount = 0;
         int unavailableCount = 0;
+        int insufficientCount = 0;
+        int validScoredCount = 0;
+        int policyVsScoreMismatch = 0;
         int posCount = 0;
         int negCount = 0;
         int tp = 0;
         int fn = 0;
         int fp = 0;
         int tn = 0;
+        int gatedTp = 0;
+        int gatedFp = 0;
         int jointDtdSpeakerFp = 0;
+        int totalFaEvents = 0;
         double negExposureSec = 0;
         double totalExposedSec = 0;
         long totalInferences = 0;
@@ -35,6 +42,7 @@ internal static class SpeakerMetricsCalculator
         var ttvValues = new List<double>();
         var ttvE2eValues = new List<double>();
         var ttrValues = new List<double>();
+        var ownerStats = new Dictionary<string, (int PosTotal, int PosHit, int NegTotal, int NegHit)>(StringComparer.Ordinal);
         int ttvCensored = 0;
         int early400 = 0;
         int early600 = 0;
@@ -50,17 +58,31 @@ internal static class SpeakerMetricsCalculator
             if (t.MaxInferenceMs > maxInferenceMs)
                 maxInferenceMs = t.MaxInferenceMs;
 
-            if (!string.IsNullOrWhiteSpace(t.Error))
-                errorCount++;
-            if (string.Equals(t.Status, "Unavailable", StringComparison.OrdinalIgnoreCase))
-                unavailableCount++;
+            bool hasError = !string.IsNullOrWhiteSpace(t.Error);
+            bool isUnavailable = string.Equals(t.Status, "Unavailable", StringComparison.OrdinalIgnoreCase);
+            bool isInsufficient = string.Equals(t.Status, "InsufficientEvidence", StringComparison.OrdinalIgnoreCase);
+            if (hasError) errorCount++;
+            if (isUnavailable) unavailableCount++;
+            if (isInsufficient) insufficientCount++;
 
+            // Conditional ROC strictly excludes failed/expired/zero-window trials so 0.0 failure placeholders never distort curves!
+            bool hasValidScore = !hasError && !isUnavailable && t.ObservedWindows > 0 && float.IsFinite(t.FinalScore);
+            if (hasValidScore)
+            {
+                validScoredCount++;
+                if (float.IsFinite(t.Threshold) && (t.FinalScore >= t.Threshold) != t.Accepted)
+                    policyVsScoreMismatch++;
+            }
+
+            ownerStats.TryGetValue(t.OwnerId, out var os);
             if (t.IsTargetOwner)
             {
                 posCount++;
+                os.PosTotal++;
                 if (t.Accepted)
                 {
                     tp++;
+                    os.PosHit++;
                     double ttv = t.TimeToVerifyMs ?? double.PositiveInfinity;
                     double ttvE2e = t.TimeToVerifyEndToEndMs ?? ttv;
                     ttvValues.Add(ttv);
@@ -77,18 +99,24 @@ internal static class SpeakerMetricsCalculator
                     ttvE2eValues.Add(double.PositiveInfinity);
                 }
 
-                if (string.IsNullOrWhiteSpace(t.Error) && float.IsFinite(t.FinalScore))
+                if (t.GatedAccepted)
+                    gatedTp++;
+
+                if (hasValidScore)
                     posScores.Add(t.FinalScore);
-                if (string.IsNullOrWhiteSpace(t.Error) && float.IsFinite(t.EarlyScore))
+                if (!hasError && !isUnavailable && t.ObservedWindows > 0 && float.IsFinite(t.EarlyScore))
                     posEarlyScores.Add(t.EarlyScore);
             }
             else
             {
                 negCount++;
+                os.NegTotal++;
                 negExposureSec += Math.Max(0, t.ExposedAudioSeconds);
+                totalFaEvents += Math.Max(0, t.FalseAcceptEventCount > 0 ? t.FalseAcceptEventCount : (t.Accepted ? 1 : 0));
                 if (t.Accepted)
                 {
                     fp++;
+                    os.NegHit++;
                     if (t.DtdTriggeredInterrupt)
                         jointDtdSpeakerFp++;
                 }
@@ -99,11 +127,15 @@ internal static class SpeakerMetricsCalculator
                         ttrValues.Add(t.TimeToRejectMs.Value);
                 }
 
-                if (string.IsNullOrWhiteSpace(t.Error) && float.IsFinite(t.FinalScore))
+                if (t.GatedAccepted)
+                    gatedFp++;
+
+                if (hasValidScore)
                     negScores.Add(t.FinalScore);
-                if (string.IsNullOrWhiteSpace(t.Error) && float.IsFinite(t.EarlyScore))
+                if (!hasError && !isUnavailable && t.ObservedWindows > 0 && float.IsFinite(t.EarlyScore))
                     negEarlyScores.Add(t.EarlyScore);
             }
+            ownerStats[t.OwnerId] = os;
         }
 
         double tpr = posCount > 0 ? tp / (double)posCount : 0;
@@ -111,6 +143,11 @@ internal static class SpeakerMetricsCalculator
         double far = negCount > 0 ? fp / (double)negCount : 0;
         (double tprLo, double tprHi) = WilsonInterval(tp, posCount);
         (double farLo, double farHi) = WilsonInterval(fp, negCount);
+
+        double? macroOwnerTpr = ComputeMacroOwnerRate(ownerStats, forPositive: true);
+        double? macroOwnerFar = ComputeMacroOwnerRate(ownerStats, forPositive: false);
+        (double? tprBootLo, double? tprBootHi) = ComputeClusterBootstrapCi(ownerStats, forPositive: true, sliceName);
+        (double? farBootLo, double? farBootHi) = ComputeClusterBootstrapCi(ownerStats, forPositive: false, sliceName);
 
         double? eer = null;
         double? frrAtFar05 = null;
@@ -151,6 +188,8 @@ internal static class SpeakerMetricsCalculator
         double negHours = negExposureSec / 3600.0;
         double? faPerHour = negHours > 0 ? fp / negHours : null;
         double? faPerHourUpper = negHours > 0 ? Poisson95UpperBound(fp) / negHours : null;
+        double? eventFaPerHour = negHours > 0 ? totalFaEvents / negHours : null;
+        double? eventFaPerHourUpper = negHours > 0 ? Poisson95UpperBound(totalFaEvents) / negHours : null;
         double? jointFar = negCount > 0 ? jointDtdSpeakerFp / (double)negCount : null;
 
         double meanInfPerTrial = total > 0 ? totalInferences / (double)total : 0;
@@ -202,7 +241,22 @@ internal static class SpeakerMetricsCalculator
             MeanInferencesPerTrial: meanInfPerTrial,
             MeanInferenceMs: meanInfMs,
             MaxInferenceMs: maxInferenceMs,
-            SpeakerRtf: speakerRtf);
+            SpeakerRtf: speakerRtf,
+            ValidScoredTrials: validScoredCount,
+            ValidScoreCoverage: total > 0 ? validScoredCount / (double)total : 0,
+            InsufficientEvidenceCount: insufficientCount,
+            PolicyVsScoreMismatchCount: policyVsScoreMismatch,
+            GatedTpr: posCount > 0 ? gatedTp / (double)posCount : null,
+            GatedFar: negCount > 0 ? gatedFp / (double)negCount : null,
+            MacroOwnerTpr: macroOwnerTpr,
+            MacroOwnerFar: macroOwnerFar,
+            TprClusterBootstrapLow: tprBootLo,
+            TprClusterBootstrapHigh: tprBootHi,
+            FarClusterBootstrapLow: farBootLo,
+            FarClusterBootstrapHigh: farBootHi,
+            TotalFalseAcceptEvents: totalFaEvents,
+            EventFalseAcceptsPerHour: eventFaPerHour,
+            EventFalseAcceptsPerHourPoisson95Upper: eventFaPerHourUpper);
     }
 
     public static IReadOnlyList<SpeakerSliceMetrics> BuildScenarioSlices(IReadOnlyList<SpeakerTrialResult> trials)
@@ -222,7 +276,6 @@ internal static class SpeakerMetricsCalculator
     {
         var slices = new List<SpeakerSliceMetrics>();
 
-        // 1. Per (Scenario / SubScenario) slices.
         foreach (IGrouping<string, SpeakerTrialResult> group in trials
             .GroupBy(static t => $"{t.Scenario}/{t.SubScenario}", StringComparer.Ordinal)
             .OrderBy(static g => g.Key, StringComparer.Ordinal))
@@ -230,14 +283,18 @@ internal static class SpeakerMetricsCalculator
             slices.Add(Compute(group.Key, group.ToList()));
         }
 
-        // 2. High-value diagnostic cross-cuts.
+        AddCrossCut(slices, "CrossCut:HumanImpostorsOnly", trials.Where(static t => t.Scenario != nameof(SpeakerScenarioCategory.BargeInPureEcho)).ToList());
         AddCrossCut(slices, "CrossCut:SameGenderImpostors", trials.Where(static t => t.IsTargetOwner || t.NegativeKind.Contains("same_gender", StringComparison.OrdinalIgnoreCase)).ToList());
         AddCrossCut(slices, "CrossCut:PartnerSameRoomImpostors", trials.Where(static t => t.IsTargetOwner || t.NegativeKind.Contains("partner", StringComparison.OrdinalIgnoreCase) || t.NegativeKind.Contains("same_room", StringComparison.OrdinalIgnoreCase)).ToList());
+        AddCrossCut(slices, "CrossCut:S1_SameCorpusImpostors", trials.Where(static t => t.Scenario == nameof(SpeakerScenarioCategory.SingleTalkCore) && (t.IsTargetOwner || t.SubScenario.Contains("same_corpus", StringComparison.OrdinalIgnoreCase))).ToList());
+        AddCrossCut(slices, "CrossCut:S1_CrossCorpusImpostors", trials.Where(static t => t.Scenario == nameof(SpeakerScenarioCategory.SingleTalkCore) && (t.IsTargetOwner || t.SubScenario.Contains("cross_corpus", StringComparison.OrdinalIgnoreCase))).ToList());
         AddCrossCut(slices, "CrossCut:Wakeup_NormalKws", trials.Where(static t => t.Scenario == nameof(SpeakerScenarioCategory.WakeupSameWord) && !t.StrongUpstreamEvidence).ToList());
         AddCrossCut(slices, "CrossCut:Wakeup_StrongKws", trials.Where(static t => t.Scenario == nameof(SpeakerScenarioCategory.WakeupSameWord) && t.StrongUpstreamEvidence).ToList());
         AddCrossCut(slices, "CrossCut:DoubleTalk_SER_p6dB", trials.Where(static t => t.Scenario == nameof(SpeakerScenarioCategory.BargeInDoubleTalk) && t.SubScenario.Contains("p6db", StringComparison.OrdinalIgnoreCase)).ToList());
         AddCrossCut(slices, "CrossCut:DoubleTalk_SER_0dB", trials.Where(static t => t.Scenario == nameof(SpeakerScenarioCategory.BargeInDoubleTalk) && t.SubScenario.Contains("0db", StringComparison.OrdinalIgnoreCase)).ToList());
+        AddCrossCut(slices, "CrossCut:DoubleTalk_SER_m3dB", trials.Where(static t => t.Scenario == nameof(SpeakerScenarioCategory.BargeInDoubleTalk) && t.SubScenario.Contains("m3db", StringComparison.OrdinalIgnoreCase)).ToList());
         AddCrossCut(slices, "CrossCut:DoubleTalk_SER_m6dB", trials.Where(static t => t.Scenario == nameof(SpeakerScenarioCategory.BargeInDoubleTalk) && t.SubScenario.Contains("m6db", StringComparison.OrdinalIgnoreCase)).ToList());
+        AddCrossCut(slices, "CrossCut:S7_Turn1MatchedOnly", trials.Where(static t => t.Scenario == nameof(SpeakerScenarioCategory.WarmSessionSecurity) && t.WarmupTurn1Matched == true).ToList());
         AddCrossCut(slices, "CrossCut:RealRecordingsOnly", trials.Where(static t => t.Scenario is nameof(SpeakerScenarioCategory.WakeupSameWord) or nameof(SpeakerScenarioCategory.RealMultiDomain3DSpeaker) or nameof(SpeakerScenarioCategory.RealMeetingAliMeeting) or nameof(SpeakerScenarioCategory.CustomRealHome) || t.NegativeKind == "pure_echo_real").ToList());
 
         return slices;
@@ -257,11 +314,9 @@ internal static class SpeakerMetricsCalculator
 
     public static double Poisson95UpperBound(int events)
     {
-        // One-sided 95% upper confidence bound for Poisson count k: 0.5 * chi2_inv(0.95, 2*(k+1)).
         if (events <= 0)
-            return -Math.Log(0.05); // 2.995732273553991
+            return -Math.Log(0.05);
 
-        // Exact inversion of upper-tail Poisson CDF sum_{i=0..k} e^{-lambda} lambda^i / i! = 0.05 via bisection.
         double lo = events;
         double hi = Math.Max(events * 2.0 + 10.0, 10.0);
         while (PoissonCdf(events, hi) > 0.05)
@@ -278,9 +333,57 @@ internal static class SpeakerMetricsCalculator
         return 0.5 * (lo + hi);
     }
 
+    private static double? ComputeMacroOwnerRate(Dictionary<string, (int PosTotal, int PosHit, int NegTotal, int NegHit)> ownerStats, bool forPositive)
+    {
+        double sum = 0;
+        int count = 0;
+        foreach (var os in ownerStats.Values)
+        {
+            int tot = forPositive ? os.PosTotal : os.NegTotal;
+            int hit = forPositive ? os.PosHit : os.NegHit;
+            if (tot <= 0)
+                continue;
+            sum += hit / (double)tot;
+            count++;
+        }
+        return count > 0 ? sum / count : null;
+    }
+
+    private static (double? Low, double? High) ComputeClusterBootstrapCi(
+        Dictionary<string, (int PosTotal, int PosHit, int NegTotal, int NegHit)> ownerStats,
+        bool forPositive,
+        string sliceName)
+    {
+        var clusters = ownerStats
+            .OrderBy(static kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => forPositive ? (Total: kv.Value.PosTotal, Hit: kv.Value.PosHit) : (Total: kv.Value.NegTotal, Hit: kv.Value.NegHit))
+            .Where(static c => c.Total > 0)
+            .ToArray();
+        if (clusters.Length < 4)
+            return (null, null);
+
+        int seed = Dataset.DeterministicHash.StableSeed(20261227, $"{sliceName}:{(forPositive ? "pos" : "neg")}");
+        var rng = new Random(seed);
+        var samples = new double[ClusterBootstrapIterations];
+        int k = clusters.Length;
+        for (int b = 0; b < ClusterBootstrapIterations; b++)
+        {
+            long sumHit = 0;
+            long sumTot = 0;
+            for (int i = 0; i < k; i++)
+            {
+                var c = clusters[rng.Next(k)];
+                sumHit += c.Hit;
+                sumTot += c.Total;
+            }
+            samples[b] = sumTot > 0 ? sumHit / (double)sumTot : 0;
+        }
+        Array.Sort(samples);
+        return (samples[(int)(ClusterBootstrapIterations * 0.025)], samples[(int)(ClusterBootstrapIterations * 0.975)]);
+    }
+
     private static double PoissonCdf(int k, double lambda)
     {
-        // Computes P(X <= k | lambda) in log-safe increments.
         double logTerm = -lambda;
         double sum = Math.Exp(logTerm);
         for (int i = 1; i <= k; i++)
@@ -307,9 +410,10 @@ internal static class SpeakerMetricsCalculator
         Array.Sort(pos);
         Array.Sort(neg);
 
-        // Candidate thresholds: every unique score + slight boundary points.
-        var thresholds = new List<double>(pos.Length + neg.Length + 2);
-        thresholds.Add(Math.Min(pos[0], neg[0]) - 1e-4);
+        var thresholds = new List<double>(pos.Length + neg.Length + 2)
+        {
+            Math.Min(pos[0], neg[0]) - 1e-4,
+        };
         thresholds.AddRange(pos);
         thresholds.AddRange(neg);
         thresholds.Add(Math.Max(pos[^1], neg[^1]) + 1e-4);
@@ -343,7 +447,6 @@ internal static class SpeakerMetricsCalculator
         for (int ti = 0; ti < unique.Count; ti++)
         {
             double th = unique[ti];
-            // Accepted if score >= th; rejected if score < th.
             while (pi < nPos && pos[pi] < th) pi++;
             while (ni < nNeg && neg[ni] < th) ni++;
 

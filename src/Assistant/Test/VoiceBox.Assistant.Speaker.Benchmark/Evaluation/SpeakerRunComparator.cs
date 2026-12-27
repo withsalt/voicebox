@@ -33,6 +33,7 @@ internal static class SpeakerRunComparator
 
         SpeakerBenchmarkReport baseline = loaded[0].Report;
         var notes = new List<string>();
+        var configDiffs = new List<string>();
         bool strictlyComparable = true;
 
         var baselineTrialIds = baseline.Trials.Select(static t => t.TrialId).ToHashSet(StringComparer.Ordinal);
@@ -55,9 +56,22 @@ internal static class SpeakerRunComparator
                 strictlyComparable = false;
                 notes.Add($"Trial ID sets differ between '{cur.RunLabel}' ({curIds.Count}) and '{baseline.RunLabel}' ({baselineTrialIds.Count}).");
             }
+            if (!string.Equals(cur.Algorithm.EvalLevel, baseline.Algorithm.EvalLevel, StringComparison.OrdinalIgnoreCase))
+            {
+                strictlyComparable = false;
+                notes.Add($"EvalLevel mismatch: '{cur.RunLabel}' ({cur.Algorithm.EvalLevel}) != baseline '{baseline.RunLabel}' ({baseline.Algorithm.EvalLevel}).");
+            }
+
+            // Record explicit configuration differences even when dataset & trial IDs match!
+            CheckDiff(configDiffs, cur.RunLabel, baseline.RunLabel, "EnrollmentProtocol", cur.Algorithm.EnrollmentProtocol, baseline.Algorithm.EnrollmentProtocol);
+            CheckDiff(configDiffs, cur.RunLabel, baseline.RunLabel, "SpeakerProvider", cur.Algorithm.SpeakerProvider, baseline.Algorithm.SpeakerProvider);
+            CheckDiff(configDiffs, cur.RunLabel, baseline.RunLabel, "Window/Hop", $"{cur.Algorithm.WindowSamples}/{cur.Algorithm.HopSamples}", $"{baseline.Algorithm.WindowSamples}/{baseline.Algorithm.HopSamples}");
+            CheckDiff(configDiffs, cur.RunLabel, baseline.RunLabel, "SpeakerCondDTD", cur.Algorithm.SpeakerConditionedDtdEnabled.ToString(), baseline.Algorithm.SpeakerConditionedDtdEnabled.ToString());
+            CheckDiff(configDiffs, cur.RunLabel, baseline.RunLabel, "LinearAecForSpeaker", cur.Algorithm.LinearAecForSpeakerEnabled.ToString(), baseline.Algorithm.LinearAecForSpeakerEnabled.ToString());
+            CheckDiff(configDiffs, cur.RunLabel, baseline.RunLabel, "InferenceTimeoutMs", cur.Algorithm.InferenceTimeoutMs.ToString(CultureInfo.InvariantCulture), baseline.Algorithm.InferenceTimeoutMs.ToString(CultureInfo.InvariantCulture));
+            CheckDiff(configDiffs, cur.RunLabel, baseline.RunLabel, "ExecutionProvider", cur.Algorithm.ExecutionProvider, baseline.Algorithm.ExecutionProvider);
         }
 
-        // Deduplicate run labels if caller passed two reports with identical RunLabel.
         var usedLabels = new Dictionary<string, int>(StringComparer.Ordinal);
         var headers = new List<SpeakerComparisonRunHeader>(loaded.Count);
         var effectiveLabels = new List<string>(loaded.Count);
@@ -84,11 +98,17 @@ internal static class SpeakerRunComparator
                 SpeakerProvider: r.Algorithm.SpeakerProvider,
                 ModelId: r.Algorithm.ModelId,
                 EffectiveThreshold: r.Algorithm.EffectiveThreshold,
-                EffectiveHighConfidenceThreshold: r.Algorithm.EffectiveHighConfidenceThreshold));
+                EffectiveHighConfidenceThreshold: r.Algorithm.EffectiveHighConfidenceThreshold,
+                EvalLevel: r.Algorithm.EvalLevel,
+                EnrollmentProtocol: r.Algorithm.EnrollmentProtocol,
+                WindowSamples: r.Algorithm.WindowSamples,
+                HopSamples: r.Algorithm.HopSamples,
+                SpeakerConditionedDtdEnabled: r.Algorithm.SpeakerConditionedDtdEnabled,
+                LinearAecForSpeakerEnabled: r.Algorithm.LinearAecForSpeakerEnabled,
+                InferenceTimeoutMs: r.Algorithm.InferenceTimeoutMs));
         }
 
-        // Collect canonical slice list: Overall + Scenarios + CrossCuts.
-        var sliceOrder = new List<string> { "Overall" };
+        var sliceOrder = new List<string> { "Overall", "OverallHumanImpostor" };
         var sliceSeen = new HashSet<string>(sliceOrder, StringComparer.Ordinal);
         foreach (SpeakerBenchmarkReport r in loaded.Select(static x => x.Report))
         {
@@ -133,7 +153,7 @@ internal static class SpeakerRunComparator
                     FrrAtFar10: m.FrrAtFar10,
                     TtvP50Ms: m.TtvP50Ms,
                     TtvP95Ms: m.TtvP95Ms,
-                    FalseAcceptsPerHour: m.FalseAcceptsPerHour,
+                    FalseAcceptsPerHour: m.EventFalseAcceptsPerHour ?? m.FalseAcceptsPerHour,
                     MeanInferencesPerTrial: m.MeanInferencesPerTrial,
                     MeanInferenceMs: m.MeanInferenceMs,
                     SpeakerRtf: m.SpeakerRtf));
@@ -142,7 +162,6 @@ internal static class SpeakerRunComparator
                 rows.Add(new SpeakerComparisonSliceRow(sliceName, pos, neg, cells));
         }
 
-        // Identify notable verdict flips across runs.
         var trialMaps = loaded.Select(static x => x.Report.Trials.ToDictionary(static t => t.TrialId, StringComparer.Ordinal)).ToList();
         var diffs = new List<SpeakerComparisonTrialDiff>();
         foreach (SpeakerTrialResult baseTrial in baseline.Trials)
@@ -173,7 +192,6 @@ internal static class SpeakerRunComparator
             }
         }
 
-        // Keep top 60 notable flips (prioritize negative false-accept flips first, then positive recalls).
         List<SpeakerComparisonTrialDiff> topDiffs = diffs
             .OrderBy(static d => d.IsTargetOwner ? 1 : 0)
             .ThenBy(static d => d.Scenario, StringComparer.Ordinal)
@@ -182,7 +200,7 @@ internal static class SpeakerRunComparator
             .ToList();
 
         return new SpeakerComparisonReport(
-            SchemaVersion: "1.0",
+            SchemaVersion: "2.0",
             GeneratedAtUtc: DateTimeOffset.UtcNow,
             DatasetName: baseline.DatasetName,
             DatasetManifestSha256: baseline.DatasetManifestSha256,
@@ -191,7 +209,8 @@ internal static class SpeakerRunComparator
             ComparabilityNotes: notes,
             Runs: headers,
             SliceRows: rows,
-            NotableTrialDiffs: topDiffs);
+            NotableTrialDiffs: topDiffs,
+            ConfigurationDiffs: configDiffs);
     }
 
     public static void WriteComparison(SpeakerComparisonReport comparison, SpeakerBenchmarkOptions options)
@@ -209,11 +228,17 @@ internal static class SpeakerRunComparator
             WriteComparisonMarkdown(comparison, options.CompareOutputMarkdownPath);
     }
 
+    private static void CheckDiff(List<string> diffs, string curLabel, string baseLabel, string field, string curVal, string baseVal)
+    {
+        if (!string.Equals(curVal, baseVal, StringComparison.OrdinalIgnoreCase))
+            diffs.Add($"{field}: `{curLabel}`={curVal} vs `{baseLabel}`={baseVal}");
+    }
+
     private static void WriteComparisonCsv(SpeakerComparisonReport comparison, string path)
     {
         EnsureParent(path);
         var sb = new StringBuilder(4096);
-        sb.AppendLine("Slice,Pos,Neg,RunLabel,TPR,FRR,FAR,EER,FRR_at_FAR05,FRR_at_FAR10,TTV_P50_ms,TTV_P95_ms,FA_per_hour,InfPerTrial,InfMs,RTF");
+        sb.AppendLine("Slice,Pos,Neg,RunLabel,TPR,FRR,FAR,ScoreEER,ScoreFRR_at_FAR05,ScoreFRR_at_FAR10,TTV_P50_ms,TTV_P95_ms,EvFA_per_hour,InfPerTrial,InfMs,RTF");
         foreach (SpeakerComparisonSliceRow row in comparison.SliceRows)
         {
             foreach (SpeakerComparisonSliceCell c in row.Cells)
@@ -253,15 +278,26 @@ internal static class SpeakerRunComparator
 
         sb.AppendLine("## Compared Runs");
         sb.AppendLine();
-        sb.AppendLine("| Label | Branch | Commit | Algorithm | Scale | Provider | Model | Threshold / High |");
-        sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- | ---: |");
+        sb.AppendLine("| Label | Level | Branch | Commit | Algorithm | Provider | Win/Hop | Enroll | SpkDTD / LinAEC | Threshold / High |");
+        sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | ---: |");
         foreach (SpeakerComparisonRunHeader h in comparison.Runs)
         {
-            sb.AppendLine($"| `{h.Label}` | `{h.GitBranch}` | `{h.GitCommit}` | `{h.AlgorithmFamily}` | `{h.ScoreScale}` | `{h.SpeakerProvider}` | `{h.ModelId}` | `{h.EffectiveThreshold:F3}` / `{h.EffectiveHighConfidenceThreshold:F3}` |");
+            sb.AppendLine(
+                $"| `{h.Label}` | `{h.EvalLevel}` | `{h.GitBranch}` | `{h.GitCommit}` | `{h.AlgorithmFamily}` | `{h.SpeakerProvider}` | " +
+                $"{h.WindowSamples}/{h.HopSamples} | `{h.EnrollmentProtocol}` | {h.SpeakerConditionedDtdEnabled}/{h.LinearAecForSpeakerEnabled} | `{h.EffectiveThreshold:F3}` / `{h.EffectiveHighConfidenceThreshold:F3}` |");
         }
         sb.AppendLine();
 
-        sb.AppendLine("## Scenario Comparison (EER / FRR@FAR=1% / TPR / FAR / TTV P50 / FA/h)");
+        if (comparison.ConfigurationDiffs is { Count: > 0 })
+        {
+            sb.AppendLine("## Configuration Differences Across Compared Runs");
+            sb.AppendLine();
+            foreach (string diff in comparison.ConfigurationDiffs)
+                sb.AppendLine($"- {diff}");
+            sb.AppendLine();
+        }
+
+        sb.AppendLine("## Scenario Comparison (TPR / FAR / Score-EER / TTV P50 / EvFA/h)");
         sb.AppendLine();
         sb.Append("| Slice (Pos/Neg) |");
         foreach (SpeakerComparisonRunHeader h in comparison.Runs)
@@ -284,32 +320,16 @@ internal static class SpeakerRunComparator
                     continue;
                 }
                 string summary = row.PositiveTrials == 0
-                    ? $"FAR={Pct(c.Far)}, FA/h={Opt(c.FalseAcceptsPerHour, "F2")}"
-                    : $"EER={OptPct(c.Eer)}, TPR={Pct(c.Tpr)}, FAR={Pct(c.Far)}, TTV50={Opt(c.TtvP50Ms, "F0")}ms";
+                    ? $"FAR={Pct(c.Far)}, EvFA/h={Opt(c.FalseAcceptsPerHour, "F2")}"
+                    : $"TPR={Pct(c.Tpr)}, FAR={Pct(c.Far)}, ScEER={OptPct(c.Eer)}, TTV50={Opt(c.TtvP50Ms, "F0")}ms";
                 sb.Append($" {summary} |");
             }
             sb.AppendLine();
         }
         sb.AppendLine();
 
-        sb.AppendLine("## Detailed Delta Table (Long Form)");
-        sb.AppendLine();
-        sb.AppendLine("| Slice | Run | TPR | FAR | EER | FRR@1% | TTV P50/P95 ms | FA/h | Inf/trial | Inf ms | RTF |");
-        sb.AppendLine("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
-        foreach (SpeakerComparisonSliceRow row in comparison.SliceRows)
-        {
-            foreach (SpeakerComparisonSliceCell c in row.Cells)
-            {
-                sb.AppendLine(
-                    $"| `{row.SliceName}` | `{c.RunLabel}` | {(row.PositiveTrials > 0 ? Pct(c.Tpr) : "-")} | {(row.NegativeTrials > 0 ? Pct(c.Far) : "-")} | " +
-                    $"{OptPct(c.Eer)} | {OptPct(c.FrrAtFar10)} | {Opt(c.TtvP50Ms, "F0")}/{Opt(c.TtvP95Ms, "F0")} | {Opt(c.FalseAcceptsPerHour, "F2")} | " +
-                    $"{c.MeanInferencesPerTrial:F2} | {c.MeanInferenceMs:F1} | {c.SpeakerRtf:F3} |");
-            }
-        }
-
         if (comparison.NotableTrialDiffs.Count > 0)
         {
-            sb.AppendLine();
             sb.AppendLine($"## Notable Verdict Flips (showing {comparison.NotableTrialDiffs.Count})");
             sb.AppendLine();
             sb.Append("| Trial | Scenario / Sub | Target |");
@@ -343,8 +363,8 @@ internal static class SpeakerRunComparator
         Console.WriteLine($"=== Cross-Run Comparison ({comparison.DatasetName} / {comparison.Suite}, strictlyComparable={comparison.StrictlyComparable}) ===");
         foreach (string note in comparison.ComparabilityNotes)
             Console.WriteLine($"  WARNING: {note}");
-        Console.WriteLine($"{"Slice",-28} {"Run",-34} {"TPR",7} {"FAR",7} {"EER",7} {"FRR@1%",7} {"TTV50",7} {"FA/h",7}");
-        Console.WriteLine(new string('-', 110));
+        Console.WriteLine($"{"Slice",-28} {"Run",-34} {"TPR",7} {"FAR",7} {"ScEER",7} {"TTV50",7} {"EvFA/h",7}");
+        Console.WriteLine(new string('-', 102));
         foreach (SpeakerComparisonSliceRow row in comparison.SliceRows)
         {
             if (row.SliceName.StartsWith("CrossCut:", StringComparison.Ordinal))
@@ -353,7 +373,7 @@ internal static class SpeakerRunComparator
             {
                 Console.WriteLine(
                     $"{row.SliceName,-28} {c.RunLabel,-34} {(row.PositiveTrials > 0 ? Pct(c.Tpr) : "-"),7} {(row.NegativeTrials > 0 ? Pct(c.Far) : "-"),7} " +
-                    $"{OptPct(c.Eer),7} {OptPct(c.FrrAtFar10),7} {Opt(c.TtvP50Ms, "F0"),7} {Opt(c.FalseAcceptsPerHour, "F2"),7}");
+                    $"{OptPct(c.Eer),7} {Opt(c.TtvP50Ms, "F0"),7} {Opt(c.FalseAcceptsPerHour, "F2"),7}");
             }
         }
         Console.WriteLine();
@@ -365,6 +385,8 @@ internal static class SpeakerRunComparator
         {
             [report.Overall.SliceName] = report.Overall,
         };
+        if (report.OverallHumanImpostor is not null)
+            map[report.OverallHumanImpostor.SliceName] = report.OverallHumanImpostor;
         foreach (SpeakerSliceMetrics s in report.ScenarioSlices)
             map[s.SliceName] = s;
         foreach (SpeakerSliceMetrics d in report.DetailedSlices)

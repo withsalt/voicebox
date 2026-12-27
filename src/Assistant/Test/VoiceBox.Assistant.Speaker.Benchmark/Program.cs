@@ -57,6 +57,13 @@ internal static class Program
                     return 0;
                 }
 
+                case SpeakerBenchmarkMode.SweepThresholds:
+                {
+                    SpeakerThresholdSweepReport sweep = await SpeakerBenchmarkEvaluator.RunThresholdSweepAsync(options, cts.Token).ConfigureAwait(false);
+                    SpeakerReportWriter.WriteSweepAll(sweep, options);
+                    return 0;
+                }
+
                 case SpeakerBenchmarkMode.Evaluate:
                 default:
                 {
@@ -99,6 +106,9 @@ internal static class Program
                 case "--mode":
                     options.Mode = ParseMode(RequireValue(args, ref i, arg));
                     break;
+                case "--eval-level":
+                    options.EvalLevel = ParseEvalLevel(RequireValue(args, ref i, arg));
+                    break;
                 case "--dataset":
                     options.DatasetRoot = RequireValue(args, ref i, arg);
                     break;
@@ -135,6 +145,9 @@ internal static class Program
                 case "--cohort":
                     options.CohortPath = RequireValue(args, ref i, arg);
                     break;
+                case "--kws-model-dir":
+                    options.KwsModelDir = RequireValue(args, ref i, arg);
+                    break;
                 case "--execution-provider":
                     options.ExecutionProvider = ParseExecutionProvider(RequireValue(args, ref i, arg));
                     break;
@@ -156,11 +169,48 @@ internal static class Program
                 case "--min-speech-ms":
                     options.MinimumSpeechMsOverride = ParsePositiveInt(RequireValue(args, ref i, arg), arg);
                     break;
+                case "--inference-timeout-ms":
+                    options.InferenceTimeoutMs = ParsePositiveInt(RequireValue(args, ref i, arg), arg);
+                    break;
                 case "--disable-speaker-dtd":
                     options.EnableSpeakerConditionedDtd = false;
                     break;
                 case "--disable-linear-aec":
                     options.EnableLinearAecForSpeaker = false;
+                    break;
+                case "--strict-enroll-no-fallback":
+                    options.StrictProductionEnrollment = true;
+                    options.AllowEnrollmentFallback = false;
+                    break;
+                case "--lenient-enroll":
+                    options.StrictProductionEnrollment = false;
+                    break;
+                case "--skip-asset-hash-check":
+                    options.VerifyAssetHashes = false;
+                    break;
+                case "--disable-prior":
+                    options.DisableRecentOwnerPrior = true;
+                    break;
+                case "--disable-session-adapt":
+                    options.DisableSessionOwnerAdaptation = true;
+                    break;
+                case "--sweep-thresholds":
+                    options.Mode = SpeakerBenchmarkMode.SweepThresholds;
+                    foreach (string s in RequireValue(args, ref i, arg).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        options.SweepThresholds.Add(ParseFloat(s, arg));
+                    break;
+                case "--sweep-range":
+                    options.Mode = SpeakerBenchmarkMode.SweepThresholds;
+                    ParseSweepRange(RequireValue(args, ref i, arg), options.SweepThresholds);
+                    break;
+                case "--sweep-output":
+                    options.SweepOutputJsonPath = RequireValue(args, ref i, arg);
+                    break;
+                case "--sweep-csv":
+                    options.SweepOutputCsvPath = RequireValue(args, ref i, arg);
+                    break;
+                case "--sweep-md":
+                    options.SweepOutputMarkdownPath = RequireValue(args, ref i, arg);
                     break;
                 case "--scenarios":
                     foreach (string s in RequireValue(args, ref i, arg).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -208,6 +258,13 @@ internal static class Program
         if (options.Mode == SpeakerBenchmarkMode.PrepareDataset && !args.Any(static a => a.Equals("--prepared-output", StringComparison.OrdinalIgnoreCase)))
             options.PreparedOutputDir = options.DatasetRoot;
 
+        if (options.Mode == SpeakerBenchmarkMode.SweepThresholds)
+        {
+            options.SweepOutputJsonPath ??= options.OutputJsonPath;
+            options.SweepOutputCsvPath ??= options.OutputCsvPath;
+            options.SweepOutputMarkdownPath ??= options.OutputMarkdownPath;
+        }
+
         return options;
     }
 
@@ -224,8 +281,38 @@ internal static class Program
             "prepare" or "prepare-dataset" => SpeakerBenchmarkMode.PrepareDataset,
             "compare" or "compare-reports" => SpeakerBenchmarkMode.Compare,
             "self-test" or "selftest" => SpeakerBenchmarkMode.SelfTest,
+            "sweep" or "sweep-thresholds" => SpeakerBenchmarkMode.SweepThresholds,
             _ => throw new ArgumentException($"Invalid --mode '{value}'."),
         };
+
+    private static SpeakerEvaluationLevel ParseEvalLevel(string value)
+        => value.Trim().ToLowerInvariant() switch
+        {
+            "component" or "l1" => SpeakerEvaluationLevel.Component,
+            "e2e" or "end-to-end" or "endtoend" or "l2" => SpeakerEvaluationLevel.EndToEnd,
+            _ => throw new ArgumentException($"Invalid --eval-level '{value}'. Use 'component' (L1) or 'e2e' (L2)."),
+        };
+
+    private static void ParseSweepRange(string spec, List<float> destination)
+    {
+        string[] parts = spec.Split(':', StringSplitOptions.TrimEntries);
+        if (parts.Length != 3)
+            throw new ArgumentException($"Invalid --sweep-range '{spec}'. Expected 'min:max:step' (e.g. '1.5:4.5:0.5').");
+
+        float start = ParseFloat(parts[0], "--sweep-range");
+        float end = ParseFloat(parts[1], "--sweep-range");
+        float step = ParseFloat(parts[2], "--sweep-range");
+        if (step <= 0f || end < start)
+            throw new ArgumentException($"Invalid --sweep-range '{spec}': require step > 0 and max >= min.");
+
+        for (int idx = 0; idx < 256; idx++)
+        {
+            float val = start + idx * step;
+            if (val > end + step * 1e-3f)
+                break;
+            destination.Add(MathF.Round(val, 4));
+        }
+    }
 
     private static OnnxExecutionProvider ParseExecutionProvider(string value)
         => value.Trim().ToLowerInvariant() switch
@@ -265,27 +352,37 @@ internal static class Program
             VoiceBox.Assistant.Speaker.Benchmark — Production-faithful speaker verification evaluation harness
 
             Modes:
-              --self-test                                  Run deterministic synthesizer, metric & mini end-to-end checks
-              --prepare-dataset                            Materialize frozen evaluation set + eval_exclusion_manifest.json
+              --self-test                                  Run deterministic synthesizer, metric & order-invariance checks
+              --prepare-dataset                            Materialize frozen v2 dataset + source_map & eval_exclusion_manifest
               --mode evaluate (default)                    Evaluate current branch's SpeakerVerifier on frozen dataset
+              --mode sweep --sweep-thresholds <v1,v2,...>  True policy-replayed threshold sweep (no offline score proxy)
               --compare-reports <r1.json> <r2.json> [...]  Compare 2+ benchmark JSON reports side-by-side
 
             Key Options:
-              --dataset <dir>                              Frozen dataset root (default: E:\ML\Audio\benchmark\VoiceBox-Speaker-Evaluation-v1)
-              --suite <full|smoke>                         Evaluation suite (default: full)
+              --eval-level <component|e2e>                 L1 component (default) or L2 real VoiceAssistant (FireRedVAD + KWS + DTD)
+              --dataset <dir>                              Frozen dataset root (default: E:\ML\Audio\benchmark\VoiceBox-Speaker-Evaluation-v2)
+              --suite <full|test|dev|smoke>                Evaluation suite (default: full; use dev for tuning, test for locked eval)
               --provider <wespeaker|campplus>              Speaker provider (default: wespeaker)
               --execution-provider <cpu|cuda>              ONNX Runtime EP (default: cpu)
               --model-dir <dir>                            Optional custom ONNX model directory
               --cohort <path>                              Optional external AS-Norm cohort.bin
+              --kws-model-dir <dir>                        Optional SherpaOnnx KWS model dir (used by --eval-level e2e)
               --threshold <float>                          Optional threshold override (default: branch shipping default)
               --high-threshold <float>                     Optional high-confidence threshold override
+              --inference-timeout-ms <int>                 L2 VoiceAssistant InferenceTimeoutMs (default: 150)
+              --strict-enroll-no-fallback                  Fail enrollment instead of falling back when production gate rejects
+              --lenient-enroll                             Bypass production enrollment quality gate (legacy diagnostic mode)
+              --skip-asset-hash-check                      Skip pre-run asset SHA-256 verification
+              --disable-prior / --disable-session-adapt    Ablate RecentOwnerPrior / SessionOwnerAdaptation
+              --sweep-thresholds <a,b,...> / --sweep-range <min:max:step>  Candidate thresholds for --mode sweep
+              --sweep-output/--sweep-csv/--sweep-md        Output paths for --mode sweep
               --scenarios <s1,s2,...>                      Filter scenarios / sub-scenarios (e.g. S4,WakeupSameWord)
               --max-trials <n>                             Cap number of trials evaluated
               --output <path> / --csv <path> / --md <path> Write evaluation report JSON, per-trial CSV, and Markdown summary
               --label <name>                               Custom run label shown in reports & comparisons
               --compare-output/--compare-csv/--compare-md  Output paths for --compare-reports
-              --speaker-datasets-root <dir>                Source speaker corpora root (prepare mode)
-              --kws-datasets-root <dir>                    Source KWS/noise/RIR corpora root (prepare mode)
+              --speaker-datasets-root <dir>                Source speaker corpora root (default: D:\Temp\voicebox_speaker\datasets)
+              --kws-datasets-root <dir>                    Source KWS/noise/RIR corpora root (default: E:\Projects\kws-train\datasets)
               --custom-real <dir>                          Optional S9 real home recordings root (prepare mode)
               --verbose                                    Print per-trial outcomes during evaluation
             """);

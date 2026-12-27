@@ -13,4 +13,9 @@ internal sealed record SpeakerDatasetSummary(
     IReadOnlyDictionary<string, int> PositiveByScenario,
     IReadOnlyDictionary<string, int> NegativeByScenario,
     IReadOnlyList<string> IncludedExternalCorpora,
-    bool ZeroOverlapVerified);
+    bool ZeroOverlapVerified,
+    int DevOwners = 0,
+    int TestOwners = 0,
+    int TotalDevTrials = 0,
+    int TotalTestTrials = 0,
+    int DuplicatePcmBlockedCount = 0);

@@ -36,6 +36,7 @@ internal sealed class RenderAlignmentStage
 
     public void Reset()
     {
+        _delayHint = null;
         _lastRefinedEstimateSample = -1;
         _lastConsumedHintTimestampTicks = 0;
     }

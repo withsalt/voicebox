@@ -14,13 +14,14 @@ namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 
 internal static class SpeakerProfileEnrollmentRunner
 {
-    public const string DefaultCaptureDeviceId = "benchmark-virtual-mic-v1";
+    public const string DefaultCaptureDeviceName = "benchmark-virtual-mic-v1";
+    public static readonly string DefaultCaptureDeviceId = $"{HostApiType.WASAPI}:{DefaultCaptureDeviceName}";
     private const int SampleRate = SpeakerBenchmarkOptions.TargetSampleRate;
     private const int FrameChunkSamples = SpeakerBenchmarkOptions.DefaultCallbackSamples;
     private const float MinFrameRms = 0.005f;
-    private const float MinSegmentAgreement = 0.25f;
-    private const double OutlierMadMultiplier = 2.5;
-    private const double OutlierMadFloor = 0.04;
+    private const double ProductionOutlierMadMultiplier = 3.0;
+    private const double ProductionOutlierMadFloor = 0.02;
+    private const float ProductionMinCrossBankSimilarity = 0.35f;
     private const int MaxPrototypesPerBank = 4;
 
     public static SpeakerCaptureDescriptor CreateBenchmarkDescriptor(string? captureDeviceId = null)
@@ -30,7 +31,7 @@ internal static class SpeakerProfileEnrollmentRunner
             sampleFormat: SampleFormat.Float32,
             highPassFilterEnabled: true,
             captureProcessorEnabled: true,
-            captureProcessorId: nameof(WebRtcApmService),
+            captureProcessorId: nameof(ClockedAecServiceAdapter),
             captureProcessorDigest: null,
             modelDigest: null,
             captureDeviceId: captureDeviceId ?? DefaultCaptureDeviceId);
@@ -48,18 +49,23 @@ internal static class SpeakerProfileEnrollmentRunner
             EnableAgc2 = false,
         }));
 
-    public static async Task<string> EnrollOwnerAsync(
+    public static async Task<SpeakerEnrollmentOutcome> EnrollOwnerAsync(
         ISpeakerService speaker,
         string datasetRoot,
         SpeakerOwnerEntry owner,
         string profileOutputPath,
+        SpeakerBenchmarkOptions options,
         BenchmarkTrialContext? context = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(speaker);
         ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(options);
 
+        float minSegmentAgreement = options.StrictProductionEnrollment ? 0.40f : 0.25f;
+        int minCleanRetained = options.StrictProductionEnrollment ? 4 : SpeakerPrototypeBank.MinPrototypes;
         SpeakerCaptureDescriptor descriptor = CreateBenchmarkDescriptor();
+
         float[]? baseNearRir = LoadOptionalAudio(datasetRoot, owner.BaseNearRirPath, context);
         float[]? baseEchoRir = LoadOptionalAudio(datasetRoot, owner.BaseEchoRirPath, context);
         float[]? baseAmbient = LoadOptionalAudio(datasetRoot, owner.BaseAmbientNoisePath, context);
@@ -69,7 +75,10 @@ internal static class SpeakerProfileEnrollmentRunner
         int windowSamples = speaker.StreamingWindowSamples;
         int hopSamples = speaker.StreamingHopSamples;
 
-        // 1. CleanNearEnd bank (required for every owner).
+        bool usedFallback = false;
+        var reasons = new List<string>();
+
+        // 1. CleanNearEnd bank (always fresh APM per segment for strict isolation).
         var cleanSegments = new List<(string Tag, float[] Embedding, float[] ProcessedAudio)>();
         for (int i = 0; i < owner.CleanEnrollPaths.Count; i++)
         {
@@ -85,24 +94,39 @@ internal static class SpeakerProfileEnrollmentRunner
                 serDb: 99.0,
                 out float[] render,
                 isRealRecorded: owner.IsRealRecordedNoExtraRir);
-            float[] processed = RunThroughApm(mic, render, context?.Apm);
+            float[] processed = RunThroughFreshApm(mic, render);
             float[]? emb = ExtractSegmentEmbedding(speaker, qualityEval, processed, windowSamples, hopSamples);
             if (emb is not null)
                 cleanSegments.Add(($"clean-{i + 1}", emb, processed));
         }
 
         if (cleanSegments.Count < SpeakerPrototypeBank.MinPrototypes)
+        {
+            if (!options.AllowEnrollmentFallback || cleanSegments.Count == 0)
+            {
+                return new SpeakerEnrollmentOutcome(owner.OwnerId, null, Succeeded: false, StrictPassed: false, UsedFallback: false, $"clean_segments_insufficient:{cleanSegments.Count}", cleanSegments.Count, 0, 0);
+            }
+            usedFallback = true;
+            reasons.Add($"clean_subwindow_expand:{cleanSegments.Count}");
             ExpandSegmentsFromSubWindows(speaker, qualityEval, cleanSegments, windowSamples, hopSamples, "clean");
+        }
 
-        (SpeakerPrototypeBank cleanBank, List<(string Tag, float[] Embedding, float[] ProcessedAudio)> retainedClean, double medianPairwise, double p10Pairwise, double spread) =
-            BuildPrototypeBank(speaker, cleanSegments, minRetained: SpeakerPrototypeBank.MinPrototypes);
+        var cleanBuild = BuildPrototypeBank(speaker, cleanSegments, minSegmentAgreement, minCleanRetained, options.AllowEnrollmentFallback);
+        if (cleanBuild.Bank is null)
+            return new SpeakerEnrollmentOutcome(owner.OwnerId, null, Succeeded: false, StrictPassed: false, UsedFallback: false, $"clean_bank_failed:{cleanBuild.Reason}", cleanBuild.Retained.Count, 0, 0);
+        if (cleanBuild.UsedFallback)
+        {
+            usedFallback = true;
+            reasons.Add($"clean_fallback:{cleanBuild.Reason}");
+        }
 
         var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>
         {
-            [SpeakerPurposeBank.CleanNearEnd] = cleanBank,
+            [SpeakerPurposeBank.CleanNearEnd] = cleanBuild.Bank,
         };
+        double spread = cleanBuild.Spread;
 
-        // 2. DoubleTalkNearEnd bank (built for owners participating in BargeInDoubleTalk / BargeInPureEcho).
+        // 2. DoubleTalkNearEnd bank (with production cross-bank similarity check >= 0.35).
         int dtSegmentCount = 0;
         if (owner.DoubleTalkEnrollPaths.Count > 0)
         {
@@ -121,27 +145,50 @@ internal static class SpeakerProfileEnrollmentRunner
                     serDb: 3.0,
                     out float[] render,
                     isRealRecorded: owner.IsRealRecordedNoExtraRir);
-                float[] processed = RunThroughApm(mic, render, context?.Apm);
-                // Extract up to 2 distinct hop-spaced embeddings per DT enrollment clip so MinPrototypes=2 is always met cleanly.
+                float[] processed = RunThroughFreshApm(mic, render);
                 List<float[]> subEmbs = ExtractMultipleWindowEmbeddings(speaker, qualityEval, processed, windowSamples, hopSamples, maxCount: 2);
                 for (int j = 0; j < subEmbs.Count; j++)
                     dtSegments.Add(($"dt-{i + 1}-{j + 1}", subEmbs[j], processed));
             }
+
+            bool dtAccepted = false;
             if (dtSegments.Count >= SpeakerPrototypeBank.MinPrototypes)
             {
-                (SpeakerPrototypeBank dtBank, var retainedDt, _, _, double dtSpread) = BuildPrototypeBank(speaker, dtSegments, minRetained: SpeakerPrototypeBank.MinPrototypes);
-                banks[SpeakerPurposeBank.DoubleTalkNearEnd] = dtBank;
-                dtSegmentCount = retainedDt.Count;
-                spread = Math.Max(spread, dtSpread);
+                var dtBuild = BuildPrototypeBank(speaker, dtSegments, minSegmentAgreement, SpeakerPrototypeBank.MinPrototypes, options.AllowEnrollmentFallback);
+                if (dtBuild.Bank is not null)
+                {
+                    float crossSim = speaker.CompareEmbeddings(dtBuild.Bank.Centroid, cleanBuild.Bank.Centroid);
+                    if (!options.StrictProductionEnrollment || crossSim >= ProductionMinCrossBankSimilarity || options.AllowEnrollmentFallback)
+                    {
+                        if (options.StrictProductionEnrollment && crossSim < ProductionMinCrossBankSimilarity)
+                        {
+                            usedFallback = true;
+                            reasons.Add($"dt_cross_bank_low:{crossSim:F2}");
+                        }
+                        if (dtBuild.UsedFallback)
+                        {
+                            usedFallback = true;
+                            reasons.Add($"dt_fallback:{dtBuild.Reason}");
+                        }
+                        banks[SpeakerPurposeBank.DoubleTalkNearEnd] = dtBuild.Bank;
+                        dtSegmentCount = dtBuild.Retained.Count;
+                        spread = Math.Max(spread, dtBuild.Spread);
+                        dtAccepted = true;
+                    }
+                }
             }
-            else
+
+            if (!dtAccepted)
             {
-                // Fallback to clean bank if DT enrollment clips were too short/quiet.
-                banks[SpeakerPurposeBank.DoubleTalkNearEnd] = cleanBank;
+                if (!options.AllowEnrollmentFallback)
+                    return new SpeakerEnrollmentOutcome(owner.OwnerId, null, Succeeded: false, StrictPassed: false, UsedFallback: false, "dt_bank_failed", cleanBuild.Retained.Count, 0, 0);
+                usedFallback = true;
+                reasons.Add("dt_fallback_to_clean");
+                banks[SpeakerPurposeBank.DoubleTalkNearEnd] = cleanBuild.Bank;
             }
         }
 
-        // 3. WakeupPhrase bank (for Mobvoi same-word wakeup owners).
+        // 3. WakeupPhrase bank (for Mobvoi wakeup owners, covering both kw0 and kw1!).
         int wakeSegmentCount = 0;
         if (owner.WakeupEnrollPaths.Count >= SpeakerPrototypeBank.MinPrototypes)
         {
@@ -160,38 +207,46 @@ internal static class SpeakerProfileEnrollmentRunner
                     serDb: 99.0,
                     out float[] render,
                     isRealRecorded: true);
-                float[] processed = RunThroughApm(mic, render, context?.Apm);
+                float[] processed = RunThroughFreshApm(mic, render);
                 float[]? emb = ExtractSegmentEmbedding(speaker, qualityEval, processed, windowSamples, hopSamples);
                 if (emb is not null)
                     wakeSegments.Add(($"wake-{i + 1}", emb, processed));
             }
             if (wakeSegments.Count >= SpeakerPrototypeBank.MinPrototypes)
             {
-                (SpeakerPrototypeBank wakeBank, var retainedWake, _, _, double wSpread) = BuildPrototypeBank(speaker, wakeSegments, minRetained: SpeakerPrototypeBank.MinPrototypes);
-                banks[SpeakerPurposeBank.WakeupPhrase] = wakeBank;
-                wakeSegmentCount = retainedWake.Count;
-                spread = Math.Max(spread, wSpread);
+                var wakeBuild = BuildPrototypeBank(speaker, wakeSegments, minSegmentAgreement, SpeakerPrototypeBank.MinPrototypes, options.AllowEnrollmentFallback);
+                if (wakeBuild.Bank is not null)
+                {
+                    if (wakeBuild.UsedFallback)
+                    {
+                        usedFallback = true;
+                        reasons.Add($"wake_fallback:{wakeBuild.Reason}");
+                    }
+                    banks[SpeakerPurposeBank.WakeupPhrase] = wakeBuild.Bank;
+                    wakeSegmentCount = wakeBuild.Retained.Count;
+                    spread = Math.Max(spread, wakeBuild.Spread);
+                }
             }
         }
 
-        float[] conditioningEmbedding = SpeakerEmbeddingMath.NormalizedMean(retainedClean.Select(static s => s.Embedding).ToArray());
+        float[] conditioningEmbedding = SpeakerEmbeddingMath.NormalizedMean(cleanBuild.Retained.Select(static s => s.Embedding).ToArray());
         if (conditioningEmbedding.Length == 0)
-            conditioningEmbedding = (float[])cleanBank.Centroid.Clone();
+            conditioningEmbedding = (float[])cleanBuild.Bank.Centroid.Clone();
 
-        float[]? channelMeanFbank = ExtractChannelMeanFbank(speaker, retainedClean.Select(static s => s.ProcessedAudio).ToList(), out int channelMeanFrames);
+        float[]? channelMeanFbank = ExtractChannelMeanFbank(speaker, cleanBuild.Retained.Select(static s => s.ProcessedAudio).ToList(), out int channelMeanFrames);
 
         var variant = new OwnerSpeakerProfileVariant(
             VariantId: $"bench-{owner.OwnerId}",
             FrontendFingerprint: descriptor.FrontendFingerprint,
             TapId: descriptor.TapId,
-            CreatedAt: DateTimeOffset.UtcNow,
+            CreatedAt: new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             Banks: banks,
             Quality: new OwnerSpeakerProfileQuality(
-                SegmentCount: retainedClean.Count + dtSegmentCount + wakeSegmentCount,
+                SegmentCount: cleanBuild.Retained.Count + dtSegmentCount + wakeSegmentCount,
                 ConfirmationCount: banks.Count,
-                PairwiseP10: p10Pairwise,
-                PairwiseMedian: medianPairwise,
-                ConfirmationMinScore: medianPairwise,
+                PairwiseP10: cleanBuild.P10Pairwise,
+                PairwiseMedian: cleanBuild.MedianPairwise,
+                ConfirmationMinScore: cleanBuild.MedianPairwise,
                 WithinSpeakerSpread: spread),
             ConditioningEmbedding: conditioningEmbedding,
             ChannelMeanFbank: channelMeanFbank,
@@ -200,76 +255,76 @@ internal static class SpeakerProfileEnrollmentRunner
 
         var profile = new OwnerSpeakerProfile(
             OwnerSpeakerProfile.OwnerSpeakerId,
-            DateTimeOffset.UtcNow,
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             SpeakerProfileStore.DescribeProvider(speaker),
             [variant]);
 
         await SpeakerProfileStore.SaveAsync(speaker, profileOutputPath, profile, cancellationToken).ConfigureAwait(false);
-        return profileOutputPath;
+        return new SpeakerEnrollmentOutcome(
+            owner.OwnerId,
+            profileOutputPath,
+            Succeeded: true,
+            StrictPassed: !usedFallback,
+            UsedFallback: usedFallback,
+            DiagnosticReason: reasons.Count > 0 ? string.Join(';', reasons) : null,
+            CleanRetained: cleanBuild.Retained.Count,
+            DoubleTalkRetained: dtSegmentCount,
+            WakeupRetained: wakeSegmentCount);
     }
 
-    private static float[] RunThroughApm(float[] microphone, float[] render, WebRtcApmService? reusableApm)
+    private static float[] RunThroughFreshApm(float[] microphone, float[] render)
     {
-        WebRtcApmService? ownedApm = reusableApm is null ? CreateProductionApm() : null;
-        WebRtcApmService apm = reusableApm ?? ownedApm!;
-        try
+        using WebRtcApmService apm = CreateProductionApm();
+        int delay = Math.Max(0, apm.DelaySamples);
+        int total = microphone.Length;
+        var output = new float[total];
+        var capBuf = new float[FrameChunkSamples];
+        var renBuf = new float[FrameChunkSamples];
+        int written = 0;
+
+        void ProcessChunk(ReadOnlySpan<float> micChunk, ReadOnlySpan<float> renChunk, ref int skippedDelay)
         {
-            apm.Reset();
-            int delay = Math.Max(0, apm.DelaySamples);
-            int total = microphone.Length;
-            var output = new float[total];
-            var capBuf = new float[FrameChunkSamples];
-            var renBuf = new float[FrameChunkSamples];
-            int written = 0;
+            int len = micChunk.Length;
+            micChunk.CopyTo(capBuf.AsSpan(0, len));
+            renChunk.CopyTo(renBuf.AsSpan(0, len));
+            apm.Process(capBuf.AsSpan(0, len), renBuf.AsSpan(0, len), channels: 1, sampleRate: SampleRate);
 
-            void ProcessChunk(ReadOnlySpan<float> micChunk, ReadOnlySpan<float> renChunk, ref int skippedDelay)
+            int start = 0;
+            if (skippedDelay < delay)
             {
-                int len = micChunk.Length;
-                micChunk.CopyTo(capBuf.AsSpan(0, len));
-                renChunk.CopyTo(renBuf.AsSpan(0, len));
-                apm.Process(capBuf.AsSpan(0, len), renBuf.AsSpan(0, len), channels: 1, sampleRate: SampleRate);
-
-                int start = 0;
-                if (skippedDelay < delay)
-                {
-                    int skip = Math.Min(len, delay - skippedDelay);
-                    skippedDelay += skip;
-                    start = skip;
-                }
-                int avail = len - start;
-                if (avail > 0 && written < total)
-                {
-                    int copy = Math.Min(avail, total - written);
-                    capBuf.AsSpan(start, copy).CopyTo(output.AsSpan(written, copy));
-                    written += copy;
-                }
+                int skip = Math.Min(len, delay - skippedDelay);
+                skippedDelay += skip;
+                start = skip;
             }
-
-            int skipped = 0;
-            for (int offset = 0; offset < total; offset += FrameChunkSamples)
+            int avail = len - start;
+            if (avail > 0 && written < total)
             {
-                int len = Math.Min(FrameChunkSamples, total - offset);
-                ProcessChunk(microphone.AsSpan(offset, len), render.AsSpan(offset, len), ref skipped);
+                int copy = Math.Min(avail, total - written);
+                capBuf.AsSpan(start, copy).CopyTo(output.AsSpan(written, copy));
+                written += copy;
             }
-
-            if (delay > 0 && written < total)
-            {
-                var zero = new float[FrameChunkSamples];
-                int flushRemaining = delay + FrameChunkSamples;
-                while (flushRemaining > 0 && written < total)
-                {
-                    int len = Math.Min(FrameChunkSamples, flushRemaining);
-                    ProcessChunk(zero.AsSpan(0, len), zero.AsSpan(0, len), ref skipped);
-                    flushRemaining -= len;
-                }
-            }
-
-            return output;
         }
-        finally
+
+        int skipped = 0;
+        for (int offset = 0; offset < total; offset += FrameChunkSamples)
         {
-            ownedApm?.Dispose();
+            int len = Math.Min(FrameChunkSamples, total - offset);
+            ProcessChunk(microphone.AsSpan(offset, len), render.AsSpan(offset, len), ref skipped);
         }
+
+        if (delay > 0 && written < total)
+        {
+            var zero = new float[FrameChunkSamples];
+            int flushRemaining = delay + FrameChunkSamples;
+            while (flushRemaining > 0 && written < total)
+            {
+                int len = Math.Min(FrameChunkSamples, flushRemaining);
+                ProcessChunk(zero.AsSpan(0, len), zero.AsSpan(0, len), ref skipped);
+                flushRemaining -= len;
+            }
+        }
+
+        return output;
     }
 
     private static float[]? ExtractSegmentEmbedding(
@@ -353,8 +408,6 @@ internal static class SpeakerProfileEnrollmentRunner
         int hopSamples,
         string prefix)
     {
-        if (segments.Count == 0)
-            throw new InvalidOperationException($"Failed to extract any valid speaker enrollment embedding for '{prefix}'.");
         float[] source = segments[0].ProcessedAudio;
         List<float[]> extra = ExtractMultipleWindowEmbeddings(speaker, qualityEval, source, windowSamples, hopSamples, maxCount: 3);
         foreach (float[] emb in extra)
@@ -367,10 +420,12 @@ internal static class SpeakerProfileEnrollmentRunner
             segments.Add(($"{prefix}-dup-{segments.Count + 1}", (float[])segments[0].Embedding.Clone(), source));
     }
 
-    private static (SpeakerPrototypeBank Bank, List<(string Tag, float[] Embedding, float[] ProcessedAudio)> Retained, double MedianPairwise, double P10Pairwise, double Spread) BuildPrototypeBank(
+    private static (SpeakerPrototypeBank? Bank, List<(string Tag, float[] Embedding, float[] ProcessedAudio)> Retained, double MedianPairwise, double P10Pairwise, double Spread, bool UsedFallback, string? Reason) BuildPrototypeBank(
         ISpeakerService speaker,
         List<(string Tag, float[] Embedding, float[] ProcessedAudio)> segments,
-        int minRetained)
+        float minSegmentAgreement,
+        int minRetained,
+        bool allowFallback)
     {
         int n = segments.Count;
         var matrix = new float[n, n];
@@ -404,19 +459,32 @@ internal static class SpeakerProfileEnrollmentRunner
         {
             double median = Median(agreement);
             double mad = Median(agreement.Select(v => (float)Math.Abs(v - median)).ToArray());
-            double cutoff = median - OutlierMadMultiplier * Math.Max(mad, OutlierMadFloor);
+            double cutoff = median - ProductionOutlierMadMultiplier * Math.Max(mad, ProductionOutlierMadFloor);
             for (int i = 0; i < n; i++)
             {
                 float loocv = LeaveOneOutSimilarity(speaker, segments, i);
-                if (float.IsFinite(agreement[i]) && float.IsFinite(loocv) && agreement[i] >= cutoff && agreement[i] >= MinSegmentAgreement && loocv >= MinSegmentAgreement)
+                if (float.IsFinite(agreement[i]) && float.IsFinite(loocv) && agreement[i] >= cutoff && agreement[i] >= minSegmentAgreement && loocv >= minSegmentAgreement)
                     retainedIndices.Add(i);
             }
         }
-
-        if (retainedIndices.Count < Math.Max(minRetained, SpeakerPrototypeBank.MinPrototypes))
+        else if (n == 2 && float.IsFinite(matrix[0, 1]) && matrix[0, 1] >= minSegmentAgreement)
         {
+            retainedIndices.Add(0);
+            retainedIndices.Add(1);
+        }
+
+        int strictTarget = Math.Max(minRetained, SpeakerPrototypeBank.MinPrototypes);
+        bool usedFallback = false;
+        string? reason = null;
+        if (retainedIndices.Count < strictTarget)
+        {
+            reason = $"retained_{retainedIndices.Count}_of_{strictTarget}";
+            if (!allowFallback)
+                return (null, retainedIndices.Select(i => segments[i]).ToList(), Median(pairwise), Percentile(pairwise, 0.10), 0, false, reason);
+
+            usedFallback = true;
             retainedIndices.Clear();
-            retainedIndices.AddRange(Enumerable.Range(0, n).OrderByDescending(i => agreement[i]).Take(Math.Max(minRetained, Math.Min(n, MaxPrototypesPerBank))));
+            retainedIndices.AddRange(Enumerable.Range(0, n).OrderByDescending(i => agreement[i]).Take(Math.Max(SpeakerPrototypeBank.MinPrototypes, Math.Min(n, MaxPrototypesPerBank))));
         }
 
         var retained = retainedIndices.Select(i => segments[i]).ToList();
@@ -457,7 +525,7 @@ internal static class SpeakerProfileEnrollmentRunner
             spread = Math.Max(spread, 1.0 - speaker.CompareEmbeddings(segments[i].Embedding, centroid));
 
         var bank = new SpeakerPrototypeBank(centroid, prototypes.AsReadOnly());
-        return (bank, retained, Median(pairwise), Percentile(pairwise, 0.10), spread);
+        return (bank, retained, Median(pairwise), Percentile(pairwise, 0.10), spread, usedFallback, reason);
     }
 
     private static float LeaveOneOutSimilarity(ISpeakerService speaker, List<(string Tag, float[] Embedding, float[] ProcessedAudio)> segments, int excluded)

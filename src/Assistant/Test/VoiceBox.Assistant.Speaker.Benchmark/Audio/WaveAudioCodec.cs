@@ -156,7 +156,8 @@ internal static class WaveAudioCodec
         string destinationPath,
         string materializationMode,
         string ffmpegPath,
-        int targetSampleRate = 16000)
+        int targetSampleRate = 16000,
+        double? maxDurationSeconds = null)
     {
         string? dir = Path.GetDirectoryName(Path.GetFullPath(destinationPath));
         if (!string.IsNullOrEmpty(dir))
@@ -165,22 +166,25 @@ internal static class WaveAudioCodec
             return;
 
         bool isWav = sourcePath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase);
-        if (isWav && TryGetWaveInfo(sourcePath, out int sr, out int ch, out _) && sr == targetSampleRate && ch == 1)
+        if (isWav && TryGetWaveInfo(sourcePath, out int sr, out int ch, out double dur))
         {
-            if (string.Equals(materializationMode, "hardlink", StringComparison.OrdinalIgnoreCase) && TryCreateHardLink(destinationPath, sourcePath))
+            bool needsTrim = maxDurationSeconds.HasValue && maxDurationSeconds.Value > 0 && dur > maxDurationSeconds.Value + 0.05;
+            if (!needsTrim && sr == targetSampleRate && ch == 1)
+            {
+                if (string.Equals(materializationMode, "hardlink", StringComparison.OrdinalIgnoreCase) && TryCreateHardLink(destinationPath, sourcePath))
+                    return;
+                File.Copy(sourcePath, destinationPath, overwrite: true);
                 return;
-            File.Copy(sourcePath, destinationPath, overwrite: true);
-            return;
-        }
+            }
 
-        if (isWav)
-        {
-            WaveAudioData loaded = LoadMono(sourcePath, targetSampleRate, channelIndex: 0);
+            WaveAudioData loaded = needsTrim
+                ? LoadMonoSlice(sourcePath, 0, maxDurationSeconds!.Value, targetSampleRate, channelIndex: 0)
+                : LoadMono(sourcePath, targetSampleRate, channelIndex: 0);
             WritePcm16Mono(destinationPath, loaded.Samples, targetSampleRate);
             return;
         }
 
-        TranscodeWithFfmpeg(ffmpegPath, sourcePath, destinationPath, targetSampleRate);
+        TranscodeWithFfmpeg(ffmpegPath, sourcePath, destinationPath, targetSampleRate, durationSeconds: maxDurationSeconds);
     }
 
     public static void TranscodeWithFfmpeg(
