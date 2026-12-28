@@ -1,64 +1,50 @@
 # VoiceBox 项目约定
 
-本文件面向所有 AI 编码助手 / 贡献者。修改 C# 代码时请遵循以下规则。
+## 项目专属约定
 
-## C# 代码风格约定
+### 项目定位与权威文档
 
-### 核心规则
+- **当前阶段**：项目处于开发界面，功能开发，不保留任何灰度，回退，等兼容逻辑。
 
-- 多行构造合并后，若整行（含缩进、行尾 `;` / `{` / `: base(...)` 等）**不超过 160 个字符**，必须写成单行。
-- 超过 160 个字符才允许换行；需要换行时，每项一行。
-- 行长按字符数计算（中文等宽字符按 1 个字符计）。
-- 不建议在方法中使用func、action参数（允许使用，但是只有在传入参数为最优解时使用）；Action<xxxxOptions> 这种形式除外；
-- 建议“一个类一个文件”，且文件名与类名保持一致
+---
 
-### 必须合并的构造
+## 1. 代码实现原则
 
-1. **参数列表**：方法、构造器、record primary constructor、委托、局部函数、索引器。
-2. **实参列表**：方法调用、`new` 对象创建、特性参数、`: base(...)` / `: this(...)`。
-3. **其它列表**：base 类型列表、泛型类型参数/实参、元组。
-4. **表达式续行**：
-   - `=` 后的值换行
-   - `=>` 后的表达式换行
-   - 二元表达式（`&&`、`||`、`??`、`+` 等）
-   - 三元表达式
-   - lambda 表达式
+- **简洁清晰**：命名自解释、主流程平直；注释只写“为什么”与权衡，不复述代码。
+- **分层高内聚**：保持合理的目录与模块划分，清晰隔离「边界契约 / 核心业务 / 视图交互 / 基础设施」，遵循高内聚、单一职责与单向依赖，让核心逻辑纯净、易测、易演进。
+- **面向接口与依赖注入**：外部依赖与扩展点面向接口编程，并通过依赖注入解耦管理；内部纯逻辑保持直接简洁，避免机械式为所有类套接口，拒绝无意义的单实现接口与多层透传。
+- **合理使用设计模式**：以简单直观为默认解（KISS / YAGNI）；仅在存在真实变化点或能显著降低复杂度时引入设计模式，拒绝过度设计。
+- **适度防御**：边界校验、内部信任。仅在系统边界（用户输入、接口入口、外部 IO）做严格校验与容错；内部代码充分信任类型系统与既有契约，拒绝到处判空、层层 `try-catch` 和掩盖 Bug 的虚假兜底，异常交由统一机制处理（Fail Fast）。
+- **技术栈惯用法**：写出符合现代、通用的 `.NET 10+` 代码，避开明显的资源泄露、安全与性能隐患。
 
-### 禁止合并（允许保持换行）
+## 2. 编码规范
 
-- **对象/集合/数组初始化器块**：`new Foo { ... }`、`[...]`、`new[] { ... }`、`with { ... }`。
-  - 即使合并后 ≤160 字符，也保持多行。
-  - 外层表达式（`=`、调用实参、lambda 等）跨越这些块时，也不得合并。
-- **链式调用续行**：以 `.` 开头的行（如 `.AddFoo()`）保持原样。
-- **无法安全合并的构造**：含多行 lambda、多行字符串（raw/verbatim）或注释时保持原样。
-- 多行初始化器保留尾逗号；合并成单行的列表去掉闭合符前的尾逗号。
+### 2.1 后端（C# / .NET）
 
-### 示例
+- **格式与行长**：遵循根 `.editorconfig`；一类一文件且同名；慎用 `Func`/`Action` 参数（`Action<XxxOptions>` 配置除外）。多行构造合并后整行（含缩进与行尾 `;`/`{`/`: base(...)` 等，中文计 1 字符）**≤160 字符**必须单行，超 160 换行且每项一行（参数/实参/base 类型/泛型/元组/表达式续行必合并；对象/集合/数组初始化器、`.` 链式调用、多行 lambda/字符串或含注释的构造禁合并；多行初始化器留尾逗号，单行去尾逗号）。
+  ```csharp
+  // ≤160 合并单行
+  _runtime = AssistantRuntimeFactory.Create(composition, options, logger, eventSender: this);
+  // 初始化器块保持多行（留尾逗号）
+  var opts = new ConversationToolOptions
+  {
+      MaxParallelToolCalls = 2,
+      ToolTranscriptRetentionTurns = 3,
+  };
+  ```
 
-应合并为单行（≤160 字符）：
+## 3. C# 单元测试规范
 
-```csharp
-public ConversationToolInvocation(string callId, JsonElement arguments, ConversationToolExecutionPreference executionPreference)
+严禁为了凑覆盖率写镜像代码的废话测试，必须遵守：
 
-throw new ConversationProtocolException("The conversation emitted thinking after its completed update.");
+1. **先列场景再写码**：编码前先列出正常流、边界值（null/空/极值）和潜在 Bug 点。发现代码 Bug 直接写失败用例暴露，严禁将错就错。
+2. **黑盒测行为**：只测输入输出与业务结果，不复述内部逻辑。
+3. **克制 Mock**：仅 Mock 外部 I/O（DB/HTTP/MQ/时间），领域模型、DTO、纯内存计算必须用真实对象。
+4. **必须强断言**：禁止只写 `NotNull`，必须校验具体属性值、状态变更及精确异常类型。
+5. **C# 规范**：命名用 `Method_State_Expected`；按 Arrange/Act/Assert 分段；多组边界入参用 `[Theory]`/`[TestCase]`；异步必须用 `async Task`。
 
-_runtime = AssistantRuntimeFactory.Create(composition, options, logger, eventSender: this);
-```
+(PS: 其它语言亦可参考此单测规范)
 
-允许保持换行（初始化器块）：
+## 4. Git 提交规范
 
-```csharp
-var toolOptions = new ConversationToolOptions
-{
-    MaxParallelToolCalls = 2,
-    ToolTranscriptRetentionTurns = 3,
-};
-
-KeyValuePair<string, string>[] parameters =
-[
-    new("coor", "bd09ll"),
-    new("ak", Ak),
-];
-```
-
-合并后超过 160 字符的参数/实参列表，保持每项一行。
+- **提交规范**：Conventional Commits（`<type>(<scope>): <subject>`），如 `feat(api): 新增用户查询接口`、`fix(web): 修复表单重复提交`。
