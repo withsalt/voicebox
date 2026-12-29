@@ -40,6 +40,15 @@ public sealed class SpeakerConfirmationOptions
     /// <summary>AS-Norm Z-score 常规阈值。null 依次采用 <see cref="VoiceAssistantSpeakerOptions.Threshold"/> 与 <see cref="DefaultThreshold"/>。</summary>
     public float? Threshold { get; set; }
 
+    /// <summary>唤醒场景专用的 AS-Norm Z-score 常规阈值覆盖；null 表示沿用 <see cref="Threshold"/>。</summary>
+    public float? WakeupThreshold { get; set; }
+
+    /// <summary>播放期打断场景专用的 AS-Norm Z-score 常规阈值覆盖；null 表示沿用 <see cref="Threshold"/>。</summary>
+    public float? BargeInThreshold { get; set; }
+
+    /// <summary>常规单讲场景专用的 AS-Norm Z-score 常规阈值覆盖；null 表示沿用 <see cref="Threshold"/>。</summary>
+    public float? SingleTalkThreshold { get; set; }
+
     /// <summary>AS-Norm Z-score 高置信阈值。null 表示常规阈值 + <see cref="DefaultHighConfidenceMargin"/>。</summary>
     public float? HighConfidenceThreshold { get; set; }
 
@@ -66,6 +75,9 @@ public sealed class SpeakerConfirmationOptions
         HalfSplitMinSpeechMs = HalfSplitMinSpeechMs,
         HalfSplitFloorMarginZ = HalfSplitFloorMarginZ,
         Threshold = Threshold,
+        WakeupThreshold = WakeupThreshold,
+        BargeInThreshold = BargeInThreshold,
+        SingleTalkThreshold = SingleTalkThreshold,
         HighConfidenceThreshold = HighConfidenceThreshold,
         IndeterminateScoreMargin = IndeterminateScoreMargin,
         InferenceTimeoutMs = InferenceTimeoutMs,

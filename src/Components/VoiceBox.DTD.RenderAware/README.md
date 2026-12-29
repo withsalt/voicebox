@@ -40,7 +40,7 @@ The package also ships a dual-output speaker-conditioned DTD model
   a target-speaker `target_nearend_probability` head (`TargetThreshold = 0.86`).
 - Accepts an optional post-AEC microphone tap (`microphone_after_aec`) and a
   256-dim L2-normalized owner embedding trained against `VoiceBox.Speaker.Streaming`
-  (`model_id = voicebox_streamsv_256_fl12m_v1`, `ModelDigest = 2b442d993f5b0d92b898e0324b8d74d8392ca1fbf6bd1e96219419c1138e049a`).
+  (`model_id = voicebox_streamsv_256_fl12m_v1`, `ModelDigest = 8a84a0fa58d4dfc801ffbfaa8cf8d93f251c490fa43f34f1c1d492d8ca005842`).
 - Inside `VoiceBox.Assistant`, speaker-conditioned DTD is enabled automatically
   whenever both online speaker verification (`Speaker.Confirmation.Enable = true`)
   and barge-in are active, and disabled automatically when speaker verification

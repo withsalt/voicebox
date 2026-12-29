@@ -331,7 +331,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
 
     private SpeakerVerificationResult EvaluateCore(in SpeakerEvidenceQuery query)
     {
-        SpeakerPurposePolicy confirmation = _policy.Confirmation;
+        SpeakerPurposePolicy confirmation = _policy.GetConfirmation(query.Purpose);
         if (!_policy.IsEnabled(query.Purpose) || Volatile.Read(ref _disposed) != 0 || !_lane.IsStarted)
             return SpeakerVerificationResult.Unavailable(confirmation.Threshold, in query, SpeakerVerificationReason.NotReady, requiredMatches: 1);
 

@@ -14,7 +14,7 @@ trained specifically for `VoiceBox.Assistant`.
 
 - `model_id`: `voicebox_streamsv_256_fl12m_v1` (`variant=F_L_12M`)
 - Combined SHA-256 `ModelDigest` (`stream_sv_encoder.onnx` + `stream_sv_head.bin` + `config.ini`):
-  `2b442d993f5b0d92b898e0324b8d74d8392ca1fbf6bd1e96219419c1138e049a`
+  `8a84a0fa58d4dfc801ffbfaa8cf8d93f251c490fa43f34f1c1d492d8ca005842`
 - Audio: 16 kHz mono `float32` in `[-1, 1]`
 - Frontend: stateless 80-bin Kaldi Povey log-mel FBank (400-sample / 25 ms window, 160-sample / 10 ms shift, per-frame gain removal + anchor CMVN + `clamp(-5, 5)`)
 - Causal step: 320 samples (20 ms, 2x stem subsampling); default chunk 1280 samples (80 ms, configurable multiple of 20 ms)

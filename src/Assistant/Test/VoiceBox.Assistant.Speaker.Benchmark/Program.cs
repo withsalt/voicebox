@@ -157,6 +157,15 @@ internal static class Program
                 case "--threshold":
                     options.ThresholdOverride = ParseFloat(RequireValue(args, ref i, arg), arg);
                     break;
+                case "--wakeup-threshold":
+                    options.WakeupThresholdOverride = ParseFloat(RequireValue(args, ref i, arg), arg);
+                    break;
+                case "--bargein-threshold":
+                    options.BargeInThresholdOverride = ParseFloat(RequireValue(args, ref i, arg), arg);
+                    break;
+                case "--singletalk-threshold":
+                    options.SingleTalkThresholdOverride = ParseFloat(RequireValue(args, ref i, arg), arg);
+                    break;
                 case "--high-threshold":
                     options.HighConfidenceThresholdOverride = ParseFloat(RequireValue(args, ref i, arg), arg);
                     break;

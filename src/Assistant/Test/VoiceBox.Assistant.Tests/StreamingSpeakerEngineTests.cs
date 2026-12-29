@@ -141,6 +141,30 @@ public sealed class StreamingSpeakerEngineTests
     }
 
     [Fact]
+    public void SpeakerVerificationPolicy_PerPurposeThresholdOverrides_IsolatePurposesAndPreserveHighMargin()
+    {
+        using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
+        var options = new VoiceAssistantSpeakerOptions();
+        options.Confirmation.Enable = true;
+        options.Confirmation.Threshold = 3.00f;
+        options.Confirmation.HighConfidenceThreshold = 3.80f;
+        options.Confirmation.BargeInThreshold = 3.40f;
+        options.Confirmation.WakeupThreshold = 2.80f;
+
+        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(true, true, true));
+
+        Assert.Equal(3.00f, policy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).Threshold, precision: 5);
+        Assert.Equal(3.80f, policy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).HighConfidenceThreshold, precision: 5);
+        Assert.Equal(3.40f, policy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).Threshold, precision: 5);
+        Assert.Equal(4.20f, policy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).HighConfidenceThreshold, precision: 5);
+        Assert.Equal(2.80f, policy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).Threshold, precision: 5);
+        Assert.Equal(3.60f, policy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).HighConfidenceThreshold, precision: 5);
+
+        options.Confirmation.BargeInThreshold = 25.0f;
+        Assert.Throws<InvalidOperationException>(() => SpeakerVerificationPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(true, true, true)));
+    }
+
+    [Fact]
     public void StreamingSpeakerHeadProjector_InvalidOrTruncatedBinary_FailsClosed()
     {
         string path = Path.Combine(Path.GetTempPath(), $"vbx-head-bad-{Guid.NewGuid():N}.bin");

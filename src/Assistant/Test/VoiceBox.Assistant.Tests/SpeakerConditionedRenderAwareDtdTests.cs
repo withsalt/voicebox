@@ -78,11 +78,11 @@ public sealed class SpeakerConditionedRenderAwareDtdTests(ITestOutputHelper outp
         // Exact Python ONNXRuntime parity checkpoints (tolerance 1e-5).
         (int frameIndex, float expectedNear, float expectedTarget)[] golden =
         [
-            (1, 0.1850888f, 0.0306577f),
-            (5, 0.1345100f, 0.0208299f),
-            (10, 0.1128107f, 0.0268923f),
-            (20, 0.1703553f, 0.0306621f),
-            (24, 0.1468106f, 0.0347692f),
+            (1, 0.1850888f, 0.0430940f),
+            (5, 0.1345100f, 0.0303663f),
+            (10, 0.1128107f, 0.0365478f),
+            (20, 0.1703553f, 0.0611461f),
+            (24, 0.1468106f, 0.0594098f),
         ];
         foreach ((int frameIndex, float expectedNear, float expectedTarget) in golden)
         {

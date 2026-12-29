@@ -10,7 +10,7 @@ public sealed class RenderAwareDtdOptions : OnnxExecutionOptions
     public const float ModelValidationThreshold = 0.55f;
     public const float DefaultTargetDecisionThreshold = 0.86f;
     public const int ExpectedSpeakerEmbeddingDimension = 256;
-    public const string DefaultSpeakerEncoderSha256 = "2b442d993f5b0d92b898e0324b8d74d8392ca1fbf6bd1e96219419c1138e049a";
+    public const string DefaultSpeakerEncoderSha256 = "8a84a0fa58d4dfc801ffbfaa8cf8d93f251c490fa43f34f1c1d492d8ca005842";
 
     private string? _modelPath;
 

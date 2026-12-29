@@ -35,6 +35,9 @@ internal static class VoiceBoxSpeakerVerifierRunner
             {
                 Enable = true,
                 Threshold = benchmarkOptions.ThresholdOverride,
+                WakeupThreshold = benchmarkOptions.WakeupThresholdOverride,
+                BargeInThreshold = benchmarkOptions.BargeInThresholdOverride,
+                SingleTalkThreshold = benchmarkOptions.SingleTalkThresholdOverride,
                 HighConfidenceThreshold = benchmarkOptions.HighConfidenceThresholdOverride,
                 InferenceTimeoutMs = benchmarkOptions.InferenceTimeoutMs,
             },

@@ -21,6 +21,9 @@ internal sealed class SpeakerVerificationPolicy
         float minFrameRms,
         SpeakerPurposeSet effectivePurposes,
         SpeakerPurposePolicy confirmation,
+        SpeakerPurposePolicy wakeupConfirmation,
+        SpeakerPurposePolicy bargeInConfirmation,
+        SpeakerPurposePolicy singleTalkConfirmation,
         SpeakerScoringPolicy scoring)
     {
         SampleRate = sampleRate;
@@ -33,6 +36,9 @@ internal sealed class SpeakerVerificationPolicy
         MinFrameRms = minFrameRms;
         EffectivePurposes = effectivePurposes;
         Confirmation = confirmation;
+        WakeupConfirmation = wakeupConfirmation;
+        BargeInConfirmation = bargeInConfirmation;
+        SingleTalkConfirmation = singleTalkConfirmation;
         Scoring = scoring;
     }
 
@@ -46,7 +52,19 @@ internal sealed class SpeakerVerificationPolicy
     public float MinFrameRms { get; }
     public SpeakerPurposeSet EffectivePurposes { get; }
     public SpeakerPurposePolicy Confirmation { get; }
+    public SpeakerPurposePolicy WakeupConfirmation { get; }
+    public SpeakerPurposePolicy BargeInConfirmation { get; }
+    public SpeakerPurposePolicy SingleTalkConfirmation { get; }
     public SpeakerScoringPolicy Scoring { get; }
+
+    public SpeakerPurposePolicy GetConfirmation(SpeakerVerificationPurpose purpose)
+        => purpose switch
+        {
+            SpeakerVerificationPurpose.Wakeup => WakeupConfirmation,
+            SpeakerVerificationPurpose.BargeInCommand => BargeInConfirmation,
+            SpeakerVerificationPurpose.SingleTalk => SingleTalkConfirmation,
+            _ => throw new ArgumentOutOfRangeException(nameof(purpose), purpose, null),
+        };
 
     /// <summary>Total input samples spanned by one 20ms step (<c>FrameShiftSamples + FrameLengthSamples</c>, e.g., 560).</summary>
     public int StepSupportSamples => FrameShiftSamples + FrameLengthSamples;
@@ -134,6 +152,7 @@ internal sealed class SpeakerVerificationPolicy
         int earlyExitMinSamples = MillisecondsToSamples(encoder.SampleRate, Math.Min(confirmOptions.EarlyExitMinSpeechMs, confirmOptions.MinimumSpeechMs));
         int halfSplitMinSamples = MillisecondsToSamples(encoder.SampleRate, confirmOptions.HalfSplitMinSpeechMs);
 
+        float highConfidenceMargin = highConfidence - threshold;
         var confirmation = new SpeakerPurposePolicy(
             threshold,
             highConfidence,
@@ -148,6 +167,10 @@ internal sealed class SpeakerVerificationPolicy
             TimeSpan.FromMilliseconds(confirmOptions.InferenceTimeoutMs),
             MillisecondsToSamples(encoder.SampleRate, confirmOptions.RecentOwnerPriorMs),
             confirmOptions.AllowStrongUpstreamOneVote);
+
+        SpeakerPurposePolicy wakeupConfirmation = ApplyPurposeThreshold(confirmation, confirmOptions.WakeupThreshold, highConfidenceMargin, "Wakeup");
+        SpeakerPurposePolicy bargeInConfirmation = ApplyPurposeThreshold(confirmation, confirmOptions.BargeInThreshold, highConfidenceMargin, "BargeIn");
+        SpeakerPurposePolicy singleTalkConfirmation = ApplyPurposeThreshold(confirmation, confirmOptions.SingleTalkThreshold, highConfidenceMargin, "SingleTalk");
 
         SpeakerScoringOptions scoringOptions = options.Scoring ?? new SpeakerScoringOptions();
         if (scoringOptions.MinPooledSpeechMs is < 160 or > 2000 || scoringOptions.MinPooledSpeechMs > confirmOptions.EarlyExitMinSpeechMs)
@@ -185,7 +208,22 @@ internal sealed class SpeakerVerificationPolicy
             options.MinFrameRms,
             effective,
             confirmation,
+            wakeupConfirmation,
+            bargeInConfirmation,
+            singleTalkConfirmation,
             scoring);
+    }
+
+    private static SpeakerPurposePolicy ApplyPurposeThreshold(SpeakerPurposePolicy basePolicy, float? overrideThreshold, float highMargin, string name)
+    {
+        if (overrideThreshold is not { } th)
+            return basePolicy;
+        if (!float.IsFinite(th) || th is < -5f or > 20f)
+            throw new InvalidOperationException($"Speaker {name} AS-Norm Z-score threshold {th} must be within [-5, 20].");
+        float hc = th + highMargin;
+        if (!float.IsFinite(hc) || hc is < -5f or > 20f || hc <= th)
+            throw new InvalidOperationException($"Speaker {name} high-confidence AS-Norm Z-score threshold {hc} is out of valid range.");
+        return basePolicy with { Threshold = th, HighConfidenceThreshold = hc };
     }
 
     private static int MillisecondsToSamples(int sampleRate, int milliseconds) => checked((int)((long)sampleRate * milliseconds / 1000));

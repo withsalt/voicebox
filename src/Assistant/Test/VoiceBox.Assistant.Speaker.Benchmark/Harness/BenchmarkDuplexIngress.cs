@@ -12,6 +12,7 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService, ICapturePosi
     private readonly BufferedCaptureTimelineMapper _captureTimelineMapper = new();
     private readonly AudioDevice _virtualMicDevice;
     private readonly object _playbackSync = new();
+    private readonly bool _holdPlayback;
     private long _streamEpoch;
     private long _sequence;
     private long _capturePosition;
@@ -25,10 +26,12 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService, ICapturePosi
         TimeProvider timeProvider,
         string? captureDeviceName = null,
         uint sampleRate = 16000,
-        uint channels = 1)
+        uint channels = 1,
+        bool holdPlayback = true)
     {
         _aecService = aecService ?? throw new ArgumentNullException(nameof(aecService));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _holdPlayback = holdPlayback;
         Options = new BenchmarkAudioOptions
         {
             SampleRate = sampleRate,
@@ -113,8 +116,18 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService, ICapturePosi
             droppedSamples = data.Length;
             return false;
         }
-        Volatile.Write(ref _playbackHeld, true);
         droppedSamples = 0;
+        if (_holdPlayback)
+        {
+            Volatile.Write(ref _playbackHeld, true);
+        }
+        else
+        {
+            // Non-barge-in multi-turn scenes (e.g. WarmSessionSecurity) play a stub reply between turns;
+            // complete playback immediately so PlaybackDrainWaiter reopens InputGate for Turn 2.
+            Volatile.Write(ref _playbackHeld, false);
+            OnPlaybackCompleted?.Invoke(this, EventArgs.Empty);
+        }
         return true;
     }
 

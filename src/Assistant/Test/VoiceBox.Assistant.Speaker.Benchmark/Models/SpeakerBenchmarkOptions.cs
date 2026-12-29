@@ -18,6 +18,9 @@ internal sealed class SpeakerBenchmarkOptions
     public OnnxExecutionProvider ExecutionProvider { get; set; } = OnnxExecutionProvider.Cpu;
     public int CallbackSamples { get; set; } = DefaultCallbackSamples;
     public float? ThresholdOverride { get; set; }
+    public float? WakeupThresholdOverride { get; set; }
+    public float? BargeInThresholdOverride { get; set; }
+    public float? SingleTalkThresholdOverride { get; set; }
     public float? HighConfidenceThresholdOverride { get; set; }
     public int? WindowMsOverride { get; set; }
     public int? HopMsOverride { get; set; }

@@ -86,7 +86,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
         string captureDeviceName = trial.SubScenario.Contains("cross_device", StringComparison.OrdinalIgnoreCase)
             ? "benchmark-3dspeaker-cross-device"
             : SpeakerProfileEnrollmentRunner.DefaultCaptureDeviceName;
-        using var ingress = new BenchmarkDuplexIngress(clockedAec, clock, captureDeviceName, SampleRate, channels: 1);
+        using var ingress = new BenchmarkDuplexIngress(clockedAec, clock, captureDeviceName, SampleRate, channels: 1, holdPlayback: isBargeIn);
 
         using var fireRedVad = new FireRedVoiceActivityDetectService(Options.Create(new FireRedVadOptions
         {
@@ -148,6 +148,9 @@ internal static class VoiceBoxAssistantEndToEndRunner
                 o.Speaker.ProfilePath = profilePath;
                 o.Speaker.Confirmation.Enable = true;
                 o.Speaker.Confirmation.Threshold = options.ThresholdOverride;
+                o.Speaker.Confirmation.WakeupThreshold = options.WakeupThresholdOverride;
+                o.Speaker.Confirmation.BargeInThreshold = options.BargeInThresholdOverride;
+                o.Speaker.Confirmation.SingleTalkThreshold = options.SingleTalkThresholdOverride;
                 o.Speaker.Confirmation.HighConfidenceThreshold = options.HighConfidenceThresholdOverride;
                 o.Speaker.Confirmation.InferenceTimeoutMs = options.InferenceTimeoutMs;
                 if (options.MinimumSpeechMsOverride is > 0)
@@ -193,6 +196,12 @@ internal static class VoiceBoxAssistantEndToEndRunner
         bool sawDtdNearEnd = false;
         bool? warmupTurn1Matched = isWarmSession ? false : null;
         bool inWarmupPhase = isWarmSession;
+        int targetTurnVadStarts = 0;
+        vad.OnSpeechStarted += (_, _) =>
+        {
+            if (!Volatile.Read(ref inWarmupPhase))
+                Interlocked.Increment(ref targetTurnVadStarts);
+        };
 
         Exception? assistantFault = null;
         using VoiceAssistant assistant = builder.BuildForBenchmark(clock, probe, speakerPurposesOverride: purposes);
@@ -276,9 +285,17 @@ internal static class VoiceBoxAssistantEndToEndRunner
 
                 if (isWarmSession && inWarmupPhase && offset >= scene.CandidateStartSample - SampleRate / 4)
                 {
-                    // Allow Turn 1 VAD/speaker authorization to settle cleanly before Turn 2 begins.
-                    await Task.Delay(30, cancellationToken).ConfigureAwait(false);
-                    inWarmupPhase = false;
+                    // Wait for Turn 1 VAD/speaker authorization + stub reply playback to return VoiceAssistant
+                    // to Idle so InputGate is open before Turn 2 begins.
+                    var settleSw = Stopwatch.StartNew();
+                    while (settleSw.Elapsed < TimeSpan.FromSeconds(2))
+                    {
+                        if (assistant.State == AssistantState.Idle && !ingress.IsPlaying && (warmupTurn1Matched == true || settleSw.Elapsed >= TimeSpan.FromMilliseconds(120)))
+                            break;
+                        clock.Advance(TimeSpan.FromMilliseconds(10));
+                        await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+                    }
+                    Volatile.Write(ref inWarmupPhase, false);
                 }
 
                 clock.AdvanceSamples(len, SampleRate);
@@ -334,7 +351,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
             }
             else
             {
-                upstreamDetected = vad.SawRealSpeechStart;
+                upstreamDetected = isWarmSession ? Volatile.Read(ref targetTurnVadStarts) > 0 : (Volatile.Read(ref targetTurnVadStarts) > 0 || vad.SawRealSpeechStart);
                 accepted = Volatile.Read(ref lastUserSpokeSample) >= 0;
                 authSample = Volatile.Read(ref lastUserSpokeSample);
                 status = accepted ? "Match" : (upstreamDetected ? "Mismatch" : "InsufficientEvidence");
@@ -360,7 +377,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
                 Accepted: accepted,
                 FinalScore: float.NaN,
                 EarlyScore: float.NaN,
-                Threshold: policy.Confirmation.Threshold,
+                Threshold: policy.GetConfirmation(purpose).Threshold,
                 RawCosineScore: float.NaN,
                 CompetitorScore: float.NaN,
                 OrthogonalOwnerScore: float.NaN,
