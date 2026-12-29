@@ -55,6 +55,7 @@ internal sealed class NearEndQualityRing
 
         long firstFrame = startSample / _frameSamples;
         long lastFrame = (endSampleExclusive - 1) / _frameSamples;
+        firstFrame = Math.Max(firstFrame, lastFrame - _frames.Length + 1);
         for (long frameIndex = firstFrame; frameIndex <= lastFrame; frameIndex++)
         {
             int slot = FrameSlot(frameIndex);
@@ -75,6 +76,7 @@ internal sealed class NearEndQualityRing
 
         long firstFrame = startSample / _frameSamples;
         long lastFrame = (endSampleExclusive - 1) / _frameSamples;
+        firstFrame = Math.Max(firstFrame, lastFrame - _frames.Length + 1);
         for (long frameIndex = firstFrame; frameIndex <= lastFrame; frameIndex++)
         {
             int slot = FrameSlot(frameIndex);
@@ -145,7 +147,10 @@ internal sealed class NearEndQualityRing
     {
         if ((meta.Flags & FlagIsEchoLike) != 0)
             return true;
-        return (meta.Flags & FlagIsNearEnd) == 0 && meta.RenderRms >= renderActiveRms && meta.NearEndProbability >= 0f && meta.NearEndProbability < minNearEndProbability;
+        return (meta.Flags & FlagIsNearEnd) == 0
+            && meta.RenderRms >= renderActiveRms
+            && meta.NearEndProbability >= 0f
+            && meta.NearEndProbability < minNearEndProbability;
     }
 
     private void StampNearEndQuality(in SpeakerNearEndFrameQuality quality, long retainedStart, long end)
@@ -164,6 +169,7 @@ internal sealed class NearEndQualityRing
 
         long firstFrame = start / _frameSamples;
         long lastFrame = (clampedEnd - 1) / _frameSamples;
+        firstFrame = Math.Max(firstFrame, lastFrame - _frames.Length + 1);
         for (long frameIndex = firstFrame; frameIndex <= lastFrame; frameIndex++)
         {
             int slot = FrameSlot(frameIndex);

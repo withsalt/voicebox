@@ -11,9 +11,9 @@ public sealed record OwnerSpeakerProfileVariant(
     IReadOnlyDictionary<SpeakerPurposeBank, SpeakerPrototypeBank> Banks,
     OwnerSpeakerProfileQuality Quality,
     float[]? ConditioningEmbedding = null,
-    float[]? ChannelMeanFbank = null,
+    float[]? DeviceResidualPrior = null,
     string? CaptureDeviceId = null,
-    int ChannelMeanFrameCount = 0)
+    int DeviceResidualFrameCount = 0)
 {
     public bool TryGetBank(SpeakerPurposeBank bank, [MaybeNullWhen(false)] out SpeakerPrototypeBank value) => Banks.TryGetValue(bank, out value);
 }

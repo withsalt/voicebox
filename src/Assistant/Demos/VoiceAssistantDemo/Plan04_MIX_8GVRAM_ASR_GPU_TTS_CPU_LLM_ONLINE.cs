@@ -11,8 +11,7 @@ using VoiceBox.LLM.OpenAI;
 using VoiceBox.TTS.Qwen3;
 using VoiceBox.VAD.FireRed;
 using VoiceBox.Wakeup.FsmnKws;
-using VoiceBox.Speaker.CampPlus;
-using VoiceBox.Speaker.WeSpeaker;
+using VoiceBox.Speaker.Streaming;
 using VoiceBox.DNR.DPDFNet;
 using VoiceBox.DNR.DPDFNet.Models;
 using VoiceBox.DNR.GRENet;
@@ -109,26 +108,12 @@ namespace VoiceAssistantDemo
                     o.ModelPath = Path.Combine(AudioDefaults.WakeupKwsPath, "kws_streaming.onnx");
                     o.Threshold = 0.25f;
                 })
-                //.AddCampPlusSpeakerService(o =>
-                //{
-                //    o.SampleRate = AudioDefaults.SampleRate;
-                //    o.ChannelCount = AudioDefaults.ChannelCount;
-                //    o.SampleFormat = SampleFormat.Float32;
-                //    o.WindowMs = 500;
-                //    o.HopMs = 100;
-                //    o.ScoreSmoothing = 1.0f;
-                //})
-                .AddWeSpeakerService(o =>
+                .AddStreamingSpeakerService(o =>
                 {
                     o.SampleRate = AudioDefaults.SampleRate;
                     o.ChannelCount = 1;
                     o.SampleFormat = SampleFormat.Float32;
                     o.ExecutionProvider = OnnxExecutionProvider.Cuda;
-                    o.WindowMs = 500;
-                    o.HopMs = 200;
-                    o.ScoreSmoothing = 0.6f;
-                    o.Threshold = 0.5f;
-                    o.MinWindowRms = 0f;       // 不跳过静音窗，持续产出每个滑动窗口的结果
                 })
                 .AddConfucius4ASRService(options =>
                 {

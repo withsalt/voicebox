@@ -1,13 +1,14 @@
-using VoiceBox.Assistant.Modules.Speaker.Evidence;
+using System.Buffers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Speaker.Streaming;
 
 namespace VoiceBox.Assistant.Modules.Speaker.State;
 
 /// <summary>
 /// Tracks both pure <c>RenderReference</c> playback chunks and DTD-confirmed post-AEC pure-echo
-/// timeline intervals, submitting lowest-priority background jobs to keep
-/// <see cref="SpeakerCompetitorBank"/> aligned with both dry TTS timbre and real loudspeaker + room
-/// + AEC3 residual-echo coloration without any risk of owner-voice contamination.
+/// timeline intervals, submitting lowest-priority background work to <see cref="StreamingSpeakerLane"/>
+/// so <see cref="SpeakerCompetitorBank"/> stays aligned with dry TTS timbre and real loudspeaker +
+/// room + AEC residual-echo coloration without risk of owner-voice contamination.
 /// </summary>
 internal sealed class SpeakerCompetitorTracker
 {
@@ -27,33 +28,33 @@ internal sealed class SpeakerCompetitorTracker
     private int _scheduledCount;
     private long _lastEpoch;
 
-    // Allocation-free tracker for contiguous post-AEC pure-echo timeline ranges.
     private long _echoEpoch;
     private long _echoRunStart = long.MinValue;
     private long _echoRunEnd = long.MinValue;
     private long _lastEchoScheduledEnd = long.MinValue;
     private int _echoScheduledCount;
 
-    public SpeakerCompetitorTracker(int sampleRate, int captureWindowSamples, float renderActiveRms, int maxPrototypes)
+    public SpeakerCompetitorTracker(int sampleRate, int windowSamples, float renderActiveRms, int maxPrototypes)
     {
         if (sampleRate <= 0)
             throw new ArgumentOutOfRangeException(nameof(sampleRate));
-        int length = Math.Clamp(captureWindowSamples, Math.Max(160, sampleRate / 2), sampleRate);
+        int length = Math.Clamp(windowSamples, Math.Max(160, sampleRate / 2), sampleRate);
         _buffer = new float[length];
         _warmupIntervalSamples = length;
         _refreshIntervalSamples = Math.Max(length, sampleRate * 4);
         _echoWindowSamples = length;
-        _echoMaxGapSamples = Math.Max(160, sampleRate / 25); // tolerate up to 40ms gap between resolved DTD hops
+        _echoMaxGapSamples = Math.Max(160, sampleRate / 25);
         _renderActiveRms = Math.Max(0f, renderActiveRms);
         _enabled = maxPrototypes > 0;
     }
 
-    public void ObserveRender(long streamEpoch, ReadOnlySpan<float> renderAudio, float renderRms, bool playbackActive, SpeakerInferenceScheduler scheduler)
+    public void ObserveRender(long streamEpoch, ReadOnlySpan<float> renderAudio, float renderRms, bool playbackActive, StreamingSpeakerLane lane)
     {
         if (!_enabled || !playbackActive || renderAudio.IsEmpty || !(renderRms >= _renderActiveRms))
             return;
 
         float[]? snapshot = null;
+        int snapshotLen = 0;
         lock (_lock)
         {
             if (_lastEpoch != streamEpoch)
@@ -72,28 +73,24 @@ internal sealed class SpeakerCompetitorTracker
                 return;
 
             _samplesSinceSchedule = 0;
-            snapshot = CopyLinearLocked();
+            snapshotLen = _buffer.Length;
+            snapshot = RentLinearCopyLocked();
             _scheduledCount++;
         }
 
         if (snapshot is not null)
-            scheduler.TryScheduleCompetitor(streamEpoch, snapshot);
+            lane.ScheduleRenderCompetitor(streamEpoch, snapshot, snapshotLen);
     }
 
-    /// <summary>
-    /// Zero-allocation audio-thread observer for DTD-resolved post-AEC pure-echo intervals.
-    /// Once a clean contiguous echo run spans the target window, dispatches a timeline-range job
-    /// so the worker extracts an in-domain residual-echo prototype without touching the audio thread heap.
-    /// </summary>
-    public void ObserveEchoQuality(in SpeakerNearEndFrameQuality quality, bool playbackActive, SpeakerInferenceScheduler scheduler)
+    public void ObserveEchoQuality(in SpeakerNearEndFrameQuality quality, bool playbackActive, StreamingSpeakerLane lane)
     {
         if (!_enabled || !playbackActive || quality.StreamEpoch <= 0 || quality.EndSampleExclusive <= quality.StartSample)
             return;
 
-        bool isPureEcho = quality.IsEchoLike &&
-            !quality.IsNearEndSpeech &&
-            quality.NearEndProbability >= 0f &&
-            quality.NearEndProbability < MaxPureEchoNearEndProbability;
+        bool isPureEcho = quality.IsEchoLike
+            && !quality.IsNearEndSpeech
+            && quality.NearEndProbability >= 0f
+            && quality.NearEndProbability < MaxPureEchoNearEndProbability;
 
         long scheduleStart = 0;
         long scheduleEnd = 0;
@@ -143,7 +140,7 @@ internal sealed class SpeakerCompetitorTracker
         }
 
         if (shouldSchedule)
-            scheduler.TryScheduleEchoCompetitor(quality.StreamEpoch, scheduleStart, scheduleEnd);
+            lane.ScheduleEchoCompetitor(quality.StreamEpoch, scheduleStart, scheduleEnd);
     }
 
     public void Reset()
@@ -182,9 +179,9 @@ internal sealed class SpeakerCompetitorTracker
         _filled = Math.Min(capacity, _filled + samples.Length);
     }
 
-    private float[] CopyLinearLocked()
+    private float[] RentLinearCopyLocked()
     {
-        var output = new float[_buffer.Length];
+        float[] output = ArrayPool<float>.Shared.Rent(_buffer.Length);
         int first = _buffer.Length - _writePos;
         Array.Copy(_buffer, _writePos, output, 0, first);
         if (_writePos > 0)

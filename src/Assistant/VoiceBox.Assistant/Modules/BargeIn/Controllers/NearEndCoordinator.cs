@@ -126,7 +126,12 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(logger);
 
-        BargeInRuntimeOptions runtimeOptions = BargeInRuntimeOptions.From(options, audioFormat, identityRequired: speaker is not null);
+        bool speakerConditioningActive = speaker is not null && decisions.SupportsSpeakerConditioning;
+        BargeInRuntimeOptions runtimeOptions = BargeInRuntimeOptions.From(
+            options,
+            audioFormat,
+            identityRequired: speaker is not null,
+            speakerConditioningActive);
         return new NearEndCoordinator(
             runtimeOptions,
             audioFormat,

@@ -849,7 +849,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         Assert.Equal(1, detector.GetSnapshot().AcousticPathChangeCount);
 
         // Guarded coherent echo-break observations (prob=0.99) must be reported to speaker verification as
-        // IsNearEndSpeech=false and IsEchoLike=true so SpeakerSpeechCompactor masks them instead of scoring echo.
+        // IsNearEndSpeech=false and IsEchoLike=true so StreamingSpeakerLane masks them instead of scoring echo.
         List<ResolvedNearEndQuality> guardedQualities = drained.Where(static q => q.NearEndProbability > 0.9f).ToList();
         Assert.NotEmpty(guardedQualities);
         foreach (ResolvedNearEndQuality quality in guardedQualities)

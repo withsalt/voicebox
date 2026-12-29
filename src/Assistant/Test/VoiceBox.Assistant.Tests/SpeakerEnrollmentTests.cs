@@ -50,7 +50,7 @@ public sealed class SpeakerEnrollmentTests
     [Fact]
     public async Task SpeakerProfileStore_SaveLoadRoundTrip_AndRequireVariantFailsClosed()
     {
-        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, true, "TestAec");
         var cleanBank = new SpeakerPrototypeBank(
             FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]),
@@ -127,7 +127,7 @@ public sealed class SpeakerEnrollmentTests
     [Fact]
     public async Task SpeakerProfileStore_Decode_ThrowsInvalidDataException_OnJsonNullEntries_AndHasUsableProfileFailsClosed()
     {
-        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         var options = new SpeakerEnrollmentOptions();
         var assembler = new SpeakerEnrollmentProfileAssembler(service, descriptor, options, new SpeakerProfileBuilder(service, options), 0.65f, NullLogger.Instance);
@@ -139,9 +139,9 @@ public sealed class SpeakerEnrollmentTests
         try
         {
             string providerJson =
-                $"{{\"serviceId\":\"FakeSpeakerService\",\"serviceType\":\"{service.GetType().FullName}\",\"sampleRate\":16000,\"embeddingSize\":4,\"windowSamples\":4000,\"hopSamples\":2000}}";
-            await File.WriteAllTextAsync(nullVariantPath, $"{{\"formatVersion\":6,\"schema\":\"owner-speaker-profile-v2\",\"speakerId\":\"owner\",\"provider\":{providerJson},\"variants\":[null]}}");
-            await File.WriteAllTextAsync(nullBankPath, $"{{\"formatVersion\":6,\"schema\":\"owner-speaker-profile-v2\",\"speakerId\":\"owner\",\"provider\":{providerJson},\"variants\":[{{\"variantId\":\"v1\",\"frontendFingerprint\":\"fp\",\"tapId\":\"t\",\"banks\":{{\"cleanNearEnd\":null}}}}]}}");
+                $"{{\"serviceId\":\"FakeSpeakerService\",\"serviceType\":\"{service.GetType().FullName}\",\"sampleRate\":16000,\"embeddingSize\":4,\"chunkSamples\":1280,\"stepSamples\":320}}";
+            await File.WriteAllTextAsync(nullVariantPath, $"{{\"formatVersion\":8,\"schema\":\"owner-speaker-profile-v4\",\"speakerId\":\"owner\",\"provider\":{providerJson},\"variants\":[null]}}");
+            await File.WriteAllTextAsync(nullBankPath, $"{{\"formatVersion\":8,\"schema\":\"owner-speaker-profile-v4\",\"speakerId\":\"owner\",\"provider\":{providerJson},\"variants\":[{{\"variantId\":\"v1\",\"frontendFingerprint\":\"fp\",\"tapId\":\"t\",\"banks\":{{\"cleanNearEnd\":null}}}}]}}");
 
             Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, nullVariantPath));
             Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, nullBankPath));
@@ -158,7 +158,7 @@ public sealed class SpeakerEnrollmentTests
     [Fact]
     public async Task SpeakerProfileStore_Decode_ThrowsInvalidDataException_OnOverflowingOrNonPositiveEmbeddingSize()
     {
-        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         var options = new SpeakerEnrollmentOptions();
         var builder = new SpeakerProfileBuilder(service, options);
@@ -180,8 +180,8 @@ public sealed class SpeakerEnrollmentTests
             {
                 string path = Path.Combine(tempDir, fileName);
                 string providerJson = $"{{\"serviceId\":\"FakeSpeakerService\",\"serviceType\":\"{service.GetType().FullName}\","
-                    + $"\"sampleRate\":16000,\"embeddingSize\":{embeddingSize},\"windowSamples\":4000,\"hopSamples\":2000}}";
-                string docJson = $"{{\"formatVersion\":6,\"schema\":\"owner-speaker-profile-v2\",\"speakerId\":\"owner\",\"provider\":{providerJson},"
+                    + $"\"sampleRate\":16000,\"embeddingSize\":{embeddingSize},\"chunkSamples\":1280,\"stepSamples\":320}}";
+                string docJson = $"{{\"formatVersion\":8,\"schema\":\"owner-speaker-profile-v4\",\"speakerId\":\"owner\",\"provider\":{providerJson},"
                     + $"\"variants\":[{{\"variantId\":\"v1\",\"frontendFingerprint\":\"fp\",\"tapId\":\"t\","
                     + $"\"banks\":{{\"cleanNearEnd\":{{\"centroid\":\"{centroid}\",\"prototypes\":[]}}}}}}]}}";
                 await File.WriteAllTextAsync(path, docJson);
@@ -222,7 +222,7 @@ public sealed class SpeakerEnrollmentTests
     [Fact]
     public async Task SpeakerEnrollmentProfileAssembler_SaveProfileAsync_PreservesOtherVariantsAndUpdatesMatchingVariantInPlace()
     {
-        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
         SpeakerCaptureDescriptor descriptorA = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, true, "FrontendA");
         SpeakerCaptureDescriptor descriptorB = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, true, true, "FrontendB");
 
@@ -309,7 +309,7 @@ public sealed class SpeakerEnrollmentTests
 
         using var audio = new FakeAudioDuplexService();
         using var vad = new FireRedFrameProbabilityVad(sampleRate, frameLengthSamples: 400, frameShiftSamples: 160, energyThreshold: 0.02f);
-        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 7920, hopSamples: 3200, threshold: 0.65f);
+        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
         var options = new SpeakerEnrollmentOptions
         {
             SegmentSpeech = TimeSpan.FromSeconds(2.5),
@@ -345,7 +345,7 @@ public sealed class SpeakerEnrollmentTests
         Assert.True(evaluation.Accepted);
         Assert.NotNull(evaluation.Embedding);
         Assert.True(evaluation.Quality.SpeechRatio >= 0.95);
-        Assert.True(evaluation.Quality.EmbeddingWindowCount >= 10);
+        Assert.True(evaluation.Quality.EmbeddingWindowCount >= 2);
     }
 
     [Fact]
@@ -400,14 +400,11 @@ public sealed class SpeakerEnrollmentTests
         Assert.True(capture.SpeechRuns[0].Length >= sampleRate);
         Assert.True(capture.SpeechRuns[1].Length >= sampleRate);
 
-        // Verify zero silence-gap samples leaked into runs and windows never span across runs.
-        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 7920, hopSamples: 3200, threshold: 0.65f);
+        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
         var evaluator = new SpeakerEnrollmentQualityEvaluator(speaker, new SpeakerEnrollmentOptions());
-        List<float[]> windows = evaluator.ExtractWindowEmbeddings(capture.SpeechRuns, allowShortRunFallback: false, out int eligibleCount);
-        int expectedRun1Windows = (capture.SpeechRuns[0].Length - 7920) / 3200 + 1;
-        int expectedRun2Windows = (capture.SpeechRuns[1].Length - 7920) / 3200 + 1;
-        Assert.Equal(expectedRun1Windows + expectedRun2Windows, eligibleCount);
-        Assert.Equal(eligibleCount, windows.Count);
+        SpeakerEnrollmentSegmentEvaluation eval = evaluator.Evaluate(capture, SpeakerEnrollmentCondition.Clean, 0, requiredSamples);
+        Assert.True(eval.Accepted);
+        Assert.Equal(4, eval.Quality.EmbeddingWindowCount);
     }
 
     [Fact]
@@ -455,7 +452,7 @@ public sealed class SpeakerEnrollmentTests
     {
         const int sampleRate = 16000;
         int required = sampleRate;
-        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
         var options = new SpeakerEnrollmentOptions
         {
             MinimumRms = 0.01f,
@@ -513,7 +510,7 @@ public sealed class SpeakerEnrollmentTests
         const int sampleRate = 16000;
         using var audio = new FakeAudioDuplexService();
         using var vad = new FireRedFrameProbabilityVad(sampleRate, frameLengthSamples: 400, frameShiftSamples: 160, energyThreshold: 0.02f);
-        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
         var options = new SpeakerEnrollmentOptions
         {
             SegmentSpeech = TimeSpan.FromSeconds(1.0),
@@ -630,7 +627,7 @@ public sealed class SpeakerEnrollmentTests
     public void SpeakerConfirmationEvaluator_UsesOnlineScoringAndDecision_WithZeroPrior()
     {
         const int sampleRate = 16000;
-        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
+        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4);
         var bank = new SpeakerPrototypeBank(
             FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]),
             [
@@ -643,9 +640,7 @@ public sealed class SpeakerEnrollmentTests
             Confirmation =
             {
                 Enable = true,
-                WindowCount = 3,
-                RequiredMatches = 2,
-                MinimumSpeechMs = 220,
+                MinimumSpeechMs = 400,
             },
         };
         float[] speechRun = CreateSine(sampleRate * 2, sampleRate, 0.25f);
@@ -692,7 +687,7 @@ public sealed class SpeakerEnrollmentTests
         {
             using var audio = new FakeAudioDuplexService();
             using var vad = new FireRedFrameProbabilityVad(sampleRate, frameLengthSamples: 400, frameShiftSamples: 160, energyThreshold: 0.02f);
-            using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+            using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
             var stimulus = new FakeStimulusPlayer();
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
@@ -701,9 +696,7 @@ public sealed class SpeakerEnrollmentTests
                 Confirmation =
                 {
                     Enable = true,
-                    WindowCount = 3,
-                    RequiredMatches = 2,
-                    MinimumSpeechMs = 220,
+                    MinimumSpeechMs = 400,
                 },
             };
             var enrollOptions = new SpeakerEnrollmentOptions
@@ -798,7 +791,7 @@ public sealed class SpeakerEnrollmentTests
         {
             using var audio = new FakeAudioDuplexService();
             using var vad = new FireRedFrameProbabilityVad(sampleRate, frameLengthSamples: 400, frameShiftSamples: 160, energyThreshold: 0.02f);
-            using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+            using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
             var stimulus = new FakeStimulusPlayer();
             var speakerOptions = new VoiceAssistantSpeakerOptions { ProfilePath = profilePath };
             var enrollOptions = new SpeakerEnrollmentOptions
@@ -879,9 +872,9 @@ public sealed class SpeakerEnrollmentTests
     [Fact]
     public async Task SpeakerProfileStore_PreservesUnknownHigherVersionBackup_AndEnforcesModelDigestAndConditioningIsolation()
     {
-        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 7920, hopSamples: 3200)
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4)
         {
-            ModelId = "wespeaker_cnceleb_resnet34",
+            ModelId = "voicebox_stream_sv_fl12m_v1",
             ModelDigest = "78817ca21a9707ad886d50745162231027a09c997fbf2ecf741c5d8ff4db1bf8",
         };
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, true, "TestAec");
@@ -915,16 +908,21 @@ public sealed class SpeakerEnrollmentTests
         string profilePath = Path.Combine(tempDir, "owner-speaker.json");
         try
         {
-            // Seed an unknown higher-version v4/format-8 file first (like local historical artifact).
-            const string v4Content = "{\"formatVersion\":8,\"schema\":\"owner-speaker-profile-v4\",\"speakerId\":\"owner\"}";
-            await File.WriteAllTextAsync(profilePath, v4Content);
+            // Retired v2/v3 profiles must fail closed.
+            string legacyV3Path = Path.Combine(tempDir, "legacy-v3.json");
+            await File.WriteAllTextAsync(legacyV3Path, "{\"formatVersion\":7,\"schema\":\"owner-speaker-profile-v3\",\"speakerId\":\"owner\"}");
+            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, legacyV3Path));
+
+            // Seed an unknown higher-version v5/format-9 file first.
+            const string v5Content = "{\"formatVersion\":9,\"schema\":\"owner-speaker-profile-v5\",\"speakerId\":\"owner\"}";
+            await File.WriteAllTextAsync(profilePath, v5Content);
             Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, profilePath));
 
-            // Saving v3 must preserve a .v8.bak copy of the unknown higher-version file before overwriting.
+            // Saving v4 must preserve a .v9.bak copy of the unknown higher-version file before overwriting.
             await SpeakerProfileStore.SaveAsync(service, profilePath, profile);
-            string backupPath = $"{profilePath}.v8.bak";
+            string backupPath = $"{profilePath}.v9.bak";
             Assert.True(File.Exists(backupPath));
-            Assert.Equal(v4Content, await File.ReadAllTextAsync(backupPath));
+            Assert.Equal(v5Content, await File.ReadAllTextAsync(backupPath));
 
             // Reloading verifies real ModelDigest and isolated ConditioningEmbedding decoupled from CleanNearEnd.Centroid.
             OwnerSpeakerProfile loaded = SpeakerProfileStore.Load(service, profilePath);
@@ -935,9 +933,9 @@ public sealed class SpeakerEnrollmentTests
             Assert.True(SpeakerEmbeddingMath.CosineSimilarity(cleanCentroid, loadedVariant.ConditioningEmbedding!) < 0.90f);
 
             // Model digest mismatch must fail closed.
-            using var otherModel = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 7920, hopSamples: 3200)
+            using var otherModel = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4)
             {
-                ModelId = "wespeaker_cnceleb_resnet34",
+                ModelId = "voicebox_stream_sv_fl12m_v1",
                 ModelDigest = "0000000000000000000000000000000000000000000000000000000000000000",
             };
             Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(otherModel, profilePath));
@@ -968,7 +966,7 @@ public sealed class SpeakerEnrollmentTests
         {
             using var audio = new FakeAudioDuplexService();
             using var vad = new FireRedFrameProbabilityVad(sampleRate, frameLengthSamples: 400, frameShiftSamples: 160, energyThreshold: 0.02f);
-            using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+            using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
                 ProfilePath = profilePath,
@@ -976,9 +974,7 @@ public sealed class SpeakerEnrollmentTests
                 Confirmation =
                 {
                     Enable = true,
-                    WindowCount = 3,
-                    RequiredMatches = 2,
-                    MinimumSpeechMs = 220,
+                    MinimumSpeechMs = 400,
                 },
             };
             var enrollOptions = new SpeakerEnrollmentOptions
@@ -1049,7 +1045,7 @@ public sealed class SpeakerEnrollmentTests
     }
 
     [Fact]
-    public async Task Coordinator_DefaultWakeupPhraseOptions_3x550ms_WorksWithWeSpeaker7920WindowAndPreservesDtdIsolation()
+    public async Task Coordinator_DefaultWakeupPhraseOptions_3x550ms_WorksWithCausalStreamingEncoderAndPreservesDtdIsolation()
     {
         const int sampleRate = 16000;
         var defaults = new SpeakerEnrollmentOptions();
@@ -1062,8 +1058,7 @@ public sealed class SpeakerEnrollmentTests
         {
             using var audio = new FakeAudioDuplexService();
             using var vad = new FireRedFrameProbabilityVad(sampleRate, frameLengthSamples: 400, frameShiftSamples: 160, energyThreshold: 0.02f);
-            // Exact WeSpeaker geometry: 7920-sample (495ms) window, 3200-sample (200ms) hop.
-            using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, windowSamples: 7920, hopSamples: 3200, threshold: 0.65f);
+            using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
                 ProfilePath = profilePath,
@@ -1071,9 +1066,7 @@ public sealed class SpeakerEnrollmentTests
                 Confirmation =
                 {
                     Enable = true,
-                    WindowCount = 3,
-                    RequiredMatches = 2,
-                    MinimumSpeechMs = 220,
+                    MinimumSpeechMs = 400,
                 },
             };
             var enrollOptions = new SpeakerEnrollmentOptions

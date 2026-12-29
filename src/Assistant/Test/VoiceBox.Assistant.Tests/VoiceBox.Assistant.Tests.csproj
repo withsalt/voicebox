@@ -22,6 +22,7 @@
     <ProjectReference Include="..\..\VoiceBox.Assistant\VoiceBox.Assistant.csproj" />
     <ProjectReference Include="..\..\VoiceBox.Assistant.SpeakerEnrollment\VoiceBox.Assistant.SpeakerEnrollment.csproj" />
     <ProjectReference Include="..\..\VoiceBox.Assistant.Conversation.Abstractions\VoiceBox.Assistant.Conversation.Abstractions.csproj" />
+    <ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.Streaming\VoiceBox.Speaker.Streaming.csproj" />
   </ItemGroup>
 
 </Project>

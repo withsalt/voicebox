@@ -36,6 +36,7 @@ using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Core.Services.SpeakerService;
 
 namespace VoiceBox.Assistant.Composition.Wiring;
 
@@ -66,14 +67,15 @@ internal static class AssistantRuntimeFactory
                 SpeakerCaptureDescriptor identityTap = context.Audio.SpeakerCapture
                     ?? throw new InvalidOperationException("Online speaker verification is planned but the audio frontend exposes no identity tap.");
                 speaker = SpeakerVerifier.Create(
-                    context.Speaker!,
+                    (IStreamSpeakerService)context.Speaker!,
                     options.Speaker,
                     effectivePurposes,
                     identityTap,
                     audioFormat.AudioSampleRate,
                     audioFormat.AudioChannels,
                     logger,
-                    timeProvider);
+                    timeProvider,
+                    options.Wakeup.PreRollMs);
                 ConfigureSpeakerConditionedDtd(detector, speaker, logger);
             }
 
@@ -105,12 +107,14 @@ internal static class AssistantRuntimeFactory
         IPlaybackBargeInDetectorFactory? detectorFactory = context.PlaybackBargeInDetectorFactory;
         if (detectorFactory is null && options.BargeIn.Enable)
         {
+            bool enableSpeakerConditioning = effectivePurposes.BargeInCommand;
             bool enableLinearAecForSpeaker = effectivePurposes.BargeInCommand && options.BargeIn.Dtd.EnableLinearAecForSpeakerVerification;
             detectorFactory = new RenderAwarePlaybackBargeInDetectorFactory(
                 options.BargeIn,
                 context.AcousticPathDelayEstimatorFactory!,
                 context.DetectorLogger ?? logger,
                 timeProvider,
+                enableSpeakerConditioning,
                 enableLinearAecForSpeaker);
         }
 
@@ -137,7 +141,7 @@ internal static class AssistantRuntimeFactory
         {
             throw new AssistantCompositionException(
                 "VBX-COMP-014",
-                $"Speaker-conditioned DTD expects {detector.SpeakerEmbeddingDimension}-dim VoiceBox.Speaker.WeSpeaker embeddings, " +
+                $"Speaker-conditioned DTD expects {detector.SpeakerEmbeddingDimension}-dim speaker embeddings, " +
                 $"but the active speaker profile provides {ownerEmbedding.Length}-dim embeddings.");
         }
 
@@ -173,7 +177,7 @@ internal static class AssistantRuntimeFactory
 
         detector.SetSpeakerEmbedding(ownerEmbedding.Span);
         logger.LogDebug(
-            "Speaker-conditioned render-aware DTD activated with {EmbeddingDim}-dim owner embedding (encoder={EncoderId}, sha256={EncoderSha256}, windowMs={WindowMs}).",
+            "Speaker-conditioned render-aware DTD activated ({EmbeddingDim}-dim owner, encoder={EncoderId}, sha256={EncoderSha256}, windowMs={WindowMs}).",
             ownerEmbedding.Length,
             speaker.OwnerConditioningModelId ?? "unspecified",
             detector.ExpectedSpeakerEncoderSha256 ?? "unspecified",

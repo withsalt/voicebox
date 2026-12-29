@@ -1,10 +1,10 @@
 # VoiceBox.Assistant.Speaker.Benchmark
 
-面向 `VoiceBox.Assistant` 在线声纹认证链路的客观基准评测工具，支持**双层评测（L1 组件层 + L2 真实 `VoiceAssistant` 端到端链路）**，用于跨分支、跨算法、跨模型公平对比：
+面向 `VoiceBox.Assistant` 在线声纹认证链路的客观基准评测工具，支持**双层评测（L1 组件层 + L2 真实 `VoiceAssistant` 端到端链路）**，面向真因果流式说话人验证模型（`IStreamSpeakerService`，默认 `VoiceBox.Speaker.Streaming`）进行跨版本、跨配置、跨阈值对比：
 
-1. `main` 分支（旧版原始余弦相似度）
-2. 当前分支（AS-Norm Z-score）
-3. 未来真正流式声纹模型（支持自定义 `--model-dir` / `--cohort` / `--window-ms` / `--hop-ms`）
+1. 默认提供方：`--provider streaming`（`VoiceBox.Speaker.Streaming`，256 维真因果流式编码器 + 内置 AS-Norm 背景库，默认常规阈值 `3.00` / 高置信 `3.80`）
+2. 自定义模型与消融：支持 `--model-dir`、`--cohort`、`--window-ms`、`--threshold`、`--high-threshold`、`--disable-prior`、`--disable-session-adapt`
+3. L2 联动验证：在同时启用声纹与打断时自动挂载说话人条件 DTD（`speaker_conditioned_dtd.onnx`）并校验编码器契约
 
 ## 两层评测模式
 
@@ -41,17 +41,17 @@ dotnet run -c Release --project src/Assistant/Test/VoiceBox.Assistant.Speaker.Be
 # 2. 生成并冻结 v2 基准评测集（数据源默认位于 D:\Temp\voicebox_speaker\datasets）
 dotnet run -c Release --project src/Assistant/Test/VoiceBox.Assistant.Speaker.Benchmark -- --prepare-dataset
 
-# 3. 在当前分支运行 smoke / dev / test / full 评测（L1 组件层）
+# 3. 在当前分支运行 smoke / dev / test / full 评测（L1 组件层，默认 --provider streaming）
 dotnet run -c Release --project src/Assistant/Test/VoiceBox.Assistant.Speaker.Benchmark -- `
-  --suite test --provider wespeaker --output artifacts/cur_ws.json --csv artifacts/cur_ws.csv --md artifacts/cur_ws.md
+  --suite test --provider streaming --output artifacts/cur_streaming.json --csv artifacts/cur_streaming.csv --md artifacts/cur_streaming.md
 
 # 4. 在 dev 集执行真实策略重放阈值扫描（不依赖离线分数近似）
 dotnet run -c Release --project src/Assistant/Test/VoiceBox.Assistant.Speaker.Benchmark -- `
-  --mode sweep --suite dev --provider wespeaker --sweep-range 1.5:4.5:0.5 --sweep-md artifacts/sweep_ws.md
+  --mode sweep --suite dev --provider streaming --sweep-range 2.2:4.0:0.2 --sweep-md artifacts/sweep_streaming.md
 
-# 5. L2 真实 VoiceAssistant 端到端评测（FireRedVAD + SherpaOnnxKws + DTD + SpeakerVerifier）
+# 5. L2 真实 VoiceAssistant 端到端评测（FireRedVAD + SherpaOnnxKws + Speaker-Conditioned DTD + SpeakerVerifier）
 dotnet run -c Release --project src/Assistant/Test/VoiceBox.Assistant.Speaker.Benchmark -- `
-  --eval-level e2e --suite smoke --provider wespeaker --md artifacts/e2e_smoke.md
+  --eval-level e2e --suite smoke --provider streaming --md artifacts/e2e_smoke.md
 
 # 6. 一键跨分支对比（自动为 main 拉取临时只读 worktree，绝不改动 main 分支）
 pwsh scripts/compare-speaker-branches.ps1 -Suite smoke

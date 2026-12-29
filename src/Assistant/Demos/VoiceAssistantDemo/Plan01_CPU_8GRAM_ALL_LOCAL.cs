@@ -13,7 +13,7 @@ using VoiceBox.LLM.LLamaSharp;
 using VoiceBox.TTS.Hojo;
 using VoiceBox.VAD.FireRed;
 using VoiceBox.Wakeup.FsmnKws;
-using VoiceBox.Speaker.CampPlus;
+using VoiceBox.Speaker.Streaming;
 using VoiceBox.DNR.DPDFNet.Models;
 
 namespace VoiceAssistantDemo
@@ -77,15 +77,12 @@ namespace VoiceAssistantDemo
                     o.Threshold = 0.25f;
                     o.DebounceMs = 100;
                 })
-                .AddCampPlusSpeakerService(o =>
+                .AddStreamingSpeakerService(o =>
                 {
                     o.SampleRate = AudioDefaults.SampleRate;
                     o.ChannelCount = AudioDefaults.ChannelCount;
                     o.SampleFormat = SampleFormat.Float32;
-                    o.WindowMs = 500;
-                    o.HopMs = 100;
-                    o.ScoreSmoothing = 1.0f;
-                    o.Threshold = 0.5f;
+                    o.ExecutionProvider = OnnxExecutionProvider;
                 })
                 .AddFireRed2ASRService(o =>
                 {

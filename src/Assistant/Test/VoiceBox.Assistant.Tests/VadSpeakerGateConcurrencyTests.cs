@@ -1051,7 +1051,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         public void Dispose() { }
     }
 
-    private sealed class GatedFakeSpeakerService(TaskCompletionSource<bool> entered, TaskCompletionSource<bool> release) : ISpeakerService
+    private sealed class GatedFakeSpeakerService(TaskCompletionSource<bool> entered, TaskCompletionSource<bool> release) : IStreamSpeakerService
     {
         private readonly FakeSpeakerService _inner = new();
 
@@ -1060,6 +1060,17 @@ public sealed class VadSpeakerGateConcurrencyTests
         public float Threshold => _inner.Threshold;
         public int StreamingWindowSamples => _inner.StreamingWindowSamples;
         public int StreamingHopSamples => _inner.StreamingHopSamples;
+        public int FeatureDim => _inner.FeatureDim;
+        public int FrameEmbeddingDim => _inner.FrameEmbeddingDim;
+        public int CacheFloats => _inner.CacheFloats;
+        public int FrameLengthSamples => _inner.FrameLengthSamples;
+        public int FrameShiftSamples => _inner.FrameShiftSamples;
+        public int StepSamples => _inner.StepSamples;
+        public int StreamingChunkSamples => _inner.StreamingChunkSamples;
+        public int PlaybackChunkSamples => _inner.PlaybackChunkSamples;
+        public float AttentionUniformFloor => _inner.AttentionUniformFloor;
+        public string? ModelId => _inner.ModelId;
+        public string? ModelDigest => _inner.ModelDigest;
         public string? CohortPath => _inner.CohortPath;
         public IReadOnlyCollection<string> EnrolledSpeakers => _inner.EnrolledSpeakers;
         public event EventHandler<SpeakerEventArgs>? OnResult
@@ -1068,13 +1079,46 @@ public sealed class VadSpeakerGateConcurrencyTests
             remove => _inner.OnResult -= value;
         }
 
-        public float[] ExtractEmbedding(ReadOnlySpan<float> samples)
+        public IStreamingSpeakerState CreateState() => _inner.CreateState();
+
+        public int ProcessChunk(
+            ReadOnlySpan<float> pcmSamples,
+            IStreamingSpeakerState state,
+            Span<float> dstH,
+            Span<float> dstW,
+            Span<float> dstQ,
+            Span<float> dstStepRms,
+            ReadOnlySpan<float> deviceResidualPrior = default)
         {
             entered.TrySetResult(true);
             _ = release.Task.Wait(TimeSpan.FromSeconds(10));
-            return _inner.ExtractEmbedding(samples);
+            return _inner.ProcessChunk(pcmSamples, state, dstH, dstW, dstQ, dstStepRms, deviceResidualPrior);
         }
 
+        public int ProcessDualChunkBatch2(
+            ReadOnlySpan<float> pcmStream0,
+            IStreamingSpeakerState state0,
+            ReadOnlySpan<float> pcmStream1,
+            IStreamingSpeakerState state1,
+            Span<float> dstH0,
+            Span<float> dstW0,
+            Span<float> dstQ0,
+            Span<float> dstStepRms0,
+            Span<float> dstH1,
+            Span<float> dstW1,
+            Span<float> dstQ1,
+            Span<float> dstStepRms1,
+            ReadOnlySpan<float> deviceResidualPrior = default)
+        {
+            entered.TrySetResult(true);
+            _ = release.Task.Wait(TimeSpan.FromSeconds(10));
+            return _inner.ProcessDualChunkBatch2(pcmStream0, state0, pcmStream1, state1, dstH0, dstW0, dstQ0, dstStepRms0, dstH1, dstW1, dstQ1, dstStepRms1, deviceResidualPrior);
+        }
+
+        public bool ProjectPooledStats(ReadOnlySpan<double> mean, ReadOnlySpan<double> std, Span<float> dstEmbedding) => _inner.ProjectPooledStats(mean, std, dstEmbedding);
+        public float[] ExtractUtteranceEmbedding(ReadOnlySpan<float> pcmSamples, ReadOnlySpan<float> activeStepMask = default, ReadOnlySpan<float> deviceResidualPrior = default) => _inner.ExtractUtteranceEmbedding(pcmSamples, activeStepMask, deviceResidualPrior);
+        public bool TryAccumulateDeviceResidual(ReadOnlySpan<float> pcmSamples, float minFrameRms, Span<double> dstResidualSum, out int frameCount) => _inner.TryAccumulateDeviceResidual(pcmSamples, minFrameRms, dstResidualSum, out frameCount);
+        public float[] ExtractEmbedding(ReadOnlySpan<float> samples) => _inner.ExtractEmbedding(samples);
         public float CompareEmbeddings(ReadOnlySpan<float> embedding1, ReadOnlySpan<float> embedding2) => _inner.CompareEmbeddings(embedding1, embedding2);
         public float Verify(ReadOnlySpan<float> samples1, ReadOnlySpan<float> samples2) => _inner.Verify(samples1, samples2);
         public void Enroll(string speakerName, ReadOnlySpan<float> samples) => _inner.Enroll(speakerName, samples);

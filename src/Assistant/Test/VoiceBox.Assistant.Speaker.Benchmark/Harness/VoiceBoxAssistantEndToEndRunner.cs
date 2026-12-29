@@ -112,16 +112,24 @@ internal static class VoiceBoxAssistantEndToEndRunner
         var probe = new VoiceAssistantBenchmarkProbe();
         probe.AttachCapturePosition(ingress);
 
-        bool wantSpeakerCondDtd = isBargeIn && options.EnableSpeakerConditionedDtd && speaker.EmbeddingSize == 256;
+        IStreamSpeakerService streamingEncoder = speaker as IStreamSpeakerService
+            ?? throw new NotSupportedException($"VoiceAssistant E2E requires IStreamSpeakerService (use --provider streaming), got '{speaker.GetType().Name}'.");
+
+        bool wantSpeakerCondDtd = isBargeIn
+            && options.EnableSpeakerConditionedDtd
+            && VoiceBoxSpeakerVerifierRunner.IsSpeakerConditionedDtdContractCompatible(streamingEncoder);
         VoiceAssistantSpeakerOptions speakerOpts = VoiceBoxSpeakerVerifierRunner.CreateSpeakerOptions(options, profilePath);
         speakerOpts.Confirmation.InferenceTimeoutMs = options.InferenceTimeoutMs;
 
-        var purposes = new SpeakerPurposeSet(
-            Wakeup: isWakeup,
-            BargeInCommand: isBargeIn,
-            SingleTalk: purpose == SpeakerVerificationPurpose.SingleTalk);
-        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(speaker, speakerOpts, SampleRate, 1, purposes);
-        SpeakerAuthMetadata metadata = SpeakerAuthMetadataInspector.Inspect(speaker, policy, options, wantSpeakerCondDtd, realVadEnabled: true, realKwsEnabled: realKwsEnabled);
+        var purposes = new SpeakerPurposeSet(Wakeup: isWakeup, BargeInCommand: isBargeIn, SingleTalk: purpose == SpeakerVerificationPurpose.SingleTalk);
+        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(streamingEncoder, speakerOpts, SampleRate, 1, purposes);
+        SpeakerAuthMetadata metadata = SpeakerAuthMetadataInspector.Inspect(
+            speaker,
+            policy,
+            options,
+            wantSpeakerCondDtd,
+            realVadEnabled: true,
+            realKwsEnabled: realKwsEnabled);
 
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
             .UseLoggerFactory(NullLoggerFactory.Instance)
@@ -150,7 +158,6 @@ internal static class VoiceBoxAssistantEndToEndRunner
                     o.Speaker.Scoring.EnableSessionOwnerAdaptation = false;
                 o.Speaker.Scoring.AsNormCohortPath = options.CohortPath;
                 o.BargeIn.Enable = isBargeIn;
-                o.BargeIn.EnableSpeakerConditioning = wantSpeakerCondDtd;
             })
             .UseAudio(ingress)
             .UseVad(vad)
@@ -161,7 +168,13 @@ internal static class VoiceBoxAssistantEndToEndRunner
             .AddSpeakerVerification(speaker);
 
         if (isBargeIn)
-            builder.AddBargeIn(new WebRtcAec3DelayEstimatorFactory(), b => b.EnableSpeakerConditioning = wantSpeakerCondDtd);
+        {
+            builder.AddBargeIn(new WebRtcAec3DelayEstimatorFactory(), b =>
+            {
+                if (!wantSpeakerCondDtd)
+                    b.Dtd.Model.ModelPath = Path.Combine(AppContext.BaseDirectory, "runtimes", "models", "dtd", "render-aware", "render_aware_dtd.onnx");
+            });
+        }
         if (kws is not null)
             builder.AddWakeup(kws);
 

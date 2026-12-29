@@ -18,6 +18,8 @@ internal sealed class RenderAwarePlaybackBargeInDetectorFactory : IPlaybackBarge
 
     private readonly TimeProvider _timeProvider;
 
+    private readonly bool _enableSpeakerConditioning;
+
     private readonly bool _enableLinearAecForSpeaker;
 
     public RenderAwarePlaybackBargeInDetectorFactory(
@@ -25,12 +27,14 @@ internal sealed class RenderAwarePlaybackBargeInDetectorFactory : IPlaybackBarge
         IAcousticPathDelayEstimatorFactory delayEstimatorFactory,
         ILogger? logger = null,
         TimeProvider? timeProvider = null,
+        bool enableSpeakerConditioning = false,
         bool enableLinearAecForSpeaker = false)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _delayEstimatorFactory = delayEstimatorFactory ?? throw new ArgumentNullException(nameof(delayEstimatorFactory));
         _logger = logger ?? NullLogger.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _enableSpeakerConditioning = enableSpeakerConditioning;
         _enableLinearAecForSpeaker = enableLinearAecForSpeaker;
     }
 
@@ -73,7 +77,7 @@ internal sealed class RenderAwarePlaybackBargeInDetectorFactory : IPlaybackBarge
     private IRenderAwareDtdService CreateDtd()
     {
         VoiceBox.DTD.RenderAware.Models.RenderAwareDtdOptions modelOptions = _options.Dtd.Clone().Model;
-        modelOptions.EnableSpeakerConditioning = _options.IsSpeakerConditioningEnabled;
+        modelOptions.EnableSpeakerConditioning = _enableSpeakerConditioning;
         return new RenderAwareDtdService(modelOptions);
     }
 

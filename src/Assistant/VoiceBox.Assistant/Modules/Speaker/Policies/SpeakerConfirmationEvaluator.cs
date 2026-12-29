@@ -1,15 +1,16 @@
+using System.Buffers;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Speaker.Streaming;
 using VoiceBox.Core.Services.SpeakerService;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 
 /// <summary>
 /// Narrow public verification entry point for independent enrollment confirmation (pure AS-Norm,
-/// fail-closed on missing or mismatched cohort). Reuses the exact online
-/// <see cref="SpeakerScoringBackend"/> and <see cref="SpeakerDecisionPolicy"/> with zeroed
-/// recent-owner prior, session adaptation, and strong-upstream shortcuts so enrollment confirmation
-/// stays faithful to cold-start online verification without exposing internal runtime types.
+/// fail-closed on missing or mismatched cohort). Uses the exact causal streaming encoder, real
+/// frame quality <c>q_t</c>, 0%-overlap H1/H2 half-split consistency, and
+/// <see cref="SpeakerScoringBackend"/> with zeroed recent-owner prior and session adaptation.
 /// </summary>
 public static class SpeakerConfirmationEvaluator
 {
@@ -48,18 +49,19 @@ public static class SpeakerConfirmationEvaluator
         if (!bank.IsUsable)
             throw new InvalidOperationException("Speaker prototype bank needs at least two prototypes and a centroid.");
 
-        var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: false, SingleTalk: true);
-        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(speaker, options, speaker.SampleRate, audioChannels: 1, purposes);
-        SpeakerAsNormCohort cohort = SpeakerAsNormCohort.LoadRequired(speaker, policy.Scoring.AsNormCohortPath);
-        if (!cohort.TryComputeBankStats(bank, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormBankStats? bankStats)
-            || bankStats is null)
-        {
-            throw new InvalidOperationException($"Failed to compute AS-Norm cohort statistics for enrollment bank against cohort '{cohort.CohortId}'.");
-        }
-
+        ResolvePolicyAndCohort(
+            speaker,
+            bank,
+            options,
+            isDoubleTalkContext: false,
+            out _,
+            out SpeakerPurposePolicy confirm,
+            out SpeakerScoringPolicy scoring,
+            out SpeakerAsNormCohort cohort,
+            out SpeakerAsNormBankStats bankStats);
         if (embedding.Length != bank.Centroid.Length
             || !SpeakerEmbeddingMath.IsFiniteNonZero(embedding)
-            || !cohort.TryComputeStats(embedding, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormStats testStats))
+            || !cohort.TryComputeStats(embedding, scoring.AsNormTopK, scoring.AsNormMinStd, out SpeakerAsNormStats testStats))
         {
             reported = float.NaN;
             return false;
@@ -71,9 +73,9 @@ public static class SpeakerConfirmationEvaluator
             bank,
             bankStats,
             cohort,
-            policy.Confirmation.Threshold,
-            policy.Confirmation.IndeterminateScoreMargin,
-            policy.Scoring,
+            confirm.Threshold,
+            confirm.IndeterminateScoreMargin,
+            scoring,
             competitors: null,
             speechDurationSeconds: 0.5f,
             meanNearEndProbability: float.NaN,
@@ -85,7 +87,7 @@ public static class SpeakerConfirmationEvaluator
         }
 
         reported = score.Reported;
-        return score.IsMatch(policy.Confirmation.Threshold);
+        return score.IsMatch(confirm.Threshold);
     }
 
     public static SpeakerConfirmationEvaluation EvaluateEmbeddings(
@@ -102,27 +104,27 @@ public static class SpeakerConfirmationEvaluator
         if (!bank.IsUsable)
             throw new InvalidOperationException("Speaker prototype bank needs at least two prototypes and a centroid.");
 
-        var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: isDoubleTalkContext, SingleTalk: !isDoubleTalkContext);
-        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(speaker, options, speaker.SampleRate, audioChannels: 1, purposes);
-        SpeakerPurposePolicy confirm = policy.Confirmation;
-        SpeakerAsNormCohort cohort = SpeakerAsNormCohort.LoadRequired(speaker, policy.Scoring.AsNormCohortPath);
-        if (!cohort.TryComputeBankStats(bank, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormBankStats? bankStats)
-            || bankStats is null)
-        {
-            throw new InvalidOperationException($"Failed to compute AS-Norm cohort statistics for enrollment bank against cohort '{cohort.CohortId}'.");
-        }
+        ResolvePolicyAndCohort(
+            speaker,
+            bank,
+            options,
+            isDoubleTalkContext,
+            out _,
+            out SpeakerPurposePolicy confirm,
+            out SpeakerScoringPolicy scoring,
+            out SpeakerAsNormCohort cohort,
+            out SpeakerAsNormBankStats bankStats);
 
         int matched = 0;
         int observed = 0;
         float bestScore = float.NegativeInfinity;
-        float windowDurationSec = policy.WindowSamples / (float)policy.SampleRate;
         for (int i = 0; i < windowEmbeddings.Count; i++)
         {
             float[] emb = windowEmbeddings[i];
             if (emb is null
                 || emb.Length != bank.Centroid.Length
                 || !SpeakerEmbeddingMath.IsFiniteNonZero(emb)
-                || !cohort.TryComputeStats(emb, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormStats testStats))
+                || !cohort.TryComputeStats(emb, scoring.AsNormTopK, scoring.AsNormMinStd, out SpeakerAsNormStats testStats))
             {
                 continue;
             }
@@ -135,10 +137,10 @@ public static class SpeakerConfirmationEvaluator
                 cohort,
                 confirm.Threshold,
                 confirm.IndeterminateScoreMargin,
-                policy.Scoring,
+                scoring,
                 competitors: null,
-                windowDurationSec,
-                float.NaN,
+                speechDurationSeconds: 1.0f,
+                meanNearEndProbability: float.NaN,
                 isDoubleTalkContext);
             if (!score.IsFinite)
                 continue;
@@ -150,15 +152,15 @@ public static class SpeakerConfirmationEvaluator
                 matched++;
         }
 
-        int requiredMatches = observed > 0 ? Math.Min(observed, Math.Max(1, confirm.RequiredMatches)) : confirm.RequiredMatches;
-        bool passed = observed > 0 && matched >= requiredMatches;
+        int required = observed > 0 ? observed / 2 + 1 : 1;
+        bool passed = observed > 0 && matched >= required;
         return new SpeakerConfirmationEvaluation(
             passed,
             float.IsFinite(bestScore) ? bestScore : float.NaN,
             confirm.Threshold,
             observed,
             matched,
-            requiredMatches,
+            required,
             passed ? nameof(SpeakerVerificationReason.MajorityMatch) : nameof(SpeakerVerificationReason.MajorityMismatch));
     }
 
@@ -177,172 +179,108 @@ public static class SpeakerConfirmationEvaluator
         if (!bank.IsUsable)
             throw new InvalidOperationException("Speaker prototype bank needs at least two prototypes and a centroid.");
 
-        var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: isDoubleTalkContext, SingleTalk: !isDoubleTalkContext);
-        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(speaker, options, speaker.SampleRate, audioChannels: 1, purposes);
-        SpeakerPurposePolicy confirm = policy.Confirmation;
-        SpeakerAsNormCohort cohort = SpeakerAsNormCohort.LoadRequired(speaker, policy.Scoring.AsNormCohortPath);
-        if (!cohort.TryComputeBankStats(bank, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormBankStats? primaryBankStats)
-            || primaryBankStats is null)
-        {
-            throw new InvalidOperationException($"Failed to compute AS-Norm cohort statistics for enrollment bank against cohort '{cohort.CohortId}'.");
-        }
-
+        ResolvePolicyAndCohort(
+            speaker,
+            bank,
+            options,
+            isDoubleTalkContext,
+            out IStreamSpeakerService encoder,
+            out SpeakerPurposePolicy confirm,
+            out SpeakerScoringPolicy scoring,
+            out SpeakerAsNormCohort cohort,
+            out SpeakerAsNormBankStats primaryBankStats);
         SpeakerAsNormBankStats? secondaryBankStats = null;
         if (secondaryBank is not null && !ReferenceEquals(secondaryBank, bank) && secondaryBank.IsUsable)
         {
-            if (!cohort.TryComputeBankStats(secondaryBank, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out secondaryBankStats)
-                || secondaryBankStats is null)
-            {
+            if (!cohort.TryComputeBankStats(secondaryBank, scoring.AsNormTopK, scoring.AsNormMinStd, out secondaryBankStats) || secondaryBankStats is null)
                 throw new InvalidOperationException($"Failed to compute AS-Norm cohort statistics for secondary bank against cohort '{cohort.CohortId}'.");
-            }
         }
 
-        var qualityEvaluator = new SpeakerWindowQualityEvaluator(policy.MinFrameRms, policy.SampleRate);
-
-        int windowSamples = policy.WindowSamples;
-        int hopSamples = policy.HopSamples;
+        var qualityEvaluator = new SpeakerWindowQualityEvaluator(options.MinFrameRms, encoder.SampleRate);
         int totalSpeechSamples = 0;
-        var scoredEmbeddings = new List<float[]>();
-        var scoredWeights = new List<float>();
-        var scoredRanges = new List<SpeakerSampleRange>();
+        double qualityQWeightedSum = 0;
+        var runEmbeddings = new List<float[]>();
+        var runWeights = new List<float>();
+        var runAudios = new List<ReadOnlyMemory<float>>();
 
-        int matched = 0, rejected = 0, ambiguous = 0, ineligible = 0, failed = 0;
-        bool hasBestScore = false;
-        SpeakerWindowScore bestWindowScore = default;
-        bool hasLatestScored = false;
-        bool latestScoredMatched = false;
-        bool latestScoredHighConfidence = false;
-        SpeakerSampleRange latestScoredRange = SpeakerSampleRange.Empty;
-        SpeakerWindowScore latestScoredScore = default;
-        SpeakerSampleRange firstMatchedRange = SpeakerSampleRange.Empty;
-        SpeakerSampleRange latestMatchedRange = SpeakerSampleRange.Empty;
-        SpeakerSampleRange firstRejectedRange = SpeakerSampleRange.Empty;
-        SpeakerSampleRange latestRejectedRange = SpeakerSampleRange.Empty;
-        SpeakerVerificationReason latestFailure = SpeakerVerificationReason.None;
-        float overlapRatio = Math.Clamp(hopSamples / (float)Math.Max(1, windowSamples), 0.2f, 1f);
-        float windowLlrSum = 0f;
-        int scoredOrdinal = 0;
+        int observed = 0;
+        int matched = 0;
+        int rejected = 0;
+        SpeakerWindowScore singleRunScore = default;
+        bool hasSingleRunScore = false;
 
-        long cursorSample = 0;
-        float[]? longestEligibleRun = null;
-        long longestRunStart = 0;
         for (int r = 0; r < speechRuns.Count; r++)
         {
             float[] run = speechRuns[r];
             if (run is null || run.Length == 0)
                 continue;
 
-            SpeakerWindowQuality runQuality = qualityEvaluator.Evaluate(run);
-            if (runQuality.AllFinite)
+            int evalLen = Math.Min(run.Length, scoring.MaxEvaluationWindowSamples);
+            ReadOnlySpan<float> slice = run.AsSpan(0, evalLen);
+            SpeakerWindowQuality q = qualityEvaluator.Evaluate(slice);
+            if (!q.AllFinite || q.SpeechSamples < scoring.MinPooledSpeechSamples)
+                continue;
+
+            if (!TryExtractWithQuality(encoder, slice, options.MinFrameRms, out float[]? emb, out float runMeanQ))
+                continue;
+            if (emb is null
+                || emb.Length != bank.Centroid.Length
+                || !SpeakerEmbeddingMath.TryNormalizeInPlace(emb)
+                || !cohort.TryComputeStats(emb, scoring.AsNormTopK, scoring.AsNormMinStd, out SpeakerAsNormStats testStats))
             {
-                totalSpeechSamples += runQuality.SpeechSamples;
-                if (runQuality.SpeechSamples >= policy.Scoring.MinCompactedSpeechSamples
-                    && (longestEligibleRun is null || run.Length > longestEligibleRun.Length))
-                {
-                    longestEligibleRun = run;
-                    longestRunStart = cursorSample;
-                }
+                continue;
             }
 
-            if (run.Length >= windowSamples)
+            float durationSec = q.SpeechSamples / (float)encoder.SampleRate;
+            SpeakerWindowScore score = ScoreAcrossBanks(
+                emb,
+                in testStats,
+                bank,
+                primaryBankStats,
+                secondaryBank,
+                secondaryBankStats,
+                cohort,
+                confirm,
+                scoring,
+                durationSec,
+                isDoubleTalkContext);
+            if (!score.IsFinite)
+                continue;
+
+            observed++;
+            totalSpeechSamples += q.SpeechSamples;
+            qualityQWeightedSum += runMeanQ * q.SpeechSamples;
+            if (score.IsMatch(confirm.Threshold))
+                matched++;
+            else if (score.IsRejected(confirm.Threshold, confirm.IndeterminateScoreMargin))
+                rejected++;
+
+            if (!hasSingleRunScore || score.Reported > singleRunScore.Reported)
             {
-                for (int start = 0; start + windowSamples <= run.Length; start += hopSamples)
-                {
-                    ReadOnlySpan<float> slice = run.AsSpan(start, windowSamples);
-                    SpeakerWindowQuality sliceQuality = qualityEvaluator.Evaluate(slice);
-                    if (!qualityEvaluator.IsEligible(in sliceQuality))
-                    {
-                        ineligible++;
-                        continue;
-                    }
-
-                    float[] embedding = speaker.ExtractEmbedding(slice);
-                    if (embedding is null
-                        || embedding.Length != bank.Centroid.Length
-                        || !SpeakerEmbeddingMath.TryNormalizeInPlace(embedding)
-                        || !cohort.TryComputeStats(embedding, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormStats testStats))
-                    {
-                        failed++;
-                        latestFailure = SpeakerVerificationReason.InvalidEmbedding;
-                        continue;
-                    }
-
-                    var range = new SpeakerSampleRange(cursorSample + start, cursorSample + start + windowSamples);
-                    float durationSec = sliceQuality.SpeechSamples / (float)policy.SampleRate;
-                    SpeakerWindowScore score = ScoreAcrossBanks(
-                        embedding,
-                        in testStats,
-                        bank,
-                        primaryBankStats,
-                        secondaryBank,
-                        secondaryBankStats,
-                        cohort,
-                        confirm,
-                        policy.Scoring,
-                        durationSec,
-                        isDoubleTalkContext);
-                    if (!score.IsFinite)
-                    {
-                        failed++;
-                        latestFailure = SpeakerVerificationReason.InvalidEmbedding;
-                        continue;
-                    }
-
-                    hasLatestScored = true;
-                    latestScoredRange = range;
-                    latestScoredScore = score;
-                    latestScoredMatched = false;
-                    latestScoredHighConfidence = false;
-                    if (!hasBestScore || score.Reported > bestWindowScore.Reported)
-                    {
-                        hasBestScore = true;
-                        bestWindowScore = score;
-                    }
-
-                    windowLlrSum += scoredOrdinal == 0 ? score.LogLikelihoodRatio : overlapRatio * score.LogLikelihoodRatio;
-                    scoredOrdinal++;
-                    scoredEmbeddings.Add(embedding);
-                    scoredWeights.Add(Math.Max(0.1f, score.QualityWeight));
-                    scoredRanges.Add(range);
-
-                    if (score.IsMatch(confirm.Threshold))
-                    {
-                        matched++;
-                        if (!firstMatchedRange.IsValid)
-                            firstMatchedRange = range;
-                        latestMatchedRange = range;
-                        latestScoredMatched = true;
-                        latestScoredHighConfidence = score.IsHighConfidence(confirm.Threshold, confirm.HighConfidenceThreshold);
-                    }
-                    else if (score.IsRejected(confirm.Threshold, confirm.IndeterminateScoreMargin))
-                    {
-                        rejected++;
-                        if (!firstRejectedRange.IsValid)
-                            firstRejectedRange = range;
-                        latestRejectedRange = range;
-                    }
-                    else
-                    {
-                        ambiguous++;
-                    }
-                }
+                hasSingleRunScore = true;
+                singleRunScore = score;
             }
-
-            cursorSample += run.Length + windowSamples;
+            runEmbeddings.Add(emb);
+            runWeights.Add(Math.Max(0.1f, durationSec));
+            runAudios.Add(run.AsMemory(0, evalLen));
         }
 
-        bool hasFusedScore = false;
-        SpeakerWindowScore fusedScore = default;
-        bool fusedIsMatch = false;
-        bool fusedIsHighConfidence = false;
-        if (scoredEmbeddings.Count >= 2)
+        int requiredRuns = observed > 0 ? observed / 2 + 1 : 1;
+        bool hasFullScore = false;
+        SpeakerWindowScore fullScore = default;
+        if (runEmbeddings.Count == 1)
+        {
+            hasFullScore = hasSingleRunScore;
+            fullScore = singleRunScore;
+        }
+        else if (runEmbeddings.Count >= 2)
         {
             var fused = new float[bank.Centroid.Length];
-            if (SpeakerEmbeddingMath.TryWeightedNormalizedMean(scoredEmbeddings.ToArray(), scoredWeights.ToArray(), fused)
-                && cohort.TryComputeStats(fused, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormStats fusedStats))
+            if (SpeakerEmbeddingMath.TryWeightedNormalizedMean(runEmbeddings.ToArray(), runWeights.ToArray(), fused)
+                && cohort.TryComputeStats(fused, scoring.AsNormTopK, scoring.AsNormMinStd, out SpeakerAsNormStats fusedStats))
             {
-                float fusedDurationSec = Math.Min(policy.Scoring.MaxEvaluationWindowSamples, totalSpeechSamples) / (float)policy.SampleRate;
-                fusedScore = ScoreAcrossBanks(
+                float fusedSec = Math.Min(scoring.MaxEvaluationWindowSamples, totalSpeechSamples) / (float)encoder.SampleRate;
+                fullScore = ScoreAcrossBanks(
                     fused,
                     in fusedStats,
                     bank,
@@ -351,142 +289,266 @@ public static class SpeakerConfirmationEvaluator
                     secondaryBankStats,
                     cohort,
                     confirm,
-                    policy.Scoring,
-                    fusedDurationSec,
+                    scoring,
+                    fusedSec,
                     isDoubleTalkContext);
-                hasFusedScore = fusedScore.IsFinite;
-                if (hasFusedScore)
-                {
-                    fusedIsMatch = fusedScore.IsMatch(confirm.Threshold);
-                    fusedIsHighConfidence = fusedScore.IsHighConfidence(confirm.Threshold, confirm.HighConfidenceThreshold);
-                    if (!hasBestScore || fusedScore.Reported > bestWindowScore.Reported)
-                    {
-                        hasBestScore = true;
-                        bestWindowScore = fusedScore;
-                    }
-                }
+                hasFullScore = fullScore.IsFinite;
             }
         }
 
-        SpeakerCompactedObservation compacted = SpeakerCompactedObservation.NotApplicable;
-        if (longestEligibleRun is not null)
+        // Strict majority across independent runs prevents a single matching run from overriding rejected/impostor runs.
+        if (observed >= 2 && (matched < requiredRuns || rejected > observed - requiredRuns))
         {
-            int compactedLen = Math.Min(longestEligibleRun.Length, policy.Scoring.MaxEvaluationWindowSamples);
-            ReadOnlySpan<float> compactedSlice = longestEligibleRun.AsSpan(0, compactedLen);
-            SpeakerWindowQuality compactedQuality = qualityEvaluator.Evaluate(compactedSlice);
-            if (qualityEvaluator.IsEligible(in compactedQuality))
-            {
-                float[] compactedEmb = speaker.ExtractEmbedding(compactedSlice);
-                if (compactedEmb is not null
-                    && compactedEmb.Length == bank.Centroid.Length
-                    && SpeakerEmbeddingMath.TryNormalizeInPlace(compactedEmb)
-                    && cohort.TryComputeStats(compactedEmb, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd, out SpeakerAsNormStats compactedStats))
-                {
-                    float compactedSec = compactedQuality.SpeechSamples / (float)policy.SampleRate;
-                    SpeakerWindowScore compactedScore = ScoreAcrossBanks(
-                        compactedEmb,
-                        in compactedStats,
-                        bank,
-                        primaryBankStats,
-                        secondaryBank,
-                        secondaryBankStats,
-                        cohort,
-                        confirm,
-                        policy.Scoring,
-                        compactedSec,
-                        isDoubleTalkContext);
-                    if (compactedScore.IsFinite)
-                    {
-                        bool isFullWindow = compactedQuality.SpeechSamples >= windowSamples;
-                        bool isMatch = compactedScore.IsMatch(confirm.Threshold);
-                        bool isHc = isFullWindow && compactedScore.IsHighConfidence(confirm.Threshold, confirm.HighConfidenceThreshold);
-                        bool isRej = !isMatch && compactedScore.IsRejected(confirm.Threshold, confirm.IndeterminateScoreMargin);
-                        var compactedRange = new SpeakerSampleRange(longestRunStart, longestRunStart + compactedLen);
-                        compacted = new SpeakerCompactedObservation(
-                            SpeakerCompactedObservationState.Scored,
-                            compactedRange,
-                            isDoubleTalkContext ? SpeakerInferenceMode.CompactedNearEnd : SpeakerInferenceMode.CompactedClean,
-                            compactedQuality.SpeechSamples,
-                            compactedScore,
-                            isMatch,
-                            isHc,
-                            isRej,
-                            SpeakerVerificationReason.None,
-                            HasEchoMasking: false,
-                            IsFullWindow: isFullWindow);
-                        if (!hasBestScore || compactedScore.Reported > bestWindowScore.Reported)
-                        {
-                            hasBestScore = true;
-                            bestWindowScore = compactedScore;
-                        }
-                    }
-                }
-            }
+            float scoreOut = hasFullScore ? fullScore.Reported : (hasSingleRunScore ? singleRunScore.Reported : float.NaN);
+            return new SpeakerConfirmationEvaluation(
+                false,
+                scoreOut,
+                confirm.Threshold,
+                observed,
+                matched,
+                requiredRuns,
+                nameof(SpeakerVerificationReason.MajorityMismatch));
         }
 
-        float cumulativeLlr = compacted.State == SpeakerCompactedObservationState.Scored
-            ? compacted.Score.LogLikelihoodRatio
-            : hasFusedScore ? fusedScore.LogLikelihoodRatio : windowLlrSum;
-        long latestEvalStart = scoredRanges.Count > 0 ? scoredRanges[^1].StartSample : 0;
+        bool hasHalfSplit = false;
+        SpeakerWindowScore half1Score = default;
+        SpeakerWindowScore half2Score = default;
+        if (hasFullScore && totalSpeechSamples >= confirm.HalfSplitMinSpeechSamples)
+        {
+            hasHalfSplit = TryComputeHalfSplitScores(
+                encoder,
+                runAudios,
+                runEmbeddings,
+                runWeights,
+                bank,
+                primaryBankStats,
+                secondaryBank,
+                secondaryBankStats,
+                cohort,
+                confirm,
+                scoring,
+                isDoubleTalkContext,
+                out half1Score,
+                out half2Score);
+        }
 
-        var summary = new SpeakerEvidenceSummary(
-            matched,
-            rejected,
-            ambiguous,
-            MissingWindows: 0,
-            ineligible,
-            failed,
-            hasBestScore,
-            bestWindowScore,
-            hasLatestScored,
-            latestScoredMatched,
-            latestScoredHighConfidence,
-            latestScoredRange,
-            firstMatchedRange,
-            latestMatchedRange,
-            firstRejectedRange,
-            latestRejectedRange,
-            NextMissingWindow: SpeakerSampleRange.Empty,
-            latestFailure,
-            latestEvalStart,
-            compacted,
-            hasFusedScore,
-            fusedScore,
-            fusedIsMatch,
-            fusedIsHighConfidence,
-            cumulativeLlr,
-            HasEchoDominatedEvidence: false,
-            LatestScoredEchoDominated: false,
-            LatestScoredScore: latestScoredScore,
-            HasLatestScoredScore: hasLatestScored);
-
-        int fullCoverageSpeech = checked((int)Math.Min(
-            policy.Scoring.MaxEvaluationWindowSamples,
-            windowSamples + (long)Math.Max(0, confirm.RequiredMatches - 1) * hopSamples));
-        var progress = new SpeakerCandidateProgress(
+        float meanQualityQ = totalSpeechSamples > 0 ? (float)(qualityQWeightedSum / totalSpeechSamples) : 0f;
+        var decisionInput = new StreamingDecisionInput(
+            isDoubleTalkContext ? SpeakerVerificationPurpose.BargeInCommand : SpeakerVerificationPurpose.SingleTalk,
             InputComplete: true,
             RingCaughtUp: true,
-            SpeechSamples: totalSpeechSamples,
-            SpeechSufficient: totalSpeechSamples >= confirm.MinimumSpeechSamples,
-            SelectedWindowCount: scoredEmbeddings.Count,
-            TargetWindowCount: confirm.WindowCount,
-            RequiredEvidenceEnd: cursorSample,
             HasFocusInterval: false,
             StrongUpstreamEvidence: false,
             HasRecentOwnerPrior: false,
-            ActiveCandidateJob: SpeakerSampleRange.Empty,
-            FullCoverageSpeechSamples: fullCoverageSpeech);
+            EffectiveSpeechSamples: totalSpeechSamples,
+            TotalActiveSpeechSamples: totalSpeechSamples,
+            EchoMaskedSteps: 0,
+            MeanQualityQ: meanQualityQ,
+            UsedLinearAec: false,
+            EvidenceRange: SpeakerSampleRange.Empty,
+            HasFullScore: hasFullScore,
+            FullScore: fullScore,
+            HasHalfSplit: hasHalfSplit,
+            Half1Score: half1Score,
+            Half2Score: half2Score,
+            EffectiveMatchThreshold: confirm.Threshold);
 
-        SpeakerEvaluationDecision decision = SpeakerDecisionPolicy.Decide(in progress, in summary, confirm, SpeakerPurposeCompletionMode.FixedCandidate);
-        float reportedScore = decision.HasReportedScore ? decision.Score : (hasBestScore ? bestWindowScore.Reported : float.NaN);
+        StreamingDecision decision = ProgressiveDecisionPolicy.Decide(in decisionInput, confirm, scoring);
+        float reportedScore = decision.HasReportedScore ? decision.ReportedScore.Reported : (hasFullScore ? fullScore.Reported : float.NaN);
         return new SpeakerConfirmationEvaluation(
             decision.Status == SpeakerVerificationStatus.Match,
             reportedScore,
             confirm.Threshold,
-            summary.ObservedWindows,
-            summary.MatchedWindows,
-            decision.RequiredMatches,
+            observed,
+            matched,
+            requiredRuns,
             decision.Reason.ToString());
+    }
+
+    private static bool TryExtractWithQuality(
+        IStreamSpeakerService encoder,
+        ReadOnlySpan<float> pcm,
+        float minFrameRms,
+        out float[]? embedding,
+        out float meanQualityQ)
+    {
+        embedding = null;
+        meanQualityQ = 0f;
+        int minSamples = encoder.FrameLengthSamples + encoder.FrameShiftSamples;
+        if (pcm.Length < minSamples)
+            return false;
+
+        int maxSteps = ((pcm.Length - encoder.FrameLengthSamples) / encoder.FrameShiftSamples + 1) / 2;
+        if (maxSteps <= 0)
+            return false;
+
+        int dim = encoder.FrameEmbeddingDim;
+        float[] h = ArrayPool<float>.Shared.Rent(checked(maxSteps * dim));
+        float[] w = ArrayPool<float>.Shared.Rent(checked(maxSteps * dim));
+        float[] q = ArrayPool<float>.Shared.Rent(maxSteps);
+        float[] rms = ArrayPool<float>.Shared.Rent(maxSteps);
+        try
+        {
+            using IStreamingSpeakerState state = encoder.CreateState();
+            int emitted = encoder.ProcessChunk(pcm, state, h, w, q, rms);
+            if (emitted <= 0)
+                return false;
+
+            double qSum = 0;
+            int qCount = 0;
+            for (int i = 0; i < emitted; i++)
+            {
+                if (float.IsFinite(rms[i]) && rms[i] >= minFrameRms && float.IsFinite(q[i]))
+                {
+                    qSum += q[i];
+                    qCount++;
+                }
+            }
+            if (qCount == 0)
+            {
+                for (int i = 0; i < emitted; i++)
+                {
+                    if (float.IsFinite(q[i]))
+                    {
+                        qSum += q[i];
+                        qCount++;
+                    }
+                }
+            }
+            meanQualityQ = qCount > 0 ? (float)(qSum / qCount) : 0f;
+
+            var emb = new float[encoder.EmbeddingSize];
+            if (!StreamingIntervalPooler.PoolAndProject(encoder, h.AsSpan(0, emitted * dim), w.AsSpan(0, emitted * dim), emitted, emb))
+                return false;
+
+            embedding = emb;
+            return true;
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rms);
+            ArrayPool<float>.Shared.Return(q);
+            ArrayPool<float>.Shared.Return(w);
+            ArrayPool<float>.Shared.Return(h);
+        }
+    }
+
+    private static bool TryComputeHalfSplitScores(
+        IStreamSpeakerService encoder,
+        List<ReadOnlyMemory<float>> runAudios,
+        List<float[]> runEmbeddings,
+        List<float> runWeights,
+        SpeakerPrototypeBank primaryBank,
+        SpeakerAsNormBankStats primaryBankStats,
+        SpeakerPrototypeBank? secondaryBank,
+        SpeakerAsNormBankStats? secondaryBankStats,
+        SpeakerAsNormCohort cohort,
+        SpeakerPurposePolicy confirm,
+        SpeakerScoringPolicy scoring,
+        bool isDoubleTalkContext,
+        out SpeakerWindowScore half1Score,
+        out SpeakerWindowScore half2Score)
+    {
+        half1Score = default;
+        half2Score = default;
+        float[]? e1 = null;
+        float[]? e2 = null;
+        float halfSec = 0.5f;
+
+        if (runAudios.Count == 1)
+        {
+            ReadOnlySpan<float> audio = runAudios[0].Span;
+            int mid = audio.Length / 2;
+            int minSamples = encoder.FrameLengthSamples + encoder.FrameShiftSamples;
+            if (mid < minSamples || audio.Length - mid < minSamples)
+                return false;
+            e1 = encoder.ExtractUtteranceEmbedding(audio.Slice(0, mid));
+            e2 = encoder.ExtractUtteranceEmbedding(audio.Slice(mid));
+            halfSec = mid / (float)encoder.SampleRate;
+        }
+        else if (runEmbeddings.Count >= 2)
+        {
+            int split = runEmbeddings.Count / 2;
+            e1 = new float[primaryBank.Centroid.Length];
+            e2 = new float[primaryBank.Centroid.Length];
+            if (!SpeakerEmbeddingMath.TryWeightedNormalizedMean(
+                    runEmbeddings.Take(split).ToArray(),
+                    runWeights.Take(split).ToArray(),
+                    e1)
+                || !SpeakerEmbeddingMath.TryWeightedNormalizedMean(
+                    runEmbeddings.Skip(split).ToArray(),
+                    runWeights.Skip(split).ToArray(),
+                    e2))
+            {
+                return false;
+            }
+            halfSec = Math.Max(0.25f, runWeights.Sum() * 0.5f);
+        }
+
+        if (e1 is null || e2 is null)
+            return false;
+        if (!SpeakerEmbeddingMath.TryNormalizeInPlace(e1) || !SpeakerEmbeddingMath.TryNormalizeInPlace(e2))
+            return false;
+        if (!cohort.TryComputeStats(e1, scoring.AsNormTopK, scoring.AsNormMinStd, out SpeakerAsNormStats s1)
+            || !cohort.TryComputeStats(e2, scoring.AsNormTopK, scoring.AsNormMinStd, out SpeakerAsNormStats s2))
+        {
+            return false;
+        }
+
+        half1Score = ScoreAcrossBanks(
+            e1,
+            in s1,
+            primaryBank,
+            primaryBankStats,
+            secondaryBank,
+            secondaryBankStats,
+            cohort,
+            confirm,
+            scoring,
+            halfSec,
+            isDoubleTalkContext);
+        half2Score = ScoreAcrossBanks(
+            e2,
+            in s2,
+            primaryBank,
+            primaryBankStats,
+            secondaryBank,
+            secondaryBankStats,
+            cohort,
+            confirm,
+            scoring,
+            halfSec,
+            isDoubleTalkContext);
+        return half1Score.IsFinite && half2Score.IsFinite;
+    }
+
+    private static void ResolvePolicyAndCohort(
+        ISpeakerService speaker,
+        SpeakerPrototypeBank bank,
+        VoiceAssistantSpeakerOptions options,
+        bool isDoubleTalkContext,
+        out IStreamSpeakerService encoder,
+        out SpeakerPurposePolicy confirm,
+        out SpeakerScoringPolicy scoring,
+        out SpeakerAsNormCohort cohort,
+        out SpeakerAsNormBankStats bankStats)
+    {
+        if (speaker is not IStreamSpeakerService streaming)
+        {
+            throw new NotSupportedException(
+                $"SpeakerConfirmationEvaluator requires an IStreamSpeakerService implementation, got '{speaker.GetType().Name}'.");
+        }
+
+        encoder = streaming;
+        var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: isDoubleTalkContext, SingleTalk: !isDoubleTalkContext);
+        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(encoder, options, encoder.SampleRate, audioChannels: 1, purposes);
+        confirm = policy.Confirmation;
+        scoring = policy.Scoring;
+
+        cohort = SpeakerAsNormCohort.LoadRequired(speaker, scoring.AsNormCohortPath);
+        if (!cohort.TryComputeBankStats(bank, scoring.AsNormTopK, scoring.AsNormMinStd, out SpeakerAsNormBankStats? computed) || computed is null)
+            throw new InvalidOperationException($"Failed to compute AS-Norm cohort statistics for enrollment bank against cohort '{cohort.CohortId}'.");
+        bankStats = computed;
     }
 
     private static SpeakerWindowScore ScoreAcrossBanks(

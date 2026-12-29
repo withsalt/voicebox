@@ -362,7 +362,7 @@ internal static class Program
               --eval-level <component|e2e>                 L1 component (default) or L2 real VoiceAssistant (FireRedVAD + KWS + DTD)
               --dataset <dir>                              Frozen dataset root (default: E:\ML\Audio\benchmark\VoiceBox-Speaker-Evaluation-v2)
               --suite <full|test|dev|smoke>                Evaluation suite (default: full; use dev for tuning, test for locked eval)
-              --provider <wespeaker|campplus>              Speaker provider (default: wespeaker)
+              --provider <streaming>                       Speaker provider (default: streaming)
               --execution-provider <cpu|cuda>              ONNX Runtime EP (default: cpu)
               --model-dir <dir>                            Optional custom ONNX model directory
               --cohort <path>                              Optional external AS-Norm cohort.bin

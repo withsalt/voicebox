@@ -601,7 +601,7 @@ internal sealed class RenderAwareDtdOnnxRunner : IDisposable
             metadata.TryGetValue("speaker_encoder_id", out string? encoderId);
             int? enrollmentWindowMs = metadata.TryGetValue("enrollment_window_ms", out string? windowStr)
                 && int.TryParse(windowStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsedWindowMs)
-                && parsedWindowMs > 0
+                && parsedWindowMs >= 0
                 ? parsedWindowMs
                 : null;
             return new ContractInfo(

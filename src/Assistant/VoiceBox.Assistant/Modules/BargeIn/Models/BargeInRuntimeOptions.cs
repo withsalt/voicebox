@@ -12,6 +12,7 @@ internal sealed class BargeInRuntimeOptions
 {
     private BargeInRuntimeOptions(
         VoiceAssistantBargeInOptions options,
+        bool speakerConditioningActive,
         int reservoirSamples,
         int preRollSamples,
         int timelineAlignedAudioLimitSamples,
@@ -29,7 +30,7 @@ internal sealed class BargeInRuntimeOptions
         ActiveNearEndEndSilenceMs = options.ActiveNearEndEndSilenceMs;
         ActiveNearEndCooldownMs = options.ActiveNearEndCooldownMs;
         PlaybackDuckGain = options.PlaybackDuckGain;
-        EnableSpeakerSpeculativeDucking = options.EnableSpeakerSpeculativeDucking || options.IsSpeakerConditioningEnabled;
+        EnableSpeakerSpeculativeDucking = options.EnableSpeakerSpeculativeDucking || speakerConditioningActive;
         SpeakerSpeculativeDuckGain = options.SpeakerSpeculativeDuckGain;
         PlaybackDuckReleaseMs = options.PlaybackDuckReleaseMs;
         SpeakerFastConfirmThreshold = options.Dtd?.SpeakerFastConfirmThreshold ?? VoiceBox.DTD.RenderAware.Models.RenderAwareDtdOptions.DefaultTargetDecisionThreshold;
@@ -82,7 +83,11 @@ internal sealed class BargeInRuntimeOptions
 
     public int DrainTimeoutSamples { get; }
 
-    public static BargeInRuntimeOptions From(VoiceAssistantBargeInOptions options, AssistantAudioFormat audioFormat, bool identityRequired)
+    public static BargeInRuntimeOptions From(
+        VoiceAssistantBargeInOptions options,
+        AssistantAudioFormat audioFormat,
+        bool identityRequired,
+        bool speakerConditioningActive = false)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(audioFormat);
@@ -97,6 +102,7 @@ internal sealed class BargeInRuntimeOptions
             : 0;
         return new BargeInRuntimeOptions(
             options,
+            speakerConditioningActive,
             audioFormat.SamplesFromMillisecondsToInt32(reservoirMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
             audioFormat.SamplesFromMillisecondsToInt32(options.ActiveNearEndPreRollMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
             audioFormat.SamplesFromMillisecondsToInt32(timelineAlignedAudioLimitMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),

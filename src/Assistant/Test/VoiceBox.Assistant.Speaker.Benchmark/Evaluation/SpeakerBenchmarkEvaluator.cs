@@ -8,6 +8,7 @@ using VoiceBox.Core;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.SpeakerService;
 using VoiceBox.Speaker.CampPlus;
+using VoiceBox.Speaker.Streaming;
 using VoiceBox.Speaker.WeSpeaker;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Evaluation;
@@ -126,9 +127,7 @@ internal static class SpeakerBenchmarkEvaluator
             }
 
             (string branch, string commit, _) = SpeakerAuthMetadataInspector.GetGitInfo(Environment.CurrentDirectory);
-            string runLabel = !string.IsNullOrWhiteSpace(options.RunLabel)
-                ? options.RunLabel
-                : $"{branch}_{options.SpeakerProvider}_{options.Suite}_sweep";
+            string runLabel = !string.IsNullOrWhiteSpace(options.RunLabel) ? options.RunLabel : $"{branch}_{options.SpeakerProvider}_{options.Suite}_sweep";
 
             return new SpeakerThresholdSweepReport(
                 SchemaVersion: "2.0",
@@ -154,39 +153,26 @@ internal static class SpeakerBenchmarkEvaluator
     {
         var manager = new AudioServiceManager();
         string provider = options.SpeakerProvider.Trim().ToLowerInvariant();
-        if (provider is "wespeaker" or "ws")
+        if (provider is "streaming" or "stream")
         {
-            manager.AddWeSpeakerService(o =>
+            manager.AddStreamingSpeakerService(o =>
             {
                 o.SampleRate = SpeakerBenchmarkOptions.TargetSampleRate;
                 o.ChannelCount = 1;
                 o.SampleFormat = SampleFormat.Float32;
                 o.ExecutionProvider = options.ExecutionProvider;
-                o.WindowMs = options.WindowMsOverride ?? 500;
-                o.HopMs = options.HopMsOverride ?? 200;
-                o.MinWindowRms = 0f;
-                if (!string.IsNullOrWhiteSpace(options.SpeakerModelDir))
-                    o.ModelDir = options.SpeakerModelDir;
-            });
-        }
-        else if (provider is "campplus" or "cam++" or "cp")
-        {
-            manager.AddCampPlusSpeakerService(o =>
-            {
-                o.SampleRate = SpeakerBenchmarkOptions.TargetSampleRate;
-                o.ChannelCount = 1;
-                o.SampleFormat = SampleFormat.Float32;
-                o.ExecutionProvider = options.ExecutionProvider;
-                o.WindowMs = options.WindowMsOverride ?? 500;
-                o.HopMs = options.HopMsOverride ?? 100;
-                o.MinWindowRms = 0f;
+                if (options.WindowMsOverride is > 0)
+                {
+                    o.ChunkMs = options.WindowMsOverride.Value;
+                    o.PlaybackChunkMs = options.WindowMsOverride.Value;
+                }
                 if (!string.IsNullOrWhiteSpace(options.SpeakerModelDir))
                     o.ModelDir = options.SpeakerModelDir;
             });
         }
         else
         {
-            throw new ArgumentException($"Unsupported speaker provider '{options.SpeakerProvider}'. Use 'wespeaker' or 'campplus'.");
+            throw new ArgumentException($"Unsupported speaker provider '{options.SpeakerProvider}'. Only 'streaming' is supported.");
         }
 
         return (AudioServiceManager)manager.Build();

@@ -1,8 +1,8 @@
 namespace VoiceBox.Assistant.Modules.Speaker.Models;
 
 /// <summary>
-/// owner-speaker-profile-v2: one owner, one speaker provider geometry, one variant per acoustic
-/// front-end fingerprint, and per-purpose prototype banks inside each variant.
+/// owner-speaker-profile-v4: one owner, one causal streaming speaker provider geometry, one variant
+/// per acoustic front-end fingerprint, and per-purpose prototype banks inside each variant.
 /// </summary>
 public sealed record OwnerSpeakerProfile(
     string SpeakerId,

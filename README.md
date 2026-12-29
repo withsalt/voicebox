@@ -54,7 +54,7 @@ VoiceBox 是基于 **.NET** 开发的模块化语音交互框架，**基本覆�
 | DNR（降噪） | [VoiceBox.DNR.DPDFNet](src/Components/VoiceBox.DNR.DPDFNet/README.md) | DPDFNet 流式降噪，提供多种模型规模 |
 | DNR（降噪） | [VoiceBox.DNR.Hush](src/Components/VoiceBox.DNR.Hush/README.md) | Hush / DeepFilterNet3-SE 16 kHz 流式降噪 |
 | DNR（去混响） | [VoiceBox.DNR.GRENet](src/Components/VoiceBox.DNR.GRENet/README.md) | GRE-Net 流式房间混响抑制 |
-| DTD（双讲检测） | `VoiceBox.DTD.RenderAware` | 结合麦克风与播放参考信号，检测播放期间的用户语音，专为VoiceBox.Assistant训练 |
+| DTD（双讲检测） | [VoiceBox.DTD.RenderAware](src/Components/VoiceBox.DTD.RenderAware/README.md) | 结合麦克风与播放参考信号检测播放期用户语音，支持通用与目标说话人条件双讲模型，专为 `VoiceBox.Assistant` 训练 |
 | VAD（语音活动检测） | `VoiceBox.VAD.FireRed` | FireRed VAD，输出语音起止事件与语音概率 |
 | VAD（语音活动检测） | `VoiceBox.VAD.Silero` | Silero VAD，检测语音片段与静音边界 |
 | KWS（唤醒词检测） | `VoiceBox.Wakeup.FsmnKws` | FSMN + CTC 流式唤醒，从模型元数据读取关键词，语音唤醒只推荐用这个 |
@@ -64,8 +64,9 @@ VoiceBox 是基于 **.NET** 开发的模块化语音交互框架，**基本覆�
 | ASR（语音识别） | `VoiceBox.ASR.Confucius4` | Confucius4-R2T2 本地流式识别 |
 | ASR（语音识别） | `VoiceBox.ASR.FireRedASR2` | FireRedASR2 本地识别，不支持流式识别 |
 | ASR（语音识别） | `VoiceBox.ASR.DoubaoOnline` | 在线流式识别，使用火山引擎豆包语音服务 |
+| 说话人验证 | [VoiceBox.Speaker.Streaming](src/Components/VoiceBox.Speaker.Streaming/README.md) | 真因果流式 256 维声纹认证（`IStreamSpeakerService`），内置 AS-Norm 背景库与双流推理，`VoiceBox.Assistant` 在线本人确认默认推荐 |
 | 说话人验证 | `VoiceBox.Speaker.CampPlus` | CAM++ 声纹提取、注册、比对与滑动窗口检测 |
-| 说话人验证 | `VoiceBox.Speaker.WeSpeaker` | WeSpeaker CN-Celeb ResNet34 声纹提取与验证 |
+| 说话人验证 | [VoiceBox.Speaker.WeSpeaker](src/Components/VoiceBox.Speaker.WeSpeaker/README.md) | WeSpeaker CN-Celeb ResNet34 声纹提取与验证 |
 | LLM（语言模型） | `VoiceBox.LLM.OpenAI` | OpenAI 兼容接口，支持流式文本与结构化工具调用 |
 | LLM（语言模型） | `VoiceBox.LLM.LLamaSharp` | 基于 LLamaSharp / llama.cpp 的本地 GGUF 模型推理，支持 grammar 约束的结构化工具调用 |
 | TTS（语音合成） | `VoiceBox.TTS.Qwen3` | Qwen3-TTS CustomVoice，支持预置音色与流式合成 |
@@ -104,7 +105,7 @@ VoiceBox 是基于 **.NET** 开发的模块化语音交互框架，**基本覆�
 | 能力 | 注册方式 | 行为与要求 |
 | --- | --- | --- |
 | 唤醒与连续对话 | `AddWakeup(wakeup)` | 唤醒后开始对话；可连续多轮交流，通过空闲超时或结束词回到待唤醒状态 |
-| 说话人验证 | `AddSpeakerVerification(speaker)` | 配合 `Speaker.Confirmation.Enable = true` 启用本人确认；首次使用需注册声纹 |
+| 说话人验证 | `AddSpeakerVerification(speaker)` | 配合 `Speaker.Confirmation.Enable = true` 启用本人确认（需 `IStreamSpeakerService`，推荐 `VoiceBox.Speaker.Streaming`）；首次使用需注册声纹；同时启用打断时自动开启说话人条件 DTD |
 | 播放期间打断 | `AddBargeIn(delayEstimatorFactory)` | 用户开口时可停止当前回复；要求同时采播、播放参考与处理后采集时间线 |
 | 业务会话 | `UseConversation(session)` | Assistant 只消费统一输出流；会话可以完全自定义，也可以使用默认 LLM 会话并逐步加入上下文、本地工具或 MCP |
 
@@ -195,7 +196,7 @@ dotnet run --project src/Components/Demos/AudioRecordDemo -c Release -- recordin
 
 ### 3. 运行语音助手
 
-当前 [Program.cs](src/Assistant/Demos/VoiceAssistantDemo/Program.cs) 选择 **Plan04**：miniaudio + WebRTC APM + FireRed VAD + FSMN KWS + WeSpeaker，使用 **Confucius4（CUDA）识别、在线 LLM、VoxCPM（CPU）合成**，并启用本人确认、连续对话、语音打断及日期/天气工具。
+当前 [Program.cs](src/Assistant/Demos/VoiceAssistantDemo/Program.cs) 选择 **Plan04**：miniaudio + WebRTC APM + GRE-Net DNR + FireRed VAD + FSMN KWS + VoiceBox.Speaker.Streaming，使用 **Confucius4（CUDA）识别、在线 LLM、VoxCPM（CPU）合成**，并启用本人确认、连续对话、语音打断及日期/天气工具。
 
 运行前完成以下配置：
 
@@ -215,13 +216,13 @@ dotnet run -c Release
 
 首次启动按提示注册本人声纹；完成后说“**小云小云**”唤醒，按 Q 或 Esc 退出。更换 FSMN 模型后，实际唤醒词以其 `kws_meta.json` 为准，单独修改 `WakeupWord` 只会改变 Demo 提示与助手名称。
 
-声纹保存在当前目录的 `tmp/owner-speaker.json`。Demo 默认将送入 ASR 的音频保存到 `tmp/asr-audio/`，可在启动前设置 `$env:VOICEBOX_ASR_AUDIO_DIR = "off"` 关闭。
+声纹保存在当前目录的 `tmp/owner-speaker-v4.json`。Demo 默认将送入 ASR 的音频保存到 `tmp/asr-audio/`，可在启动前设置 `$env:VOICEBOX_ASR_AUDIO_DIR = "off"` 关闭。
 
 Demo 还提供以下组合，在 `Program.cs` 中切换 `Plan*.Buid(...)`：
 
 | 方案 | ASR | LLM | TTS | 备注 |
 | --- | --- | --- | --- | --- |
-| [Plan01：CPU 本地](src/Assistant/Demos/VoiceAssistantDemo/Plan01_CPU_ALL_LOCAL.cs) | FireRedASR2 | LLamaSharp | VoxCPM | 使用CPU推理，完全本地化运行，需要较强的CPU  |
+| [Plan01：CPU 本地](src/Assistant/Demos/VoiceAssistantDemo/Plan01_CPU_8GRAM_ALL_LOCAL.cs) | FireRedASR2 | LLamaSharp | Hojo | 使用CPU推理，完全本地化运行，适合 8G 内存设备 |
 | [Plan02：在线服务](src/Assistant/Demos/VoiceAssistantDemo/Plan02_CPU_ALL_ONLINE.cs) | 豆包在线 | OpenAI 兼容服务 | 豆包在线 | 使用在线服务，低性能设备首选（火山引擎免费额度很多，个人用量几乎免费）  |
 | [Plan03：GPU 本地](src/Assistant/Demos/VoiceAssistantDemo/Plan03_GPU_16GVRAM_ALL_LOCAL.cs) | Confucius4 | LLamaSharp | VoxCPM |  使用GPU推理（CUDA），完全本地化运行，至少需要16G显存，体验非常好  |
 | [Plan04：本地与在线混合（默认）](src/Assistant/Demos/VoiceAssistantDemo/Plan04_MIX_8GVRAM_ASR_GPU_TTS_CPU_LLM_ONLINE.cs) | Confucius4 / CUDA | OpenAI 兼容服务 | VoxCPM / CPU |  ASR使用GPU推理，TTS使用CPU，至少需要8G显存，体验也很棒 |
@@ -257,10 +258,10 @@ Plan02 需要上述三个 `OPENAI_*` 环境变量，以及 `VOLC_ASR_API_KEY` �
 - [助手架构与能力组合](docs/voicebox-assistant-architecture.md)
 - [会话模块](src/Assistant/VoiceBox.Assistant.Conversation/README.md) · [MCP 工具来源](src/Assistant/VoiceBox.Assistant.Conversation.Mcp/README.md)
 - [OpenAI 兼容 LLM](src/Components/VoiceBox.LLM.OpenAI/README.md)
-- [Confucius4 ASR](src/Components/VoiceBox.ASR.Confucius4/README.md) · [VoxCPM TTS](src/Components/VoiceBox.TTS.VoxCPM/README.md) · [WeSpeaker 声纹](src/Components/VoiceBox.Speaker.WeSpeaker/README.md)
-- [双讲检测](src/Components/VoiceBox.DTD.RenderAware/README.md) · [AEC / 打断评测](src/Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark/README.md) · [降噪评测](src/Components/Test/VoiceBox.DNR.Benchmark/README.md)
+- [Confucius4 ASR](src/Components/VoiceBox.ASR.Confucius4/README.md) · [VoxCPM TTS](src/Components/VoiceBox.TTS.VoxCPM/README.md) · [流式声纹认证](src/Components/VoiceBox.Speaker.Streaming/README.md) · [WeSpeaker 声纹](src/Components/VoiceBox.Speaker.WeSpeaker/README.md)
+- [双讲检测](src/Components/VoiceBox.DTD.RenderAware/README.md) · [声纹评测](src/Assistant/Test/VoiceBox.Assistant.Speaker.Benchmark/README.md) · [AEC / 打断评测](src/Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark/README.md) · [降噪评测](src/Components/Test/VoiceBox.DNR.Benchmark/README.md)
 - [WebRTC APM 原生构建](native/webrtc-apm/README.md) · [WeTextProcessing 原生构建](native/wetext-processor/README.md) · [Jetson ONNX Runtime 构建](docs/jetson-onnxruntime-1.29.0-build.md)
-- [模型导出与验证脚本](scripts) · [测试与基准项目](src/Tests)
+- [模型导出与验证脚本](scripts) · [助手测试与基准](src/Assistant/Test) · [组件测试与基准](src/Components/Test)
 
 ## 感谢
 

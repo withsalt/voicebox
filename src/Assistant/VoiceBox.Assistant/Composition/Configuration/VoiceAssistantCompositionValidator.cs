@@ -10,9 +10,6 @@ namespace VoiceBox.Assistant.Composition.Configuration;
 
 internal static class VoiceAssistantCompositionValidator
 {
-    private const string RequiredSpeakerConditioningServiceType = "VoiceBox.Speaker.WeSpeaker.WeSpeakerService";
-    private const string RequiredSpeakerConditioningAssemblyName = "VoiceBox.Speaker.WeSpeaker";
-
     public static SpeakerPurposeSet Validate(VoiceAssistantBuildContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -60,28 +57,26 @@ internal static class VoiceAssistantCompositionValidator
                     "VBX-COMP-004",
                     "Speaker.Confirmation.Enable requires owner-speaker verification but no typed ISpeakerService registration was provided.");
             }
+            if (speaker is not IStreamSpeakerService streamingEncoder)
+            {
+                string actual = speaker.GetType().FullName ?? speaker.GetType().Name;
+                throw new AssistantCompositionException(
+                    "VBX-COMP-004",
+                    $"Speaker.Confirmation.Enable requires an IStreamSpeakerService implementation (e.g., VoiceBox.Speaker.Streaming), got '{actual}'.");
+            }
             if (!audio.SupportsSpeakerCaptureTimeline || audio.SpeakerCapture is null)
             {
                 throw new AssistantCompositionException(
                     "VBX-COMP-013",
-                    "Online speaker verification requires the identity capture tap "
-                    + "(after the capture processor, before any independent DNR) with its own source timeline; "
-                    + "the selected audio frontend does not provide it.");
+                    "Online speaker verification requires the identity capture tap (after the capture processor, before any independent DNR) " +
+                    "with its own source timeline; the selected audio frontend does not provide it.");
             }
             if (effectivePurposes.Any)
-                VoiceAssistantOptionsValidator.ValidateSpeakerGeometry(options, speaker, effectivePurposes, "options");
+                VoiceAssistantOptionsValidator.ValidateSpeakerGeometry(options, streamingEncoder, effectivePurposes, "options");
         }
 
-        if (options.BargeIn.IsSpeakerConditioningEnabled && !IsWeSpeakerService(speaker))
-        {
-            string actual = speaker is null ? "<none>" : speaker.GetType().FullName ?? speaker.GetType().Name;
-            throw new AssistantCompositionException(
-                "VBX-COMP-014",
-                $"BargeIn.EnableSpeakerConditioning requires VoiceBox.Speaker.WeSpeaker ({RequiredSpeakerConditioningServiceType}), got '{actual}'.");
-        }
-
-        if (options.BargeIn.Enable &&
-            (!audio.SupportsSimultaneousCapturePlayback || !audio.SupportsRenderReference || !audio.SupportsProcessedCaptureTimeline))
+        if (options.BargeIn.Enable
+            && (!audio.SupportsSimultaneousCapturePlayback || !audio.SupportsRenderReference || !audio.SupportsProcessedCaptureTimeline))
         {
             throw new AssistantCompositionException(
                 "VBX-COMP-008",
@@ -90,15 +85,5 @@ internal static class VoiceAssistantCompositionValidator
 
         if (wakeup is not null && !audio.SupportsProcessedCaptureTimeline)
             throw new AssistantCompositionException("VBX-COMP-009", "Wakeup requires the declared processed capture timeline.");
-    }
-
-    private static bool IsWeSpeakerService(ISpeakerService? speaker)
-    {
-        if (speaker is null)
-            return false;
-
-        Type type = speaker.GetType();
-        return string.Equals(type.FullName, RequiredSpeakerConditioningServiceType, StringComparison.Ordinal) &&
-            string.Equals(type.Assembly.GetName().Name, RequiredSpeakerConditioningAssemblyName, StringComparison.Ordinal);
     }
 }

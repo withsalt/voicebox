@@ -36,6 +36,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
                 Enable = true,
                 Threshold = benchmarkOptions.ThresholdOverride,
                 HighConfidenceThreshold = benchmarkOptions.HighConfidenceThresholdOverride,
+                InferenceTimeoutMs = benchmarkOptions.InferenceTimeoutMs,
             },
             Scoring =
             {
@@ -109,8 +110,11 @@ internal static class VoiceBoxSpeakerVerifierRunner
         var timelineMapper = new BufferedCaptureTimelineMapper();
         var frameFactory = new SpeakerCaptureFrameFactory(descriptor);
 
+        IStreamSpeakerService streamingEncoder = speaker as IStreamSpeakerService
+            ?? throw new NotSupportedException($"SpeakerVerifier requires IStreamSpeakerService (use --provider streaming), got '{speaker.GetType().Name}'.");
+
         using SpeakerVerifier verifier = SpeakerVerifier.Create(
-            speaker,
+            streamingEncoder,
             speakerOptions,
             purposes,
             descriptor,
@@ -124,20 +128,19 @@ internal static class VoiceBoxSpeakerVerifierRunner
         var bargeInOpts = new VoiceAssistantBargeInOptions
         {
             Enable = isBargeIn,
-            EnableSpeakerConditioning = false,
         };
 
         try
         {
             if (isBargeIn)
             {
-                bool wantCond = options.EnableSpeakerConditionedDtd && speaker.EmbeddingSize == 256;
-                bargeInOpts.EnableSpeakerConditioning = wantCond;
+                bool wantCond = options.EnableSpeakerConditionedDtd && IsSpeakerConditionedDtdContractCompatible(streamingEncoder);
                 var detectorFactory = new RenderAwarePlaybackBargeInDetectorFactory(
                     bargeInOpts,
                     new WebRtcAec3DelayEstimatorFactory(),
                     NullLogger.Instance,
                     clock,
+                    enableSpeakerConditioning: wantCond,
                     enableLinearAecForSpeaker: options.EnableLinearAecForSpeaker);
                 detector = detectorFactory.Create();
                 if (wantCond && detector.SupportsSpeakerConditioning && verifier.OwnerConditioningEmbedding.Length == detector.SpeakerEmbeddingDimension)
@@ -564,27 +567,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
         }
     }
 
-    private static readonly System.Reflection.PropertyInfo? HasPendingBackgroundWorkProp =
-        typeof(SpeakerVerifier).GetProperty("HasPendingBackgroundWork", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
-    private static readonly System.Reflection.FieldInfo? SchedulerField =
-        typeof(SpeakerVerifier).GetField("_scheduler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-    private static readonly System.Reflection.PropertyInfo? SchedulerQueueDepthProp =
-        SchedulerField?.FieldType.GetProperty("QueueDepth", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-
-    private static bool HasPendingBackgroundWork(SpeakerVerifier verifier)
-    {
-        if (HasPendingBackgroundWorkProp is not null)
-            return (bool)HasPendingBackgroundWorkProp.GetValue(verifier)!;
-
-        SpeakerVerificationDiagnosticsSnapshot snap = verifier.Diagnostics.Snapshot();
-        if (snap.InferenceScheduled > snap.InferenceCompleted)
-            return true;
-
-        if (SchedulerField?.GetValue(verifier) is { } scheduler && SchedulerQueueDepthProp is not null)
-            return (int)SchedulerQueueDepthProp.GetValue(scheduler)! > 0;
-
-        return false;
-    }
+    private static bool HasPendingBackgroundWork(SpeakerVerifier verifier) => verifier.HasPendingBackgroundWork;
 
     private static async Task DrainScheduledBackgroundWorkAsync(SpeakerVerifier verifier, CancellationToken cancellationToken)
     {
@@ -593,18 +576,18 @@ internal static class VoiceBoxSpeakerVerifierRunner
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(InferenceDrainTimeoutMs);
-        for (int spin = 0; spin < 400; spin++)
+        while (!timeoutCts.IsCancellationRequested)
         {
             Task signal = verifier.EvidenceChanged;
             if (!HasPendingBackgroundWork(verifier))
                 return;
             try
             {
-                await signal.WaitAsync(TimeSpan.FromMilliseconds(2), timeoutCts.Token).ConfigureAwait(false);
+                await signal.WaitAsync(TimeSpan.FromMilliseconds(5), timeoutCts.Token).ConfigureAwait(false);
             }
             catch (TimeoutException)
             {
-                // Competitor jobs update Competitors without pulsing EvidenceChanged; re-check IsIdle cleanly.
+                // Periodic re-check handles edge cases where work completes right before signal registration.
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -643,6 +626,63 @@ internal static class VoiceBoxSpeakerVerifierRunner
         }
 
         return verifier.Evaluate(in query);
+    }
+
+    internal static bool IsSpeakerConditionedDtdContractCompatible(ISpeakerService speaker)
+    {
+        string contractPath = Path.Combine(
+            AppContext.BaseDirectory,
+            "runtimes",
+            "models",
+            "dtd",
+            "speaker-conditioned",
+            "speaker_conditioned_dtd.contract.json");
+        if (!File.Exists(contractPath))
+            return false;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(contractPath));
+            System.Text.Json.JsonElement root = doc.RootElement;
+            if (root.TryGetProperty("speaker_embedding_dim", out var dimEl)
+                && TryReadJsonInt(dimEl, out int dim)
+                && dim != speaker.EmbeddingSize)
+            {
+                return false;
+            }
+            if (root.TryGetProperty("enrollment_window_ms", out var winEl)
+                && TryReadJsonInt(winEl, out int expectedWinMs)
+                && Math.Abs(expectedWinMs) > 25)
+            {
+                return false;
+            }
+            if (root.TryGetProperty("speaker_encoder_sha256", out var shaEl))
+            {
+                string? expectedSha = shaEl.GetString();
+                if (!string.IsNullOrWhiteSpace(expectedSha) && !string.Equals(expectedSha, speaker.ModelDigest, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            if (root.TryGetProperty("speaker_encoder_id", out var idEl))
+            {
+                string? expectedId = idEl.GetString();
+                if (!string.IsNullOrWhiteSpace(expectedId) && !string.Equals(expectedId, speaker.ModelId, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryReadJsonInt(System.Text.Json.JsonElement el, out int value)
+    {
+        if (el.ValueKind == System.Text.Json.JsonValueKind.Number && el.TryGetInt32(out value))
+            return true;
+        if (el.ValueKind == System.Text.Json.JsonValueKind.String && int.TryParse(el.GetString(), out value))
+            return true;
+        value = 0;
+        return false;
     }
 
     private static SpeakerVerificationPurpose ParsePurpose(string purpose)

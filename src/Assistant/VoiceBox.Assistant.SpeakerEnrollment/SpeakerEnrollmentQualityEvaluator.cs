@@ -5,14 +5,15 @@ using VoiceBox.Core.Services.SpeakerService;
 namespace VoiceBox.Assistant.SpeakerEnrollment;
 
 /// <summary>
-/// Per-segment quality gate for enrollment and confirmation. It evaluates each contiguous speech
-/// run independently without splicing across silence gaps, excludes pre-speech wait from quality
-/// ratios, and reuses the online window quality evaluator before reducing accepted windows to one
-/// normalized segment embedding.
+/// Per-segment quality gate for enrollment and confirmation. Evaluates each contiguous speech run
+/// independently without splicing across silence gaps, extracts causal utterance embeddings and
+/// non-overlapping sub-segment consistency slices, and reduces accepted embeddings to one unit vector.
 /// </summary>
 internal sealed class SpeakerEnrollmentQualityEvaluator
 {
     private const double MinNoiseFloorRmsForSnr = 1e-5;
+    private const int MinRunMs = 240;
+    private const int HalfSplitMinMs = 600;
 
     private readonly ISpeakerService _speaker;
     private readonly SpeakerEnrollmentOptions _options;
@@ -22,7 +23,12 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
     {
         _speaker = speaker ?? throw new ArgumentNullException(nameof(speaker));
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _windows = new SpeakerWindowQualityEvaluator(options.MinimumRms, speaker.SampleRate, minSpeechRatio: 0.5, options.MaxClippingRatio, options.MaxDcOffset);
+        _windows = new SpeakerWindowQualityEvaluator(
+            options.MinimumRms,
+            speaker.SampleRate,
+            minSpeechRatio: 0.5,
+            options.MaxClippingRatio,
+            options.MaxDcOffset);
     }
 
     public SpeakerEnrollmentSegmentQuality SummarizeQuality(SpeakerEnrollmentSegmentCapture capture)
@@ -58,73 +64,82 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
         if (condition == SpeakerEnrollmentCondition.DoubleTalk && quality.RenderActiveRatio < _options.MinRenderActiveRatio)
             return new(SpeakerEnrollmentReasonCode.NoRenderDuringDoubleTalk, quality, null);
 
-        bool allowShortRunFallback = requiredSpeechSamples < _speaker.StreamingWindowSamples;
-        List<float[]> windowEmbeddings = ExtractWindowEmbeddings(capture.SpeechRuns, allowShortRunFallback, out int eligibleWindowCount);
-        if (eligibleWindowCount == 0)
+        List<float[]> consistencyEmbeddings = ExtractConsistencyEmbeddings(capture.SpeechRuns, out List<float[]> runEmbeddings, out int eligibleCount);
+        if (eligibleCount == 0)
             return new(SpeakerEnrollmentReasonCode.InsufficientSpeech, quality, null);
-        if (windowEmbeddings.Count == 0)
+        if (runEmbeddings.Count == 0)
             return new(SpeakerEnrollmentReasonCode.InvalidEmbedding, quality, null);
 
-        double withinMedian = windowEmbeddings.Count < 2 ? 1.0 : Median(PairwiseScores(windowEmbeddings));
+        double withinMedian = consistencyEmbeddings.Count < 2 ? 1.0 : Median(PairwiseScores(consistencyEmbeddings));
         quality = quality with
         {
-            EmbeddingWindowCount = windowEmbeddings.Count,
+            EmbeddingWindowCount = consistencyEmbeddings.Count,
             WithinSegmentSimilarityMedian = withinMedian,
         };
-        if (windowEmbeddings.Count >= 2 && (!double.IsFinite(withinMedian) || withinMedian < _options.MinWithinSegmentSimilarity))
+        if (consistencyEmbeddings.Count >= 2 && (!double.IsFinite(withinMedian) || withinMedian < _options.MinWithinSegmentSimilarity))
             return new(SpeakerEnrollmentReasonCode.LowWithinSegmentConsistency, quality, null);
 
-        float[] segmentEmbedding = SpeakerEmbeddingMath.NormalizedMean(windowEmbeddings);
+        float[] segmentEmbedding = runEmbeddings.Count == 1 ? runEmbeddings[0] : SpeakerEmbeddingMath.NormalizedMean(runEmbeddings);
         if (segmentEmbedding.Length == 0)
             return new(SpeakerEnrollmentReasonCode.InvalidEmbedding, quality, null);
 
         return new(
             SpeakerEnrollmentReasonCode.SegmentAccepted,
             quality,
-            new SpeakerEnrollmentSegmentEmbedding(condition, segmentIndex, segmentEmbedding, windowEmbeddings.ToArray(), quality, capture.SpeechRuns));
+            new SpeakerEnrollmentSegmentEmbedding(condition, segmentIndex, segmentEmbedding, consistencyEmbeddings.ToArray(), quality, capture.SpeechRuns));
     }
 
-    /// <summary>Hop-aligned provider windows across contiguous speech runs without splicing across pauses.</summary>
-    public List<float[]> ExtractWindowEmbeddings(IReadOnlyList<float[]> speechRuns, bool allowShortRunFallback, out int eligibleWindowCount)
+    private List<float[]> ExtractConsistencyEmbeddings(IReadOnlyList<float[]> speechRuns, out List<float[]> runEmbeddings, out int eligibleCount)
     {
-        int window = _speaker.StreamingWindowSamples;
-        int hop = Math.Max(1, _speaker.StreamingHopSamples);
-        var embeddings = new List<float[]>();
-        eligibleWindowCount = 0;
-        if (window <= 0)
-            return embeddings;
+        int minRunSamples = checked((int)((long)_speaker.SampleRate * MinRunMs / 1000));
+        int halfSplitMinSamples = checked((int)((long)_speaker.SampleRate * HalfSplitMinMs / 1000));
+        runEmbeddings = [];
+        var consistency = new List<float[]>();
+        eligibleCount = 0;
 
         for (int r = 0; r < speechRuns.Count; r++)
         {
             ReadOnlySpan<float> run = speechRuns[r];
-            if (run.IsEmpty)
+            if (run.Length < minRunSamples)
                 continue;
-            if (run.Length < window)
+
+            SpeakerWindowQuality q = _windows.Evaluate(run);
+            if (!_windows.IsEligible(in q))
+                continue;
+
+            eligibleCount++;
+            float[]? full = TryExtract(run);
+            if (full is null)
+                continue;
+            runEmbeddings.Add(full);
+
+            if (run.Length >= halfSplitMinSamples)
             {
-                if (allowShortRunFallback)
+                int mid = run.Length / 2;
+                float[]? firstHalf = TryExtract(run.Slice(0, mid));
+                float[]? secondHalf = TryExtract(run.Slice(mid));
+                if (firstHalf is not null && secondHalf is not null)
                 {
-                    SpeakerWindowQuality shortQuality = _windows.Evaluate(run);
-                    if (_windows.IsEligible(in shortQuality))
-                    {
-                        eligibleWindowCount++;
-                        TryAdd(embeddings, run);
-                    }
+                    consistency.Add(firstHalf);
+                    consistency.Add(secondHalf);
+                    continue;
                 }
-                continue;
             }
 
-            for (int start = 0; start + window <= run.Length; start += hop)
-            {
-                ReadOnlySpan<float> slice = run.Slice(start, window);
-                SpeakerWindowQuality sliceQuality = _windows.Evaluate(slice);
-                if (_windows.IsEligible(in sliceQuality))
-                {
-                    eligibleWindowCount++;
-                    TryAdd(embeddings, slice);
-                }
-            }
+            consistency.Add(full);
         }
-        return embeddings;
+
+        return consistency;
+    }
+
+    private float[]? TryExtract(ReadOnlySpan<float> audio)
+    {
+        if (_speaker is not IStreamSpeakerService encoder)
+            throw new NotSupportedException($"SpeakerEnrollment requires an IStreamSpeakerService implementation, got '{_speaker.GetType().Name}'.");
+        float[] embedding = encoder.ExtractUtteranceEmbedding(audio);
+        if (embedding is null || embedding.Length != _speaker.EmbeddingSize)
+            return null;
+        return SpeakerEmbeddingMath.TryNormalizeInPlace(embedding) ? embedding : null;
     }
 
     private void EvaluateRuns(SpeakerEnrollmentSegmentCapture capture, out SpeakerEnrollmentSegmentQuality quality, out bool allFinite)
@@ -161,9 +176,7 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
         double rms = totalSamples > 0 && allFinite ? Math.Sqrt(totalEnergy / totalSamples) : 0;
         double clippingRatio = totalSamples > 0 && allFinite ? Math.Clamp(totalClipped / totalSamples, 0, 1) : 0;
         double activeSpeechRatio = totalSamples > 0 && allFinite ? Math.Clamp(energySpeechSamples / (double)totalSamples, 0, 1) : 0;
-        double renderRatio = capture.VadSpeechSamples > 0
-            ? Math.Clamp(capture.SpeechSamplesWithRender / (double)capture.VadSpeechSamples, 0, 1)
-            : 0;
+        double renderRatio = capture.VadSpeechSamples > 0 ? Math.Clamp(capture.SpeechSamplesWithRender / (double)capture.VadSpeechSamples, 0, 1) : 0;
         quality = new SpeakerEnrollmentSegmentQuality(
             TimeSpan.FromSeconds(capture.VadSpeechSamples / (double)_speaker.SampleRate),
             rms,
@@ -184,15 +197,6 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
             return false;
         double snrDb = 20.0 * Math.Log10(Math.Max(speechRms, 1e-9) / capture.NoiseFloorRms);
         return !double.IsFinite(snrDb) || snrDb < _options.MinCleanSnrDb;
-    }
-
-    private void TryAdd(List<float[]> embeddings, ReadOnlySpan<float> audio)
-    {
-        float[] embedding = _speaker.ExtractEmbedding(audio);
-        if (embedding is null || embedding.Length != _speaker.EmbeddingSize)
-            return;
-        if (SpeakerEmbeddingMath.IsFiniteNonZero(embedding))
-            embeddings.Add(embedding);
     }
 
     public List<float> PairwiseScores(IReadOnlyList<float[]> embeddings)

@@ -10,7 +10,7 @@ using VoiceBox.DNR.DPDFNet;
 using VoiceBox.LLM.OpenAI;
 using VoiceBox.VAD.FireRed;
 using VoiceBox.Wakeup.FsmnKws;
-using VoiceBox.Speaker.CampPlus;
+using VoiceBox.Speaker.Streaming;
 using VoiceBox.TTS.DoubaoOnline;
 using VoiceBox.TTS.DoubaoOnline.SpeakerCatalog;
 using VoiceBox.DNR.DPDFNet.Models;
@@ -94,15 +94,11 @@ namespace VoiceAssistantDemo
                     o.ModelPath = Path.Combine(AudioDefaults.WakeupKwsPath, "kws_streaming.onnx");
                     o.Threshold = 0.25f;
                 })
-                .AddCampPlusSpeakerService(o =>
+                .AddStreamingSpeakerService(o =>
                 {
                     o.SampleRate = AudioDefaults.SampleRate;
                     o.ChannelCount = AudioDefaults.ChannelCount;
                     o.SampleFormat = SampleFormat.Float32;
-                    o.WindowMs = 500;
-                    o.HopMs = 100;
-                    o.ScoreSmoothing = 1.0f;
-                    o.Threshold = 0.5f;
                 })
                 .AddDoubaoOnlineASRService(options =>
                 {

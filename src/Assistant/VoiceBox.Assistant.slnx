@@ -21,6 +21,7 @@
     <Project Path="../Components/VoiceBox.LLM.LLamaSharp/VoiceBox.LLM.LLamaSharp.csproj" />
     <Project Path="../Components/VoiceBox.LLM.OpenAI/VoiceBox.LLM.OpenAI.csproj" />
     <Project Path="../Components/VoiceBox.Speaker.CampPlus/VoiceBox.Speaker.CampPlus.csproj" />
+    <Project Path="../Components/VoiceBox.Speaker.Streaming/VoiceBox.Speaker.Streaming.csproj" />
     <Project Path="../Components/VoiceBox.Speaker.WeSpeaker/VoiceBox.Speaker.WeSpeaker.csproj" />
     <Project Path="../Components/VoiceBox.TTS.DoubaoOnline/VoiceBox.TTS.DoubaoOnline.csproj" />
     <Project Path="../Components/VoiceBox.TTS.Hojo/VoiceBox.TTS.Hojo.csproj" />

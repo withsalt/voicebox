@@ -38,6 +38,7 @@
 		<ProjectReference Include="..\..\..\Components\VoiceBox.Core\VoiceBox.Core.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.LLM.OpenAI\VoiceBox.LLM.OpenAI.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.CampPlus\VoiceBox.Speaker.CampPlus.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.Streaming\VoiceBox.Speaker.Streaming.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.WeSpeaker\VoiceBox.Speaker.WeSpeaker.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.TTS.DoubaoOnline\VoiceBox.TTS.DoubaoOnline.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.TTS.Qwen3\VoiceBox.TTS.Qwen3.csproj" />

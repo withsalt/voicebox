@@ -96,7 +96,8 @@ internal sealed class SpeakerEnrollmentProfileAssembler
             : SpeakerConfirmationEvaluator.EvaluateEmbeddings(_speaker, bank, accepted.WindowEmbeddings, _speakerOptions, isDoubleTalk);
 
         _logger.LogInformation(
-            "Enrollment confirmation: condition={Condition}, windows={Windows}, matched={Matched}, required={Required}, scoreZ={Score:F3}, thresholdZ={Threshold:F3}, reason={Reason}, passed={Passed}.",
+            "Enrollment confirmation: condition={Condition}, windows={Windows}, matched={Matched}/{Required}, " +
+            "scoreZ={Score:F3}/{Threshold:F3}, reason={Reason}, passed={Passed}.",
             condition,
             outcome.ObservedWindows,
             outcome.MatchedWindows,
@@ -109,7 +110,8 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         {
             throw new SpeakerEnrollmentException(
                 SpeakerEnrollmentReasonCode.ConfirmationFailed,
-                $"{condition} 独立确认未通过：matched={outcome.MatchedWindows}/{outcome.ObservedWindows}, scoreZ={outcome.Score:F3}, thresholdZ={outcome.Threshold:F3}, reason={outcome.Reason}。将重试该确认段。",
+                $"{condition} 独立确认未通过：matched={outcome.MatchedWindows}/{outcome.ObservedWindows}, " +
+                $"scoreZ={outcome.Score:F3}/{outcome.Threshold:F3}, reason={outcome.Reason}。将重试该确认段。",
                 stage,
                 0);
         }
@@ -146,7 +148,7 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         int discardedTotal = cleanBank.Discarded.Count + (wakeupPhraseBank?.Discarded.Count ?? 0) + (doubleTalkBank?.Discarded.Count ?? 0);
 
         float[] isolatedConditioning = ComputeIsolatedConditioningEmbedding(cleanBank);
-        float[]? channelMeanFbank = ExtractCleanChannelMeanFbank(cleanBank.Retained, out int channelMeanFrames);
+        float[]? deviceResidualPrior = ExtractDeviceResidualPrior(cleanBank.Retained, out int deviceResidualFrames);
         string? captureDeviceId = !string.IsNullOrWhiteSpace(_descriptor.CaptureDeviceId)
             && !string.Equals(_descriptor.CaptureDeviceId, SpeakerCaptureDescriptor.Unknown, StringComparison.OrdinalIgnoreCase)
             ? _descriptor.CaptureDeviceId
@@ -165,15 +167,15 @@ internal sealed class SpeakerEnrollmentProfileAssembler
                 confirmationMin,
                 maxSpread),
             ConditioningEmbedding: isolatedConditioning,
-            ChannelMeanFbank: channelMeanFbank,
+            DeviceResidualPrior: deviceResidualPrior,
             CaptureDeviceId: captureDeviceId,
-            ChannelMeanFrameCount: channelMeanFrames);
+            DeviceResidualFrameCount: deviceResidualFrames);
 
         if (SpeakerProfileStore.TryPeekProfileVersion(profilePath, out int existingFormat, out string? existingSchema)
             && existingFormat > SpeakerProfileStore.CurrentFormatVersion)
         {
             _logger.LogWarning(
-                "Existing speaker profile '{Path}' uses newer format {FormatVersion} ('{Schema}'); preserving a .bak copy before writing format {CurrentVersion}.",
+                "Existing speaker profile '{Path}' uses newer format {FormatVersion} ('{Schema}'); preserving .bak before writing v{CurrentVersion}.",
                 profilePath,
                 existingFormat,
                 existingSchema ?? "unknown",
@@ -188,7 +190,8 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         await SpeakerProfileStore.SaveAsync(_speaker, profilePath, profile, ct).ConfigureAwait(false);
 
         _logger.LogInformation(
-            "Owner speaker profile saved: path={Path}, fingerprint={Fingerprint}, cleanPrototypes={Clean}, doubleTalkPrototypes={DoubleTalk}, retried={Retried}, discarded={Discarded}, confirmationMin={ConfirmationMin:F4}.",
+            "Owner speaker profile saved: path={Path}, fingerprint={Fingerprint}, clean={Clean}, doubleTalk={DoubleTalk}, " +
+            "retried={Retried}, discarded={Discarded}, confirmationMin={ConfirmationMin:F4}.",
             profilePath,
             _descriptor.FrontendFingerprint,
             cleanBank.Bank.Prototypes.Count,
@@ -238,19 +241,13 @@ internal sealed class SpeakerEnrollmentProfileAssembler
         return SpeakerConfirmationEvaluator.EvaluateWindow(_speaker, bank, embedding, evalOptions, out reported);
     }
 
-    private float[]? ExtractCleanChannelMeanFbank(IReadOnlyList<SpeakerEnrollmentSegmentEmbedding> retainedClean, out int totalFrames)
+    private float[]? ExtractDeviceResidualPrior(IReadOnlyList<SpeakerEnrollmentSegmentEmbedding> retainedClean, out int totalFrames)
     {
         totalFrames = 0;
-        if (_speaker is not ISpeakerFeatureService featureService)
-            return null;
-        int dim = featureService.FeatureDim;
-        int frameLen = featureService.FrameLengthSamples;
-        int frameShift = featureService.FrameShiftSamples;
-        if (dim <= 0 || frameLen <= 0 || frameShift <= 0)
+        if (_speaker is not IStreamSpeakerService encoder || encoder.FeatureDim <= 0)
             return null;
 
-        var sum = new double[dim];
-        double minEnergy = (double)_options.MinimumRms * _options.MinimumRms;
+        var sum = new double[encoder.FeatureDim];
         for (int s = 0; s < retainedClean.Count; s++)
         {
             IReadOnlyList<float[]>? runs = retainedClean[s].SpeechRuns;
@@ -259,49 +256,8 @@ internal sealed class SpeakerEnrollmentProfileAssembler
             for (int r = 0; r < runs.Count; r++)
             {
                 float[] run = runs[r];
-                if (run is null || run.Length < frameLen)
-                    continue;
-                int maxFrames = (run.Length - frameLen) / frameShift + 1;
-                if (maxFrames <= 0)
-                    continue;
-
-                var features = new float[maxFrames * dim];
-                featureService.ComputeRawFrameFeatures(run, features, out int computed);
-                for (int f = 0; f < computed; f++)
-                {
-                    int sampleStart = f * frameShift;
-                    double energy = 0;
-                    bool pcmFinite = true;
-                    for (int k = 0; k < frameLen; k++)
-                    {
-                        float sample = run[sampleStart + k];
-                        if (!float.IsFinite(sample))
-                        {
-                            pcmFinite = false;
-                            break;
-                        }
-                        energy += (double)sample * sample;
-                    }
-                    if (!pcmFinite || energy / frameLen < minEnergy)
-                        continue;
-
-                    int featOffset = f * dim;
-                    bool featFinite = true;
-                    for (int d = 0; d < dim; d++)
-                    {
-                        if (!float.IsFinite(features[featOffset + d]))
-                        {
-                            featFinite = false;
-                            break;
-                        }
-                    }
-                    if (!featFinite)
-                        continue;
-
-                    for (int d = 0; d < dim; d++)
-                        sum[d] += features[featOffset + d];
-                    totalFrames++;
-                }
+                if (run is { Length: > 0 } && encoder.TryAccumulateDeviceResidual(run, _options.MinimumRms, sum, out int count))
+                    totalFrames += count;
             }
         }
 
@@ -311,9 +267,8 @@ internal sealed class SpeakerEnrollmentProfileAssembler
             return null;
         }
 
-        // Unnormalized arithmetic mean in raw log-mel FBank space (never L2-normalized).
-        var mean = new float[dim];
-        for (int d = 0; d < dim; d++)
+        var mean = new float[encoder.FeatureDim];
+        for (int d = 0; d < mean.Length; d++)
             mean[d] = (float)(sum[d] / totalFrames);
         return mean;
     }

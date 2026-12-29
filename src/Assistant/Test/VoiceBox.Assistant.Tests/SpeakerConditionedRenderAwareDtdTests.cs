@@ -29,6 +29,8 @@ public sealed class SpeakerConditionedRenderAwareDtdTests(ITestOutputHelper outp
         Assert.False(v2WithSpk.HasActiveSpeakerProfile);
         Assert.Equal(256, v2WithSpk.SpeakerEmbeddingDimension);
         Assert.Equal(RenderAwareDtdOptions.DefaultSpeakerEncoderSha256, v2WithSpk.ExpectedSpeakerEncoderSha256);
+        Assert.Equal("voicebox_streamsv_256_fl12m_v1", v2WithSpk.ExpectedSpeakerEncoderId);
+        Assert.Equal(0, v2WithSpk.ExpectedEnrollmentWindowMs);
 
         v2WithSpk.SetSpeakerEmbedding(embedding);
         Assert.True(v2WithSpk.HasActiveSpeakerProfile);
@@ -76,11 +78,11 @@ public sealed class SpeakerConditionedRenderAwareDtdTests(ITestOutputHelper outp
         // Exact Python ONNXRuntime parity checkpoints (tolerance 1e-5).
         (int frameIndex, float expectedNear, float expectedTarget)[] golden =
         [
-            (1, 0.1850888f, 0.0306430f),
-            (5, 0.1345100f, 0.0308655f),
-            (10, 0.1128107f, 0.0312209f),
-            (20, 0.1703553f, 0.0585919f),
-            (24, 0.1468106f, 0.0472055f),
+            (1, 0.1850888f, 0.0306577f),
+            (5, 0.1345100f, 0.0208299f),
+            (10, 0.1128107f, 0.0268923f),
+            (20, 0.1703553f, 0.0306621f),
+            (24, 0.1468106f, 0.0347692f),
         ];
         foreach ((int frameIndex, float expectedNear, float expectedTarget) in golden)
         {

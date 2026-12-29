@@ -72,6 +72,7 @@
   <Project Path="VoiceBox.LLM.LLamaSharp/VoiceBox.LLM.LLamaSharp.csproj" />
   <Project Path="VoiceBox.LLM.OpenAI/VoiceBox.LLM.OpenAI.csproj" />
   <Project Path="VoiceBox.Speaker.CampPlus/VoiceBox.Speaker.CampPlus.csproj" />
+  <Project Path="VoiceBox.Speaker.Streaming/VoiceBox.Speaker.Streaming.csproj" />
   <Project Path="VoiceBox.Speaker.WeSpeaker/VoiceBox.Speaker.WeSpeaker.csproj" />
   <Project Path="VoiceBox.TTS.DoubaoOnline/VoiceBox.TTS.DoubaoOnline.csproj" />
   <Project Path="VoiceBox.TTS.Qwen3/VoiceBox.TTS.Qwen3.csproj" />

@@ -233,7 +233,7 @@ internal static class SpeakerProfileEnrollmentRunner
         if (conditioningEmbedding.Length == 0)
             conditioningEmbedding = (float[])cleanBuild.Bank.Centroid.Clone();
 
-        float[]? channelMeanFbank = ExtractChannelMeanFbank(speaker, cleanBuild.Retained.Select(static s => s.ProcessedAudio).ToList(), out int channelMeanFrames);
+        float[]? deviceResidualPrior = ExtractDeviceResidualPrior(speaker, cleanBuild.Retained.Select(static s => s.ProcessedAudio).ToList(), out int deviceResidualFrames);
 
         var variant = new OwnerSpeakerProfileVariant(
             VariantId: $"bench-{owner.OwnerId}",
@@ -249,9 +249,9 @@ internal static class SpeakerProfileEnrollmentRunner
                 ConfirmationMinScore: cleanBuild.MedianPairwise,
                 WithinSpeakerSpread: spread),
             ConditioningEmbedding: conditioningEmbedding,
-            ChannelMeanFbank: channelMeanFbank,
+            DeviceResidualPrior: deviceResidualPrior,
             CaptureDeviceId: descriptor.CaptureDeviceId,
-            ChannelMeanFrameCount: channelMeanFrames);
+            DeviceResidualFrameCount: deviceResidualFrames);
 
         var profile = new OwnerSpeakerProfile(
             OwnerSpeakerProfile.OwnerSpeakerId,
@@ -334,13 +334,25 @@ internal static class SpeakerProfileEnrollmentRunner
         int windowSamples,
         int hopSamples)
     {
-        List<float[]> embs = ExtractMultipleWindowEmbeddings(speaker, qualityEval, processed, windowSamples, hopSamples, maxCount: 6);
-        if (embs.Count == 0)
+        if (speaker is not IStreamSpeakerService encoder)
+            throw new NotSupportedException($"Benchmark enrollment requires IStreamSpeakerService, got '{speaker.GetType().Name}'.");
+
+        int minSamples = Math.Max(encoder.FrameLengthSamples + encoder.FrameShiftSamples, SampleRate * 240 / 1000);
+        if (processed.Length < minSamples)
             return null;
-        if (embs.Count == 1)
-            return embs[0];
-        float[] mean = SpeakerEmbeddingMath.NormalizedMean(embs);
-        return mean.Length > 0 ? mean : embs[0];
+        SpeakerWindowQuality q = qualityEval.Evaluate(processed);
+        if (!q.AllFinite || (!qualityEval.IsEligible(in q) && q.Rms < 0.001))
+            return null;
+
+        try
+        {
+            float[] emb = encoder.ExtractUtteranceEmbedding(processed);
+            return SpeakerEmbeddingMath.IsFiniteNonZero(emb) ? emb : null;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
     }
 
     private static List<float[]> ExtractMultipleWindowEmbeddings(
@@ -351,53 +363,31 @@ internal static class SpeakerProfileEnrollmentRunner
         int hopSamples,
         int maxCount)
     {
-        var eligible = new List<(double Rms, int Start)>();
-        var fallback = new List<(double Rms, int Start)>();
-        for (int start = 0; start + windowSamples <= processed.Length; start += hopSamples)
+        if (speaker is not IStreamSpeakerService encoder)
+            throw new NotSupportedException($"Benchmark enrollment requires IStreamSpeakerService, got '{speaker.GetType().Name}'.");
+
+        var streamingResults = new List<float[]>();
+        int minSlice = Math.Max(encoder.FrameLengthSamples + encoder.FrameShiftSamples, SampleRate / 2);
+        if (processed.Length >= minSlice * 2 && maxCount >= 2)
         {
-            ReadOnlySpan<float> win = processed.AsSpan(start, windowSamples);
-            SpeakerWindowQuality q = qualityEval.Evaluate(win);
-            if (!q.AllFinite)
-                continue;
-            if (qualityEval.IsEligible(in q))
-                eligible.Add((q.Rms, start));
-            else if (q.Rms >= 0.001)
-                fallback.Add((q.Rms, start));
+            int mid = processed.Length / 2;
+            ReadOnlySpan<float> h1 = processed.AsSpan(0, mid);
+            ReadOnlySpan<float> h2 = processed.AsSpan(mid);
+            SpeakerWindowQuality q1 = qualityEval.Evaluate(h1);
+            SpeakerWindowQuality q2 = qualityEval.Evaluate(h2);
+            if (q1.AllFinite && (qualityEval.IsEligible(in q1) || q1.Rms >= 0.001))
+                TryAddStreaming(encoder, h1, streamingResults);
+            if (q2.AllFinite && (qualityEval.IsEligible(in q2) || q2.Rms >= 0.001))
+                TryAddStreaming(encoder, h2, streamingResults);
         }
 
-        List<(double Rms, int Start)> chosen = eligible.Count > 0
-            ? eligible.OrderByDescending(static x => x.Rms).Take(maxCount).OrderBy(static x => x.Start).ToList()
-            : fallback.OrderByDescending(static x => x.Rms).Take(Math.Min(2, maxCount)).OrderBy(static x => x.Start).ToList();
-
-        var results = new List<float[]>(chosen.Count);
-        foreach ((_, int start) in chosen)
+        if (streamingResults.Count == 0 && processed.Length >= encoder.FrameLengthSamples + encoder.FrameShiftSamples)
         {
-            try
-            {
-                float[] emb = speaker.ExtractEmbedding(processed.AsSpan(start, windowSamples));
-                if (SpeakerEmbeddingMath.IsFiniteNonZero(emb))
-                    results.Add(emb);
-            }
-            catch
-            {
-                // Skip degenerate window
-            }
+            SpeakerWindowQuality q = qualityEval.Evaluate(processed);
+            if (q.AllFinite && (qualityEval.IsEligible(in q) || q.Rms >= 0.001))
+                TryAddStreaming(encoder, processed, streamingResults);
         }
-
-        if (results.Count == 0 && processed.Length >= Math.Min(windowSamples, SampleRate / 4))
-        {
-            try
-            {
-                float[] emb = speaker.ExtractEmbedding(processed);
-                if (SpeakerEmbeddingMath.IsFiniteNonZero(emb))
-                    results.Add(emb);
-            }
-            catch
-            {
-                // Skip unreadable clip
-            }
-        }
-        return results;
+        return streamingResults;
     }
 
     private static void ExpandSegmentsFromSubWindows(
@@ -540,63 +530,31 @@ internal static class SpeakerProfileEnrollmentRunner
         return mean.Length == 0 ? float.NaN : speaker.CompareEmbeddings(segments[excluded].Embedding, mean);
     }
 
-    private static float[]? ExtractChannelMeanFbank(ISpeakerService speaker, List<float[]> processedSegments, out int totalFrames)
+    private static void TryAddStreaming(IStreamSpeakerService encoder, ReadOnlySpan<float> slice, List<float[]> results)
+    {
+        try
+        {
+            float[] emb = encoder.ExtractUtteranceEmbedding(slice);
+            if (SpeakerEmbeddingMath.IsFiniteNonZero(emb))
+                results.Add(emb);
+        }
+        catch
+        {
+            // Skip degenerate slice
+        }
+    }
+
+    private static float[]? ExtractDeviceResidualPrior(ISpeakerService speaker, List<float[]> processedSegments, out int totalFrames)
     {
         totalFrames = 0;
-        if (speaker is not ISpeakerFeatureService featureService)
-            return null;
-        int dim = featureService.FeatureDim;
-        int frameLen = featureService.FrameLengthSamples;
-        int frameShift = featureService.FrameShiftSamples;
-        if (dim <= 0 || frameLen <= 0 || frameShift <= 0)
+        if (speaker is not IStreamSpeakerService encoder || encoder.FeatureDim <= 0)
             return null;
 
-        var sum = new double[dim];
-        double minEnergy = (double)MinFrameRms * MinFrameRms;
+        var sum = new double[encoder.FeatureDim];
         foreach (float[] audio in processedSegments)
         {
-            if (audio.Length < frameLen)
-                continue;
-            int maxFrames = (audio.Length - frameLen) / frameShift + 1;
-            if (maxFrames <= 0)
-                continue;
-
-            var features = new float[maxFrames * dim];
-            featureService.ComputeRawFrameFeatures(audio, features, out int computed);
-            for (int f = 0; f < computed; f++)
-            {
-                int sampleStart = f * frameShift;
-                double energy = 0;
-                bool finite = true;
-                for (int k = 0; k < frameLen; k++)
-                {
-                    float s = audio[sampleStart + k];
-                    if (!float.IsFinite(s))
-                    {
-                        finite = false;
-                        break;
-                    }
-                    energy += (double)s * s;
-                }
-                if (!finite || energy / frameLen < minEnergy)
-                    continue;
-
-                int featOffset = f * dim;
-                for (int d = 0; d < dim; d++)
-                {
-                    if (!float.IsFinite(features[featOffset + d]))
-                    {
-                        finite = false;
-                        break;
-                    }
-                }
-                if (!finite)
-                    continue;
-
-                for (int d = 0; d < dim; d++)
-                    sum[d] += features[featOffset + d];
-                totalFrames++;
-            }
+            if (audio is { Length: > 0 } && encoder.TryAccumulateDeviceResidual(audio, MinFrameRms, sum, out int count))
+                totalFrames += count;
         }
 
         if (totalFrames < 20)
@@ -605,8 +563,8 @@ internal static class SpeakerProfileEnrollmentRunner
             return null;
         }
 
-        var mean = new float[dim];
-        for (int d = 0; d < dim; d++)
+        var mean = new float[encoder.FeatureDim];
+        for (int d = 0; d < mean.Length; d++)
             mean[d] = (float)(sum[d] / totalFrames);
         return mean;
     }

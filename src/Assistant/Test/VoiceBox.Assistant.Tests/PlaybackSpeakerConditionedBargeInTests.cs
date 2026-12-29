@@ -43,7 +43,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
     {
         var stubDtd = new ControlledSpeakerDtdService { NearProb = 0.95f, TargetProb = 0.88f };
         var stubSpeaker = new PendingOnlySpeakerVerifier();
-        await using var harness = await PlaybackHarness.CreateAsync(stubDtd, stubSpeaker, enableSpeakerConditioning: true);
+        await using var harness = await PlaybackHarness.CreateAsync(stubDtd, stubSpeaker);
 
         // Push 5 hops (100 ms total: hop 0 warms overlap, hops 1..4 produce 4 observations, 3+ meet 0.775f) —
         // far shorter than MinDurationMs=180ms and WeSpeaker's 500ms window!
@@ -72,7 +72,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
     {
         var stubDtd = new ControlledSpeakerDtdService { NearProb = 0.90f, TargetProb = 0.52f };
         var stubSpeaker = new PendingOnlySpeakerVerifier();
-        await using var harness = await PlaybackHarness.CreateAsync(stubDtd, stubSpeaker, enableSpeakerConditioning: true);
+        await using var harness = await PlaybackHarness.CreateAsync(stubDtd, stubSpeaker);
 
         harness.PushHops(5);
 
@@ -98,7 +98,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
     {
         var stubDtd = new ControlledSpeakerDtdService { NearProb = 0.95f, TargetProb = 0.10f };
         var stubSpeaker = new PendingOnlySpeakerVerifier();
-        await using var harness = await PlaybackHarness.CreateAsync(stubDtd, stubSpeaker, enableSpeakerConditioning: true);
+        await using var harness = await PlaybackHarness.CreateAsync(stubDtd, stubSpeaker);
 
         // 10 hops (200 ms) of impostor speech during playback -> Red tier suppresses ducking & WeSpeaker candidate.
         harness.PushHops(10);
@@ -121,19 +121,26 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
     }
 
     [Fact]
-    public async Task Tier2LinearAecTap_DuringPlaybackDoubleTalk_RoutesConvergedLinearResidualToWeSpeaker()
+    public async Task Tier2LinearAecTap_DuringPlaybackDoubleTalk_RoutesConvergedLinearResidualToStreamingEncoder()
     {
         float[] ownerEmb = FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]);
         float[] distortedEmb = FakeSpeakerService.Normalize([0f, 1f, 0f, 0f]);
 
-        using var speakerService = new AmplitudeKeyedSpeakerFeatureService(ownerEmb, distortedEmb, ownerMinRms: 0.25f);
+        using var speakerService = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4)
+        {
+            StepEmbeddingSelector = span =>
+            {
+                double energy = 0;
+                for (int i = 0; i < span.Length; i++)
+                    energy += (double)span[i] * span[i];
+                return Math.Sqrt(energy / Math.Max(1, span.Length)) >= 0.25 ? ownerEmb : distortedEmb;
+            },
+        };
         var descriptor = new SpeakerCaptureDescriptor("identity-test", 16000, 1, "aec", "ns", "none", "fp-linear-test");
 
         var options = new VoiceAssistantSpeakerOptions();
         options.Confirmation.Enable = true;
-        options.Confirmation.WindowCount = 2;
-        options.Confirmation.RequiredMatches = 1;
-        options.Confirmation.MinimumSpeechMs = 150;
+        options.Confirmation.MinimumSpeechMs = 400;
         options.Confirmation.Threshold = 1.60f;
         options.Confirmation.HighConfidenceThreshold = 2.40f;
 
@@ -160,25 +167,29 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
         {
             verifier.SetPlaybackActive(true);
             const int totalSamples = 8000;
-            // Distorted WebRTC-NS capture has low amplitude (RMS ~0.08 -> maps to distortedEmb).
+            const int hop = 320;
             float[] distortedAfterAec = CreateTone(totalSamples, amplitude: 0.11f, frequencyHz: 420f);
-            // Converged pure-linear PBFDAF residual preserves full formant amplitude (RMS ~0.35 -> maps to ownerEmb).
             float[] cleanLinearResidual = CreateTone(totalSamples, amplitude: 0.50f, frequencyHz: 420f);
+            float[] renderTone = CreateTone(totalSamples, amplitude: 0.15f, frequencyHz: 250f);
 
-            var captureFrame = new SpeakerCaptureFrame(
-                new CaptureRange(1, 1, 1, 0, totalSamples, 0),
-                16000,
-                1,
-                distortedAfterAec,
-                HasDiscontinuity: false,
-                descriptor.FrontendFingerprint,
-                RenderAudio: CreateTone(totalSamples, amplitude: 0.15f, frequencyHz: 250f),
-                RenderRms: 0.10f);
-            verifier.OnSpeakerCapture(in captureFrame);
-            verifier.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(1, 0, totalSamples, 0.95f, IsNearEndSpeech: true, IsEchoLike: false));
-            verifier.ObserveLinearAecAudio(1, 0, totalSamples, cleanLinearResidual, isConverged: true);
+            for (int off = 0; off < totalSamples; off += hop)
+            {
+                int len = Math.Min(hop, totalSamples - off);
+                long seq = off / hop + 1;
+                verifier.ObserveLinearAecAudio(1, off, off + len, cleanLinearResidual.AsSpan(off, len), isConverged: true);
+                verifier.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(1, off, off + len, 0.95f, IsNearEndSpeech: true, IsEchoLike: false));
+                var captureFrame = new SpeakerCaptureFrame(
+                    new CaptureRange(1, seq, seq, off, off + len, seq),
+                    16000,
+                    1,
+                    distortedAfterAec.AsMemory(off, len),
+                    HasDiscontinuity: false,
+                    descriptor.FrontendFingerprint,
+                    RenderAudio: renderTone.AsMemory(off, len),
+                    RenderRms: 0.10f);
+                verifier.OnSpeakerCapture(in captureFrame);
+            }
 
-            // BargeInCommand during playback reads converged pure-linear residual -> Match!
             var dtQuery = new SpeakerEvidenceQuery(
                 SpeakerVerificationPurpose.BargeInCommand,
                 StreamEpoch: 1,
@@ -188,8 +199,8 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
                 CandidateId: verifier.NewCandidateId());
             SpeakerVerificationResult dtResult = await verifier.WaitForDecisionAsync(dtQuery, TimeSpan.FromSeconds(2));
             Assert.Equal(SpeakerVerificationStatus.Match, dtResult.Status);
+            Assert.True(speakerService.DualBatch2CallCount >= 1);
 
-            // When playback is inactive (SingleTalk), standard CaptureAfterAec is used -> Mismatch on distorted tap!
             verifier.SetPlaybackActive(false);
             var stCapture = new SpeakerCaptureFrame(
                 new CaptureRange(1, 2, 2, totalSamples, totalSamples * 2, 0),
@@ -297,16 +308,13 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
     public void VoiceAssistantOptionsValidator_ValidatesSpeakerConditionedDtdThresholds()
     {
         var valid = new VoiceAssistantOptions();
-        valid.BargeIn.EnableSpeakerConditioning = true;
         valid.BargeIn.Dtd.SpeakerImpostorRejectThreshold = 0.25f;
         valid.BargeIn.Dtd.SpeakerSpeculativeDuckThreshold = 0.35f;
         valid.BargeIn.Dtd.SpeakerFastConfirmThreshold = 0.775f;
         VoiceBox.Assistant.Composition.Configuration.VoiceAssistantOptionsValidator.Validate(valid, "options");
 
-        // Cloned options preserve EnableSpeakerConditioning, TargetThreshold, and all 3-tier settings.
+        // Cloned options preserve TargetThreshold and all 3-tier settings.
         VoiceAssistantBargeInOptions clonedBargeIn = valid.BargeIn.Clone();
-        Assert.True(clonedBargeIn.EnableSpeakerConditioning);
-        Assert.True(clonedBargeIn.IsSpeakerConditioningEnabled);
         VoiceAssistantRenderAwareDtdOptions cloned = clonedBargeIn.Dtd;
         Assert.Equal(valid.BargeIn.Dtd.Model.TargetThreshold, cloned.Model.TargetThreshold);
         Assert.Equal(0.775f, cloned.SpeakerFastConfirmThreshold);
@@ -443,77 +451,11 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
 
         private static SpeakerVerificationPolicy CreateStubPolicy()
         {
-            using var fake = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 8000, hopSamples: 3200);
+            using var fake = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
             var options = new VoiceAssistantSpeakerOptions();
             options.Confirmation.Enable = true;
             return SpeakerVerificationPolicy.Create(fake, options, 16000, 1, new SpeakerPurposeSet(false, true, false));
         }
-    }
-
-    private sealed class AmplitudeKeyedSpeakerFeatureService(float[] highRmsEmb, float[] lowRmsEmb, float ownerMinRms) : ISpeakerFeatureService
-    {
-        public int EmbeddingSize => 4;
-        public int SampleRate => 16000;
-        public float Threshold => 0.65f;
-        public int StreamingWindowSamples => 4000;
-        public int StreamingHopSamples => 1600;
-        public int FeatureDim => 8;
-        public int FrameLengthSamples => 400;
-        public int FrameShiftSamples => 160;
-        public string? CohortPath => TestSpeakerCohort.GetOrCreatePath(EmbeddingSize);
-        public IReadOnlyCollection<string> EnrolledSpeakers => Array.Empty<string>();
-        public event EventHandler<SpeakerEventArgs>? OnResult;
-
-        public void ComputeRawFrameFeatures(ReadOnlySpan<float> samples, Span<float> destination, out int frameCount)
-        {
-            if (samples.Length < FrameLengthSamples)
-            {
-                frameCount = 0;
-                return;
-            }
-
-            frameCount = (samples.Length - FrameLengthSamples) / FrameShiftSamples + 1;
-            for (int f = 0; f < frameCount; f++)
-            {
-                int offset = f * FrameShiftSamples;
-                float energy = 0f;
-                for (int i = 0; i < FrameLengthSamples; i++)
-                {
-                    float s = samples[offset + i];
-                    energy += s * s;
-                }
-                float rms = MathF.Sqrt(energy / FrameLengthSamples);
-                int row = f * FeatureDim;
-                for (int d = 0; d < FeatureDim; d++)
-                    destination[row + d] = rms;
-            }
-        }
-
-        public float[] ExtractEmbeddingFromFeatures(ReadOnlySpan<float> rawFeatures, int frameCount, ReadOnlySpan<float> channelMean, float shrinkageReferenceFrames)
-        {
-            double meanRms = 0.0;
-            for (int f = 0; f < frameCount; f++)
-                meanRms += rawFeatures[f * FeatureDim];
-            meanRms /= Math.Max(1, frameCount);
-            return meanRms >= ownerMinRms ? (float[])highRmsEmb.Clone() : (float[])lowRmsEmb.Clone();
-        }
-
-        public float[] ExtractEmbedding(ReadOnlySpan<float> samples)
-        {
-            double energy = 0.0;
-            for (int i = 0; i < samples.Length; i++)
-                energy += (double)samples[i] * samples[i];
-            double rms = samples.IsEmpty ? 0.0 : Math.Sqrt(energy / samples.Length);
-            return rms >= ownerMinRms ? (float[])highRmsEmb.Clone() : (float[])lowRmsEmb.Clone();
-        }
-
-        public float CompareEmbeddings(ReadOnlySpan<float> embedding1, ReadOnlySpan<float> embedding2) => SpeakerEmbeddingMath.CosineSimilarity(embedding1, embedding2);
-        public float Verify(ReadOnlySpan<float> samples1, ReadOnlySpan<float> samples2) => CompareEmbeddings(ExtractEmbedding(samples1), ExtractEmbedding(samples2));
-        public void Enroll(string speakerName, ReadOnlySpan<float> samples) { }
-        public bool Unenroll(string speakerName) => false;
-        public void FeedAudio(ReadOnlySpan<float> samples) => _ = OnResult;
-        public void Reset() { }
-        public void Dispose() { }
     }
 
     private sealed class PlaybackHarness : IAsyncDisposable
@@ -567,7 +509,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
             _metrics = metrics;
         }
 
-        public static async Task<PlaybackHarness> CreateAsync(IRenderAwareDtdService dtd, ISpeakerVerifier speaker, bool enableSpeakerConditioning)
+        public static async Task<PlaybackHarness> CreateAsync(IRenderAwareDtdService dtd, ISpeakerVerifier speaker)
         {
             var record = new FakeAudioRecordService();
             var play = new FakeAudioPlayService { AutoCompletePlayback = false };
@@ -586,7 +528,6 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
                     PlaybackStartupGuardMs = 0,
                     EnableSpeakerSpeculativeDucking = false,
                     SpeakerSpeculativeDuckGain = 0.30f,
-                    EnableSpeakerConditioning = enableSpeakerConditioning,
                     Dtd = new VoiceAssistantRenderAwareDtdOptions
                     {
                         EnableLinearAecFrontend = false,

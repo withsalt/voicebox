@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\VoiceBox.Core\VoiceBox.Core.csproj" />
+    <InternalsVisibleTo Include="VoiceBox.Assistant.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="runtimes\models\speaker\streaming\**\*.onnx" />
+    <None Remove="runtimes\models\speaker\streaming\**\*.ini" />
+    <None Remove="runtimes\models\speaker\streaming\**\*.bin" />
+    <None Include="runtimes\models\speaker\streaming\**\*.onnx" Pack="true" PackagePath="runtimes\models\speaker\streaming\">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="runtimes\models\speaker\streaming\**\*.ini" Pack="true" PackagePath="runtimes\models\speaker\streaming\">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="runtimes\models\speaker\streaming\**\*.bin" Pack="true" PackagePath="runtimes\models\speaker\streaming\">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="build\VoiceBox.Speaker.Streaming.targets" Pack="true" PackagePath="build\VoiceBox.Speaker.Streaming.targets" />
+    <None Include="build\VoiceBox.Speaker.Streaming.targets" Pack="true" PackagePath="buildTransitive\VoiceBox.Speaker.Streaming.targets" />
+  </ItemGroup>
+
+</Project>

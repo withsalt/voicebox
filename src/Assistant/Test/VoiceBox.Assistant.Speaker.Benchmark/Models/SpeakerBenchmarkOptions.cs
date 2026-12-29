@@ -11,7 +11,7 @@ internal sealed class SpeakerBenchmarkOptions
     public SpeakerEvaluationLevel EvalLevel { get; set; } = SpeakerEvaluationLevel.Component;
     public string DatasetRoot { get; set; } = @"E:\ML\Audio\benchmark\VoiceBox-Speaker-Evaluation-v2";
     public string Suite { get; set; } = "full";
-    public string SpeakerProvider { get; set; } = "wespeaker";
+    public string SpeakerProvider { get; set; } = "streaming";
     public string? SpeakerModelDir { get; set; }
     public string? CohortPath { get; set; }
     public string? KwsModelDir { get; set; }

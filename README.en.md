@@ -54,7 +54,7 @@ Solution entry points: [all projects](src/VoiceBox.All.slnx), [assistant](src/As
 | DNR (noise reduction) | [VoiceBox.DNR.DPDFNet](src/Components/VoiceBox.DNR.DPDFNet/README.md) | DPDFNet streaming noise reduction with multiple model sizes |
 | DNR (noise reduction) | [VoiceBox.DNR.Hush](src/Components/VoiceBox.DNR.Hush/README.md) | Hush / DeepFilterNet3-SE streaming noise reduction at 16 kHz |
 | DNR (dereverberation) | [VoiceBox.DNR.GRENet](src/Components/VoiceBox.DNR.GRENet/README.md) | GRE-Net streaming room reverberation suppression |
-| DTD (double-talk detection) | `VoiceBox.DTD.RenderAware` | Detects user speech during playback using microphone and playback reference signals; trained specifically for VoiceBox.Assistant |
+| DTD (double-talk detection) | [VoiceBox.DTD.RenderAware](src/Components/VoiceBox.DTD.RenderAware/README.md) | Detects user speech during playback using microphone and playback reference signals; includes both general and speaker-conditioned models trained for `VoiceBox.Assistant` |
 | VAD (voice activity detection) | `VoiceBox.VAD.FireRed` | FireRed VAD with speech start/end events and speech probabilities |
 | VAD (voice activity detection) | `VoiceBox.VAD.Silero` | Silero VAD for detecting speech segments and silence boundaries |
 | KWS (keyword spotting) | `VoiceBox.Wakeup.FsmnKws` | FSMN + CTC streaming wake word detection; reads keywords from model metadata; the recommended backend for voice wake-up |
@@ -64,8 +64,9 @@ Solution entry points: [all projects](src/VoiceBox.All.slnx), [assistant](src/As
 | ASR (speech recognition) | `VoiceBox.ASR.Confucius4` | Local streaming recognition with Confucius4-R2T2 |
 | ASR (speech recognition) | `VoiceBox.ASR.FireRedASR2` | Local recognition with FireRedASR2; streaming recognition is not supported |
 | ASR (speech recognition) | `VoiceBox.ASR.DoubaoOnline` | Online streaming recognition through Volcengine Doubao speech services |
+| Speaker verification | [VoiceBox.Speaker.Streaming](src/Components/VoiceBox.Speaker.Streaming/README.md) | True causal streaming 256-dim speaker verification (`IStreamSpeakerService`) with built-in AS-Norm cohort and dual-stream inference; default recommended provider for `VoiceBox.Assistant` |
 | Speaker verification | `VoiceBox.Speaker.CampPlus` | CAM++ speaker embedding extraction, enrollment, comparison, and sliding-window detection |
-| Speaker verification | `VoiceBox.Speaker.WeSpeaker` | WeSpeaker CN-Celeb ResNet34 speaker embedding extraction and verification |
+| Speaker verification | [VoiceBox.Speaker.WeSpeaker](src/Components/VoiceBox.Speaker.WeSpeaker/README.md) | WeSpeaker CN-Celeb ResNet34 speaker embedding extraction and verification |
 | LLM (language model) | `VoiceBox.LLM.OpenAI` | OpenAI-compatible API with streaming text and structured tool calling |
 | LLM (language model) | `VoiceBox.LLM.LLamaSharp` | Local GGUF model inference through LLamaSharp / llama.cpp, with grammar-constrained structured tool calling |
 | TTS (speech synthesis) | `VoiceBox.TTS.Qwen3` | Qwen3-TTS CustomVoice with preset voices and streaming synthesis |
@@ -103,7 +104,7 @@ Register optional capabilities through the builder:
 | Capability | Registration | Behavior and requirements |
 | --- | --- | --- |
 | Wake word detection and continuous conversation | `AddWakeup(wakeup)` | Starts a conversation after wake-up; supports multiple consecutive turns and returns to waiting for a wake word after an idle timeout or an end phrase |
-| Speaker verification | `AddSpeakerVerification(speaker)` | Set `Speaker.Confirmation.Enable = true` to enable owner verification; speaker enrollment is required on first use |
+| Speaker verification | `AddSpeakerVerification(speaker)` | Set `Speaker.Confirmation.Enable = true` to enable owner verification (requires `IStreamSpeakerService`, e.g., `VoiceBox.Speaker.Streaming`); speaker enrollment is required on first use; automatically enables speaker-conditioned DTD when barge-in is also active |
 | Interruption during playback | `AddBargeIn(delayEstimatorFactory)` | Can stop the current response when the user starts speaking; requires simultaneous capture and playback, a playback reference, and a processed capture timeline |
 | Business conversation | `UseConversation(session)` | The assistant consumes one uniform output stream; the session may be fully custom or the default LLM conversation extended with context, local tools, or MCP |
 
@@ -194,7 +195,7 @@ The program lists input devices and uses the default microphone. Press Enter or 
 
 ### 3. Run the voice assistant
 
-The current [Program.cs](src/Assistant/Demos/VoiceAssistantDemo/Program.cs) selects **Plan04**: miniaudio + WebRTC APM + FireRed VAD + FSMN KWS + WeSpeaker, with **Confucius4 (CUDA) recognition, an online LLM, and VoxCPM (CPU) synthesis**. Owner verification, continuous conversation, voice interruption, and date/weather tools are enabled.
+The current [Program.cs](src/Assistant/Demos/VoiceAssistantDemo/Program.cs) selects **Plan04**: miniaudio + WebRTC APM + GRE-Net DNR + FireRed VAD + FSMN KWS + VoiceBox.Speaker.Streaming, with **Confucius4 (CUDA) recognition, an online LLM, and VoxCPM (CPU) synthesis**. Owner verification, continuous conversation, voice interruption, and date/weather tools are enabled.
 
 Before running:
 
@@ -214,13 +215,13 @@ dotnet run -c Release
 
 On first launch, follow the prompts to enroll your voice. Then say “**小云小云**” (Mandarin: “Xiaoyun Xiaoyun”) to wake the assistant. Press Q or Esc to exit. If you replace the FSMN model, its `kws_meta.json` determines the actual wake phrase. Changing `WakeupWord` alone only changes the demo prompt and the assistant's name.
 
-The speaker profile is saved to `tmp/owner-speaker.json` in the current directory. By default, the demo saves audio sent to ASR in `tmp/asr-audio/`. Set `$env:VOICEBOX_ASR_AUDIO_DIR = "off"` before starting to disable this.
+The speaker profile is saved to `tmp/owner-speaker-v4.json` in the current directory. By default, the demo saves audio sent to ASR in `tmp/asr-audio/`. Set `$env:VOICEBOX_ASR_AUDIO_DIR = "off"` before starting to disable this.
 
 The demo also provides the following configurations. Switch between them using `Plan*.Buid(...)` in `Program.cs`:
 
 | Configuration | ASR | LLM | TTS | Notes |
 | --- | --- | --- | --- | --- |
-| [Plan01: Local CPU](src/Assistant/Demos/VoiceAssistantDemo/Plan01_CPU_ALL_LOCAL.cs) | FireRedASR2 | LLamaSharp | VoxCPM | Fully local CPU inference; requires a powerful CPU |
+| [Plan01: Local CPU](src/Assistant/Demos/VoiceAssistantDemo/Plan01_CPU_8GRAM_ALL_LOCAL.cs) | FireRedASR2 | LLamaSharp | Hojo | Fully local CPU inference designed for 8 GB RAM machines |
 | [Plan02: Online services](src/Assistant/Demos/VoiceAssistantDemo/Plan02_CPU_ALL_ONLINE.cs) | Doubao online | OpenAI-compatible service | Doubao online | Recommended for less powerful devices; Volcengine's generous free quotas can make personal usage nearly free |
 | [Plan03: Local GPU](src/Assistant/Demos/VoiceAssistantDemo/Plan03_GPU_16GVRAM_ALL_LOCAL.cs) | Confucius4 | LLamaSharp | VoxCPM | Fully local GPU inference (CUDA); requires at least 16 GB of VRAM and provides a very good user experience |
 | [Plan04: Hybrid local and online (default)](src/Assistant/Demos/VoiceAssistantDemo/Plan04_MIX_8GVRAM_ASR_GPU_TTS_CPU_LLM_ONLINE.cs) | Confucius4 / CUDA | OpenAI-compatible service | VoxCPM / CPU | GPU inference for ASR and CPU inference for TTS; requires at least 8 GB of VRAM and also provides a good user experience |
@@ -258,10 +259,10 @@ Some linked documents are in Chinese.
 - [Assistant architecture and capability combinations](docs/voicebox-assistant-architecture.md)
 - [Conversation module](src/Assistant/VoiceBox.Assistant.Conversation/README.md) · [MCP tool source](src/Assistant/VoiceBox.Assistant.Conversation.Mcp/README.md)
 - [OpenAI-compatible LLM](src/Components/VoiceBox.LLM.OpenAI/README.md)
-- [Confucius4 ASR](src/Components/VoiceBox.ASR.Confucius4/README.md) · [VoxCPM TTS](src/Components/VoiceBox.TTS.VoxCPM/README.md) · [WeSpeaker speaker verification](src/Components/VoiceBox.Speaker.WeSpeaker/README.md)
-- [Double-talk detection](src/Components/VoiceBox.DTD.RenderAware/README.md) · [AEC / interruption benchmarks](src/Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark/README.md) · [Noise reduction benchmarks](src/Components/Test/VoiceBox.DNR.Benchmark/README.md)
+- [Confucius4 ASR](src/Components/VoiceBox.ASR.Confucius4/README.md) · [VoxCPM TTS](src/Components/VoiceBox.TTS.VoxCPM/README.md) · [Streaming speaker verification](src/Components/VoiceBox.Speaker.Streaming/README.md) · [WeSpeaker speaker verification](src/Components/VoiceBox.Speaker.WeSpeaker/README.md)
+- [Double-talk detection](src/Components/VoiceBox.DTD.RenderAware/README.md) · [Speaker verification benchmarks](src/Assistant/Test/VoiceBox.Assistant.Speaker.Benchmark/README.md) · [AEC / interruption benchmarks](src/Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark/README.md) · [Noise reduction benchmarks](src/Components/Test/VoiceBox.DNR.Benchmark/README.md)
 - [WebRTC APM native build](native/webrtc-apm/README.md) · [WeTextProcessing native build](native/wetext-processor/README.md) · [Jetson ONNX Runtime build](docs/jetson-onnxruntime-1.29.0-build.md)
-- [Model export and validation scripts](scripts) · [Tests and benchmarks](src/Tests)
+- [Model export and validation scripts](scripts) · [Assistant tests and benchmarks](src/Assistant/Test) · [Component tests and benchmarks](src/Components/Test)
 
 ## Acknowledgments
 

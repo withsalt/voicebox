@@ -225,16 +225,6 @@ internal sealed class SpeakerVerificationDiagnostics
 
     public void RecordAudioExpired() => Interlocked.Increment(ref _audioExpired);
 
-    public void RecordTimelineFailure(SpeakerTimelineFailure failure)
-    {
-        switch (failure)
-        {
-            case SpeakerTimelineFailure.AudioExpired:
-                RecordAudioExpired();
-                break;
-        }
-    }
-
     public void RecordInvalidFrame() => Interlocked.Increment(ref _invalidFrames);
 
     public void RecordAppendedFrame() => Interlocked.Increment(ref _appendedFrames);

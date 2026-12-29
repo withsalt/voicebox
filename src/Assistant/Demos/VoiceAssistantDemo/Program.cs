@@ -47,13 +47,11 @@ namespace VoiceAssistantDemo
             // Confirmation.Enable 统一打开唤醒、播放期打断与单讲的本人确认（全链路 AS-Norm Z-score）。
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
-                ProfilePath = Path.Combine("tmp", "owner-speaker.json"),
+                ProfilePath = Path.Combine("tmp", "owner-speaker-v4.json"),
                 Confirmation =
                 {
                     Enable = true,
-                    WindowCount = 3,
-                    RequiredMatches = 2,
-                    MinimumSpeechMs = 220,
+                    MinimumSpeechMs = 500,
                 },
             };
             if (speakerOptions.Confirmation.Enable)
@@ -113,7 +111,6 @@ namespace VoiceAssistantDemo
                     o.Listening.MinDurationMs = 200;
                     o.Listening.MinRms = 0.02f;
                     o.BargeIn.EnableSpeakerSpeculativeDucking = true;
-                    o.BargeIn.EnableSpeakerConditioning = true;
                     o.Speaker = speakerOptions;
                     // Qwen3-TTS 输出 24kHz, 在此降采样到 16kHz 播放; 其流式块调度 [2,4,8,16,16,16]
                     // 后段是大块, 生成耗时可能超过仅 250ms (默认) 的预缓冲领先量, 导致播放队列被抽干、

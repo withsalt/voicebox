@@ -20,6 +20,7 @@
     <ProjectReference Include="..\..\..\Components\VoiceBox.Core\VoiceBox.Core.csproj" />
     <ProjectReference Include="..\..\..\Components\VoiceBox.DTD.RenderAware\VoiceBox.DTD.RenderAware.csproj" />
     <ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.CampPlus\VoiceBox.Speaker.CampPlus.csproj" />
+    <ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.Streaming\VoiceBox.Speaker.Streaming.csproj" />
     <ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.WeSpeaker\VoiceBox.Speaker.WeSpeaker.csproj" />
     <ProjectReference Include="..\..\..\Components\VoiceBox.VAD.FireRed\VoiceBox.VAD.FireRed.csproj" />
     <ProjectReference Include="..\..\..\Components\VoiceBox.Wakeup.SherpaOnnxKws\VoiceBox.Wakeup.SherpaOnnxKws.csproj" />

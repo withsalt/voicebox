@@ -2,9 +2,12 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Builder;
 using VoiceBox.Assistant.Composition.Exceptions;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
+using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
+using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Speaker.Profiles;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -68,7 +71,7 @@ public sealed class CompositionTests
     }
 
     [Fact]
-    public void Build_EnableSpeakerConditioningWithoutSpeakerProvider_ThrowsVbxComp014()
+    public void Build_BargeInWithoutSpeakerConfirmation_AutomaticallyUsesGeneralDtd()
     {
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
             .UseAudio(new FakeAudioDuplexService())
@@ -76,14 +79,14 @@ public sealed class CompositionTests
             .UseAsr(new FakeAsrService())
             .UseConversation(new FakeConversationSession())
             .UseTts(new FakeTtsService())
-            .AddBargeIn(new FakeDelayEstimatorFactory(), b => b.EnableSpeakerConditioning = true);
+            .AddBargeIn(new FakeDelayEstimatorFactory());
 
-        AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
-        Assert.Equal("VBX-COMP-014", ex.Code);
+        using VoiceAssistant assistant = builder.Build();
+        Assert.NotNull(assistant);
     }
 
     [Fact]
-    public void Build_EnableSpeakerConditioningWithNonWeSpeakerProvider_ThrowsVbxComp014()
+    public void Build_SpeakerConfirmationWithNonStreamingSpeakerProvider_ThrowsVbxComp004()
     {
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
             .UseAudio(new FakeAudioDuplexService())
@@ -91,11 +94,66 @@ public sealed class CompositionTests
             .UseAsr(new FakeAsrService())
             .UseConversation(new FakeConversationSession())
             .UseTts(new FakeTtsService())
-            .AddSpeakerVerification(new FakeSpeakerService(embeddingSize: 192))
-            .AddBargeIn(new FakeDelayEstimatorFactory(), b => b.EnableSpeakerConditioning = true);
+            .AddSpeakerVerification(new FakeNonStreamingSpeakerService(embeddingSize: 192))
+            .UseOptions(options => options.Speaker.Confirmation.Enable = true);
 
         AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
-        Assert.Equal("VBX-COMP-014", ex.Code);
+        Assert.Equal("VBX-COMP-004", ex.Code);
+    }
+
+    [Fact]
+    public async Task Build_BargeInWithSpeakerConfirmationAndMismatchedEncoderContract_ThrowsVbxComp014()
+    {
+        string profilePath = Path.Combine(Path.GetTempPath(), $"vbx-comp014-{Guid.NewGuid():N}.json");
+        try
+        {
+            var fakeSpeaker = new FakeSpeakerService(embeddingSize: 256) { ModelId = "mismatched-encoder" };
+            float[] unit = new float[256];
+            unit[0] = 1f;
+            var bank = new SpeakerPrototypeBank(unit, [new SpeakerPrototype("p1", unit, 1f), new SpeakerPrototype("p2", unit, 1f)]);
+            var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>
+            {
+                [SpeakerPurposeBank.CleanNearEnd] = bank,
+                [SpeakerPurposeBank.DoubleTalkNearEnd] = bank,
+            };
+            var duplex = new FakeAudioDuplexService();
+            SpeakerCaptureDescriptor descriptor = new VoiceBox.Assistant.Modules.AudioFrontend.Adapters.DuplexAssistantAudioFrontend(duplex).SpeakerCapture!;
+            var variant = new OwnerSpeakerProfileVariant(
+                "v1",
+                descriptor.FrontendFingerprint,
+                descriptor.TapId,
+                DateTimeOffset.UtcNow,
+                banks,
+                OwnerSpeakerProfileQuality.Empty);
+            var profile = new OwnerSpeakerProfile(
+                OwnerSpeakerProfile.OwnerSpeakerId,
+                DateTimeOffset.UtcNow,
+                SpeakerProfileStore.DescribeProvider(fakeSpeaker),
+                [variant]);
+            await SpeakerProfileStore.SaveAsync(fakeSpeaker, profilePath, profile);
+
+            VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
+                .UseAudio(duplex)
+                .UseVad(new FakeVadService())
+                .UseAsr(new FakeAsrService())
+                .UseConversation(new FakeConversationSession())
+                .UseTts(new FakeTtsService())
+                .AddSpeakerVerification(fakeSpeaker)
+                .AddBargeIn(new FakeDelayEstimatorFactory())
+                .UseOptions(o =>
+                {
+                    o.Speaker.ProfilePath = profilePath;
+                    o.Speaker.Confirmation.Enable = true;
+                });
+
+            AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
+            Assert.Equal("VBX-COMP-014", ex.Code);
+        }
+        finally
+        {
+            if (File.Exists(profilePath))
+                File.Delete(profilePath);
+        }
     }
 
     [Fact]

@@ -8,9 +8,9 @@ public sealed class RenderAwareDtdOptions : OnnxExecutionOptions
     public const uint RequiredSampleRate = 16000;
     public const uint RequiredChannelCount = 1;
     public const float ModelValidationThreshold = 0.55f;
-    public const float DefaultTargetDecisionThreshold = 0.775f;
+    public const float DefaultTargetDecisionThreshold = 0.86f;
     public const int ExpectedSpeakerEmbeddingDimension = 256;
-    public const string DefaultSpeakerEncoderSha256 = "78817ca21a9707ad886d50745162231027a09c997fbf2ecf741c5d8ff4db1bf8";
+    public const string DefaultSpeakerEncoderSha256 = "2b442d993f5b0d92b898e0324b8d74d8392ca1fbf6bd1e96219419c1138e049a";
 
     private string? _modelPath;
 
@@ -38,7 +38,7 @@ public sealed class RenderAwareDtdOptions : OnnxExecutionOptions
 
     /// <summary>
     /// Threshold applied to the smoothed target-speaker near-end probability (Contract v2.1).
-    /// Default is the validation-frozen operating point (0.775).
+    /// Default is the validation-frozen operating point (0.86).
     /// </summary>
     public float TargetThreshold { get; set; } = DefaultTargetDecisionThreshold;
 

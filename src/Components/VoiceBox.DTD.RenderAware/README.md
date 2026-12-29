@@ -29,3 +29,19 @@ the 40 ms model window.
 The packaged `0.55` decision threshold is a validation-set operating point, not
 a universal barge-in setting. Production deployments must calibrate it against
 their device, acoustic path, latency alignment, and false-interruption target.
+
+## Speaker-Conditioned Mode (Contract v2.1)
+
+The package also ships a dual-output speaker-conditioned DTD model
+(`runtimes/models/dtd/speaker-conditioned/speaker_conditioned_dtd.onnx`,
+`arch_e_dual`), enabled via `RenderAwareDtdOptions.EnableSpeakerConditioning = true`:
+
+- Preserves the general `nearend_probability` head (`Threshold = 0.55`) and adds
+  a target-speaker `target_nearend_probability` head (`TargetThreshold = 0.86`).
+- Accepts an optional post-AEC microphone tap (`microphone_after_aec`) and a
+  256-dim L2-normalized owner embedding trained against `VoiceBox.Speaker.Streaming`
+  (`model_id = voicebox_streamsv_256_fl12m_v1`, `ModelDigest = 2b442d993f5b0d92b898e0324b8d74d8392ca1fbf6bd1e96219419c1138e049a`).
+- Inside `VoiceBox.Assistant`, speaker-conditioned DTD is enabled automatically
+  whenever both online speaker verification (`Speaker.Confirmation.Enable = true`)
+  and barge-in are active, and disabled automatically when speaker verification
+  is off.

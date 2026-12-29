@@ -36,7 +36,7 @@ public sealed class VoiceAssistantRenderAwareDtdOptions
 
     /// <summary>
     /// Green-tier fast-confirm threshold applied to 3-hop smoothed target-speaker probability.
-    /// Default is the validation-frozen operating point (0.775).
+    /// Default is the validation-frozen operating point (0.86).
     /// </summary>
     public float SpeakerFastConfirmThreshold { get; set; } = RenderAwareDtdOptions.DefaultTargetDecisionThreshold;
 

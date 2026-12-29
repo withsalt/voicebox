@@ -17,10 +17,8 @@ using VoiceBox.Assistant.Modules.Playback.Buffering;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Formatting;
 using VoiceBox.Assistant.Modules.Playback.Models;
-using VoiceBox.Assistant.Modules.Speaker.Buffering;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
-using VoiceBox.Assistant.Modules.Speaker.Evidence;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.Speaker.Profiles;
@@ -44,15 +42,13 @@ namespace VoiceBox.Assistant.Tests;
 public sealed class BugFixRegressionTests
 {
     [Fact]
-    public async Task Bug01_SpeakerVerifier_OnSpeakerCapture_DoesNotPulseEvidenceChanged_AndWaitForDecisionWakesOnAudioThreshold()
+    public async Task Bug01_SpeakerVerifier_OnSpeakerCapture_WaitForDecisionWakesOnAudioThreshold()
     {
-        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
         service.SetCaptureEmbedding([1f, 0f, 0f, 0f]);
         var options = new VoiceAssistantSpeakerOptions();
         options.Confirmation.Enable = true;
-        options.Confirmation.WindowCount = 1;
-        options.Confirmation.RequiredMatches = 1;
-        options.Confirmation.MinimumSpeechMs = 150;
+        options.Confirmation.MinimumSpeechMs = 400;
         SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
@@ -61,31 +57,29 @@ public sealed class BugFixRegressionTests
         verifier.Start();
         try
         {
-            // Capture EvidenceChanged before pushing 10 audio frames (100ms < 150ms min speech) with no inference completion.
+            // Push 60ms (960 samples < 1280 chunkSamples) -> EvidenceChanged must NOT pulse before a chunk completes.
             Task signalBeforeAudio = verifier.EvidenceChanged;
             float[] frame10ms = CreateSpeechSamples(160, 0.25f);
-            for (int i = 0; i < 10; i++)
+            for (int i = 0; i < 6; i++)
             {
                 var range = new CaptureRange(1, i + 1, i + 1, i * 160L, (i + 1) * 160L, i + 1);
                 verifier.OnSpeakerCapture(new SpeakerCaptureFrame(range, 16000, 1, frame10ms, false, descriptor.FrontendFingerprint));
             }
-
-            // Steady-state audio frames must NOT pulse EvidenceChanged (eliminating 100 Hz thundering herd).
             Assert.False(signalBeforeAudio.IsCompleted);
 
-            // Start WaitForDecisionAsync for [0, 4000) before samples [1600, 4000) have arrived: it must wake once audio reaches 4000.
+            // Start WaitForDecisionAsync for [0, 8000) before remaining samples arrive: must wake and Match once audio reaches 8000.
             var query = new SpeakerEvidenceQuery(
                 SpeakerVerificationPurpose.SingleTalk,
                 1,
                 0,
-                4000,
+                8000,
                 InputComplete: true,
                 CandidateId: verifier.NewCandidateId());
             Task<SpeakerVerificationResult> waitTask = verifier.WaitForDecisionAsync(query, TimeSpan.FromSeconds(2));
             await Task.Delay(20);
             Assert.False(waitTask.IsCompleted);
 
-            for (int i = 10; i < 25; i++)
+            for (int i = 6; i < 50; i++)
             {
                 var range = new CaptureRange(1, i + 1, i + 1, i * 160L, (i + 1) * 160L, i + 1);
                 verifier.OnSpeakerCapture(new SpeakerCaptureFrame(range, 16000, 1, frame10ms, false, descriptor.FrontendFingerprint));
@@ -98,60 +92,6 @@ public sealed class BugFixRegressionTests
         {
             await verifier.StopAsync();
         }
-    }
-
-    [Fact]
-    public void Bug02_SpeakerFeatureCache_PreloadedPcm_MatchesSnapshotPathAndCalibratesChannelMean()
-    {
-        using var serviceA = new FakeSpeakerFeatureService();
-        using var serviceB = new FakeSpeakerFeatureService();
-        var timeline = new SpeakerAudioTimelineBuffer(capacitySamples: 16000, sampleRate: 16000);
-        float[] pcm = CreateSpeechSamples(4000, 0.25f);
-        var range = new CaptureRange(1, 1, 1, 0, pcm.Length, 1);
-        timeline.Append(new SpeakerCaptureFrame(range, 16000, 1, pcm, false, "fp"));
-
-        var cacheSnapshot = new SpeakerFeatureCache(serviceA, 16000);
-        var cachePreloaded = new SpeakerFeatureCache(serviceB, 16000);
-        int expectedFrames = (pcm.Length - serviceA.FrameLengthSamples) / serviceA.FrameShiftSamples + 1;
-        var destA = new float[expectedFrames * serviceA.FeatureDim];
-        var destB = new float[expectedFrames * serviceB.FeatureDim];
-
-        Assert.True(cacheSnapshot.TryExtractContiguousFeatures(
-            timeline,
-            1,
-            0,
-            pcm.Length,
-            updateChannelMean: true,
-            minFrameRms: 0.01f,
-            renderActiveRms: 0.01f,
-            destA,
-            out int framesA,
-            out _));
-        Assert.True(cachePreloaded.TryExtractContiguousFeatures(
-            timeline,
-            1,
-            0,
-            pcm.Length,
-            updateChannelMean: true,
-            minFrameRms: 0.01f,
-            renderActiveRms: 0.01f,
-            destB,
-            out int framesB,
-            out _,
-            preloadedPcm: pcm,
-            preloadedStartSample: 0,
-            preloadedResetGeneration: timeline.ResetGeneration));
-        Assert.Equal(expectedFrames, framesA);
-        Assert.Equal(framesA, framesB);
-        Assert.Equal(destA, destB);
-        Assert.Equal(cacheSnapshot.CalibratedChannelFrames, cachePreloaded.CalibratedChannelFrames);
-        Assert.True(cachePreloaded.CalibratedChannelFrames > 0);
-
-        var meanA = new float[serviceA.FeatureDim];
-        var meanB = new float[serviceB.FeatureDim];
-        Assert.Equal(cacheSnapshot.TryGetChannelMean(meanA, 100f, out float shrinkA), cachePreloaded.TryGetChannelMean(meanB, 100f, out float shrinkB));
-        Assert.Equal(shrinkA, shrinkB);
-        Assert.Equal(meanA, meanB);
     }
 
     [Fact]
@@ -325,88 +265,6 @@ public sealed class BugFixRegressionTests
     }
 
     [Fact]
-    public async Task Bug09b_SpeakerEvidenceReader_RepeatedEvaluateOnFusedAsNormCandidate_PerformsZeroExtraCohortScans()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-bug09b-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
-        {
-            using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000);
-            float[] borderline = FakeSpeakerService.Normalize([0.82f, 0.57f, 0f, 0f]);
-            service.SetCaptureEmbedding(borderline);
-            string digest = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-            service.ModelDigest = digest;
-
-            var rng = new Random(2026);
-            var cohortVectors = new List<float[]>(24);
-            for (int i = 0; i < 24; i++)
-            {
-                cohortVectors.Add(FakeSpeakerService.Normalize([
-                    (float)(rng.NextDouble() * 2 - 1),
-                    (float)(rng.NextDouble() * 2 - 1),
-                    (float)(rng.NextDouble() * 2 - 1),
-                    (float)(rng.NextDouble() * 2 - 1),
-                ]));
-            }
-            string cohortPath = Path.Combine(tempDir, "cohort.bin");
-            SpeakerAsNormCohort created = SpeakerAsNormCohort.CreateFromVectors("bug09b-cohort", digest, defaultTopK: 8, cohortVectors);
-            SpeakerAsNormCohort.SaveBinary(cohortPath, created, useFloat16: true);
-
-            SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
-            OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
-            SpeakerPrototypeBank cleanBank = variant.Banks[SpeakerPurposeBank.CleanNearEnd];
-            Assert.True(created.TryComputeBankStats(cleanBank, 0, 1e-3f, out SpeakerAsNormBankStats? cleanStats));
-            Assert.True(created.TryComputeStats(borderline, 0, 1e-3f, out SpeakerAsNormStats borderlineStats));
-            float borderlineZ = SpeakerAsNormScorer.Score(borderline, cleanBank, cleanStats!, in borderlineStats, false, 1e-3f).ConsensusZ;
-
-            var options = new VoiceAssistantSpeakerOptions();
-            options.Confirmation.Enable = true;
-            options.Confirmation.WindowCount = 2;
-            options.Confirmation.RequiredMatches = 2;
-            options.Confirmation.MinimumSpeechMs = 150;
-            options.Confirmation.RecentOwnerPriorMs = 0;
-            options.Confirmation.Threshold = borderlineZ - 0.15f;
-            options.Confirmation.HighConfidenceThreshold = borderlineZ + 0.60f;
-            options.Scoring.AsNormCohortPath = cohortPath;
-            SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
-
-            using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
-            SpeakerAsNormCohort cohort = verifier.AsNormCohort;
-            verifier.Start();
-            try
-            {
-                float[] speech = CreateSpeechSamples(6000, 0.25f);
-                var range = new CaptureRange(1, 1, 1, 0, speech.Length, 1);
-                verifier.OnSpeakerCapture(new SpeakerCaptureFrame(range, 16000, 1, speech, false, descriptor.FrontendFingerprint));
-                var query = new SpeakerEvidenceQuery(
-                    SpeakerVerificationPurpose.SingleTalk,
-                    1,
-                    0,
-                    6000,
-                    InputComplete: true,
-                    CandidateId: verifier.NewCandidateId());
-                SpeakerVerificationResult res = await verifier.WaitForDecisionAsync(query, TimeSpan.FromSeconds(2));
-                Assert.Equal(SpeakerVerificationStatus.Match, res.Status);
-                Assert.True(res.ObservedWindows >= 2);
-
-                long countAfterFirst = cohort.ComputeCount;
-                for (int i = 0; i < 10; i++)
-                    _ = verifier.Evaluate(query);
-                Assert.Equal(countAfterFirst, cohort.ComputeCount);
-            }
-            finally
-            {
-                await verifier.StopAsync();
-            }
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir))
-                Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [Fact]
     public void Bug09c_RenderAwareDetector_LazyEchoProfileSnapshot_ReflectsObservedEchoAndClearsOnReset()
     {
         const int hop = 320;
@@ -456,117 +314,13 @@ public sealed class BugFixRegressionTests
     }
 
     [Fact]
-    public void Bug10a_SpeakerEvidenceCache_RawWindowAndRawLinearAec_DoNotCrossContaminate()
-    {
-        var cache = new SpeakerEvidenceCache();
-        float[] mainEmb = [1f, 0f, 0f, 0f];
-        float[] aecEmb = [0f, 1f, 0f, 0f];
-        SpeakerWindowQuality quality = default;
-
-        cache.Store(new SpeakerWindowEvidence(
-            1,
-            0,
-            4000,
-            SpeakerWindowEvidenceKind.Scored,
-            SpeakerVerificationReason.None,
-            quality,
-            SpeakerInferenceMode.RawLinearAec,
-            aecEmb));
-
-        SpeakerWindowEvidence?[] rawOut = new SpeakerWindowEvidence?[1];
-        SpeakerWindowEvidence?[] aecOut = new SpeakerWindowEvidence?[1];
-        cache.LookupRawWindows(1, 0, 2000, 4000, rawOut, SpeakerInferenceMode.RawWindow);
-        cache.LookupRawWindows(1, 0, 2000, 4000, aecOut, SpeakerInferenceMode.RawLinearAec);
-
-        Assert.Null(rawOut[0]);
-        Assert.NotNull(aecOut[0]);
-        Assert.Equal(aecEmb, aecOut[0]!.Embedding);
-
-        cache.Store(new SpeakerWindowEvidence(
-            1,
-            0,
-            4000,
-            SpeakerWindowEvidenceKind.Scored,
-            SpeakerVerificationReason.None,
-            quality,
-            SpeakerInferenceMode.RawWindow,
-            mainEmb));
-        cache.LookupRawWindows(1, 0, 2000, 4000, rawOut, SpeakerInferenceMode.RawWindow);
-        cache.LookupRawWindows(1, 0, 2000, 4000, aecOut, SpeakerInferenceMode.RawLinearAec);
-
-        Assert.Equal(mainEmb, rawOut[0]!.Embedding);
-        Assert.Equal(aecEmb, aecOut[0]!.Embedding);
-    }
-
-    [Fact]
-    public void Bug10b_SpeakerDecisionPolicy_TrySelectPositiveSource_MatchesLatestScoredRangeWithLatestScoredScore()
-    {
-        var policy = new SpeakerPurposePolicy(
-            Threshold: 1.60f,
-            HighConfidenceThreshold: 2.25f,
-            IndeterminateScoreMargin: 0.40f,
-            WindowCount: 2,
-            RequiredMatches: 2,
-            MinimumSpeechSamples: 1600,
-            InferenceTimeout: TimeSpan.FromMilliseconds(400),
-            RecentOwnerPriorSamples: 0,
-            AllowStrongUpstreamOneVote: true);
-        var progress = new SpeakerCandidateProgress(
-            InputComplete: false,
-            RingCaughtUp: true,
-            SpeechSamples: 6000,
-            SpeechSufficient: true,
-            SelectedWindowCount: 2,
-            TargetWindowCount: 2,
-            RequiredEvidenceEnd: 6000,
-            HasFocusInterval: false,
-            StrongUpstreamEvidence: false,
-            HasRecentOwnerPrior: false,
-            ActiveCandidateJob: SpeakerSampleRange.Empty,
-            FullCoverageSpeechSamples: 1600);
-        var bestScore = new SpeakerWindowScore(3.20f, 3.20f, 3.20f, 3.20f, 3.0f, 0f, 3.40f);
-        var latestScore = new SpeakerWindowScore(2.50f, 2.50f, 2.50f, 2.50f, 1.9f, 0f, 2.60f);
-        var latestRange = new SpeakerSampleRange(2000, 6000);
-        var summary = new SpeakerEvidenceSummary(
-            MatchedWindows: 1,
-            RejectedWindows: 0,
-            AmbiguousWindows: 0,
-            MissingWindows: 0,
-            IneligibleWindows: 0,
-            FailedWindows: 0,
-            HasBestScore: true,
-            BestWindowScore: bestScore,
-            HasLatestScoredWindow: true,
-            LatestScoredMatched: true,
-            LatestScoredHighConfidence: true,
-            LatestScoredRange: latestRange,
-            FirstMatchedRange: new SpeakerSampleRange(0, 4000),
-            LatestMatchedRange: latestRange,
-            FirstRejectedRange: SpeakerSampleRange.Empty,
-            LatestRejectedRange: SpeakerSampleRange.Empty,
-            NextMissingWindow: SpeakerSampleRange.Empty,
-            LatestFailureReason: SpeakerVerificationReason.None,
-            LatestEvaluatedWindowStartSample: 2000,
-            Compacted: SpeakerCompactedObservation.NotApplicable,
-            LatestScoredScore: latestScore,
-            HasLatestScoredScore: true);
-
-        SpeakerEvaluationDecision decision = SpeakerDecisionPolicy.Decide(in progress, in summary, policy, SpeakerPurposeCompletionMode.SlidingRealtime);
-        Assert.Equal(SpeakerVerificationStatus.Match, decision.Status);
-        Assert.Equal(latestRange, decision.SupportingRange);
-        Assert.Equal(latestScore.Reported, decision.ReportedScore.Reported);
-    }
-
-    [Fact]
     public async Task Bug10c_SpeakerVerifier_WaitForDecisionAsync_HonorsInjectedTimeProvider()
     {
         var clock = new SteppingClock();
-        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
         var options = new VoiceAssistantSpeakerOptions();
         options.Confirmation.Enable = true;
-        options.Confirmation.WindowCount = 1;
-        options.Confirmation.RequiredMatches = 1;
-        options.Confirmation.MinimumSpeechMs = 150;
+        options.Confirmation.MinimumSpeechMs = 500;
         SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
@@ -575,7 +329,7 @@ public sealed class BugFixRegressionTests
         verifier.Start();
         try
         {
-            // Feed partial speech (< 4000-sample window) so Evaluate enters Pending(WaitingForEvidence),
+            // Feed only 100ms (1600 samples < 280ms early exit) so Evaluate stays Pending(CollectingCandidate),
             // then verify a 10-second virtual timeout fires immediately upon advancing the injected clock.
             float[] partial = CreateSpeechSamples(1600, 0.25f);
             var range = new CaptureRange(1, 1, 1, 0, partial.Length, 1);
@@ -584,7 +338,7 @@ public sealed class BugFixRegressionTests
                 SpeakerVerificationPurpose.SingleTalk,
                 1,
                 0,
-                4000,
+                8000,
                 InputComplete: false,
                 CandidateId: verifier.NewCandidateId());
             Task<SpeakerVerificationResult> waitTask = verifier.WaitForDecisionAsync(query, TimeSpan.FromSeconds(10));
@@ -672,15 +426,14 @@ public sealed class BugFixRegressionTests
     }
 
     [Fact]
-    public async Task ReviewP1_SpeakerVerifier_Short200msUtteranceBelowPrefetchWindow_WakesFromCollectingCandidateAndMatches()
+    public async Task ReviewP1_SpeakerVerifier_Short360msUtterance_WakesFromCollectingCandidateAndMatches()
     {
-        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, windowSamples: 4000, hopSamples: 2000, threshold: 0.65f);
+        using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
         service.SetCaptureEmbedding([1f, 0f, 0f, 0f]);
         var options = new VoiceAssistantSpeakerOptions();
         options.Confirmation.Enable = true;
-        options.Confirmation.WindowCount = 1;
-        options.Confirmation.RequiredMatches = 1;
-        options.Confirmation.MinimumSpeechMs = 150;
+        options.Confirmation.MinimumSpeechMs = 500;
+        options.Confirmation.EarlyExitMinSpeechMs = 280;
         SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
@@ -689,8 +442,7 @@ public sealed class BugFixRegressionTests
         verifier.Start();
         try
         {
-            // Feed only 100ms (1600 samples < 2400 MinimumSpeechSamples) first, then start WaitForDecisionAsync for a
-            // 200ms (3200-sample < 4000-sample prefetch window) utterance. Evaluate returns CollectingCandidate.
+            // Feed only 100ms first, then start WaitForDecisionAsync for a 360ms short command.
             float[] frame10ms = CreateSpeechSamples(160, 0.25f);
             for (int i = 0; i < 10; i++)
             {
@@ -702,19 +454,14 @@ public sealed class BugFixRegressionTests
                 SpeakerVerificationPurpose.SingleTalk,
                 1,
                 0,
-                3200,
+                5760,
                 InputComplete: true,
                 CandidateId: verifier.NewCandidateId());
-            SpeakerVerificationResult initial = verifier.Evaluate(in shortQuery);
-            Assert.Equal(SpeakerVerificationStatus.Pending, initial.Status);
-            Assert.Equal(SpeakerVerificationReason.CollectingCandidate, initial.Reason);
-
-            Task<SpeakerVerificationResult> waitTask = verifier.WaitForDecisionAsync(shortQuery, TimeSpan.FromMilliseconds(500));
+            Task<SpeakerVerificationResult> waitTask = verifier.WaitForDecisionAsync(shortQuery, TimeSpan.FromSeconds(2));
             await Task.Delay(20);
             Assert.False(waitTask.IsCompleted);
 
-            // Feed the remaining 100ms (still < 4000-sample prefetch window so prefetch never fires).
-            for (int i = 10; i < 20; i++)
+            for (int i = 10; i < 36; i++)
             {
                 var range = new CaptureRange(1, i + 1, i + 1, i * 160L, (i + 1) * 160L, i + 1);
                 verifier.OnSpeakerCapture(new SpeakerCaptureFrame(range, 16000, 1, frame10ms, false, descriptor.FrontendFingerprint));
@@ -722,83 +469,12 @@ public sealed class BugFixRegressionTests
 
             SpeakerVerificationResult result = await waitTask.WaitAsync(TimeSpan.FromSeconds(2));
             Assert.Equal(SpeakerVerificationStatus.Match, result.Status);
-            Assert.Equal(1, service.ExtractCallCount);
+            Assert.True(service.ChunkCallCount >= 1);
         }
         finally
         {
             await verifier.StopAsync();
         }
-    }
-
-    [Fact]
-    public void ReviewP2_SpeakerFeatureCache_StalePreloadedPcmAfterSameEpochReset_ResnapshotsFreshAudio()
-    {
-        using var service = new FakeSpeakerFeatureService();
-        using var refService = new FakeSpeakerFeatureService();
-        var timeline = new SpeakerAudioTimelineBuffer(capacitySamples: 16000, sampleRate: 16000);
-
-        // Generation 1: high-amplitude audio at [0, 4000).
-        float[] oldPcm = CreateSpeechSamples(4000, 0.50f);
-        var range = new CaptureRange(1, 1, 1, 0, oldPcm.Length, 1);
-        timeline.Append(new SpeakerCaptureFrame(range, 16000, 1, oldPcm, false, "fp"));
-        var snappedOld = new float[4000];
-        Assert.True(timeline.TrySnapshot(1, 0, 4000, snappedOld, out _, out int oldResetGen));
-
-        // Same-epoch timeline backward seek -> Generation 2: lower-amplitude audio at [0, 4000).
-        float[] freshPcm = CreateSpeechSamples(4000, 0.15f);
-        timeline.Append(new SpeakerCaptureFrame(range, 16000, 1, freshPcm, false, "fp"));
-        Assert.NotEqual(oldResetGen, timeline.ResetGeneration);
-
-        int expectedFrames = (4000 - service.FrameLengthSamples) / service.FrameShiftSamples + 1;
-        var actualFeatures = new float[expectedFrames * service.FeatureDim];
-        var expectedFeatures = new float[expectedFrames * refService.FeatureDim];
-
-        var cache = new SpeakerFeatureCache(service, 16000);
-        Assert.True(cache.TryExtractContiguousFeatures(
-            timeline,
-            1,
-            0,
-            4000,
-            updateChannelMean: false,
-            minFrameRms: 0.01f,
-            renderActiveRms: 0.01f,
-            actualFeatures,
-            out int actualFrames,
-            out _,
-            preloadedPcm: snappedOld,
-            preloadedStartSample: 0,
-            preloadedResetGeneration: oldResetGen));
-
-        var refCache = new SpeakerFeatureCache(refService, 16000);
-        Assert.True(refCache.TryExtractContiguousFeatures(
-            timeline,
-            1,
-            0,
-            4000,
-            updateChannelMean: false,
-            minFrameRms: 0.01f,
-            renderActiveRms: 0.01f,
-            expectedFeatures,
-            out int refFrames,
-            out _));
-
-        Assert.Equal(refFrames, actualFrames);
-        Assert.Equal(expectedFeatures, actualFeatures);
-
-        // Subsequent cache hit must also serve fresh Generation 2 features, never stale Generation 1 values.
-        var cachedRead = new float[expectedFrames * service.FeatureDim];
-        Assert.True(cache.TryExtractContiguousFeatures(
-            timeline,
-            1,
-            0,
-            4000,
-            updateChannelMean: false,
-            minFrameRms: 0.01f,
-            renderActiveRms: 0.01f,
-            cachedRead,
-            out _,
-            out _));
-        Assert.Equal(expectedFeatures, cachedRead);
     }
 
     [Fact]
