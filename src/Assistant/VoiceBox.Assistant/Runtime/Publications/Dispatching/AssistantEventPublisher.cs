@@ -22,7 +22,7 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     private readonly ITurnStateView _turnState;
     private readonly ILogger _logger;
     private readonly ControlMailbox? _faults;
-    private readonly Func<string?, AssistantSpeakerInfo>? _speakerResolver;
+    private readonly Func<string?, AssistantUserIdentity>? _speakerResolver;
     private readonly Channel<PublicationEvent> _channel = Channel.CreateUnbounded<PublicationEvent>(new UnboundedChannelOptions
     {
         SingleReader = true,
@@ -44,7 +44,7 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
         ILogger logger,
         ControlMailbox? faults = null,
         bool startWorker = false,
-        Func<string?, AssistantSpeakerInfo>? speakerResolver = null)
+        Func<string?, AssistantUserIdentity>? speakerResolver = null)
     {
         _sender = sender ?? throw new ArgumentNullException(nameof(sender));
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
@@ -60,11 +60,11 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     public event EventHandler<AssistantWakeupDetectedEventArgs>? WakeupDetected;
     public event EventHandler<UserSpeakingEventArgs>? UserSpeaking;
     public event EventHandler<UserSpokeEventArgs>? UserSpoke;
-    public event EventHandler<BargeInValidationEventArgs>? BargeInValidation;
+    public event EventHandler<BargeInStateChangedEventArgs>? BargeInStateChanged;
     public event EventHandler<AssistantFaultedEventArgs>? Faulted;
-    public event EventHandler<AssistantTextEventArgs>? AssistantText;
-    public event EventHandler<AssistantResponseGeneratedEventArgs>? AssistantResponseGenerated;
-    public event EventHandler<AssistantReplyEventArgs>? AssistantReplied;
+    public event EventHandler<ResponseTextDeltaEventArgs>? ResponseTextDelta;
+    public event EventHandler<ResponseGeneratedEventArgs>? ResponseGenerated;
+    public event EventHandler<ResponsePlayedEventArgs>? ResponsePlayed;
     public event EventHandler<ActiveUserChangedEventArgs>? ActiveUserChanged;
     public event EventHandler<SpeakerRejectedEventArgs>? SpeakerRejected;
 
@@ -109,20 +109,20 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     public void PublishUserSpoke(UserSpokeEventArgs args)
         => Enqueue(new PublicationEvent(PublicationEventKind.UserSpoke, args ?? throw new ArgumentNullException(nameof(args))));
 
-    public void PublishBargeInValidation(BargeInValidationEventArgs args)
-        => Enqueue(new PublicationEvent(PublicationEventKind.BargeInValidation, args ?? throw new ArgumentNullException(nameof(args))));
+    public void PublishBargeInStateChanged(BargeInStateChangedEventArgs args)
+        => Enqueue(new PublicationEvent(PublicationEventKind.BargeInStateChanged, args ?? throw new ArgumentNullException(nameof(args))));
 
     public void PublishFaulted(AssistantFaultedEventArgs args)
         => Enqueue(new PublicationEvent(PublicationEventKind.Faulted, args ?? throw new ArgumentNullException(nameof(args))));
 
-    public void PublishAssistantText(AssistantTextEventArgs args)
-        => Enqueue(new PublicationEvent(PublicationEventKind.AssistantText, args ?? throw new ArgumentNullException(nameof(args))));
+    public void PublishResponseTextDelta(ResponseTextDeltaEventArgs args)
+        => Enqueue(new PublicationEvent(PublicationEventKind.ResponseTextDelta, args ?? throw new ArgumentNullException(nameof(args))));
 
-    public void PublishAssistantResponseGenerated(AssistantResponseGeneratedEventArgs args)
-        => Enqueue(new PublicationEvent(PublicationEventKind.AssistantResponseGenerated, args ?? throw new ArgumentNullException(nameof(args))));
+    public void PublishResponseGenerated(ResponseGeneratedEventArgs args)
+        => Enqueue(new PublicationEvent(PublicationEventKind.ResponseGenerated, args ?? throw new ArgumentNullException(nameof(args))));
 
-    public void PublishAssistantReplied(AssistantReplyEventArgs args)
-        => Enqueue(new PublicationEvent(PublicationEventKind.AssistantReplied, args ?? throw new ArgumentNullException(nameof(args))));
+    public void PublishResponsePlayed(ResponsePlayedEventArgs args)
+        => Enqueue(new PublicationEvent(PublicationEventKind.ResponsePlayed, args ?? throw new ArgumentNullException(nameof(args))));
 
     public void PublishActiveUserChanged(ActiveUserChangedEventArgs args)
         => Enqueue(new PublicationEvent(PublicationEventKind.ActiveUserChanged, args ?? throw new ArgumentNullException(nameof(args))));
@@ -132,15 +132,15 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
 
     /// <summary>
     /// Atomically verifies preview eligibility and resolves the turn's speaker from a SINGLE
-    /// <see cref="TurnState"/> snapshot so EO-22 can never emit a stale <see cref="AssistantSpeakerInfo.Default"/>
+    /// <see cref="TurnState"/> snapshot so EO-22 can never emit a stale <see cref="AssistantUserIdentity.Default"/>
     /// across a concurrent turn completion or user switch.
     /// </summary>
-    public bool TryResolvePreviewSpeaker(long turnId, out AssistantSpeakerInfo speaker)
+    public bool TryResolvePreviewSpeaker(long turnId, out AssistantUserIdentity speaker)
     {
         TurnState snapshot = _turnState.Snapshot;
         if (!snapshot.AllowsSpeakingPreview(turnId))
         {
-            speaker = AssistantSpeakerInfo.Default;
+            speaker = AssistantUserIdentity.Default;
             return false;
         }
 
@@ -150,10 +150,10 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
             // When speaker resolution is wired, a valid preview turn always has an active user
             // (either the default slot user or an authenticated voiceprint user).
             speaker = _speakerResolver(null);
-            return !speaker.IsAuthenticated && string.Equals(speaker.UserId, AssistantSpeakerInfo.Default.UserId, StringComparison.Ordinal);
+            return !speaker.IsAuthenticated && string.Equals(speaker.UserId, AssistantUserIdentity.Default.UserId, StringComparison.Ordinal);
         }
 
-        speaker = _speakerResolver is not null ? _speakerResolver(userId) : AssistantSpeakerInfo.Default;
+        speaker = _speakerResolver is not null ? _speakerResolver(userId) : AssistantUserIdentity.Default;
         return true;
     }
 
@@ -294,20 +294,20 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
             case PublicationEventKind.UserSpoke:
                 Raise(UserSpoke, (UserSpokeEventArgs)item.Payload!, nameof(UserSpoke));
                 break;
-            case PublicationEventKind.BargeInValidation:
-                Raise(BargeInValidation, (BargeInValidationEventArgs)item.Payload!, nameof(BargeInValidation));
+            case PublicationEventKind.BargeInStateChanged:
+                Raise(BargeInStateChanged, (BargeInStateChangedEventArgs)item.Payload!, nameof(BargeInStateChanged));
                 break;
             case PublicationEventKind.Faulted:
                 Raise(Faulted, (AssistantFaultedEventArgs)item.Payload!, nameof(Faulted));
                 break;
-            case PublicationEventKind.AssistantText:
-                Raise(AssistantText, (AssistantTextEventArgs)item.Payload!, nameof(AssistantText));
+            case PublicationEventKind.ResponseTextDelta:
+                Raise(ResponseTextDelta, (ResponseTextDeltaEventArgs)item.Payload!, nameof(ResponseTextDelta));
                 break;
-            case PublicationEventKind.AssistantResponseGenerated:
-                Raise(AssistantResponseGenerated, (AssistantResponseGeneratedEventArgs)item.Payload!, nameof(AssistantResponseGenerated));
+            case PublicationEventKind.ResponseGenerated:
+                Raise(ResponseGenerated, (ResponseGeneratedEventArgs)item.Payload!, nameof(ResponseGenerated));
                 break;
-            case PublicationEventKind.AssistantReplied:
-                Raise(AssistantReplied, (AssistantReplyEventArgs)item.Payload!, nameof(AssistantReplied));
+            case PublicationEventKind.ResponsePlayed:
+                Raise(ResponsePlayed, (ResponsePlayedEventArgs)item.Payload!, nameof(ResponsePlayed));
                 break;
             case PublicationEventKind.ActiveUserChanged:
                 Raise(ActiveUserChanged, (ActiveUserChangedEventArgs)item.Payload!, nameof(ActiveUserChanged));

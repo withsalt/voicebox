@@ -3,7 +3,7 @@ using System.IO.Compression;
 namespace VoiceBox.TTS.DoubaoOnline.Protocol
 {
     /// <summary>
-    /// Gzip 压缩/解压工具。上行 JSON payload 可选 Gzip 压缩 (由 <see cref="DoubaoOnlineTTSOptions.CompressPayload"/>
+    /// Gzip 压缩/解压工具。上行 JSON payload 可选 Gzip 压缩 (由 <see cref="DoubaoOnlineTtsOptions.CompressPayload"/>
     /// 控制)；下行帧按 header 中的压缩位决定是否解压。
     /// </summary>
     internal static class GzipCodec

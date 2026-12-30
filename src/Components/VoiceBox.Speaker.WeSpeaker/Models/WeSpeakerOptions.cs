@@ -19,13 +19,13 @@ namespace VoiceBox.Speaker.WeSpeaker.Models
         public SampleFormat SampleFormat { get; set; } = SampleFormat.Float32;
 
         /// <summary>ONNX intra-op 线程数。ResNet34 计算量约 4.55 GFLOPs，默认 2 兼顾时延与 CPU 占用。</summary>
-        public override int ThreadsNum { get; set; } = 2;
+        public override int ThreadCount { get; set; } = 2;
 
         /// <summary>
         /// 模型目录 (含 cnceleb_resnet34.onnx 与 config.ini)。
         /// 为空时使用内置目录 runtimes/models/speaker/wespeaker (随包拷贝到输出目录)。
         /// </summary>
-        public string ModelDir { get; set; } = string.Empty;
+        public string ModelDirectory { get; set; } = string.Empty;
 
         /// <summary>
         /// 判定阈值 (原始余弦相似度 [-1,1])。null 时使用 config.ini 的基线值。

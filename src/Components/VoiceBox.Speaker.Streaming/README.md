@@ -1,6 +1,6 @@
 # VoiceBox.Speaker.Streaming
 
-面向实时语音交互的真因果流式说话人验证组件（`IStreamSpeakerService` / `ISpeakerService`），为 `VoiceBox.Assistant` 在线声纹认证（唤醒、单讲与播放期双讲打断）默认推荐提供方。
+面向实时语音交互的真因果流式说话人验证组件（`IStreamingSpeakerService` / `ISpeakerService`），为 `VoiceBox.Assistant` 在线声纹认证（唤醒、单讲与播放期双讲打断）默认推荐提供方。
 
 ## 核心特性
 
@@ -36,7 +36,7 @@ IAudioServiceManager manager = new AudioServiceManager()
     .Build();
 ```
 
-在 `VoiceBox.Assistant` 中，将解析到的 `IStreamSpeakerService` 传入 `.AddSpeakerVerification(speaker)` 并设置 `options.Speaker.Confirmation.Enable = true` 即可启用在线本人确认（若同时注册 `AddBargeIn(...)`，会自动开启说话人条件 DTD，无需额外开关）。
+在 `VoiceBox.Assistant` 中，将解析到的 `IStreamingSpeakerService` 传入 `.AddSpeakerVerification(speaker)` 即可启用在线多用户声纹确认（若同时注册 `AddBargeIn(...)`，会自动开启说话人条件 DTD，无需额外开关）。
 
 ### 2. 独立调用
 
@@ -50,7 +50,7 @@ using var speaker = new StreamingSpeakerService(
     {
         ChunkMs = 80,
         PlaybackChunkMs = 80,
-        ThreadsNum = 2,
+        ThreadCount = 2,
     }));
 
 speaker.Enroll("owner", enrollmentAudio);

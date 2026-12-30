@@ -25,7 +25,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Internal
     {
         public int T;                       // chunk_size, 每次 encoder 输入的特征帧数
         public int DecodeChunkLen;          // chunk_shift, 每次 encoder 向前推进的帧数
-        public int FeatureDim = 80;
+        public int FeatureDimension = 80;
         public int[] NumEncoderLayers = Array.Empty<int>();
         public int[] EncoderDims = Array.Empty<int>();
         public int[] QueryHeadDims = Array.Empty<int>();
@@ -46,6 +46,6 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Internal
 
         public int NumStateTensors => TotalLayers * 6 + 2;
 
-        public int EmbedDim => (((FeatureDim - 1) / 2) - 1) / 2;
+        public int EmbedDim => (((FeatureDimension - 1) / 2) - 1) / 2;
     }
 }

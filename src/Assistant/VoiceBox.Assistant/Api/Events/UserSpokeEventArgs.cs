@@ -6,5 +6,5 @@ public sealed class UserSpokeEventArgs : EventArgs
 {
     public required string Text { get; init; }
     public required TimeSpan SpeechDuration { get; init; }
-    public AssistantSpeakerInfo Speaker { get; init; } = AssistantSpeakerInfo.Default;
+    public AssistantUserIdentity User { get; init; } = AssistantUserIdentity.Default;
 }

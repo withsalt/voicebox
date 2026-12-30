@@ -8,7 +8,7 @@ namespace VoiceBox.TTS.DoubaoOnline.Session
 {
     /// <summary>
     /// 单次流式合成会话的状态。持有：
-    ///   * 下行音频 channel (接收 loop 生产, GetStreamAudioAsync 消费)；
+    ///   * 下行音频 channel (接收 loop 生产, SynthesizeStreamAsync 消费)；
     ///   * 三个握手门 (ConnectionStarted / SessionStarted / SessionFinished) 供 worker 推进流程；
     ///   * 字幕与计费信息 (若开启)。
     /// 单生产者 (接收 loop) / 单消费者 (合成流) 音频。

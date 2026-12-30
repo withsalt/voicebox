@@ -108,7 +108,7 @@ public sealed class SpeakerEnrollmentTests
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         var options = new SpeakerEnrollmentOptions();
-        var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Threshold = new(0.65f) }, NullLogger.Instance);
+        var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Thresholds = new(0.65f) }, NullLogger.Instance);
 
         string tempDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-spk-null-{Guid.NewGuid():N}");
         string nullVariantDir = Path.Combine(tempDir, "null-variant");
@@ -146,13 +146,13 @@ public sealed class SpeakerEnrollmentTests
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         var options = new SpeakerEnrollmentOptions();
-        var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Threshold = new(0.65f) }, NullLogger.Instance);
+        var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Thresholds = new(0.65f) }, NullLogger.Instance);
 
         string tempDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-spk-overflow-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
-            (string CaseName, int EmbeddingSize, string CentroidBase64)[] cases =
+            (string CaseName, int EmbeddingDimension, string CentroidBase64)[] cases =
             [
                 ("overflow-4b", 0x40000001, "AAAAAA=="),
                 ("overflow-0b", 0x40000000, ""),
@@ -198,7 +198,7 @@ public sealed class SpeakerEnrollmentTests
             MinPrototypesPerBank = 2,
             MaxPrototypesPerBank = 4,
         };
-        var speakerOptions = new VoiceAssistantSpeakerOptions { Threshold = new(0.65f) };
+        var speakerOptions = new VoiceAssistantSpeakerOptions { Thresholds = new(0.65f) };
         var builderA = new SpeakerProfileBuilder(service, options, descriptorA, speakerOptions, NullLogger.Instance);
         var builderB = new SpeakerProfileBuilder(service, options, descriptorB, speakerOptions, NullLogger.Instance);
         var quality = new SpeakerEnrollmentSegmentQuality(TimeSpan.FromSeconds(2), 0.2, 0.6, 0, 0, 0.9, 0, 3, 0.95);
@@ -269,7 +269,7 @@ public sealed class SpeakerEnrollmentTests
         using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
         var options = new SpeakerEnrollmentOptions
         {
-            SegmentSpeech = TimeSpan.FromSeconds(2.5),
+            SegmentDuration = TimeSpan.FromSeconds(2.5),
             SegmentTimeout = TimeSpan.FromSeconds(10),
         };
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
@@ -321,7 +321,7 @@ public sealed class SpeakerEnrollmentTests
         var frameFactory = new SpeakerCaptureFrameFactory(descriptor);
 
         Task<SpeakerEnrollmentSegmentCollector.Capture> task = collector.Begin(requiredSamples, out long attemptId);
-        vad.OnProbability += (_, e) => collector.OnProbability(attemptId, e);
+        vad.ProbabilityUpdated += (_, e) => collector.OnProbability(attemptId, e);
 
         float[] pcm = new float[run1Samples + pauseSamples + run2Samples + 1600];
         for (int i = 0; i < run1Samples; i++)
@@ -439,7 +439,7 @@ public sealed class SpeakerEnrollmentTests
         using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
         var options = new SpeakerEnrollmentOptions
         {
-            SegmentSpeech = TimeSpan.FromSeconds(1.0),
+            SegmentDuration = TimeSpan.FromSeconds(1.0),
             SegmentTimeout = TimeSpan.FromSeconds(5),
             MinCleanSnrDb = 0.0,
             MinNoiseFloorFrames = 1,
@@ -504,7 +504,7 @@ public sealed class SpeakerEnrollmentTests
         using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
         var options = new SpeakerEnrollmentOptions
         {
-            MinimumRms = 0.01f,
+            MinRms = 0.01f,
             MaxClippingRatio = 0.002,
             MaxDcOffset = 0.02,
             MinCleanSnrDb = 6.0,
@@ -562,7 +562,7 @@ public sealed class SpeakerEnrollmentTests
         using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
         var options = new SpeakerEnrollmentOptions
         {
-            SegmentSpeech = TimeSpan.FromSeconds(1.0),
+            SegmentDuration = TimeSpan.FromSeconds(1.0),
             SegmentTimeout = TimeSpan.FromMilliseconds(150),
         };
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
@@ -623,7 +623,7 @@ public sealed class SpeakerEnrollmentTests
             renderStartTimeoutSamples: 2048,
             convergenceSamples: 4800,
             out long idNoRender);
-        vad.OnProbability += (_, e) => collector.OnProbability(idNoRender, e);
+        vad.ProbabilityUpdated += (_, e) => collector.OnProbability(idNoRender, e);
         float[] quiet = new float[4096];
         long seq = 1;
         for (int off = 0; off + blockSamples <= quiet.Length && !noRenderTask.IsCompleted; off += blockSamples)
@@ -651,7 +651,7 @@ public sealed class SpeakerEnrollmentTests
             renderStartTimeoutSamples: sampleRate * 2,
             convergenceSamples: 9600, // 600ms
             out long idEarly);
-        vad.OnProbability += (_, e) => collector.OnProbability(idEarly, e);
+        vad.ProbabilityUpdated += (_, e) => collector.OnProbability(idEarly, e);
 
         seq = 1;
         for (int off = 0; off + blockSamples <= pcm.Length && !earlyTask.IsCompleted; off += blockSamples)
@@ -687,8 +687,8 @@ public sealed class SpeakerEnrollmentTests
             ]);
         var options = new VoiceAssistantSpeakerOptions
         {
-            Threshold = new(1.60f),
-            MinimumSpeechMs = 400,
+            Thresholds = new(1.60f),
+            MinSpeechDuration = TimeSpan.FromMilliseconds(400),
         };
         float[] speechRun = CreateSine(sampleRate * 2, sampleRate, 0.25f);
 
@@ -725,8 +725,8 @@ public sealed class SpeakerEnrollmentTests
             ]);
         var options = new VoiceAssistantSpeakerOptions
         {
-            Threshold = new VoiceAssistantSpeakerThresholds(2.80f, 3.60f, 1.60f),
-            MinimumSpeechMs = 400,
+            Thresholds = new VoiceAssistantSpeakerThresholds(2.80f, 3.60f, 1.60f),
+            MinSpeechDuration = TimeSpan.FromMilliseconds(400),
         };
         float[] speechRun = CreateSine(sampleRate * 2, sampleRate, 0.25f);
         speaker.SetCaptureEmbedding([0.99f, 0.08f, 0f, 0f]);
@@ -751,7 +751,7 @@ public sealed class SpeakerEnrollmentTests
 
         using var audio = new FakeAudioDuplexService();
         using var vad = new FakeVadService();
-        var invalidOptions = new VoiceAssistantSpeakerOptions { Threshold = new VoiceAssistantSpeakerThresholds(null, 25f, null) };
+        var invalidOptions = new VoiceAssistantSpeakerOptions { Thresholds = new VoiceAssistantSpeakerThresholds(null, 25f, null) };
         Assert.Throws<ArgumentException>(() => new SpeakerEnrollmentCoordinator(audio, vad, speaker, invalidOptions));
     }
 
@@ -770,18 +770,18 @@ public sealed class SpeakerEnrollmentTests
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
                 RegistryDirectory = registryDir,
-                Threshold = new(1.60f),
-                MinimumSpeechMs = 400,
+                Thresholds = new(1.60f),
+                MinSpeechDuration = TimeSpan.FromMilliseconds(400),
             };
             var enrollOptions = new SpeakerEnrollmentOptions
             {
                 CleanSegmentCount = 5,
                 WakeupPhraseSegmentCount = 3,
-                WakeupPhraseSpeech = TimeSpan.FromMilliseconds(550),
+                WakeupPhraseDuration = TimeSpan.FromMilliseconds(550),
                 DoubleTalkSegmentCount = 2,
-                ConfirmDoubleTalkBank = false,
-                SegmentSpeech = TimeSpan.FromSeconds(1.0),
-                ConfirmationSpeech = TimeSpan.FromSeconds(1.0),
+                EnableDoubleTalkConfirmation = false,
+                SegmentDuration = TimeSpan.FromSeconds(1.0),
+                ConfirmationDuration = TimeSpan.FromSeconds(1.0),
                 SegmentTimeout = TimeSpan.FromSeconds(5),
                 DoubleTalkAecConvergenceDelay = TimeSpan.FromMilliseconds(50),
                 MinCleanSegmentsRetained = 4,
@@ -877,8 +877,8 @@ public sealed class SpeakerEnrollmentTests
                 WakeupPhraseSegmentCount = 0,
                 DoubleTalkSegmentCount = 2,
                 MinDoubleTalkSegmentsRetained = 2,
-                SegmentSpeech = TimeSpan.FromSeconds(1.0),
-                ConfirmationSpeech = TimeSpan.FromSeconds(1.0),
+                SegmentDuration = TimeSpan.FromSeconds(1.0),
+                ConfirmationDuration = TimeSpan.FromSeconds(1.0),
                 SegmentTimeout = TimeSpan.FromSeconds(5),
             };
 
@@ -1038,7 +1038,7 @@ public sealed class SpeakerEnrollmentTests
         const int sampleRate = 16000;
         var defaults = new SpeakerEnrollmentOptions();
         Assert.Equal(3, defaults.WakeupPhraseSegmentCount);
-        Assert.Equal(TimeSpan.FromMilliseconds(550), defaults.WakeupPhraseSpeech);
+        Assert.Equal(TimeSpan.FromMilliseconds(550), defaults.WakeupPhraseDuration);
 
         string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-enroll-wk550-{Guid.NewGuid():N}");
         var owner = new AssistantUserProfile("owner", "Owner");
@@ -1050,16 +1050,16 @@ public sealed class SpeakerEnrollmentTests
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
                 RegistryDirectory = registryDir,
-                Threshold = new(1.60f),
-                MinimumSpeechMs = 400,
+                Thresholds = new(1.60f),
+                MinSpeechDuration = TimeSpan.FromMilliseconds(400),
             };
             var enrollOptions = new SpeakerEnrollmentOptions
             {
                 CleanSegmentCount = 2,
                 MinCleanSegmentsRetained = 2,
                 DoubleTalkSegmentCount = 0,
-                SegmentSpeech = TimeSpan.FromSeconds(1.0),
-                ConfirmationSpeech = TimeSpan.FromSeconds(1.0),
+                SegmentDuration = TimeSpan.FromSeconds(1.0),
+                ConfirmationDuration = TimeSpan.FromSeconds(1.0),
                 SegmentTimeout = TimeSpan.FromSeconds(5),
             };
 
@@ -1100,7 +1100,7 @@ public sealed class SpeakerEnrollmentTests
             Assert.Equal(3, wakeupCount);
             Assert.Equal(3, result.WakeupPhraseSegmentsRetained);
             Assert.True(result.WakeupPhrasePrototypeCount >= 2);
-            Assert.Equal(speakerOptions.Threshold, result.Threshold);
+            Assert.Equal(speakerOptions.Thresholds, result.Thresholds);
 
             string profilePath = SpeakerRegistryStore.ResolveUserProfilePath(registryDir, "owner");
             SpeakerProfile loaded = SpeakerProfileStore.Load(speaker, profilePath, expectedSpeakerId: "owner");
@@ -1171,7 +1171,7 @@ public sealed class SpeakerEnrollmentTests
     /// Simulates FireRed VAD's 400-sample analysis window / 160-sample frame shift / 1-based FrameIndex
     /// OnProbability emission without carrying PCM payloads.
     /// </summary>
-    private sealed class FireRedFrameProbabilityVad : IVoiceActivityDetectService
+    private sealed class FireRedFrameProbabilityVad : IVoiceActivityDetectionService
     {
         private readonly int _sampleRate;
         private readonly int _frameLength;
@@ -1195,10 +1195,10 @@ public sealed class SpeakerEnrollmentTests
 
         public int ResetCount => Volatile.Read(ref _resetCount);
 
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded { add { } remove { } }
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted { add { } remove { } }
-        public event EventHandler<VadSpeechEventArgs>? OnSpeaking { add { } remove { } }
-        public event EventHandler<VadProbabilityEventArgs>? OnProbability;
+        public event EventHandler<VadSpeechEventArgs>? SpeechEnded { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? SpeechStarted { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? Speaking { add { } remove { } }
+        public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated;
 
         public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
@@ -1241,7 +1241,7 @@ public sealed class SpeakerEnrollmentTests
                 TimeSpan timestamp = TimeSpan.FromSeconds((idx - 1) * _frameShift / (double)_sampleRate);
                 long frameStart = _originSample + (idx - 1) * _frameShift;
                 var frameSegment = new AudioSegment(_streamEpoch, frameStart, frameStart + _frameShift);
-                OnProbability?.Invoke(
+                ProbabilityUpdated?.Invoke(
                     this,
                     new VadProbabilityEventArgs(isSpeech ? 0.95f : 0.05f, isSpeech ? 0.95f : 0.05f, isSpeech, idx, timestamp, frameDuration, frameSegment));
                 consumed += _frameShift;

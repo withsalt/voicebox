@@ -17,17 +17,17 @@ namespace VoiceBox.Core.Services.AudioService
         /// <summary>
         /// 数据到达事件
         /// </summary>
-        event Action<ReadOnlySpan<float>>? OnDataAvailable;
+        event Action<ReadOnlySpan<float>>? AudioCaptured;
 
         /// <summary>
         /// 错误事件
         /// </summary>
-        event EventHandler<AudioErrorEventArgs>? OnError;
+        event EventHandler<AudioErrorEventArgs>? ErrorOccurred;
 
         /// <summary>
         /// Xrun 事件（音频缓冲区下溢/上溢）
         /// </summary>
-        event EventHandler<AudioXrunEventArgs>? OnXrun;
+        event EventHandler<AudioXrunEventArgs>? XrunOccurred;
 
         /// <summary>
         /// 获取默认输入设备索引

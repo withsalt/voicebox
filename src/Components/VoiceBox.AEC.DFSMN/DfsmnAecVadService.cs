@@ -14,7 +14,7 @@ namespace VoiceBox.AEC.DFSMN;
 /// both the AEC spectral mask and the near-end VAD probability, emitting timeline coordinates
 /// gated strictly to audio delivered to <see cref="FeedAudio"/>.
 /// </summary>
-public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcousticProcessingMetricsSource, IVoiceActivityDetectService, IDfsmnPipelineObserver
+public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcousticProcessingMetricsSource, IVoiceActivityDetectionService, IDfsmnPipelineObserver
 {
     private readonly record struct HopDispatch(
         bool HasProbability,
@@ -63,10 +63,10 @@ public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcou
         _vadStateMachine = new NearendVadStateMachine(_options.Vad, _pipeline.HopLength, (int)_options.SampleRate);
     }
 
-    public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
-    public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
-    public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
-    public event EventHandler<VadProbabilityEventArgs>? OnProbability;
+    public event EventHandler<VadSpeechEventArgs>? SpeechStarted;
+    public event EventHandler<VadSpeechEventArgs>? Speaking;
+    public event EventHandler<VadSpeechEventArgs>? SpeechEnded;
+    public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated;
 
     public int FrameSize => _pipeline.HopLength;
 
@@ -107,7 +107,7 @@ public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcou
         {
             ObjectDisposedException.ThrowIf(_disposedFlag != 0, nameof(DfsmnAecVadService));
 
-            bool hasProbabilitySubscribers = OnProbability is not null;
+            bool hasProbabilitySubscribers = ProbabilityUpdated is not null;
             bool hasSpeechSubscribers = HasSpeechSubscribers();
             if (!hasProbabilitySubscribers && !hasSpeechSubscribers)
             {
@@ -185,7 +185,7 @@ public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcou
         if (dispatches is null)
             return;
 
-        // Dispatch chronologically hop-by-hop: OnProbability(hop i) before OnSpeech*(hop i).
+        // Dispatch chronologically hop-by-hop: ProbabilityUpdated(hop i) before OnSpeech*(hop i).
         foreach (HopDispatch hop in dispatches)
         {
             if (Volatile.Read(ref _disposedFlag) != 0 || Volatile.Read(ref _resetVersion) != resetVersion)
@@ -212,7 +212,7 @@ public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcou
 
     void IAcousticEchoCancellationService.Reset() => ResetAecAndVad();
 
-    void IVoiceActivityDetectService.Reset() => ResetVad();
+    void IVoiceActivityDetectionService.Reset() => ResetVad();
 
     void IDfsmnPipelineObserver.OnTimelineReset() => ResetVadLocked();
 
@@ -284,9 +284,9 @@ public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcou
         return new DfsmnVadObservationQueue(capacity);
     }
 
-    private bool HasVadSubscribers() => _options.Vad.Enabled && (HasSpeechSubscribers() || OnProbability is not null);
+    private bool HasVadSubscribers() => _options.Vad.Enabled && (HasSpeechSubscribers() || ProbabilityUpdated is not null);
 
-    private bool HasSpeechSubscribers() => OnSpeechStarted is not null || OnSpeaking is not null || OnSpeechEnded is not null;
+    private bool HasSpeechSubscribers() => SpeechStarted is not null || Speaking is not null || SpeechEnded is not null;
 
     private void RaiseVadNotification(in NearendVadNotification notification)
     {
@@ -294,20 +294,20 @@ public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcou
         switch (notification.Kind)
         {
             case VadSpeechEventKind.SpeechStarted:
-                OnSpeechStarted?.Invoke(this, args);
+                SpeechStarted?.Invoke(this, args);
                 break;
             case VadSpeechEventKind.Speaking:
-                OnSpeaking?.Invoke(this, args);
+                Speaking?.Invoke(this, args);
                 break;
             case VadSpeechEventKind.SpeechEnded:
-                OnSpeechEnded?.Invoke(this, args);
+                SpeechEnded?.Invoke(this, args);
                 break;
         }
     }
 
     private void RaiseProbability(in NearendVadProbabilityObservation observation)
     {
-        EventHandler<VadProbabilityEventArgs>? handler = OnProbability;
+        EventHandler<VadProbabilityEventArgs>? handler = ProbabilityUpdated;
         if (handler is null)
             return;
 

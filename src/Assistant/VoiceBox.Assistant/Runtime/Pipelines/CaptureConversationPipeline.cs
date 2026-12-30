@@ -34,7 +34,7 @@ internal sealed class CaptureConversationPipeline
     private readonly float[] _readScratch = new float[ReadScratchSamples];
     private readonly WakeupSessionGate? _wakeup;
     private readonly InputGate _gate;
-    private readonly IVoiceActivityDetectService _vad;
+    private readonly IVoiceActivityDetectionService _vad;
     private readonly ActiveNearEndConversationView _conversation;
     private readonly IRuntimeLivenessView _runtime;
     private readonly PlaybackStartupGuard _playbackStartupGuard;
@@ -67,7 +67,7 @@ internal sealed class CaptureConversationPipeline
         AudioBuffer audioBuffer,
         WakeupSessionGate? wakeup,
         InputGate gate,
-        IVoiceActivityDetectService vad,
+        IVoiceActivityDetectionService vad,
         ActiveNearEndConversationView conversation,
         IRuntimeLivenessView runtime,
         PlaybackStartupGuard playbackStartupGuard,

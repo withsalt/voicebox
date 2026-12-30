@@ -23,7 +23,7 @@ namespace VoiceBox.Assistant.SpeakerEnrollment;
 public sealed class SpeakerEnrollmentCoordinator
 {
     private readonly IAudioDuplexService _audio;
-    private readonly IVoiceActivityDetectService _vad;
+    private readonly IVoiceActivityDetectionService _vad;
     private readonly ISpeakerService _speaker;
     private readonly VoiceAssistantSpeakerOptions _speakerOptions;
     private readonly SpeakerEnrollmentOptions _options;
@@ -40,7 +40,7 @@ public sealed class SpeakerEnrollmentCoordinator
 
     public SpeakerEnrollmentCoordinator(
         IAudioDuplexService audio,
-        IVoiceActivityDetectService vad,
+        IVoiceActivityDetectionService vad,
         ISpeakerService speaker,
         VoiceAssistantSpeakerOptions speakerOptions,
         SpeakerEnrollmentOptions? enrollmentOptions = null,
@@ -61,7 +61,7 @@ public sealed class SpeakerEnrollmentCoordinator
         ValidateAudioFormat();
         _frames = new SpeakerCaptureFrameFactory(_descriptor);
         _quality = new SpeakerEnrollmentQualityEvaluator(_speaker, _options);
-        SpeakerDecisionPolicy.ValidateThresholds(_speakerOptions.Threshold, explicitHighConfidenceThreshold: null, nameof(speakerOptions));
+        SpeakerDecisionPolicy.ValidateThresholds(_speakerOptions.Thresholds, explicitHighConfidenceThreshold: null, nameof(speakerOptions));
         SpeakerDecisionPolicy.ValidateCohort(_speaker, _speakerOptions);
         _builder = new SpeakerProfileBuilder(_speaker, _options, _descriptor, _speakerOptions, _logger);
     }
@@ -178,9 +178,9 @@ public sealed class SpeakerEnrollmentCoordinator
 
             await captureSession.StartAudioAsync(ct).ConfigureAwait(false);
 
-            int requiredSamples = SamplesFor(_options.SegmentSpeech);
-            int wakeupSamples = SamplesFor(_options.WakeupPhraseSpeech);
-            int confirmationSamples = SamplesFor(_options.ConfirmationSpeech);
+            int requiredSamples = SamplesFor(_options.SegmentDuration);
+            int wakeupSamples = SamplesFor(_options.WakeupPhraseDuration);
+            int confirmationSamples = SamplesFor(_options.ConfirmationDuration);
             SpeakerEnrollmentStage resumeStage = session.NextStage;
             int resumeIndex = session.NextIndex;
 
@@ -247,9 +247,9 @@ public sealed class SpeakerEnrollmentCoordinator
 
             double cleanConfirmation = await ConfirmBankWithCheckpointAsync(
                 captureSession, session, SpeakerEnrollmentCondition.Clean, cleanBank.Bank,
-                wantDoubleTalk && _options.ConfirmDoubleTalkBank, confirmationSamples, pacer, ct).ConfigureAwait(false);
+                wantDoubleTalk && _options.EnableDoubleTalkConfirmation, confirmationSamples, pacer, ct).ConfigureAwait(false);
 
-            double doubleTalkConfirmation = doubleTalkBank is null || !_options.ConfirmDoubleTalkBank
+            double doubleTalkConfirmation = doubleTalkBank is null || !_options.EnableDoubleTalkConfirmation
                 ? double.NaN
                 : await ConfirmBankWithCheckpointAsync(
                     captureSession, session, SpeakerEnrollmentCondition.DoubleTalk, doubleTalkBank.Bank,
@@ -337,7 +337,7 @@ public sealed class SpeakerEnrollmentCoordinator
         {
             SpeakerProfileBuilder.BankBuildResult? built = _builder.TryBuildBank(segments, minRetained);
             bool bankUsable = built is not null && built.Bank.IsUsable && built.Retained.Count >= minRetained;
-            bool crossBankOk = bankUsable && (cleanAnchorCentroid is null || _options.ConfirmDoubleTalkBank
+            bool crossBankOk = bankUsable && (cleanAnchorCentroid is null || _options.EnableDoubleTalkConfirmation
                 || _speaker.CompareEmbeddings(cleanAnchorCentroid, built!.Bank.Centroid) >= _options.MinCrossBankSimilarity);
             if (bankUsable && crossBankOk)
                 return built!;

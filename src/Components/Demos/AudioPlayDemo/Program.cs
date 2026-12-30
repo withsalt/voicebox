@@ -138,8 +138,8 @@ internal static class Program
         };
         EventHandler<AudioErrorEventArgs> errorHandler = (_, e) => completed.TrySetException(e.Exception);
 
-        player.OnPlaybackCompleted += completionHandler;
-        player.OnError += errorHandler;
+        player.PlaybackCompleted += completionHandler;
+        player.ErrorOccurred += errorHandler;
 
         try
         {
@@ -150,7 +150,7 @@ internal static class Program
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                while (player.CurrentQueueSize >= MaxBufferedChunks)
+                while (player.QueueSize >= MaxBufferedChunks)
                 {
                     if (completed.Task.IsFaulted)
                     {
@@ -177,7 +177,7 @@ internal static class Program
 
             // 若最后一块恰好在设置完成标记前播放完，完成事件可能已被忽略；
             // 此处补查播放器状态，避免等待一个不会再次触发的事件。
-            if (!player.IsPlaying && player.CurrentQueueSize == 0)
+            if (!player.IsPlaying && player.QueueSize == 0)
             {
                 completed.TrySetResult();
             }
@@ -187,8 +187,8 @@ internal static class Program
         }
         finally
         {
-            player.OnPlaybackCompleted -= completionHandler;
-            player.OnError -= errorHandler;
+            player.PlaybackCompleted -= completionHandler;
+            player.ErrorOccurred -= errorHandler;
         }
     }
 

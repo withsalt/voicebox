@@ -31,11 +31,11 @@ internal static class Program
         {
             // 1. 注册 TTS 和播放器，由 AudioServiceManager 创建、复用并统一释放。
             using var audio = new AudioServiceManager()
-                .AddHojoTTSService(options =>
+                .AddHojoTtsService(options =>
                 {
                     options.ModelPath = ModelPath;
                     options.DefaultVoice = DdefaultVoice;
-                    options.ThreadsNum = 2;
+                    options.ThreadCount = 2;
                     options.ChunkFrames = 40;
                     options.ExecutionProvider = Provider;
                 })
@@ -50,9 +50,9 @@ internal static class Program
                 .Build();
 
             // 2. 从容器获取服务接口，业务代码不依赖具体实现。
-            var tts = audio.GetStreamTTSServiceInstance();
-            var player = audio.GetAudioPlayInstance();
-            player.OnError += (_, error) =>
+            var tts = audio.GetStreamingTtsService();
+            var player = audio.GetAudioPlayService();
+            player.ErrorOccurred += (_, error) =>
             {
                 Interlocked.CompareExchange(ref playbackFailure, error.Exception, null);
                 stop.Cancel();
@@ -97,7 +97,7 @@ internal static class Program
         }
     }
 
-    private static async Task SynthesizeAndPlayAsync(IStreamTTSService tts, IAudioPlayService player,
+    private static async Task SynthesizeAndPlayAsync(IStreamingTtsService tts, IAudioPlayService player,
         string text, CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -105,7 +105,7 @@ internal static class Program
         long totalSamples = 0;
         int chunks = 0;
         double longestChunkSeconds = 0;
-        await foreach (var chunk in tts.GetStreamAudioAsync(text, ct: ct))
+        await foreach (var chunk in tts.SynthesizeStreamAsync(text, ct: ct))
         {
             if (chunk.Samples.Length == 0) continue;
             if (chunks == 0) firstMs = stopwatch.Elapsed.TotalMilliseconds;
@@ -113,7 +113,7 @@ internal static class Program
             totalSamples += chunk.Samples.Length;
 
             // 播放器积压时等待，避免长文本合成过快导致队列丢音频。
-            while (player.CurrentQueueSize >= 4) await Task.Delay(10, ct);
+            while (player.QueueSize >= 4) await Task.Delay(10, ct);
             if (!player.TryEnqueue(chunk.Samples, out int dropped) || dropped != 0)
                 throw new IOException("播放队列已满。");
             longestChunkSeconds = Math.Max(longestChunkSeconds,
@@ -126,7 +126,7 @@ internal static class Program
         double wallSec = stopwatch.Elapsed.TotalSeconds;
         double rtf = durSec > 0 ? wallSec / durSec : double.NaN;
 
-        while (player.CurrentQueueSize > 0) await Task.Delay(10, ct);
+        while (player.QueueSize > 0) await Task.Delay(10, ct);
         // 队列长度不包含正在播放的块，等它播完再接收下一句。
         await Task.Delay(TimeSpan.FromSeconds(longestChunkSeconds + 0.15), ct);
         Console.WriteLine($"首包={firstMs,6:F0}ms  时长={durSec,5:F2}s  墙钟={wallSec,5:F2}s  RTF={rtf:F3}  块={chunks}");

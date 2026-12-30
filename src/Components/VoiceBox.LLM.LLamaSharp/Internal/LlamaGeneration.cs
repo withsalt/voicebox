@@ -22,7 +22,7 @@ namespace VoiceBox.LLM.LLamaSharp.Internal
     internal readonly record struct LlamaSamplingOptions(
         bool DoSample, float Temperature, int TopK, float TopP, float RepetitionPenalty, int PenaltyWindow, int? Seed)
     {
-        public static LlamaSamplingOptions Resolve(LLamaSharpLLMOptions defaults, LlmCompleteOptions? call) => new(
+        public static LlamaSamplingOptions Resolve(LLamaSharpLlmOptions defaults, LlmCompleteOptions? call) => new(
             call?.DoSample ?? defaults.DoSample,
             call?.Temperature ?? defaults.Temperature,
             call?.TopK ?? defaults.TopK,
@@ -99,7 +99,7 @@ namespace VoiceBox.LLM.LLamaSharp.Internal
             {
                 throw new InvalidOperationException(
                     $"Prompt ({promptTokens.Count} tokens) does not fit the context window ({ctxSize}). " +
-                    "Increase LLamaSharpLLMOptions.ContextSize or trim the conversation history.");
+                    "Increase LLamaSharpLlmOptions.ContextSize or trim the conversation history.");
             }
             if (reusedTokens < 0 || reusedTokens >= promptTokens.Count)
                 throw new ArgumentOutOfRangeException(nameof(reusedTokens));
@@ -218,11 +218,11 @@ namespace VoiceBox.LLM.LLamaSharp.Internal
 
         /// <summary>
         /// 无状态完整生成: 清空共享 context 的 KV 后全量 prefill。
-        /// 供 <c>LLamaSharpLLMService</c> 的 Complete/Stream 共用。
+        /// 供 <c>LLamaSharpLlmService</c> 的 Complete/Stream 共用。
         /// </summary>
         public static Task<GenerationStats> RunStatelessAsync(
             LlamaModelSession session,
-            LLamaSharpLLMOptions defaults,
+            LLamaSharpLlmOptions defaults,
             IReadOnlyList<ChatMessage> messages,
             LlmCompleteOptions? options,
             Func<LlmTextChunk, ValueTask> onChunk,

@@ -10,7 +10,7 @@ internal sealed class FakeAudioPlayService : IAudioPlayService
 
     public AudioOptionsBase Options { get; } = new TestAudioOptions();
     public bool IsPlaying { get; private set; }
-    public int CurrentQueueSize { get; private set; }
+    public int QueueSize { get; private set; }
     public AudioServiceState State => _started ? AudioServiceState.Active : AudioServiceState.Idle;
     public int StartCount { get; private set; }
     public int StopCount { get; private set; }
@@ -20,12 +20,12 @@ internal sealed class FakeAudioPlayService : IAudioPlayService
     public float Gain { get; private set; } = 1.0f;
     public bool Disposed { get; private set; }
 
-    public event EventHandler? OnPlaybackCompleted;
-    public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow { add { } remove { } }
-    public event EventHandler<AudioErrorEventArgs>? OnError { add { } remove { } }
-    public event EventHandler<AudioXrunEventArgs>? OnXrun { add { } remove { } }
+    public event EventHandler? PlaybackCompleted;
+    public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed { add { } remove { } }
+    public event EventHandler<AudioErrorEventArgs>? ErrorOccurred { add { } remove { } }
+    public event EventHandler<AudioXrunEventArgs>? XrunOccurred { add { } remove { } }
 
-    public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false) => [];
+    public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool includeAllBackends = false) => [];
     public int GetDefaultOutputDevice() => 0;
 
     public Task StartPlayingAsync(int deviceIndex = -1, CancellationToken cancellationToken = default)
@@ -40,7 +40,7 @@ internal sealed class FakeAudioPlayService : IAudioPlayService
     {
         _started = false;
         IsPlaying = false;
-        CurrentQueueSize = 0;
+        QueueSize = 0;
         StopCount++;
         return Task.CompletedTask;
     }
@@ -50,7 +50,7 @@ internal sealed class FakeAudioPlayService : IAudioPlayService
     public void ClearQueue()
     {
         IsPlaying = false;
-        CurrentQueueSize = 0;
+        QueueSize = 0;
         ClearQueueCount++;
     }
 
@@ -59,21 +59,21 @@ internal sealed class FakeAudioPlayService : IAudioPlayService
         droppedSamples = 0;
         Interlocked.Add(ref _enqueuedSamples, data.Length);
         IsPlaying = true;
-        CurrentQueueSize++;
+        QueueSize++;
         if (AutoCompletePlayback)
         {
-            CurrentQueueSize = 0;
+            QueueSize = 0;
             IsPlaying = false;
-            _ = Task.Run(() => OnPlaybackCompleted?.Invoke(this, EventArgs.Empty));
+            _ = Task.Run(() => PlaybackCompleted?.Invoke(this, EventArgs.Empty));
         }
         return true;
     }
 
     public void CompletePlayback()
     {
-        CurrentQueueSize = 0;
+        QueueSize = 0;
         IsPlaying = false;
-        OnPlaybackCompleted?.Invoke(this, EventArgs.Empty);
+        PlaybackCompleted?.Invoke(this, EventArgs.Empty);
     }
 
     public void SetPlaybackGain(float gain) => Gain = gain;

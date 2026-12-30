@@ -6,8 +6,8 @@ using VoiceBox.Core.Services.LLMService.Models;
 namespace VoiceBox.Assistant.Conversation;
 
 /// <summary>
-/// 基于 <see cref="ILLMService"/> 的默认滚动摘要压缩器。
-/// 使用无状态 <see cref="ILLMService.CompleteAsync"/>（关闭思考链、低温度），避免污染主对话会话的 KV Cache；
+/// 基于 <see cref="ILlmService"/> 的默认滚动摘要压缩器。
+/// 使用无状态 <see cref="ILlmService.CompleteAsync"/>（关闭思考链、低温度），避免污染主对话会话的 KV Cache；
 /// 推荐在多并发或本地小模型场景下传入独立轻量模型以消除资源竞争。
 /// </summary>
 public sealed class LlmConversationCompactor : IConversationCompactor
@@ -28,10 +28,10 @@ public sealed class LlmConversationCompactor : IConversationCompactor
         6. 用简洁的中文条目直接输出摘要正文，不要添加开场白或额外解释。
         """;
 
-    private readonly ILLMService _llm;
+    private readonly ILlmService _llm;
     private readonly string _systemPrompt;
 
-    public LlmConversationCompactor(ILLMService llm, string? systemPrompt = null)
+    public LlmConversationCompactor(ILlmService llm, string? systemPrompt = null)
     {
         _llm = llm ?? throw new ArgumentNullException(nameof(llm));
         _systemPrompt = string.IsNullOrWhiteSpace(systemPrompt) ? DefaultSystemPrompt : systemPrompt.Trim();

@@ -40,8 +40,8 @@ public sealed class ConversationMultiUserTests
         var alice = new ConversationUser("usr_alice", "张三", "owner", isAuthenticated: true);
         var bob = new ConversationUser("usr_bob", "李四", "member", isAuthenticated: true);
         await using IConversationSession aliceSession = new ConversationBuilder(llm)
-            .UseBoundUser(alice.UserId)
-            .UseUserIdentityContext()
+            .BindUser(alice.UserId)
+            .AddUserIdentityContext()
             .Build();
 
         // Act & Assert
@@ -73,8 +73,8 @@ public sealed class ConversationMultiUserTests
             });
         await using IConversationSession session = new ConversationBuilder(llm)
             .UseOptions(o => o.SystemPrompt = "基础助手提示。")
-            .UseBoundUser(malicious.UserId)
-            .UseUserIdentityContext()
+            .BindUser(malicious.UserId)
+            .AddUserIdentityContext()
             .Build();
 
         // Act
@@ -106,7 +106,7 @@ public sealed class ConversationMultiUserTests
 
         using var llmAlice = new SingleToolThenReplyLlmService("local__open_door", "{}", "已为你开门。");
         await using var aliceSession = (LlmToolConversationSession)new ConversationBuilder(llmAlice)
-            .UseBoundUser(alice.UserId)
+            .BindUser(alice.UserId)
             .UseTools(t =>
             {
                 t.AddTool(tool, owned: false);
@@ -118,7 +118,7 @@ public sealed class ConversationMultiUserTests
 
         using var llmBob = new SingleToolThenReplyLlmService("local__open_door", "{}", "权限不足无法开门。");
         await using var bobSession = (LlmToolConversationSession)new ConversationBuilder(llmBob)
-            .UseBoundUser(bob.UserId)
+            .BindUser(bob.UserId)
             .UseTools(t =>
             {
                 t.AddTool(tool, owned: false);
@@ -140,7 +140,7 @@ public sealed class ConversationMultiUserTests
         // Act: Background message carries originating UserId and Private default sensitivity.
         using var llmBg = new SingleToolThenReplyLlmService("local__async_report", "{}", "报告已生成。", preferBackground: true);
         await using var bgSession = (LlmToolConversationSession)new ConversationBuilder(llmBg)
-            .UseBoundUser(alice.UserId)
+            .BindUser(alice.UserId)
             .UseTools(t => t.AddTool(bgTool, owned: false))
             .Build();
         await bgSession.StartAsync();
@@ -176,11 +176,11 @@ public sealed class ConversationMultiUserTests
         var bob = new ConversationUser("usr_bob", "Bob", isAuthenticated: true);
 
         await using (var s1 = (LlmToolConversationSession)new ConversationBuilder(llm1)
-            .UseBoundUser(alice.UserId)
+            .BindUser(alice.UserId)
             .UseTools(t => t.AddToolProvider(sharedProvider, owned: false))
             .Build())
         await using (var s2 = (LlmToolConversationSession)new ConversationBuilder(llm2)
-            .UseBoundUser(bob.UserId)
+            .BindUser(bob.UserId)
             .UseTools(t => t.AddToolProvider(sharedProvider, owned: false))
             .Build())
         {
@@ -364,7 +364,7 @@ public sealed class ConversationMultiUserTests
         var llm = new RecordingToolLlmService(["ok"]);
 
         ConversationBuilder builder = new ConversationBuilder(llm)
-            .UseBoundUser("alice")
+            .BindUser("alice")
             .UseSnapshotStore(store, "bob");
 
         // Act & Assert
@@ -393,7 +393,7 @@ public sealed class ConversationMultiUserTests
         }
     }
 
-    private sealed class RecordingToolLlmService(string[] replies) : IStreamLLMService
+    private sealed class RecordingToolLlmService(string[] replies) : IStreamingLlmService
     {
         private int _index;
         public List<IReadOnlyList<ChatMessage>> RecordedPrompts { get; } = [];
@@ -420,7 +420,7 @@ public sealed class ConversationMultiUserTests
         public void Dispose() { }
     }
 
-    private sealed class SingleToolThenReplyLlmService(string toolName, string argsJson, string finalReply, bool preferBackground = false) : IToolCallingStreamLLMService
+    private sealed class SingleToolThenReplyLlmService(string toolName, string argsJson, string finalReply, bool preferBackground = false) : IToolCallingLlmService
     {
         private int _round;
 

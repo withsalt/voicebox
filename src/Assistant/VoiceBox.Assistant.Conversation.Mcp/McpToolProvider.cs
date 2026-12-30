@@ -155,7 +155,7 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
         if (!_started)
             throw new InvalidOperationException("The MCP tool provider is not started.");
         if (!_tools.TryGetValue(call.ToolId, out RegisteredTool? registered))
-            return ConversationToolResult.Failure(ConversationToolResultKind.ProtocolError, "unknown_mcp_tool");
+            return ConversationToolResult.FromKind(ConversationToolResultKind.ProtocolError, "unknown_mcp_tool");
 
         return await ExecuteMcpAsync(registered, call, cancellationToken).ConfigureAwait(false);
     }
@@ -286,7 +286,7 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
     {
         McpServerRegistration server = registered.Server;
         if (Encoding.UTF8.GetByteCount(call.Arguments.GetRawText()) > server.MaxArgumentBytes)
-            return ConversationToolResult.Failure(ConversationToolResultKind.ProtocolError, "arguments_too_large");
+            return ConversationToolResult.FromKind(ConversationToolResultKind.ProtocolError, "arguments_too_large");
 
         // The call owns its arguments, so the property values stay valid for the whole request.
         var arguments = new Dictionary<string, object?>(StringComparer.Ordinal);
@@ -317,7 +317,7 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
                         Name = registered.McpTool.ProtocolTool.Name,
                         Arguments = taskArguments,
                     },
-                    server.TaskPollingIntervalMs,
+                    checked((int)Math.Round(server.TaskPollingInterval.TotalMilliseconds)),
                     timeout.Token).ConfigureAwait(false);
             }
             else
@@ -335,8 +335,8 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
                 ConversationToolRisk.Destructive or
                 ConversationToolRisk.Privileged;
             return unknownOutcome
-                ? ConversationToolResult.Failure(ConversationToolResultKind.UnknownOutcome, "timeout")
-                : ConversationToolResult.Failure(ConversationToolResultKind.TimedOut, "timeout", isTransient: true);
+                ? ConversationToolResult.FromKind(ConversationToolResultKind.UnknownOutcome, "timeout")
+                : ConversationToolResult.FromKind(ConversationToolResultKind.TimedOut, "timeout", isTransient: true);
         }
         finally
         {
@@ -346,7 +346,7 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
 
         if (TryDescribeUnsupportedContent(result) is { } unsupported)
         {
-            return ConversationToolResult.Failure(
+            return ConversationToolResult.FromKind(
                 ConversationToolResultKind.UnsupportedCapability,
                 "unsupported_content_type",
                 structuredContentJson: unsupported);
@@ -360,11 +360,11 @@ public sealed class McpToolProvider : IConversationToolProvider, IConversationTo
         if (Encoding.UTF8.GetByteCount(text) > server.MaxResultBytes ||
             (structured is not null && Encoding.UTF8.GetByteCount(structured) > server.MaxResultBytes))
         {
-            return ConversationToolResult.Failure(ConversationToolResultKind.ProtocolError, "result_too_large");
+            return ConversationToolResult.FromKind(ConversationToolResultKind.ProtocolError, "result_too_large");
         }
 
         return result.IsError == true
-            ? ConversationToolResult.Failure(ConversationToolResultKind.ToolError, "mcp_tool_error", text, structured)
+            ? ConversationToolResult.FromKind(ConversationToolResultKind.ToolError, "mcp_tool_error", text, structured)
             : ConversationToolResult.Success(text, structured);
     }
 

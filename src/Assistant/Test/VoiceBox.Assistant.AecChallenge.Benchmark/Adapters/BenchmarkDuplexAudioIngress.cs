@@ -67,7 +67,7 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
         public AudioOptionsBase Options { get; }
         public bool IsRecording { get; private set; }
         public bool IsPlaying => _playbackHeld;
-        public int CurrentQueueSize
+        public int QueueSize
         {
             get
             {
@@ -78,7 +78,7 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
         public AudioServiceState State { get; private set; } = AudioServiceState.Idle;
         public bool EnableAec { get; set; } = true;
         public bool EnableDnr { get; set; }
-        public bool EnableHighPassFilter { get; set; }
+        public bool EnableHpf { get; set; }
         public float PlaybackGain { get; private set; } = 1;
 
         /// <summary>
@@ -141,27 +141,27 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
         }
         public int CaptureProcessorDelaySamples
             => EnableAec ? Math.Max(0, _aecService.DelaySamples) : 0;
-        public event Action<ReadOnlySpan<float>>? OnDataAvailable;
-        public event EventHandler? OnPlaybackCompleted;
-        public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow
+        public event Action<ReadOnlySpan<float>>? AudioCaptured;
+        public event EventHandler? PlaybackCompleted;
+        public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed
         {
             add { }
             remove { }
         }
-        public event EventHandler<AudioErrorEventArgs>? OnError
+        public event EventHandler<AudioErrorEventArgs>? ErrorOccurred
         {
             add { }
             remove { }
         }
-        public event EventHandler<AudioXrunEventArgs>? OnXrun
+        public event EventHandler<AudioXrunEventArgs>? XrunOccurred
         {
             add { }
             remove { }
         }
-        public event DuplexAudioFrameHandler? OnDuplexAudioFrame;
-        public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
+        public event DuplexAudioFrameHandler? DuplexFrameCaptured;
+        public event ProcessedCaptureFrameHandler? ProcessedCaptureFrameReady;
 
-        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false)
+        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool includeAllBackends = false)
             => [];
 
         public int GetDefaultInputDevice() => 0;
@@ -311,7 +311,7 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
             }
 
             if (wasPlaying && !_playbackHeld)
-                OnPlaybackCompleted?.Invoke(this, EventArgs.Empty);
+                PlaybackCompleted?.Invoke(this, EventArgs.Empty);
         }
 
         /// <summary>
@@ -425,7 +425,7 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
                 }
             }
             if (completed)
-                OnPlaybackCompleted?.Invoke(this, EventArgs.Empty);
+                PlaybackCompleted?.Invoke(this, EventArgs.Empty);
         }
 
         public void MarkPlaybackAudibleStop(long capturePosition)
@@ -534,7 +534,7 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
                 Timeline: timeline,
                 RenderTimeline: renderTimeline,
                 PlaybackGain: PlaybackGain);
-            OnDuplexAudioFrame?.Invoke(in duplex);
+            DuplexFrameCaptured?.Invoke(in duplex);
 
             if (!captureOutput.IsValid)
                 return range;
@@ -549,8 +549,8 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
                     int.MaxValue,
                     Math.Max(0, range.EndSampleExclusive - captureOutput.SourceRange.EndSampleExclusive))),
                 HasDiscontinuity: hasDiscontinuity || captureOutput.HasDiscontinuity);
-            OnProcessedCaptureFrame?.Invoke(in processed);
-            OnDataAvailable?.Invoke(processedAudio.Span);
+            ProcessedCaptureFrameReady?.Invoke(in processed);
+            AudioCaptured?.Invoke(processedAudio.Span);
             return range;
         }
 
@@ -586,8 +586,8 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
             Volatile.Write(ref _measuredOriginSample, end);
             var range = new CaptureRange(_streamEpoch, sequence, sequence, 0, end, _timeProvider.GetTimestamp());
             var processed = new ProcessedCaptureFrame(range, Options.SampleRate, Options.ChannelCount, audio, DelaySamples: 0, HasDiscontinuity: false);
-            OnProcessedCaptureFrame?.Invoke(in processed);
-            OnDataAvailable?.Invoke(audio);
+            ProcessedCaptureFrameReady?.Invoke(in processed);
+            AudioCaptured?.Invoke(audio);
         }
 
         public void FlushCaptureProcessorDelay()

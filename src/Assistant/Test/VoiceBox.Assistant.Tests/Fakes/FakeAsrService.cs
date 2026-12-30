@@ -4,7 +4,7 @@ using VoiceBox.Core.Services.ASRService.Models;
 
 namespace VoiceBox.Assistant.Tests.Fakes;
 
-internal sealed class FakeAsrService : IStreamASRService
+internal sealed class FakeAsrService : IStreamingAsrService
 {
     private readonly object _audioLock = new();
     private readonly List<float[]> _fedChunks = [];
@@ -50,7 +50,7 @@ internal sealed class FakeAsrService : IStreamASRService
             _fedChunks.Add(samples.ToArray());
     }
 
-    public async IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, [EnumeratorCancellation] CancellationToken ct = default)
+    public async IAsyncEnumerable<AsrResult> StreamResultsAsync(string sessionId, [EnumeratorCancellation] CancellationToken ct = default)
     {
         foreach (string preview in PreviewSnapshots)
         {

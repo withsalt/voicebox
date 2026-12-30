@@ -47,14 +47,14 @@ public sealed class PlaybackCoordinatorTests
             frontend.Output,
             startupGuard,
             NullLogger.Instance,
-            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = 0 },
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBuffer = TimeSpan.Zero, PlaybackPreRoll = TimeSpan.Zero },
             16000,
             1);
         using var runCancellation = new CancellationTokenSource();
         _ = coordinator.Start(runCancellation.Token);
 
         var streamStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        SpeechEnqueueResult submission = await coordinator.EnqueueAsync(ownerTurnId: 1, WaitForCancellationAsync(streamStarted), CancellationToken.None);
+        SpeechPlaybackHandle submission = await coordinator.EnqueueAsync(ownerTurnId: 1, WaitForCancellationAsync(streamStarted), CancellationToken.None);
         await streamStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(coordinator.StopOwnedPlayback(1));
@@ -69,7 +69,7 @@ public sealed class PlaybackCoordinatorTests
     public async Task StopOwnedPlayback_NeverStopsHostSpeechOrNewerTurn_WhileStopCurrentStopsHostSpeech()
     {
         // Acceptance gate §6.3 #2: owner-scoped StopOwnedPlayback(turnId) must NEVER stop host
-        // speech (ownerTurnId == null) or a newer turn, while reserved StopCurrentSpeechPlayback
+        // speech (ownerTurnId == null) or a newer turn, while reserved StopCurrentSpeech
         // stops whatever is active including host speech.
         var record = new FakeAudioRecordService();
         var play = new FakeAudioPlayService();
@@ -80,7 +80,7 @@ public sealed class PlaybackCoordinatorTests
             frontend.Output,
             startupGuard,
             NullLogger.Instance,
-            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = 0 },
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBuffer = TimeSpan.Zero, PlaybackPreRoll = TimeSpan.Zero },
             16000,
             1);
         using var runCancellation = new CancellationTokenSource();
@@ -88,7 +88,7 @@ public sealed class PlaybackCoordinatorTests
 
         // 1. Active host speech (ownerTurnId == null) must ignore StopOwnedPlayback(turnId).
         var hostStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        SpeechEnqueueResult hostSpeech = await coordinator.EnqueueAsync(ownerTurnId: null, WaitForCancellationAsync(hostStarted), CancellationToken.None);
+        SpeechPlaybackHandle hostSpeech = await coordinator.EnqueueAsync(ownerTurnId: null, WaitForCancellationAsync(hostStarted), CancellationToken.None);
         await hostStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Null(coordinator.ActiveOwnerTurnId);
@@ -96,13 +96,13 @@ public sealed class PlaybackCoordinatorTests
         Assert.Equal(PlaybackStopOutcome.NotOwned, coordinator.TryStopActivePlayback(expectedOwnerTurnId: 1));
         Assert.False(hostSpeech.Completion.IsCompleted);
 
-        // Reserved public StopCurrentSpeechPlayback stops host speech cleanly.
-        coordinator.StopCurrentSpeechPlayback();
+        // Reserved public StopCurrentSpeech stops host speech cleanly.
+        coordinator.StopCurrentSpeech();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => hostSpeech.Completion);
 
         // 2. Turn 2 active: a late StopOwnedPlayback(1) must NEVER kill Turn 2.
         var turn2Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        SpeechEnqueueResult turn2 = await coordinator.EnqueueAsync(ownerTurnId: 2, WaitForCancellationAsync(turn2Started), CancellationToken.None);
+        SpeechPlaybackHandle turn2 = await coordinator.EnqueueAsync(ownerTurnId: 2, WaitForCancellationAsync(turn2Started), CancellationToken.None);
         await turn2Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(2, coordinator.ActiveOwnerTurnId);
@@ -118,7 +118,7 @@ public sealed class PlaybackCoordinatorTests
     [Fact]
     public async Task ResponseCoordinator_UnrequestedProviderTimeout_PublishesFailureWhileExplicitCancelPublishesNonFailure()
     {
-        var options = new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = 0 };
+        var options = new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBuffer = TimeSpan.Zero, PlaybackPreRoll = TimeSpan.Zero };
         var record = new FakeAudioRecordService();
         var play = new FakeAudioPlayService();
         using var frontend = new SplitAssistantAudioFrontend(record, play);
@@ -228,14 +228,14 @@ public sealed class PlaybackCoordinatorTests
             output,
             startupGuard,
             NullLogger.Instance,
-            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = 0 },
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBuffer = TimeSpan.Zero, PlaybackPreRoll = TimeSpan.Zero },
             16000,
             1,
             onPlaybackStarted: turnId => { lock (startedTurns) startedTurns.Add(turnId); });
         using var runCts = new CancellationTokenSource();
         _ = coordinator.Start(runCts.Token);
 
-        SpeechEnqueueResult first = await coordinator.EnqueueAsync(ownerTurnId: 1, SingleDeltaAsync("第一段播报。"), CancellationToken.None);
+        SpeechPlaybackHandle first = await coordinator.EnqueueAsync(ownerTurnId: 1, SingleDeltaAsync("第一段播报。"), CancellationToken.None);
         Assert.True(output.PausedInEnqueue.Wait(TimeSpan.FromSeconds(5)));
 
         // Issue stop while writer is already inside TryEnqueue (before committing to device queue).
@@ -245,14 +245,14 @@ public sealed class PlaybackCoordinatorTests
         // Queue a second request before releasing the paused write to prove its first frame is never cleared.
         output.PauseOnAcceptedAttempt = false;
         output.AutoComplete = true;
-        SpeechEnqueueResult second = await coordinator.EnqueueAsync(ownerTurnId: 2, SingleDeltaAsync("第二段正常。"), CancellationToken.None);
+        SpeechPlaybackHandle second = await coordinator.EnqueueAsync(ownerTurnId: 2, SingleDeltaAsync("第二段正常。"), CancellationToken.None);
 
         output.ResumeEnqueue.Set();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
         await second.Completion.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal(0, output.CurrentQueueSize);
+        Assert.Equal(0, output.QueueSize);
         Assert.False(output.IsPlaying);
         Assert.True(output.ClearQueueCount >= 2);
         // Only the second request (turn 2) should have notified playback started; the stopped first write must not.
@@ -279,28 +279,28 @@ public sealed class PlaybackCoordinatorTests
             output,
             startupGuard,
             NullLogger.Instance,
-            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = prerollMs },
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBuffer = TimeSpan.Zero, PlaybackPreRoll = TimeSpan.FromMilliseconds(prerollMs) },
             16000,
             1);
         using var runCts = new CancellationTokenSource();
         _ = coordinator.Start(runCts.Token);
 
-        SpeechEnqueueResult failed = await coordinator.EnqueueAsync(ownerTurnId: 1, SingleDeltaAsync("测试失败。"), CancellationToken.None);
+        SpeechPlaybackHandle failed = await coordinator.EnqueueAsync(ownerTurnId: 1, SingleDeltaAsync("测试失败。"), CancellationToken.None);
         InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(() => failed.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal("simulated TTS stream fault", ex.Message);
         Assert.Equal(1, output.ClearQueueCount);
 
         // Now verify clean queue clearing when ClearQueue succeeds AND subsequent request works cleanly.
         output.ThrowOnNextClear = false;
-        SpeechEnqueueResult failedClean = await coordinator.EnqueueAsync(ownerTurnId: 2, SingleDeltaAsync("第二次失败。"), CancellationToken.None);
+        SpeechPlaybackHandle failedClean = await coordinator.EnqueueAsync(ownerTurnId: 2, SingleDeltaAsync("第二次失败。"), CancellationToken.None);
         InvalidOperationException ex2 = await Assert.ThrowsAsync<InvalidOperationException>(() => failedClean.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal("simulated TTS stream fault", ex2.Message);
-        Assert.Equal(0, output.CurrentQueueSize);
+        Assert.Equal(0, output.QueueSize);
         Assert.False(output.IsPlaying);
 
         tts.FailAfterFirstChunk = false;
         output.AutoComplete = true;
-        SpeechEnqueueResult recovered = await coordinator.EnqueueAsync(ownerTurnId: 3, SingleDeltaAsync("恢复播报。"), CancellationToken.None);
+        SpeechPlaybackHandle recovered = await coordinator.EnqueueAsync(ownerTurnId: 3, SingleDeltaAsync("恢复播报。"), CancellationToken.None);
         await recovered.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(1, output.EnqueuedAfterLastClear);
         await coordinator.StopAsync();
@@ -351,7 +351,7 @@ public sealed class PlaybackCoordinatorTests
     {
         var output = new ControllableAudioOutput { AutoComplete = false };
         var clock = new SteppingTimeProvider();
-        var options = new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = 0 };
+        var options = new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBuffer = TimeSpan.Zero, PlaybackPreRoll = TimeSpan.Zero };
         var startupGuard = new PlaybackStartupGuard(clock);
         using var playback = new SpeechPlaybackCoordinator(
             new FakeTtsService(),
@@ -365,11 +365,11 @@ public sealed class PlaybackCoordinatorTests
         using var runCts = new CancellationTokenSource();
         _ = playback.Start(runCts.Token);
 
-        SpeechEnqueueResult hostSpeech = await playback.EnqueueSpeechAsync("卡住设备。", SpeechPlaybackQueuePosition.Tail, CancellationToken.None);
+        SpeechPlaybackHandle hostSpeech = await playback.EnqueueSpeechAsync("卡住设备。", SpeechQueuePosition.Tail, CancellationToken.None);
         await clock.AdvanceUntilCompletedAsync(hostSpeech.Completion, step: TimeSpan.FromMilliseconds(50), maxSteps: 200);
 
         await Assert.ThrowsAsync<TimeoutException>(() => hostSpeech.Completion);
-        Assert.Equal(0, output.CurrentQueueSize);
+        Assert.Equal(0, output.QueueSize);
         Assert.False(output.IsPlaying);
         Assert.Equal(1, output.ClearQueueCount);
 
@@ -429,7 +429,7 @@ public sealed class PlaybackCoordinatorTests
         mailbox.RequestStop();
         mailbox.WaitForCompletion();
 
-        Assert.Equal(0, output.CurrentQueueSize);
+        Assert.Equal(0, output.QueueSize);
         Assert.False(output.IsPlaying);
         lock (observedMessages)
         {
@@ -458,7 +458,7 @@ public sealed class PlaybackCoordinatorTests
         public ManualResetEventSlim PausedInEnqueue { get; } = new(false);
         public ManualResetEventSlim ResumeEnqueue { get; } = new(false);
         public bool IsPlaying { get { lock (_lock) return _isPlaying; } }
-        public int CurrentQueueSize { get { lock (_lock) return _queueSize; } }
+        public int QueueSize { get { lock (_lock) return _queueSize; } }
         public int ClearQueueCount { get { lock (_lock) return _clearCount; } }
         public int EnqueuedAfterLastClear { get { lock (_lock) return _enqueuedAfterLastClear; } }
 
@@ -528,7 +528,7 @@ public sealed class PlaybackCoordinatorTests
         public void SetGain(float gain) { }
     }
 
-    private sealed class FaultingTtsService : IStreamTTSService
+    private sealed class FaultingTtsService : IStreamingTtsService
     {
         public bool FailAfterFirstChunk { get; set; }
         public int OutputSampleRate => 16000;
@@ -536,10 +536,10 @@ public sealed class PlaybackCoordinatorTests
         public IReadOnlyList<TtsVoice> ListVoices() => [];
         public TtsVoice? GetDefaultVoice() => null;
 
-        public Task<TtsResult> GetAudioAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
+        public Task<TtsResult> SynthesizeAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
             => Task.FromResult(new TtsResult { Samples = new float[320], SampleRate = OutputSampleRate, Channels = OutputChannels, Voice = "test" });
 
-        public async IAsyncEnumerable<TtsAudioChunk> GetStreamAudioAsync(
+        public async IAsyncEnumerable<TtsAudioChunk> SynthesizeStreamAsync(
             string text,
             TtsSynthesisOptions? options = null,
             [EnumeratorCancellation] CancellationToken ct = default)

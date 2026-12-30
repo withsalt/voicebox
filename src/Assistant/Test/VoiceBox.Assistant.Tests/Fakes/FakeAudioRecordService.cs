@@ -18,12 +18,12 @@ internal sealed class FakeAudioRecordService : IAudioRecordService
     public TaskCompletionSource<bool>? StartEntered { get; set; }
     public TaskCompletionSource<bool>? StartGate { get; set; }
 
-    public event Action<ReadOnlySpan<float>>? OnDataAvailable;
-    public bool HasDataAvailableSubscribers => OnDataAvailable is not null;
-    public event EventHandler<AudioErrorEventArgs>? OnError { add { } remove { } }
-    public event EventHandler<AudioXrunEventArgs>? OnXrun { add { } remove { } }
+    public event Action<ReadOnlySpan<float>>? AudioCaptured;
+    public bool HasDataAvailableSubscribers => AudioCaptured is not null;
+    public event EventHandler<AudioErrorEventArgs>? ErrorOccurred { add { } remove { } }
+    public event EventHandler<AudioXrunEventArgs>? XrunOccurred { add { } remove { } }
 
-    public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false) => [];
+    public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool includeAllBackends = false) => [];
     public int GetDefaultInputDevice() => 0;
 
     public async Task StartRecordingAsync(int deviceIndex = -1, CancellationToken cancellationToken = default)
@@ -52,7 +52,7 @@ internal sealed class FakeAudioRecordService : IAudioRecordService
 
         lock (_emitLock)
         {
-            Action<ReadOnlySpan<float>>? handler = OnDataAvailable;
+            Action<ReadOnlySpan<float>>? handler = AudioCaptured;
             if (handler is null)
                 return AudioSegment.Empty;
 

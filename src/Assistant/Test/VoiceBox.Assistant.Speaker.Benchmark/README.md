@@ -1,6 +1,6 @@
 # VoiceBox.Assistant.Speaker.Benchmark
 
-面向 `VoiceBox.Assistant` 在线声纹认证链路的客观基准评测工具，支持**双层评测（L1 组件层 + L2 真实 `VoiceAssistant` 端到端链路）**，面向真因果流式说话人验证模型（`IStreamSpeakerService`，默认 `VoiceBox.Speaker.Streaming`）进行跨版本、跨配置、跨阈值对比：
+面向 `VoiceBox.Assistant` 在线声纹认证链路的客观基准评测工具，支持**双层评测（L1 组件层 + L2 真实 `VoiceAssistant` 端到端链路）**，面向真因果流式说话人验证模型（`IStreamingSpeakerService`，默认 `VoiceBox.Speaker.Streaming`）进行跨版本、跨配置、跨阈值对比：
 
 1. 默认提供方：`--provider streaming`（`VoiceBox.Speaker.Streaming`，256 维真因果流式编码器 + 内置 AS-Norm 背景库，默认常规阈值 `3.00` / 高置信 `3.80`）
 2. 自定义模型与消融：支持 `--model-dir`、`--cohort`、`--window-ms`、`--threshold`、`--high-threshold`、`--disable-prior`、`--disable-session-adapt`

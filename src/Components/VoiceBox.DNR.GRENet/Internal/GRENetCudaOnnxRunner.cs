@@ -357,7 +357,7 @@ internal sealed class GRENetCudaOnnxRunner : IGRENetOnnxRunner
             tuning.AdditionalOptions["user_compute_stream"] = ((ulong)stream).ToString(CultureInfo.InvariantCulture);
         }
 
-        return OnnxSessionFactory.CreateCuda(options.GpuDeviceId, options.ThreadsNum, tuning, SessionPurpose.StaticShapes);
+        return OnnxSessionFactory.CreateCuda(options.GpuDeviceId, options.ThreadCount, tuning, SessionPurpose.StaticShapes);
     }
 
     private OrtIoBinding CreateBinding(int inputBank, int outputBank)

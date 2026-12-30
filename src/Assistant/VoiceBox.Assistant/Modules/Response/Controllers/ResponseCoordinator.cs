@@ -106,7 +106,7 @@ internal sealed class ResponseCoordinator : IDisposable
                 return new ResponseTurnResult(false);
             }
 
-            if (canEndContinuousConversation && AsrTextNormalizer.ContainsAnyPhrase(userText, _options.EndConversationKeywords))
+            if (canEndContinuousConversation && AsrTextNormalizer.ContainsAnyPhrase(userText, _options.Wakeup.EndConversationKeywords))
             {
                 _bargeInDecisionReset.ResetDecisionState();
                 _logger.LogInformation("Detected continuous-conversation termination phrase; returning to wake-word mode.");
@@ -117,7 +117,7 @@ internal sealed class ResponseCoordinator : IDisposable
             if (!IsCurrentOperation(operation))
                 throw new OperationCanceledException(ct);
 
-            AssistantSpeakerInfo speakerInfo = _userSlots.ResolveSpeakerInfo(userId);
+            AssistantUserIdentity speakerInfo = _userSlots.ResolveSpeakerInfo(userId);
             ConversationUser conversationUser = _userSlots.ResolveConversationUser(userId);
             TtsSynthesisOptions? ttsOptions = _userSlots.ResolveTtsOptions(userId);
             using UserSlotLease slotLease = await _userSlots.AcquireAdapterLeaseAsync(userId, ct).ConfigureAwait(false);
@@ -156,7 +156,7 @@ internal sealed class ResponseCoordinator : IDisposable
             if (!IsCurrentOperation(operation))
                 throw new OperationCanceledException(ct);
 
-            AssistantSpeakerInfo speakerInfo = _userSlots.ResolveSpeakerInfo(userId);
+            AssistantUserIdentity speakerInfo = _userSlots.ResolveSpeakerInfo(userId);
             TtsSynthesisOptions? ttsOptions = _userSlots.ResolveTtsOptions(userId);
             await PlayAndPublishCompletionAsync(
                 operation,
@@ -257,7 +257,7 @@ internal sealed class ResponseCoordinator : IDisposable
         ResponseOperation operation,
         ConversationResponseAdapter adapter,
         ConversationUser conversationUser,
-        AssistantSpeakerInfo speakerInfo,
+        AssistantUserIdentity speakerInfo,
         string userText,
         ReadOnlyMemory<float> audio,
         ConversationTurnMetadata metadata,
@@ -276,11 +276,11 @@ internal sealed class ResponseCoordinator : IDisposable
                 case ConversationTurnThinking thinkingDelta when !string.IsNullOrEmpty(thinkingDelta.Text):
                     if (!IsCurrentOperation(operation))
                         throw new OperationCanceledException(streamCancellation);
-                    _textStream.PublishAssistantText(new AssistantTextEventArgs
+                    _textStream.PublishResponseTextDelta(new ResponseTextDeltaEventArgs
                     {
-                        Delta = thinkingDelta.Text,
+                        Text = thinkingDelta.Text,
                         IsThinking = true,
-                        Speaker = speakerInfo,
+                        User = speakerInfo,
                     });
                     break;
                 case ConversationTurnText textDelta when !string.IsNullOrEmpty(textDelta.Text):
@@ -291,11 +291,11 @@ internal sealed class ResponseCoordinator : IDisposable
                             throw new OperationCanceledException(streamCancellation);
                     }
 
-                    _textStream.PublishAssistantText(new AssistantTextEventArgs
+                    _textStream.PublishResponseTextDelta(new ResponseTextDeltaEventArgs
                     {
-                        Delta = textDelta.Text,
+                        Text = textDelta.Text,
                         IsThinking = false,
-                        Speaker = speakerInfo,
+                        User = speakerInfo,
                     });
                     yield return new SpeakableTextDelta(
                         textDelta.Text,
@@ -322,17 +322,17 @@ internal sealed class ResponseCoordinator : IDisposable
 
     private async IAsyncEnumerable<SpeakableTextDelta> ReadBackgroundSpeakableTextAsync(
         ResponseOperation operation,
-        AssistantSpeakerInfo speakerInfo,
+        AssistantUserIdentity speakerInfo,
         string text,
         [EnumeratorCancellation] CancellationToken streamCancellation = default)
     {
         if (!await TryTransitionToSpeakingAsync(operation, streamCancellation).ConfigureAwait(false))
             throw new OperationCanceledException(streamCancellation);
-        _textStream.PublishAssistantText(new AssistantTextEventArgs
+        _textStream.PublishResponseTextDelta(new ResponseTextDeltaEventArgs
         {
-            Delta = text,
+            Text = text,
             IsThinking = false,
-            Speaker = speakerInfo,
+            User = speakerInfo,
         });
         yield return new SpeakableTextDelta(text);
     }

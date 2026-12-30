@@ -44,13 +44,13 @@ internal sealed class DuplexAssistantAudioFrontend : IAssistantAudioFrontend
 
     public event DuplexAudioFrameHandler? OnDuplexAudioFrame
     {
-        add => _audio.OnDuplexAudioFrame += value;
-        remove => _audio.OnDuplexAudioFrame -= value;
+        add => _audio.DuplexFrameCaptured += value;
+        remove => _audio.DuplexFrameCaptured -= value;
     }
 
     public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame
     {
-        add => _audio.OnProcessedCaptureFrame += value;
-        remove => _audio.OnProcessedCaptureFrame -= value;
+        add => _audio.ProcessedCaptureFrameReady += value;
+        remove => _audio.ProcessedCaptureFrameReady -= value;
     }
 }

@@ -89,15 +89,15 @@ internal static class VoiceBoxAssistantEndToEndRunner
             : SpeakerProfileEnrollmentRunner.DefaultCaptureDeviceName;
         using var ingress = new BenchmarkDuplexIngress(clockedAec, clock, captureDeviceName, SampleRate, channels: 1, holdPlayback: isBargeIn);
 
-        using var fireRedVad = new FireRedVoiceActivityDetectService(Options.Create(new FireRedVadOptions
+        using var fireRedVad = new FireRedVadService(Options.Create(new FireRedVadOptions
         {
             SampleRate = SampleRate,
             ChannelCount = 1,
             SampleFormat = SampleFormat.Float32,
             ExecutionProvider = OnnxExecutionProvider.Cpu,
-            ThreadsNum = 1,
+            ThreadCount = 1,
             SpeechThreshold = 0.55f,
-            MinSilenceFrame = 35,
+            MinSilenceFrames = 35,
         }));
         using var vad = new BootstrapVadWrapper(fireRedVad);
         using var asr = new BenchmarkStubAsrService();
@@ -113,8 +113,8 @@ internal static class VoiceBoxAssistantEndToEndRunner
         var probe = new VoiceAssistantBenchmarkProbe();
         probe.AttachCapturePosition(() => ingress.CurrentCaptureSamplePosition);
 
-        IStreamSpeakerService streamingEncoder = speaker as IStreamSpeakerService
-            ?? throw new NotSupportedException($"VoiceAssistant E2E requires IStreamSpeakerService (use --provider streaming), got '{speaker.GetType().Name}'.");
+        IStreamingSpeakerService streamingEncoder = speaker as IStreamingSpeakerService
+            ?? throw new NotSupportedException($"VoiceAssistant E2E requires IStreamingSpeakerService (use --provider streaming), got '{speaker.GetType().Name}'.");
 
         bool wantSpeakerCondDtd = isBargeIn
             && options.EnableSpeakerConditionedDtd
@@ -138,21 +138,21 @@ internal static class VoiceBoxAssistantEndToEndRunner
             .UseOptions(o =>
             {
                 o.MinSentenceChars = 1;
-                o.PlaybackTailBufferMs = 0;
-                o.PlaybackPrerollMs = 0;
-                o.ContinuousConversationEnabled = !isWakeup;
-                o.ContinuousConversationIdleTimeout = TimeSpan.FromSeconds(30);
+                o.PlaybackTailBuffer = TimeSpan.Zero;
+                o.PlaybackPreRoll = TimeSpan.Zero;
+                o.Wakeup.EnableContinuousConversation = !isWakeup;
+                o.Wakeup.IdleTimeout = TimeSpan.FromSeconds(30);
                 if (isBargeIn)
                 {
-                    o.ListeningMinDurationMs = 0;
+                    o.ListeningMinDuration = TimeSpan.Zero;
                     o.ListeningMinRms = 0;
                 }
                 o.Speaker.RegistryDirectory = registryDirectory;
-                o.Speaker.Threshold = speakerOpts.Threshold;
+                o.Speaker.Thresholds = speakerOpts.Thresholds;
                 if (options.MinimumSpeechMsOverride is > 0)
-                    o.Speaker.MinimumSpeechMs = options.MinimumSpeechMsOverride.Value;
+                    o.Speaker.MinSpeechDuration = TimeSpan.FromMilliseconds(options.MinimumSpeechMsOverride.Value);
                 if (options.DisableRecentOwnerPrior)
-                    o.Speaker.RecentSpeakerPriorMs = 0;
+                    o.Speaker.RecentSpeakerPriorWindow = TimeSpan.Zero;
                 o.Speaker.AsNormCohortPath = options.CohortPath;
             })
             .UseAudio(ingress)
@@ -160,7 +160,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
             .UseAsr(asr)
             .UseConversation(conversationFactory)
             .UseTts(tts)
-            .AddAcousticMetricsSource(clockedAec)
+            .AddAcousticMetrics(clockedAec)
             .AddSpeakerVerification(speaker);
 
         if (isBargeIn)
@@ -176,7 +176,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
 
         int rawKwsHits = 0;
         if (kws is not null)
-            kws.OnWakeup += (_, _) => Interlocked.Increment(ref rawKwsHits);
+            kws.WakeupDetected += (_, _) => Interlocked.Increment(ref rawKwsHits);
 
         int wakeupAuthCount = 0;
         long wakeupAuthSample = -1;
@@ -190,7 +190,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
         bool? warmupTurn1Matched = isWarmSession ? false : null;
         bool inWarmupPhase = isWarmSession;
         int targetTurnVadStarts = 0;
-        vad.OnSpeechStarted += (_, _) =>
+        vad.SpeechStarted += (_, _) =>
         {
             if (!Volatile.Read(ref inWarmupPhase))
                 Interlocked.Increment(ref targetTurnVadStarts);
@@ -218,9 +218,9 @@ internal static class VoiceBoxAssistantEndToEndRunner
                 Volatile.Write(ref lastUserSpokeSample, ingress.CurrentCaptureSamplePosition);
             }
         };
-        assistant.BargeInValidation += (_, args) =>
+        assistant.BargeInStateChanged += (_, args) =>
         {
-            if (args.Kind != BargeInValidationKind.Heard)
+            if (args.Stage != BargeInStage.Heard)
                 return;
             long pos = ingress.CurrentCaptureSamplePosition;
             if (Interlocked.Increment(ref bargeInAuthCount) == 1)
@@ -435,7 +435,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
             ChannelCount = 1,
             SampleFormat = SampleFormat.Float32,
             ExecutionProvider = OnnxExecutionProvider.Cpu,
-            ThreadsNum = 1,
+            ThreadCount = 1,
             EncoderModelPath = encoder,
             DecoderModelPath = decoder,
             JoinerModelPath = joiner,

@@ -84,7 +84,7 @@ internal sealed class BoundedPlaybackWriter
                 if (_timeProvider.GetElapsedTime(lastLogTicks, nowTicks) >= TimeSpan.FromSeconds(1))
                 {
                     lastLogTicks = nowTicks;
-                    _logger.LogWarning("播放队列已满, 等待消费后重试入队 ({QueueSize} queued, droppedAttempt={DroppedSamples}).", _playback.CurrentQueueSize, droppedSamples);
+                    _logger.LogWarning("播放队列已满, 等待消费后重试入队 ({QueueSize} queued, droppedAttempt={DroppedSamples}).", _playback.QueueSize, droppedSamples);
                 }
             }
 

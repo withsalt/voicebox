@@ -115,7 +115,7 @@ public sealed class WakeupSessionGateConcurrencyTests
         public int StopCount => Volatile.Read(ref _stopCount);
         public int FeedCount => Volatile.Read(ref _feedCount);
 
-        public event EventHandler<WakeupEventArgs>? OnWakeup;
+        public event EventHandler<WakeupEventArgs>? WakeupDetected;
 
         public void Start()
         {
@@ -131,7 +131,7 @@ public sealed class WakeupSessionGateConcurrencyTests
 
         public void FeedAudio(ReadOnlySpan<float> audioData) => Interlocked.Increment(ref _feedCount);
 
-        public void RaiseWakeup(WakeupEventArgs args) => OnWakeup?.Invoke(this, args);
+        public void RaiseWakeup(WakeupEventArgs args) => WakeupDetected?.Invoke(this, args);
 
         public void Dispose() { }
     }

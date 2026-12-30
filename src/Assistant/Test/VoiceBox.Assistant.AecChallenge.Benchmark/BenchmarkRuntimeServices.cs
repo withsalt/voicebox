@@ -212,7 +212,7 @@ internal sealed class BenchmarkClockedAecService : IAcousticEchoCancellationServ
     }
 }
 
-internal sealed class BenchmarkVadService : IVoiceActivityDetectService
+internal sealed class BenchmarkVadService : IVoiceActivityDetectionService
 {
     private int _bootstrapArmed;
     private AudioSegment _expectedBootstrapSegment;
@@ -220,10 +220,10 @@ internal sealed class BenchmarkVadService : IVoiceActivityDetectService
 
     public bool IsBootstrapConsumed => Volatile.Read(ref _bootstrapArmed) == 0;
 
-    public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
-    public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
-    public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
-    public event EventHandler<VadProbabilityEventArgs>? OnProbability
+    public event EventHandler<VadSpeechEventArgs>? SpeechEnded;
+    public event EventHandler<VadSpeechEventArgs>? SpeechStarted;
+    public event EventHandler<VadSpeechEventArgs>? Speaking;
+    public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated
     {
         add { }
         remove { }
@@ -246,9 +246,9 @@ internal sealed class BenchmarkVadService : IVoiceActivityDetectService
             segment == _expectedBootstrapSegment &&
             Interlocked.CompareExchange(ref _bootstrapArmed, 0, 1) == 1)
         {
-            OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, segment, segment, TimeSpan.Zero));
-            OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, segment, segment, TimeSpan.Zero));
-            OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, segment, AudioSegment.Empty, _bootstrapDuration));
+            SpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, segment, segment, TimeSpan.Zero));
+            Speaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, segment, segment, TimeSpan.Zero));
+            SpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, segment, AudioSegment.Empty, _bootstrapDuration));
         }
     }
 
@@ -263,7 +263,7 @@ internal sealed class BenchmarkVadService : IVoiceActivityDetectService
     }
 }
 
-internal sealed class BenchmarkAsrService : IStreamASRService
+internal sealed class BenchmarkAsrService : IStreamingAsrService
 {
     private long _session;
 
@@ -278,7 +278,7 @@ internal sealed class BenchmarkAsrService : IStreamASRService
     {
     }
 
-    public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default)
+    public IAsyncEnumerable<AsrResult> StreamResultsAsync(string sessionId, CancellationToken ct = default)
         => AsyncEnumerable.Empty<AsrResult>();
 
     public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
@@ -298,7 +298,7 @@ internal sealed class BenchmarkAsrService : IStreamASRService
     }
 }
 
-internal sealed class BenchmarkLlmService : IStreamLLMService
+internal sealed class BenchmarkLlmService : IStreamingLlmService
 {
     public Task<LlmCompletionResult> CompleteAsync(
         IReadOnlyList<ChatMessage> messages,
@@ -329,7 +329,7 @@ internal sealed class BenchmarkLlmService : IStreamLLMService
     }
 }
 
-internal sealed class BenchmarkTtsService : IStreamTTSService
+internal sealed class BenchmarkTtsService : IStreamingTtsService
 {
     private TaskCompletionSource _caseRelease = CompletedRelease();
 
@@ -346,7 +346,7 @@ internal sealed class BenchmarkTtsService : IStreamTTSService
 
     public TtsVoice? GetDefaultVoice() => new TtsVoice { Name = "benchmark" };
 
-    public Task<TtsResult> GetAudioAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
+    public Task<TtsResult> SynthesizeAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         float[] samples = new float[320];
@@ -359,7 +359,7 @@ internal sealed class BenchmarkTtsService : IStreamTTSService
         });
     }
 
-    public async IAsyncEnumerable<TtsAudioChunk> GetStreamAudioAsync(
+    public async IAsyncEnumerable<TtsAudioChunk> SynthesizeStreamAsync(
         string text,
         TtsSynthesisOptions? options = null,
         [EnumeratorCancellation] CancellationToken ct = default)

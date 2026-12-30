@@ -1,4 +1,4 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
 using VoiceBox.Assistant.Conversation.Internal.Tools;
@@ -8,9 +8,9 @@ using VoiceBox.Core.Services.LLMService.Models;
 namespace VoiceBox.Assistant.Conversation.Internal.Execution;
 
 /// <summary>Runs one model round and maps the provider-neutral structured LLM contract into executor events.</summary>
-internal sealed class StructuredLlmTurnClient(IToolCallingStreamLLMService service)
+internal sealed class StructuredLlmTurnClient(IToolCallingLlmService service)
 {
-    private readonly IToolCallingStreamLLMService _service = service ?? throw new ArgumentNullException(nameof(service));
+    private readonly IToolCallingLlmService _service = service ?? throw new ArgumentNullException(nameof(service));
 
     public async IAsyncEnumerable<ModelTurnEvent> RunAsync(
         IReadOnlyList<ChatMessage> transcript,

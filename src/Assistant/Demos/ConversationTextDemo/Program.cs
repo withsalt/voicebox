@@ -1,4 +1,4 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using VoiceBox.Assistant.Conversation;
@@ -25,7 +25,7 @@ internal static class Program
         }
 
         using var loggerFactory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Warning));
-        using IStreamLLMService llm = CreateLlm(loggerFactory);
+        using IStreamingLlmService llm = CreateLlm(loggerFactory);
         var memory = new NameMemoryContextProvider();
 
         await using IConversationSession conversation = new ConversationBuilder(llm)
@@ -114,7 +114,7 @@ internal static class Program
         Console.WriteLine();
     }
 
-    private static IStreamLLMService CreateLlm(ILoggerFactory loggerFactory)
+    private static IStreamingLlmService CreateLlm(ILoggerFactory loggerFactory)
     {
         string? apiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
         if (string.IsNullOrWhiteSpace(apiKey))
@@ -126,8 +126,8 @@ internal static class Program
         string baseUrl = GetRequiredEnvironmentVariable("OPENAI_BASE_URL");
         string model = GetRequiredEnvironmentVariable("OPENAI_MODEL");
         Console.WriteLine($"[OpenAI] {baseUrl} (model={model})");
-        return new OpenAILLMService(
-            Options.Create(new OpenAILLMOptions
+        return new OpenAILlmService(
+            Options.Create(new OpenAILlmOptions
             {
                 ApiKey = apiKey,
                 Endpoint = new Uri(baseUrl),
@@ -137,7 +137,7 @@ internal static class Program
                 Temperature = 0.7f,
                 TopP = 0.9f,
             }),
-            loggerFactory.CreateLogger<OpenAILLMService>());
+            loggerFactory.CreateLogger<OpenAILlmService>());
     }
 
     private static string GetRequiredEnvironmentVariable(string name)
@@ -178,7 +178,7 @@ internal static class Program
     }
 
     /// <summary>无外部依赖的演示模型: 复述输入并说明本轮看到了哪些背景。</summary>
-    private sealed class EchoLlmService : IStreamLLMService
+    private sealed class EchoLlmService : IStreamingLlmService
     {
         public Task<LlmCompletionResult> CompleteAsync(
             IReadOnlyList<ChatMessage> messages,

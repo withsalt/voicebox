@@ -341,8 +341,8 @@ internal static class SpeakerProfileEnrollmentRunner
         int windowSamples,
         int hopSamples)
     {
-        if (speaker is not IStreamSpeakerService encoder)
-            throw new NotSupportedException($"Benchmark enrollment requires IStreamSpeakerService, got '{speaker.GetType().Name}'.");
+        if (speaker is not IStreamingSpeakerService encoder)
+            throw new NotSupportedException($"Benchmark enrollment requires IStreamingSpeakerService, got '{speaker.GetType().Name}'.");
 
         int minSamples = Math.Max(encoder.FrameLengthSamples + encoder.FrameShiftSamples, SampleRate * 240 / 1000);
         if (processed.Length < minSamples)
@@ -370,8 +370,8 @@ internal static class SpeakerProfileEnrollmentRunner
         int hopSamples,
         int maxCount)
     {
-        if (speaker is not IStreamSpeakerService encoder)
-            throw new NotSupportedException($"Benchmark enrollment requires IStreamSpeakerService, got '{speaker.GetType().Name}'.");
+        if (speaker is not IStreamingSpeakerService encoder)
+            throw new NotSupportedException($"Benchmark enrollment requires IStreamingSpeakerService, got '{speaker.GetType().Name}'.");
 
         var streamingResults = new List<float[]>();
         int minSlice = Math.Max(encoder.FrameLengthSamples + encoder.FrameShiftSamples, SampleRate / 2);
@@ -537,7 +537,7 @@ internal static class SpeakerProfileEnrollmentRunner
         return mean.Length == 0 ? float.NaN : speaker.CompareEmbeddings(segments[excluded].Embedding, mean);
     }
 
-    private static void TryAddStreaming(IStreamSpeakerService encoder, ReadOnlySpan<float> slice, List<float[]> results)
+    private static void TryAddStreaming(IStreamingSpeakerService encoder, ReadOnlySpan<float> slice, List<float[]> results)
     {
         try
         {

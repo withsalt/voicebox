@@ -14,12 +14,12 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws
     /// 单实例 + 单流式: 同一时刻只处理一路 16kHz/mono/float32 ([-1, 1]) 音频。
     /// <para>
     /// 流程: FeedAudio -> kaldi fbank 特征 -> zipformer encoder (chunk_size=45/shift=32) ->
-    /// modified beam-search + Aho-Corasick context graph -> 命中关键词 -> 触发 OnWakeup 事件。
+    /// modified beam-search + Aho-Corasick context graph -> 命中关键词 -> 触发 WakeupDetected 事件。
     /// </para>
     /// </summary>
     public sealed class SherpaOnnxKwsService : IWakeupService
     {
-        public event EventHandler<WakeupEventArgs>? OnWakeup;
+        public event EventHandler<WakeupEventArgs>? WakeupDetected;
 
         private readonly SherpaOnnxKwsOptions _options;
         private readonly ILogger<SherpaOnnxKwsService> _logger;
@@ -99,7 +99,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws
 
             int unkId = _symbols.TryGetId("<unk>", out int u) ? u : -1;
             _decoder = new TransducerKeywordDecoder(
-                _model, _options.MaxActivePaths, _options.NumTrailingBlanks, unkId,
+                _model, _options.MaxActivePaths, _options.TrailingBlankCount, unkId,
                 _options.EmitImmediately);
 
             _fbank = new OnlineKaldiFbank();
@@ -115,7 +115,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws
                 "SherpaOnnxKws initialized: keywords={Count} [{Names}], threshold={Threshold}, " +
                 "beam={Beam}, num_trailing_blanks={Trailing}, chunk_size={Chunk}, chunk_shift={Shift}",
                 encoded.Count, string.Join(", ", encoded.Select(e => e.Phrase)),
-                _options.KeywordsThreshold, _options.MaxActivePaths, _options.NumTrailingBlanks,
+                _options.KeywordsThreshold, _options.MaxActivePaths, _options.TrailingBlankCount,
                 _model.ChunkSize, _model.ChunkShift);
         }
 
@@ -196,7 +196,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws
                     if (absFrameStart + _model.ChunkSize > framesReady) break;
 
                     int chunkFrames = _model.ChunkSize;
-                    int featDim = _model.FeatureDim;
+                    int featDim = _model.FeatureDimension;
                     float[] features = new float[chunkFrames * featDim];
                     _fbank.CopyFrames(absFrameStart, chunkFrames, features);
 
@@ -348,7 +348,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws
 
         private void DispatchEvents(List<WakeupEventArgs> events)
         {
-            var handler = OnWakeup;
+            var handler = WakeupDetected;
             if (handler == null) return;
             foreach (var args in events)
             {
@@ -358,7 +358,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "OnWakeup handler exception for keyword '{Keyword}'", args.Keyword);
+                    _logger.LogWarning(ex, "WakeupDetected handler exception for keyword '{Keyword}'", args.Keyword);
                 }
             }
         }

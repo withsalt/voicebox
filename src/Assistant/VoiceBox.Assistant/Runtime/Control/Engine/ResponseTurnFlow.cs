@@ -74,10 +74,10 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
 
         // Refresh continuous-conversation activity for non-spoken replies completing in Thinking.
         engine.CommitStateOnly(updated, notifyWakeupActivity: current.ConversationState == AssistantState.Thinking);
-        deps.Events.PublishAssistantResponseGenerated(new AssistantResponseGeneratedEventArgs
+        deps.Events.PublishResponseGenerated(new ResponseGeneratedEventArgs
         {
             Text = text,
-            Speaker = deps.UserSlots.ResolveSpeakerInfo(current.ActiveUserId),
+            User = deps.UserSlots.ResolveSpeakerInfo(current.ActiveUserId),
         });
         return new ControlVerdict(Accepted: true, StateChanged: false);
     }
@@ -89,8 +89,8 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
             return ControlVerdict.Rejected;
 
         bool wasBackgroundTurn = current.AuthSource == TurnUserAuthSource.BackgroundOwner;
-        AssistantSpeakerInfo speaker = deps.UserSlots.ResolveSpeakerInfo(current.ActiveUserId);
-        // Bug #4 fix + EO-11: commit Idle and reopen turn resources before publishing AssistantReplied,
+        AssistantUserIdentity speaker = deps.UserSlots.ResolveSpeakerInfo(current.ActiveUserId);
+        // Bug #4 fix + EO-11: commit Idle and reopen turn resources before publishing ResponsePlayed,
         // StateChanged(Speaking -> Idle), and any trailing WakeModeChanged.
         engine.CommitStateOnly(idle, notifyWakeupActivity: !wasBackgroundTurn);
         WakeupTimeoutDecision wakeDecision = engine.CompleteTurnState(
@@ -98,11 +98,11 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
             endConversationRequested: false,
             wasActiveTurn: true,
             suppressBackgroundDrain: wasBackgroundTurn);
-        deps.Events.PublishAssistantReplied(new AssistantReplyEventArgs
+        deps.Events.PublishResponsePlayed(new ResponsePlayedEventArgs
         {
             Text = text,
             Elapsed = elapsed,
-            Speaker = speaker,
+            User = speaker,
         });
         deps.Events.PublishStateChanged(AssistantState.Speaking, AssistantState.Idle);
         engine.PublishTurnCompletionWakeMode(wakeDecision);
@@ -167,7 +167,7 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
         bool operationAdmitted = true;
         try
         {
-            bool canEndContinuous = deps.Options.ContinuousConversationEnabled && deps.Wakeup?.Mode == AssistantWakeMode.ContinuousConversation;
+            bool canEndContinuous = deps.Options.Wakeup.EnableContinuousConversation && deps.Wakeup?.Mode == AssistantWakeMode.ContinuousConversation;
             ResponseTurnResult result = await deps.Responses.RunRecognizedTextTurnAsync(
                 turnId,
                 userId,

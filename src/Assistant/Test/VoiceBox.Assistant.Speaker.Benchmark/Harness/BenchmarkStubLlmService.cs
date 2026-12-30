@@ -4,7 +4,7 @@ using VoiceBox.Core.Services.LLMService.Models;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 
-internal sealed class BenchmarkStubLlmService : IStreamLLMService
+internal sealed class BenchmarkStubLlmService : IStreamingLlmService
 {
     public Task<LlmCompletionResult> CompleteAsync(IReadOnlyList<ChatMessage> messages, LlmCompleteOptions? options = null, CancellationToken ct = default)
     {

@@ -18,14 +18,14 @@ namespace VoiceBox.Assistant.Composition.Wiring.Models;
 internal sealed class VoiceAssistantBuildContext
 {
     public required IAssistantAudioFrontend Audio { get; init; }
-    public required IVoiceActivityDetectService TurnBoundary { get; init; }
-    public required IStreamASRService Recognition { get; init; }
+    public required IVoiceActivityDetectionService TurnBoundary { get; init; }
+    public required IStreamingAsrService Recognition { get; init; }
     public IConversationSession? Conversation { get; init; }
     public IConversationSessionFactory? ConversationFactory { get; init; }
-    public required IStreamTTSService SpeechSynthesis { get; init; }
+    public required IStreamingTtsService SpeechSynthesis { get; init; }
     public IWakeupService? Wakeup { get; init; }
     public ISpeakerService? Speaker { get; init; }
-    public IAcousticProcessingMetricsSource? AcousticDiagnostics { get; init; }
+    public IAcousticProcessingMetricsSource? AcousticMetrics { get; init; }
     public required VoiceAssistantOptions Options { get; init; }
     public AssistantTuning Tuning { get; init; } = AssistantTuning.Default;
     public bool BargeInEnabled { get; init; }

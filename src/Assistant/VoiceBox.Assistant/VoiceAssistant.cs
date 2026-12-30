@@ -58,19 +58,19 @@ namespace VoiceBox.Assistant
         public AssistantWakeMode WakeMode => _wakeup?.Mode ?? AssistantWakeMode.Disabled;
 
         /// <summary>当前活跃或焦点用户的只读身份；开启声纹且处于待唤醒无人焦点状态时为 null。</summary>
-        public AssistantSpeakerInfo? ActiveUser => _userSlots.ActiveUser;
+        public AssistantUserIdentity? ActiveUser => _userSlots.ActiveUser;
 
         /// <summary>本次运行加载的全部静态用户槽档案（未开声纹为默认用户槽；开启声纹为全部已启用注册声纹用户）。</summary>
         public IReadOnlyList<AssistantUserProfile> RegisteredUsers => _userSlots.RegisteredUsers;
 
         /// <summary>
         /// Enqueues text for speech using the assistant's global TTS configuration. The returned
-        /// completion task finishes after the request has been fully played or cancelled. Queue
-        /// placement affects only requests that are waiting and never interrupts current playback.
+        /// handle's completion task finishes after the request has been fully played or cancelled.
+        /// Queue placement affects only requests that are waiting and never interrupts current playback.
         /// </summary>
-        public ValueTask<SpeechEnqueueResult> EnqueueSpeechAsync(
+        public ValueTask<SpeechPlaybackHandle> EnqueueSpeechAsync(
             string text,
-            SpeechPlaybackQueuePosition queuePosition = SpeechPlaybackQueuePosition.Tail,
+            SpeechQueuePosition queuePosition = SpeechQueuePosition.Tail,
             CancellationToken cancellationToken = default)
         {
             _lifecycle.ThrowIfDisposed();
@@ -81,10 +81,10 @@ namespace VoiceBox.Assistant
         /// Stops only the speech request currently playing. Pending requests remain queued and
         /// playback continues with the next request. Does nothing when no request is active.
         /// </summary>
-        public void StopCurrentSpeechPlayback()
+        public void StopCurrentSpeech()
         {
             _lifecycle.ThrowIfDisposed();
-            _speechPlayback.StopCurrentSpeechPlayback();
+            _speechPlayback.StopCurrentSpeech();
         }
 
         public event EventHandler<AssistantStateChangedEventArgs>? StateChanged
@@ -123,10 +123,10 @@ namespace VoiceBox.Assistant
             remove => _events.UserSpoke -= value;
         }
 
-        public event EventHandler<BargeInValidationEventArgs>? BargeInValidation
+        public event EventHandler<BargeInStateChangedEventArgs>? BargeInStateChanged
         {
-            add => _events.BargeInValidation += value;
-            remove => _events.BargeInValidation -= value;
+            add => _events.BargeInStateChanged += value;
+            remove => _events.BargeInStateChanged -= value;
         }
 
         public event EventHandler<AssistantFaultedEventArgs>? Faulted
@@ -135,25 +135,25 @@ namespace VoiceBox.Assistant
             remove => _events.Faulted -= value;
         }
 
-        public event EventHandler<AssistantTextEventArgs>? AssistantText
+        public event EventHandler<ResponseTextDeltaEventArgs>? ResponseTextDelta
         {
-            add => _events.AssistantText += value;
-            remove => _events.AssistantText -= value;
+            add => _events.ResponseTextDelta += value;
+            remove => _events.ResponseTextDelta -= value;
         }
 
-        public event EventHandler<AssistantResponseGeneratedEventArgs>? AssistantResponseGenerated
+        public event EventHandler<ResponseGeneratedEventArgs>? ResponseGenerated
         {
-            add => _events.AssistantResponseGenerated += value;
-            remove => _events.AssistantResponseGenerated -= value;
+            add => _events.ResponseGenerated += value;
+            remove => _events.ResponseGenerated -= value;
         }
 
-        public event EventHandler<AssistantReplyEventArgs>? AssistantReplied
+        public event EventHandler<ResponsePlayedEventArgs>? ResponsePlayed
         {
-            add => _events.AssistantReplied += value;
-            remove => _events.AssistantReplied -= value;
+            add => _events.ResponsePlayed += value;
+            remove => _events.ResponsePlayed -= value;
         }
 
-        /// <summary>当前活跃/焦点用户槽发生切换时发布（严格先于新用户本轮的 UserSpeaking / UserSpoke / AssistantText）。</summary>
+        /// <summary>当前活跃/焦点用户槽发生切换时发布（严格先于新用户本轮的 UserSpeaking / UserSpoke / ResponseTextDelta）。</summary>
         public event EventHandler<ActiveUserChangedEventArgs>? ActiveUserChanged
         {
             add => _events.ActiveUserChanged += value;

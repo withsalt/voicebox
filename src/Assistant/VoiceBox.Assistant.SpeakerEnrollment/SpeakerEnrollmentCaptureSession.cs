@@ -16,7 +16,7 @@ namespace VoiceBox.Assistant.SpeakerEnrollment;
 internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
 {
     private readonly IAudioDuplexService _audio;
-    private readonly IVoiceActivityDetectService _vad;
+    private readonly IVoiceActivityDetectionService _vad;
     private readonly int _speakerSampleRate;
     private readonly SpeakerEnrollmentOptions _options;
     private readonly ISpeakerEnrollmentStimulusPlayer? _stimulus;
@@ -34,7 +34,7 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
 
     public SpeakerEnrollmentCaptureSession(
         IAudioDuplexService audio,
-        IVoiceActivityDetectService vad,
+        IVoiceActivityDetectionService vad,
         int speakerSampleRate,
         SpeakerEnrollmentOptions options,
         ISpeakerEnrollmentStimulusPlayer? stimulus,
@@ -59,8 +59,8 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
     {
         if (_subscriptionsAttached)
             return;
-        _audio.OnDuplexAudioFrame += OnDuplexFrame;
-        _vad.OnProbability += OnProbability;
+        _audio.DuplexFrameCaptured += OnDuplexFrame;
+        _vad.ProbabilityUpdated += OnProbability;
         _collector.Progress += OnCollectorProgress;
         _subscriptionsAttached = true;
     }
@@ -146,8 +146,8 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
 
         if (_subscriptionsAttached)
         {
-            _audio.OnDuplexAudioFrame -= OnDuplexFrame;
-            _vad.OnProbability -= OnProbability;
+            _audio.DuplexFrameCaptured -= OnDuplexFrame;
+            _vad.ProbabilityUpdated -= OnProbability;
             _subscriptionsAttached = false;
         }
 

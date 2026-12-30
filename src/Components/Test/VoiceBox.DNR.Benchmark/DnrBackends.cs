@@ -174,7 +174,7 @@ namespace VoiceBox.DNR.Benchmark
             switch (spec.Kind)
             {
                 case DnrKind.DeepFilterNet:
-                    return new StreamingDnrEngine(new DeepFilterNetDNRService(Options.Create(new DeepFilterNetOptions
+                    return new StreamingDnrEngine(new DeepFilterNetDnrService(Options.Create(new DeepFilterNetOptions
                     {
                         SampleRate = sampleRate,
                         ChannelCount = 1,
@@ -182,7 +182,7 @@ namespace VoiceBox.DNR.Benchmark
                     })), spec.Label);
 
                 case DnrKind.DpdfNet:
-                    return new StreamingDnrEngine(new DPDFNetDNRService(Options.Create(new DPDFNetOptions
+                    return new StreamingDnrEngine(new DPDFNetDnrService(Options.Create(new DPDFNetOptions
                     {
                         SampleRate = sampleRate,
                         ChannelCount = 1,
@@ -192,7 +192,7 @@ namespace VoiceBox.DNR.Benchmark
                     })), spec.Label);
 
                 case DnrKind.Hush:
-                    return new StreamingDnrEngine(new HushDNRService(Options.Create(new HushOptions
+                    return new StreamingDnrEngine(new HushDnrService(Options.Create(new HushOptions
                     {
                         SampleRate = sampleRate,
                         ChannelCount = 1,
@@ -200,7 +200,7 @@ namespace VoiceBox.DNR.Benchmark
                     })), spec.Label);
 
                 case DnrKind.RNNoise:
-                    return new StreamingDnrEngine(new RNNoiseDNRService(Options.Create(new RNNoiseOptions
+                    return new StreamingDnrEngine(new RNNoiseDnrService(Options.Create(new RNNoiseOptions
                     {
                         SampleRate = sampleRate,   // 库内部重采样到 48k 跑 RNNoise 再回该率
                         ChannelCount = 1,

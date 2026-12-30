@@ -29,7 +29,7 @@ namespace VoiceBox.AEC.DFSMN.Internal
         private readonly string[] _outputNames;
         private readonly string[]? _outputNamesWithVad;
 
-        public int FeatureDim => _featureDim;
+        public int FeatureDimension => _featureDim;
         public int MaskBins => _maskBins;
         public bool HasVadProbabilities => _outputNamesWithVad is not null;
 

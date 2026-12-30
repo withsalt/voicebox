@@ -23,7 +23,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
 
     private readonly object _gate = new();
     private readonly BoundedPlaybackQueue _queue = new(QueueCapacity);
-    private readonly IStreamTTSService _tts;
+    private readonly IStreamingTtsService _tts;
     private readonly TtsSynthesisOptions? _ttsOptions;
     private readonly IAssistantAudioOutput _audioOutput;
     private readonly PlaybackStartupGuard _startupGuard;
@@ -48,7 +48,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
     private bool _disposed;
 
     public SpeechPlaybackCoordinator(
-        IStreamTTSService tts,
+        IStreamingTtsService tts,
         IAssistantAudioOutput audioOutput,
         PlaybackStartupGuard startupGuard,
         ILogger logger,
@@ -88,7 +88,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    public bool IsPlaybackActive => _audioOutput.IsPlaying || _audioOutput.CurrentQueueSize > 0;
+    public bool IsPlaybackActive => _audioOutput.IsPlaying || _audioOutput.QueueSize > 0;
 
     /// <summary>True while an unowned host speech request (<c>OwnerTurnId == null</c>) is active.</summary>
     public bool IsUnownedPlaybackActive => Volatile.Read(ref _activeUnownedPlayback) != 0;
@@ -127,11 +127,11 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             throw new ArgumentOutOfRangeException(nameof(turnId));
         ArgumentNullException.ThrowIfNull(text);
 
-        SpeechEnqueueResult submission = await EnqueueAsync(
+        SpeechPlaybackHandle submission = await EnqueueAsync(
             turnId,
             text,
             cancellationToken,
-            SpeechPlaybackQueuePosition.Tail,
+            SpeechQueuePosition.Tail,
             ttsOptions).ConfigureAwait(false);
         Task<string> completion = (Task<string>)submission.Completion;
         try
@@ -144,22 +144,22 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         }
     }
 
-    public async ValueTask<SpeechEnqueueResult> EnqueueSpeechAsync(string text, SpeechPlaybackQueuePosition queuePosition, CancellationToken cancellationToken)
+    public async ValueTask<SpeechPlaybackHandle> EnqueueSpeechAsync(string text, SpeechQueuePosition queuePosition, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(text);
         cancellationToken.ThrowIfCancellationRequested();
         return await EnqueueAsync(ownerTurnId: null, ToTextStream(text, cancellationToken), cancellationToken, queuePosition).ConfigureAwait(false);
     }
 
-    public async ValueTask<SpeechEnqueueResult> EnqueueAsync(
+    public async ValueTask<SpeechPlaybackHandle> EnqueueAsync(
         long? ownerTurnId,
         IAsyncEnumerable<SpeakableTextDelta> text,
         CancellationToken cancellationToken,
-        SpeechPlaybackQueuePosition queuePosition = SpeechPlaybackQueuePosition.Tail,
+        SpeechQueuePosition queuePosition = SpeechQueuePosition.Tail,
         TtsSynthesisOptions? ttsOptions = null)
     {
         ArgumentNullException.ThrowIfNull(text);
-        if (queuePosition is not SpeechPlaybackQueuePosition.Head and not SpeechPlaybackQueuePosition.Tail)
+        if (queuePosition is not SpeechQueuePosition.Head and not SpeechQueuePosition.Tail)
             throw new ArgumentOutOfRangeException(nameof(queuePosition), queuePosition, null);
 
         CancellationToken runToken;
@@ -174,10 +174,10 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         SpeechPlaybackRequest request = await _queue
             .EnqueueAsync(ownerTurnId, text, cancellationToken, runToken, queuePosition, ttsOptions)
             .ConfigureAwait(false);
-        return new SpeechEnqueueResult(request.RequestId, request.CompletionSource.Task);
+        return new SpeechPlaybackHandle(request.RequestId, request.CompletionSource.Task);
     }
 
-    public void StopCurrentSpeechPlayback()
+    public void StopCurrentSpeech()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
         if (TryStopActivePlayback(expectedOwnerTurnId: null) == PlaybackStopOutcome.Stopped)
@@ -397,8 +397,8 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             _audioOutput,
             _logger,
             _options.MinSentenceChars,
-            _options.PlaybackTailBufferMs,
-            _options.PlaybackPrerollMs,
+            checked((int)Math.Round(_options.PlaybackTailBuffer.TotalMilliseconds)),
+            checked((int)Math.Round(_options.PlaybackPreRoll.TotalMilliseconds)),
             _resampler,
             request.OwnerTurnId,
             _onPlaybackStarted,
@@ -407,7 +407,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             request,
             _timeProvider,
             _startupGuard,
-            _options.BargeIn.StartupGuardMs);
+            checked((int)Math.Round(_options.BargeIn.StartupGuard.TotalMilliseconds)));
         try
         {
             return await pump.RunAsync(request.Text, cancellationToken).ConfigureAwait(false);

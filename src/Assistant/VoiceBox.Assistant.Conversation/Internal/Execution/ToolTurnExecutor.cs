@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -57,7 +57,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
         _backgroundOutput = backgroundOutput ?? throw new ArgumentNullException(nameof(backgroundOutput));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _announcements = options.Announcements;
-        _maxInTurnToolResultBytes = options.MaxInTurnToolResultBytes;
+        _maxInTurnToolResultBytes = options.MaxInTurnResultBytes;
         _toolChoice = options.ToolChoice;
         _choicePolicy = options.ToolChoicePolicy;
         _batches = new ToolBatchExecutor(runtime, context, options, logger);
@@ -248,7 +248,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                     .ExecuteAsync(context.TurnId, context.User, calls, blocklist, cancellationToken)
                     .ConfigureAwait(false);
                 toolTranscript.Add(callMessage ?? CreateToolCallMessage(calls));
-                // 当轮续推受 MaxInTurnToolResultBytes 与 MaxContextTokens 双重约束；持久副本保留原始结果交历史层独立截断，避免双层嵌套。
+                // 当轮续推受 MaxInTurnResultBytes 与 MaxContextTokens 双重约束；持久副本保留原始结果交历史层独立截断，避免双层嵌套。
                 AppendBoundedInTurnToolResults(transcript, inTurnToolResults, calls, outcomes);
                 for (int index = 0; index < calls.Count; index++)
                     toolTranscript.Add(CreateRawToolResultMessage(calls[index], outcomes[index]));
@@ -545,7 +545,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
             return;
         }
 
-        // 仍超出预算时，按剩余 token 预算均分本批各结果的紧凑字节上限（兼容 MaxInTurnToolResultBytes < 256 且防乘法溢出）。
+        // 仍超出预算时，按剩余 token 预算均分本批各结果的紧凑字节上限（兼容 MaxInTurnResultBytes < 256 且防乘法溢出）。
         int usedScaled = _context.Budget.Scale(currentRaw);
         int remainingScaled = Math.Max(0, maxContextTokens - usedScaled);
         int perCallTokens = Math.Max(0, (remainingScaled / Math.Max(1, calls.Count)) - 16);

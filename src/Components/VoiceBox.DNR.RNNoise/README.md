@@ -16,10 +16,10 @@ using VoiceBox.Core;
 using VoiceBox.DNR.RNNoise;
 
 using var manager = new AudioServiceManager();
-manager.AddRNNoiseDNRService(options => options.SampleRate = 16000);
+manager.AddRNNoiseDnrService(options => options.SampleRate = 16000);
 ```
 
-使用 MiniAudio 双工采集时，在 `AddMiniAudioDuplexService` 的配置中设置 `EnableDnr = true`。独立处理时，可通过 `manager.GetDNRServiceInstance()` 获取服务。
+使用 MiniAudio 双工采集时，在 `AddMiniAudioDuplexService` 的配置中设置 `EnableDnr = true`。独立处理时，可通过 `manager.GetDnrService()` 获取服务。
 
 | `RNNoiseOptions` | 用途 |
 | --- | --- |

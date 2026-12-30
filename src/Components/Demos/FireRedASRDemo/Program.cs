@@ -1,4 +1,4 @@
-﻿﻿using Microsoft.Extensions.Logging;
+﻿using Microsoft.Extensions.Logging;
 using VoiceBox.ASR.FireRedASR2;
 using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
@@ -45,30 +45,30 @@ namespace FireRedASRDemo
                     options.ChannelCount = 1;
                     options.SampleFormat = SampleFormat.Float32;
                 })
-                .AddFireRedVoiceActivityDetectService(options =>
+                .AddFireRedVadService(options =>
                 {
                     options.SampleRate = 16000;
                     options.ChannelCount = 1;
                     options.SampleFormat = SampleFormat.Float32;
                     options.ExecutionProvider = onnxProvider;
                 })
-                .AddRNNoiseDNRService(options =>
+                .AddRNNoiseDnrService(options =>
                 {
                     options.SampleRate = 16000;
                     options.ChannelCount = 1;
                     options.SampleFormat = SampleFormat.Float32;
                 })
-                .AddFireRed2ASRService(options =>
+                .AddFireRed2AsrService(options =>
                 {
                     options.ModelPath = ModelPath;
                     options.ExecutionProvider = onnxProvider;
                 })
                 .Build();
 
-            using var recordService = audioServiceProxy.GetAudioRecordInstance();
-            using var vadService = audioServiceProxy.GetVoiceActivityDetectInstance();
-            using var dnrService = audioServiceProxy.GetDNRServiceInstance();
-            using var asrService = audioServiceProxy.GetOfflineASRServiceInstance();
+            using var recordService = audioServiceProxy.GetAudioRecordService();
+            using var vadService = audioServiceProxy.GetVadService();
+            using var dnrService = audioServiceProxy.GetDnrService();
+            using var asrService = audioServiceProxy.GetAsrService();
 
             var inputDevices = recordService.ListAudioDevices(AudioDeviceType.Input)?.OrderBy(s => s.Id).ToList();
             Console.WriteLine("可用输入设备:");
@@ -78,7 +78,7 @@ namespace FireRedASRDemo
             }
             Console.WriteLine();
 
-            vadService.OnSpeechStarted += async (object? sender, VadSpeechEventArgs e) =>
+            vadService.SpeechStarted += async (object? sender, VadSpeechEventArgs e) =>
             {
                 Console.WriteLine("检测到说话开始...");
                 long token;
@@ -156,7 +156,7 @@ namespace FireRedASRDemo
                 }
             };
 
-            vadService.OnSpeaking += (object? sender, VadSpeechEventArgs e) =>
+            vadService.Speaking += (object? sender, VadSpeechEventArgs e) =>
             {
                 if (!e.ChunkSegment.IsNonEmpty)
                     return;
@@ -192,7 +192,7 @@ namespace FireRedASRDemo
                     _ = SafeCancelSessionAsync(asrService, failedSessionId);
             };
 
-            vadService.OnSpeechEnded += async (object? sender, VadSpeechEventArgs e) =>
+            vadService.SpeechEnded += async (object? sender, VadSpeechEventArgs e) =>
             {
                 Console.WriteLine($"检测到说话结束，时长 {e.Duration.TotalSeconds:F1}s");
 
@@ -221,7 +221,7 @@ namespace FireRedASRDemo
                 }
             };
 
-            recordService.OnDataAvailable += (e) =>
+            recordService.AudioCaptured += (e) =>
             {
                 try
                 {
@@ -259,7 +259,7 @@ namespace FireRedASRDemo
             }
         }
 
-        private static bool TryFeedSegmentToAsr(IASRService asrService, string sessionId, in AudioSegment segment, out string? error)
+        private static bool TryFeedSegmentToAsr(IAsrService asrService, string sessionId, in AudioSegment segment, out string? error)
         {
             error = null;
             try
@@ -287,7 +287,7 @@ namespace FireRedASRDemo
             }
         }
 
-        private static async Task SafeCancelSessionAsync(IASRService asrService, string sessionId)
+        private static async Task SafeCancelSessionAsync(IAsrService asrService, string sessionId)
         {
             try
             {

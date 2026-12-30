@@ -18,7 +18,7 @@ public sealed record AssistantUserProfile
         string? ttsVoice = null,
         float? ttsSpeed = null,
         IReadOnlyDictionary<string, string>? attributes = null,
-        bool enabled = true)
+        bool isEnabled = true)
     {
         if (!ConversationUser.IsValidUserId(userId))
         {
@@ -42,7 +42,7 @@ public sealed record AssistantUserProfile
         TtsVoice = string.IsNullOrWhiteSpace(ttsVoice) ? null : ttsVoice.Trim();
         TtsSpeed = ttsSpeed;
         Attributes = CopyAttributes(attributes);
-        Enabled = enabled;
+        IsEnabled = isEnabled;
     }
 
     public string UserId { get; }
@@ -51,14 +51,14 @@ public sealed record AssistantUserProfile
     public string? TtsVoice { get; }
     public float? TtsSpeed { get; }
     public IReadOnlyDictionary<string, string> Attributes { get; }
-    public bool Enabled { get; }
+    public bool IsEnabled { get; }
 
     /// <summary>未开启声纹认证时的默认用户槽档案。</summary>
     public static AssistantUserProfile Default { get; } = new(ConversationUser.DefaultUserId, ConversationUser.DefaultDisplayName);
 
     public ConversationUser ToConversationUser(bool isAuthenticated) => new(UserId, DisplayName, Role, isAuthenticated, Attributes);
 
-    public AssistantSpeakerInfo ToSpeakerInfo(bool isAuthenticated) => new(UserId, DisplayName, Role, isAuthenticated);
+    public AssistantUserIdentity ToUserIdentity(bool isAuthenticated) => new(UserId, DisplayName, Role, isAuthenticated);
 
     public bool Equals(AssistantUserProfile? other)
     {
@@ -71,7 +71,7 @@ public sealed record AssistantUserProfile
             || !string.Equals(Role, other.Role, StringComparison.Ordinal)
             || !string.Equals(TtsVoice, other.TtsVoice, StringComparison.Ordinal)
             || Nullable.Compare(TtsSpeed, other.TtsSpeed) != 0
-            || Enabled != other.Enabled
+            || IsEnabled != other.IsEnabled
             || Attributes.Count != other.Attributes.Count)
         {
             return false;
@@ -92,7 +92,7 @@ public sealed record AssistantUserProfile
         hash.Add(Role, StringComparer.Ordinal);
         hash.Add(TtsVoice, StringComparer.Ordinal);
         hash.Add(TtsSpeed);
-        hash.Add(Enabled);
+        hash.Add(IsEnabled);
         hash.Add(Attributes.Count);
         return hash.ToHashCode();
     }

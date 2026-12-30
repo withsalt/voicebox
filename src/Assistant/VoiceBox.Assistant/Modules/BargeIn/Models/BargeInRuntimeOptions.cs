@@ -22,7 +22,7 @@ internal sealed class BargeInRuntimeOptions
         long recognitionAudioLimitSamples,
         int drainTimeoutSamples)
     {
-        MinDurationMs = BargeInTuning.NormalizeMinDurationMs(options.MinDurationMs);
+        MinDurationMs = BargeInTuning.NormalizeMinDurationMs(checked((int)Math.Round(options.MinDuration.TotalMilliseconds)));
         MinRms = options.MinRms;
         ActiveNearEndWindowMs = tuning.ActiveNearEndWindowMs;
         PlaybackMaxCandidateMs = effectiveMaxCandidateMs;

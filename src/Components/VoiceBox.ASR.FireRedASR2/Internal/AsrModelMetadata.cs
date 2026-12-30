@@ -13,7 +13,7 @@ namespace VoiceBox.ASR.FireRedASR2.Internal
         public required int SosId { get; init; }
         public required int EosId { get; init; }
 
-        public required int FeatureDim { get; init; }
+        public required int FeatureDimension { get; init; }
         public required int SampleRate { get; init; }
 
         public required int ChunkLength { get; init; }

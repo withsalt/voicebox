@@ -12,7 +12,7 @@ namespace VoiceBox.Core.Services.AudioService
         /// <summary>
         /// 获取当前队列中的数据块数量
         /// </summary>
-        int CurrentQueueSize { get; }
+        int QueueSize { get; }
 
         /// <summary>
         /// 获取当前服务状态
@@ -22,22 +22,22 @@ namespace VoiceBox.Core.Services.AudioService
         /// <summary>
         /// 播放完成事件（队列为空且播放停止）
         /// </summary>
-        event EventHandler? OnPlaybackCompleted;
+        event EventHandler? PlaybackCompleted;
 
         /// <summary>
         /// 队列溢出事件（数据被丢弃）
         /// </summary>
-        event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow;
+        event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed;
 
         /// <summary>
         /// 错误事件
         /// </summary>
-        event EventHandler<AudioErrorEventArgs>? OnError;
+        event EventHandler<AudioErrorEventArgs>? ErrorOccurred;
 
         /// <summary>
         /// Xrun 事件（音频缓冲区下溢/上溢）
         /// </summary>
-        event EventHandler<AudioXrunEventArgs>? OnXrun;
+        event EventHandler<AudioXrunEventArgs>? XrunOccurred;
 
         /// <summary>
         /// 获取默认输出设备索引

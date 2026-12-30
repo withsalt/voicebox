@@ -32,7 +32,7 @@ namespace DoubaoOnlineAsrDemo
         /// <summary>
         /// 连接建立期间的待喂入坐标队列（零 PCM 拷贝，仅保存 AudioSegment 坐标）。
         /// null  = 无正在建立中的会话（静默期或会话已就绪）。
-        /// !null = StartSessionAsync 尚未完成，OnSpeaking 仅记录坐标，握手完成后从 _audioTrack 零拷贝回放。
+        /// !null = StartSessionAsync 尚未完成，Speaking 仅记录坐标，握手完成后从 _audioTrack 零拷贝回放。
         /// 全程由 _sessionLock 保护。
         /// </summary>
         private static List<AudioSegment>? _pendingSegments;
@@ -62,19 +62,19 @@ namespace DoubaoOnlineAsrDemo
                     options.ChannelCount = 1;
                     options.SampleFormat = SampleFormat.Float32;
                 })
-                .AddFireRedVoiceActivityDetectService(options =>
+                .AddFireRedVadService(options =>
                 {
                     options.SampleRate = 16000;
                     options.ChannelCount = 1;
                     options.SampleFormat = SampleFormat.Float32;
                 })
-                .AddRNNoiseDNRService(options =>
+                .AddRNNoiseDnrService(options =>
                 {
                     options.SampleRate = 16000;
                     options.ChannelCount = 1;
                     options.SampleFormat = SampleFormat.Float32;
                 })
-                .AddDoubaoOnlineASRService(options =>
+                .AddDoubaoOnlineAsrService(options =>
                 {
                     options.ApiKey = apiKey;
                     if (!string.IsNullOrWhiteSpace(resourceId))
@@ -90,10 +90,10 @@ namespace DoubaoOnlineAsrDemo
                 })
                 .Build();
 
-            using var recordService = audioServiceProxy.GetAudioRecordInstance();
-            using var vadService = audioServiceProxy.GetVoiceActivityDetectInstance();
-            using var dnrService = audioServiceProxy.GetDNRServiceInstance();
-            using var asrService = audioServiceProxy.GetStreamASRServiceInstance();
+            using var recordService = audioServiceProxy.GetAudioRecordService();
+            using var vadService = audioServiceProxy.GetVadService();
+            using var dnrService = audioServiceProxy.GetDnrService();
+            using var asrService = audioServiceProxy.GetStreamingAsrService();
 
             PrintInputDevices(recordService);
 
@@ -131,14 +131,14 @@ namespace DoubaoOnlineAsrDemo
         }
 
         private static void WireVadHandlers(
-            VoiceBox.Core.Services.VadService.IVoiceActivityDetectService vadService,
-            IStreamASRService asrService)
+            VoiceBox.Core.Services.VadService.IVoiceActivityDetectionService vadService,
+            IStreamingAsrService asrService)
         {
-            vadService.OnSpeechStarted += async (_, _) =>
+            vadService.SpeechStarted += async (_, _) =>
             {
                 Console.WriteLine("检测到说话开始...");
 
-                // ① 立即分配本轮单调令牌并开启待回放坐标队列 —— OnSpeaking 在握手期间只记坐标不拷贝音频。
+                // ① 立即分配本轮单调令牌并开启待回放坐标队列 —— Speaking 在握手期间只记坐标不拷贝音频。
                 long token;
                 lock (_sessionLock)
                 {
@@ -204,7 +204,7 @@ namespace DoubaoOnlineAsrDemo
                     {
                         try
                         {
-                            await foreach (var result in asrService.GetStreamResultAsync(activeSessionId))
+                            await foreach (var result in asrService.StreamResultsAsync(activeSessionId))
                             {
                                 if (!string.IsNullOrWhiteSpace(result.Text))
                                     Console.WriteLine($"[实时] {result.Text}");
@@ -233,7 +233,7 @@ namespace DoubaoOnlineAsrDemo
                 }
             };
 
-            vadService.OnSpeaking += (_, e) =>
+            vadService.Speaking += (_, e) =>
             {
                 if (!e.ChunkSegment.IsNonEmpty)
                     return;
@@ -262,14 +262,14 @@ namespace DoubaoOnlineAsrDemo
                 }
                 catch (Exception ex)
                 {
-                    Console.Error.WriteLine($"处理 OnSpeaking 失败: {ex.Message}");
+                    Console.Error.WriteLine($"处理 Speaking 失败: {ex.Message}");
                 }
 
                 if (failedSessionId is not null)
                     _ = SafeCancelSessionAsync(asrService, failedSessionId);
             };
 
-            vadService.OnSpeechEnded += async (_, e) =>
+            vadService.SpeechEnded += async (_, e) =>
             {
                 Console.WriteLine($"检测到说话结束，时长 {e.Duration.TotalSeconds:F1}s");
                 string? sessionId;
@@ -297,7 +297,7 @@ namespace DoubaoOnlineAsrDemo
             };
         }
 
-        private static bool TryFeedSegmentToAsr(IASRService asrService, string sessionId, in AudioSegment segment, out string? error)
+        private static bool TryFeedSegmentToAsr(IAsrService asrService, string sessionId, in AudioSegment segment, out string? error)
         {
             error = null;
             try
@@ -325,7 +325,7 @@ namespace DoubaoOnlineAsrDemo
             }
         }
 
-        private static async Task SafeCancelSessionAsync(IASRService asrService, string sessionId)
+        private static async Task SafeCancelSessionAsync(IAsrService asrService, string sessionId)
         {
             try
             {
@@ -340,9 +340,9 @@ namespace DoubaoOnlineAsrDemo
         private static void WireRecording(
             IAudioRecordService recordService,
             VoiceBox.Core.Services.DNRService.IDigitalNoiseReductionService dnrService,
-            VoiceBox.Core.Services.VadService.IVoiceActivityDetectService vadService)
+            VoiceBox.Core.Services.VadService.IVoiceActivityDetectionService vadService)
         {
-            recordService.OnDataAvailable += (e) =>
+            recordService.AudioCaptured += (e) =>
             {
                 try
                 {

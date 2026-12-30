@@ -283,7 +283,7 @@ internal sealed class RecognitionSession
     /// Idempotent if BeginFinish already started feeding. Does not check <see cref="_admissionClosed"/>
     /// so utterances whose speech ended before provider startup still drain all buffered segments.
     /// </summary>
-    internal bool TryStartFeeding(IStreamASRService provider)
+    internal bool TryStartFeeding(IStreamingAsrService provider)
     {
         Task feedTask;
         lock (_stateLock)
@@ -305,7 +305,7 @@ internal sealed class RecognitionSession
     /// Closes streaming preview under <see cref="_previewLock"/> (strict EO-20), starts feeding if needed,
     /// closes audio admission, waits for in-flight writers to quiesce, completes the channel, and awaits full drain.
     /// </summary>
-    internal async Task BeginFinishAndDrainAsync(IStreamASRService provider, TimeSpan quiescenceTimeout, CancellationToken cancellationToken)
+    internal async Task BeginFinishAndDrainAsync(IStreamingAsrService provider, TimeSpan quiescenceTimeout, CancellationToken cancellationToken)
     {
         ClosePreviewPermanently();
 
@@ -544,7 +544,7 @@ internal sealed class RecognitionSession
         }
     }
 
-    private async Task RunFeedLoopAsync(IStreamASRService provider, string sessionId)
+    private async Task RunFeedLoopAsync(IStreamingAsrService provider, string sessionId)
     {
         ChannelReader<QueuedSegment> reader = _channel.Reader;
         AudioTrackReader feedReader = new(_processedTrack);
@@ -601,7 +601,7 @@ internal sealed class RecognitionSession
     }
 
     private void FeedSegmentFromTrack(
-        IStreamASRService provider,
+        IStreamingAsrService provider,
         string sessionId,
         AudioTrackReader feedReader,
         in AudioSegment segment,
@@ -677,7 +677,7 @@ internal sealed class RecognitionSession
             return;
 
         string text = AsrTextNormalizer.Sanitize(raw.Text);
-        if (string.IsNullOrEmpty(text) || !events.TryResolvePreviewSpeaker(TurnId, out AssistantSpeakerInfo speaker))
+        if (string.IsNullOrEmpty(text) || !events.TryResolvePreviewSpeaker(TurnId, out AssistantUserIdentity speaker))
             return;
 
         string? committed = raw.CommittedText is null ? null : AsrTextNormalizer.Sanitize(raw.CommittedText);
@@ -697,7 +697,7 @@ internal sealed class RecognitionSession
                 CommittedText = committed,
                 UncommittedText = uncommitted,
                 Language = raw.Language,
-                Speaker = speaker,
+                User = speaker,
             });
         }
         catch (ObjectDisposedException) { }

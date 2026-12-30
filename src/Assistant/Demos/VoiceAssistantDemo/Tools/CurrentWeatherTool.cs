@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using VoiceAssistantDemo.Tools.BaiduApiClient;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
@@ -119,21 +119,21 @@ internal sealed partial class CurrentWeatherTool : IConversationTool
         }
         catch (WeatherLocationException exception)
         {
-            return ConversationToolResult.Error("weather_location_invalid", exception.Message);
+            return ConversationToolResult.ToolError("weather_location_invalid", exception.Message);
         }
         catch (BaiduWeatherApiException exception)
         {
             string message = exception.IsIpLocationRequest ? "无法通过公网 IP 确定当前位置，请让用户明确提供城市或区县。" : $"天气服务暂时不可用（状态码 {exception.Status}）。";
-            return ConversationToolResult.Error("weather_api_error", message);
+            return ConversationToolResult.ToolError("weather_api_error", message);
         }
         catch (HttpRequestException)
         {
             // 网络故障是瞬时的: 标记后, 会话会对这个只读工具自动重试。
-            return ConversationToolResult.Error("weather_network_error", "天气服务网络请求失败，请稍后重试。", isTransient: true);
+            return ConversationToolResult.ToolError("weather_network_error", "天气服务网络请求失败，请稍后重试。", isTransient: true);
         }
         catch (JsonException)
         {
-            return ConversationToolResult.Error("weather_response_invalid", "天气服务返回了无法识别的数据。");
+            return ConversationToolResult.ToolError("weather_response_invalid", "天气服务返回了无法识别的数据。");
         }
     }
 

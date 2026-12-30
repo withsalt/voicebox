@@ -165,11 +165,11 @@ public sealed class CompositionTests
             .UseOptions(options =>
             {
                 captured = options;
-                options.ListeningMinDurationMs = 250;
+                options.ListeningMinDuration = TimeSpan.FromMilliseconds(250);
             });
 
         Assert.NotNull(captured);
-        captured!.ListeningMinDurationMs = -999;
+        captured!.ListeningMinDuration = TimeSpan.FromMilliseconds(-999);
 
         using VoiceAssistant assistant = builder.Build();
         Assert.NotNull(assistant);
@@ -193,7 +193,7 @@ public sealed class CompositionTests
                 .UseTts(new FakeTtsService())
                 .AddWakeup(new FakeWakeupService())
                 .AddSpeakerVerification(speaker1, s => s.RegistryDirectory = registryDir)
-                .UseOptions(options => options.ListeningMinDurationMs = 220);
+                .UseOptions(options => options.ListeningMinDuration = TimeSpan.FromMilliseconds(220));
 
             using VoiceAssistant wakeupAssistant = wakeupBuilder.Build();
             Assert.NotNull(wakeupAssistant);
@@ -208,11 +208,11 @@ public sealed class CompositionTests
                 .UseTts(new FakeTtsService())
                 .AddWakeup(new FakeWakeupService())
                 .AddSpeakerVerification(speaker2, s => s.RegistryDirectory = registryDir)
-                .AddBargeIn(new FakeDelayEstimatorFactory(), b => b.MinDurationMs = 350)
+                .AddBargeIn(new FakeDelayEstimatorFactory(), b => b.MinDuration = TimeSpan.FromMilliseconds(350))
                 .UseOptions(options =>
                 {
-                    Assert.Equal(350, options.BargeIn.MinDurationMs);
-                    options.ListeningMinDurationMs = 220;
+                    Assert.Equal(TimeSpan.FromMilliseconds(350), options.BargeIn.MinDuration);
+                    options.ListeningMinDuration = TimeSpan.FromMilliseconds(220);
                 });
 
             using VoiceAssistant bargeInAssistant = bargeInBuilder.BuildForBenchmark(
@@ -277,7 +277,7 @@ public sealed class CompositionTests
     {
         // Valid Z-score thresholds beyond [-1, 1] are accepted.
         var valid = new VoiceAssistantOptions();
-        valid.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(2.10f);
+        valid.Speaker.Thresholds = new VoiceAssistantSpeakerThresholds(2.10f);
         var validTuning = new AssistantTuning
         {
             Speaker = new SpeakerTuning
@@ -292,12 +292,12 @@ public sealed class CompositionTests
 
         // Null/default thresholds fall back to DefaultThreshold and pass validation.
         var defaultStruct = new VoiceAssistantOptions();
-        defaultStruct.Speaker.Threshold = default;
+        defaultStruct.Speaker.Thresholds = default;
         VoiceAssistantBuilder.ValidateOptions(defaultStruct);
 
         // HighConfidenceThreshold <= max(Wakeup, BargeIn, SingleTalk) is rejected even if greater than other fields.
         var mixedPublic = new VoiceAssistantOptions();
-        mixedPublic.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, 3.00f);
+        mixedPublic.Speaker.Thresholds = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, 3.00f);
         var belowMaxHigh = new AssistantTuning { Speaker = new SpeakerTuning { HighConfidenceThreshold = 3.20f } };
         Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateTuning(belowMaxHigh, mixedPublic, nameof(belowMaxHigh)));
 
@@ -313,16 +313,16 @@ public sealed class CompositionTests
 
         // Out-of-range Z-score threshold is rejected.
         var tooHigh = new VoiceAssistantOptions();
-        tooHigh.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(25f);
+        tooHigh.Speaker.Thresholds = new VoiceAssistantSpeakerThresholds(25f);
         Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(tooHigh));
 
         var tooLow = new VoiceAssistantOptions();
-        tooLow.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(-6f);
+        tooLow.Speaker.Thresholds = new VoiceAssistantSpeakerThresholds(-6f);
         Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(tooLow));
 
         // Implicit default HighConfidenceThreshold (Threshold + 0.80) exceeding 20 is rejected at validation time.
         var implicitOverflow = new VoiceAssistantOptions();
-        implicitOverflow.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(19.50f);
+        implicitOverflow.Speaker.Thresholds = new VoiceAssistantSpeakerThresholds(19.50f);
         Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(implicitOverflow));
 
         // AsNormTopK == 1 is rejected consistently with cohort TopK >= 2 requirement.
@@ -341,7 +341,7 @@ public sealed class CompositionTests
     {
         // Arrange
         var options = new VoiceAssistantOptions();
-        options.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(wakeup, bargeIn, singleTalk);
+        options.Speaker.Thresholds = new VoiceAssistantSpeakerThresholds(wakeup, bargeIn, singleTalk);
 
         // Act & Assert
         Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(options));
@@ -349,7 +349,7 @@ public sealed class CompositionTests
 
     private static async Task SaveTestProfileAsync(FakeSpeakerService speaker, FakeAudioDuplexService duplex, string registryDirectory)
     {
-        float[] unit = new float[speaker.EmbeddingSize];
+        float[] unit = new float[speaker.EmbeddingDimension];
         unit[0] = 1f;
         var bank = new SpeakerPrototypeBank(unit, [new SpeakerPrototype("p1", unit, 1f), new SpeakerPrototype("p2", unit, 1f)]);
         var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>
@@ -379,10 +379,13 @@ public sealed class CompositionTests
         var original = new VoiceAssistantOptions
         {
             MinSentenceChars = 12,
-            EndConversationKeywords = ["再见"],
+            Wakeup = new VoiceAssistantWakeupOptions
+            {
+                EndConversationKeywords = ["再见"],
+            },
             BargeIn = new VoiceAssistantBargeInOptions
             {
-                MinDurationMs = 240,
+                MinDuration = TimeSpan.FromMilliseconds(240),
                 DtdModel = new VoiceBox.DTD.RenderAware.Models.RenderAwareDtdOptions
                 {
                     Threshold = 0.62f,
@@ -397,27 +400,27 @@ public sealed class CompositionTests
             Speaker = new VoiceAssistantSpeakerOptions
             {
                 RegistryDirectory = "custom-speakers",
-                Threshold = new VoiceAssistantSpeakerThresholds(2.5f, 3.2f, 2.9f),
+                Thresholds = new VoiceAssistantSpeakerThresholds(2.5f, 3.2f, 2.9f),
             },
         };
 
         VoiceAssistantOptions cloned = VoiceAssistantOptionsCloner.Clone(original);
-        original.EndConversationKeywords.Add("结束");
-        original.BargeIn.MinDurationMs = 500;
+        original.Wakeup.EndConversationKeywords.Add("结束");
+        original.BargeIn.MinDuration = TimeSpan.FromMilliseconds(500);
         original.BargeIn.DtdModel.Threshold = 0.90f;
         original.BargeIn.DtdModel.CudaTuning!.GpuMemLimitBytes = 2048;
         original.BargeIn.DtdModel.CudaTuning.AdditionalOptions!["k1"] = "mutated";
         original.Speaker.RegistryDirectory = "mutated-speakers";
 
         Assert.Equal(12, cloned.MinSentenceChars);
-        Assert.Equal(["再见"], cloned.EndConversationKeywords);
-        Assert.Equal(240, cloned.BargeIn.MinDurationMs);
+        Assert.Equal(["再见"], cloned.Wakeup.EndConversationKeywords);
+        Assert.Equal(TimeSpan.FromMilliseconds(240), cloned.BargeIn.MinDuration);
         Assert.Equal(0.62f, cloned.BargeIn.DtdModel.Threshold);
         Assert.Equal(0.78f, cloned.BargeIn.DtdModel.TargetThreshold);
         Assert.Equal(1024, cloned.BargeIn.DtdModel.CudaTuning!.GpuMemLimitBytes);
         Assert.Equal("v1", cloned.BargeIn.DtdModel.CudaTuning.AdditionalOptions!["K1"]);
         Assert.Equal("custom-speakers", cloned.Speaker.RegistryDirectory);
-        Assert.Equal(new VoiceAssistantSpeakerThresholds(2.5f, 3.2f, 2.9f), cloned.Speaker.Threshold);
+        Assert.Equal(new VoiceAssistantSpeakerThresholds(2.5f, 3.2f, 2.9f), cloned.Speaker.Thresholds);
     }
 
     [Fact]

@@ -39,9 +39,9 @@ namespace VoxCPMTtsDemo
             await RunInteractiveAsync();
         }
 
-        private static VoxCPMTTSOptions BuildTtsOptions()
+        private static VoxCPMTtsOptions BuildTtsOptions()
         {
-            var o = new VoxCPMTTSOptions
+            var o = new VoxCPMTtsOptions
             {
                 ModelPath = ModelPath,
                 ExecutionProvider = Provider,
@@ -69,7 +69,7 @@ namespace VoxCPMTtsDemo
                 b.AddSimpleConsole(o => { o.SingleLine = true; o.TimestampFormat = "HH:mm:ss.fff "; });
             });
 
-            using var tts = new VoxCPMTTSService(Options.Create(BuildTtsOptions()), loggerFactory.CreateLogger<VoxCPMTTSService>());
+            using var tts = new VoxCPMTtsService(Options.Create(BuildTtsOptions()), loggerFactory.CreateLogger<VoxCPMTtsService>());
             int sampleRate = tts.OutputSampleRate;
 
             var playOptions = Options.Create(new PortAudioPlayOptions
@@ -81,12 +81,12 @@ namespace VoxCPMTtsDemo
             using var player = new PortAudioPlayService(playOptions);
 
             var playClock = System.Diagnostics.Stopwatch.StartNew();
-            player.OnXrun += (_, e) =>
+            player.XrunOccurred += (_, e) =>
             {
                 if (e.XrunType == AudioXrunType.OutputUnderflow)
-                    Console.WriteLine($"  [xrun] 输出欠载 frames={e.FrameCount} 队列={player.CurrentQueueSize} t=+{playClock.Elapsed.TotalSeconds:F2}s");
+                    Console.WriteLine($"  [xrun] 输出欠载 frames={e.FrameCount} 队列={player.QueueSize} t=+{playClock.Elapsed.TotalSeconds:F2}s");
             };
-            player.OnError += (_, e) => Console.WriteLine($"  [audio-error] {e.Exception.GetType().Name}: {e.Message}");
+            player.ErrorOccurred += (_, e) => Console.WriteLine($"  [audio-error] {e.Exception.GetType().Name}: {e.Message}");
 
             var voices = tts.ListVoices();
             Console.WriteLine($"VoxCPM-TTS Demo — {sampleRate}Hz ({Provider})");
@@ -152,7 +152,7 @@ namespace VoxCPMTtsDemo
             Console.WriteLine("再见。");
         }
 
-        private static async Task SynthesizeAndPlayAsync(IStreamTTSService tts, PortAudioPlayService player,
+        private static async Task SynthesizeAndPlayAsync(IStreamingTtsService tts, PortAudioPlayService player,
             string text, string? voice, int? seed, int sampleRate, System.Diagnostics.Stopwatch playClock, CancellationToken ct)
         {
             // 播放预缓冲: 先攒够 ~0.5s 再起播 (RTF>1 的机器上防欠载; RTF<1 时只增不减)。
@@ -168,7 +168,7 @@ namespace VoxCPMTtsDemo
             int prerollSamples = 0;
             bool playing = false;
 
-            await foreach (var chunk in tts.GetStreamAudioAsync(text, options, ct).ConfigureAwait(false))
+            await foreach (var chunk in tts.SynthesizeStreamAsync(text, options, ct).ConfigureAwait(false))
             {
                 if (chunk.Samples.Length == 0) continue;
                 first ??= DateTime.UtcNow;
@@ -198,11 +198,11 @@ namespace VoxCPMTtsDemo
             Console.WriteLine($"[完成] 块={chunks} 时长={dur:F2}s 首包={latency} 生成结束 t=+{playClock.Elapsed.TotalSeconds:F2}s");
         }
 
-        private static async Task BenchAsync(ITTSService tts, string text, string? voice, int? seed, CancellationToken ct)
+        private static async Task BenchAsync(ITtsService tts, string text, string? voice, int? seed, CancellationToken ct)
         {
             var options = new TtsSynthesisOptions { Voice = voice, Seed = seed };
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var result = await tts.GetAudioAsync(text, options, ct).ConfigureAwait(false);
+            var result = await tts.SynthesizeAsync(text, options, ct).ConfigureAwait(false);
             sw.Stop();
             double dur = (double)result.Samples.Length / result.SampleRate;
             double rtf = sw.Elapsed.TotalSeconds / Math.Max(1e-6, dur);

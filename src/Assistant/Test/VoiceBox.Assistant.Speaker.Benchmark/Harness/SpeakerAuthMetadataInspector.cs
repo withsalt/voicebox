@@ -36,7 +36,7 @@ internal static class SpeakerAuthMetadataInspector
             SpeakerProvider: options.SpeakerProvider.ToLowerInvariant(),
             ModelId: speaker.ModelId ?? speaker.GetType().Name,
             ModelDigest: speaker.ModelDigest ?? "unknown",
-            EmbeddingSize: speaker.EmbeddingSize,
+            EmbeddingDimension: speaker.EmbeddingDimension,
             SampleRate: speaker.SampleRate,
             WindowSamples: speaker.StreamingWindowSamples,
             HopSamples: speaker.StreamingHopSamples,

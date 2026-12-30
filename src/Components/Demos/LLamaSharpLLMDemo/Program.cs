@@ -53,7 +53,7 @@ namespace LLamaSharpLLMDemo
                 });
             });
 
-            var options = Options.Create(new LLamaSharpLLMOptions
+            var options = Options.Create(new LLamaSharpLlmOptions
             {
                 ModelPath = ModelPath,
                 ContextSize = 4096,
@@ -70,7 +70,7 @@ namespace LLamaSharpLLMDemo
 
             Console.WriteLine($"加载模型中: {ModelPath} ...");
             var sw = Stopwatch.StartNew();
-            using var llm = new LLamaSharpLLMService(options, loggerFactory.CreateLogger<LLamaSharpLLMService>());
+            using var llm = new LLamaSharpLlmService(options, loggerFactory.CreateLogger<LLamaSharpLlmService>());
             sw.Stop();
             Console.WriteLine($"模型已就绪 (加载耗时 {sw.Elapsed.TotalSeconds:F1}s)。");
             Console.WriteLine($"Profile: {llm.GetType().Name}");
@@ -103,7 +103,7 @@ namespace LLamaSharpLLMDemo
 
         // ---------- 模式 1: 单轮文本流式问答 ----------
 
-        private static async Task RunTextStreaming(IStreamLLMService llm)
+        private static async Task RunTextStreaming(IStreamingLlmService llm)
         {
             Console.WriteLine("=== 文本流式问答 ===");
             Console.WriteLine("输入 :q 退出。");
@@ -154,7 +154,7 @@ namespace LLamaSharpLLMDemo
 
         // ---------- 模式 2: 多轮 chat ----------
 
-        private static async Task RunMultiTurnChat(IConversationalLLMService llm)
+        private static async Task RunMultiTurnChat(IConversationalLlmService llm)
         {
             Console.WriteLine("=== 多轮 Chat (KV-cache 复用) ===");
             Console.WriteLine("输入 :q 退出, :reset 新开对话。");
@@ -216,7 +216,7 @@ namespace LLamaSharpLLMDemo
 
         // ---------- 模式 3: Thinking 模式 ----------
 
-        private static async Task RunThinkingMode(IStreamLLMService llm)
+        private static async Task RunThinkingMode(IStreamingLlmService llm)
         {
             Console.WriteLine("=== Thinking 模式 ===");
             Console.WriteLine("推理过程以灰色显示 (终端支持 ANSI 时), 输入 :q 退出。");

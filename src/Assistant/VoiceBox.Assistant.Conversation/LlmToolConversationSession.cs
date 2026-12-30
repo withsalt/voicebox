@@ -1,4 +1,4 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Conversation.Abstractions;
@@ -37,7 +37,7 @@ public sealed class LlmToolConversationSession : IConversationSession, IConversa
         ITokenEstimator? tokenEstimator,
         IConversationCompactor? compactor,
         ConversationSessionSnapshot? initialSnapshot,
-        IToolCallingStreamLLMService service,
+        IToolCallingLlmService service,
         ToolConfiguration tools,
         ILogger logger,
         string? boundUserId = null,
@@ -52,15 +52,15 @@ public sealed class LlmToolConversationSession : IConversationSession, IConversa
             compactor,
             initialSnapshot,
             logger,
-            tools.Options.ToolTranscriptRetentionTurns,
-            tools.Options.MaxPersistedToolResultBytes);
+            tools.Options.TranscriptRetentionTurns,
+            tools.Options.MaxPersistedResultBytes);
         var runtime = new ConversationToolRuntime(
             tools.Tools,
             tools.Providers,
             tools.ApprovalPolicy,
-            tools.Options.ValidateToolArguments,
+            tools.Options.ValidateArguments,
             logger,
-            tools.Options.StrictToolArguments);
+            tools.Options.StrictArguments);
         _executor = new ToolTurnExecutor(new StructuredLlmTurnClient(service), runtime, contextManager, this, tools.Options, logger);
         _core = new ConversationSessionCore(
             conversationId,

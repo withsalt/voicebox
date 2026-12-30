@@ -3,7 +3,7 @@ using VoiceBox.Core.Services.ASRService.Models;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 
-internal sealed class BenchmarkStubAsrService : IStreamASRService
+internal sealed class BenchmarkStubAsrService : IStreamingAsrService
 {
     private long _session;
 
@@ -17,7 +17,7 @@ internal sealed class BenchmarkStubAsrService : IStreamASRService
     {
     }
 
-    public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default) => AsyncEnumerable.Empty<AsrResult>();
+    public IAsyncEnumerable<AsrResult> StreamResultsAsync(string sessionId, CancellationToken ct = default) => AsyncEnumerable.Empty<AsrResult>();
 
     public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
     {

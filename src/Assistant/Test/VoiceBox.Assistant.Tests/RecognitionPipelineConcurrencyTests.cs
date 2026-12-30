@@ -57,7 +57,7 @@ public sealed class RecognitionPipelineConcurrencyTests
         await harness.Assistant.StopAsync();
 
         Assert.Contains("UserSpoke:早到句末不丢句", harness.Events);
-        Assert.Contains("AssistantReplied:你好，我在。", harness.Events);
+        Assert.Contains("ResponsePlayed:你好，我在。", harness.Events);
         Assert.NotEmpty(harness.Asr.FedChunks);
         Assert.Contains(harness.Asr.FedChunks, static chunk => chunk.Length == 800 && Math.Abs(chunk[0] - 0.35f) < 1e-6f);
     }
@@ -501,7 +501,7 @@ public sealed class RecognitionPipelineConcurrencyTests
     {
         using var harness = new TestAssistantHarness(options =>
         {
-            options.ListeningMinDurationMs = 100;
+            options.ListeningMinDuration = TimeSpan.FromMilliseconds(100);
             options.ListeningMinRms = 0.05f;
         });
         harness.Asr.ResultText = "候选合并无损";
@@ -825,7 +825,7 @@ public sealed class RecognitionPipelineConcurrencyTests
         }
     }
 
-    private sealed class ControlledAsrService : IStreamASRService
+    private sealed class ControlledAsrService : IStreamingAsrService
     {
         private readonly object _lock = new();
         private readonly Dictionary<string, List<float[]>> _fedBySession = new(StringComparer.Ordinal);
@@ -869,7 +869,7 @@ public sealed class RecognitionPipelineConcurrencyTests
             }
         }
 
-        public async IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, [EnumeratorCancellation] CancellationToken ct = default)
+        public async IAsyncEnumerable<AsrResult> StreamResultsAsync(string sessionId, [EnumeratorCancellation] CancellationToken ct = default)
         {
             await Task.Yield();
             if (StringComparer.Ordinal.Equals(sessionId, ThrowOnReadStreamForSession))

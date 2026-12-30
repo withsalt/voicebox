@@ -125,7 +125,7 @@ internal static class SpeakerReportWriter
         sb.AppendLine($"| Evaluation Level | `{a.EvalLevel}` (RealVAD={a.RealVadEnabled}, RealKWS={a.RealKwsEnabled}, Timeout={a.InferenceTimeoutMs}ms) |");
         sb.AppendLine($"| Git | `{report.GitBranch}` @ `{report.GitCommit}` (dirty={report.GitWorktreeDirty}) |");
         sb.AppendLine($"| Algorithm / Scale | `{a.AlgorithmFamily}` (`{a.ScoreScale}`) |");
-        sb.AppendLine($"| Provider / Model | `{a.SpeakerProvider}` / `{a.ModelId}` ({a.EmbeddingSize}d, {a.WindowSamples}/{a.HopSamples} samples) |");
+        sb.AppendLine($"| Provider / Model | `{a.SpeakerProvider}` / `{a.ModelId}` ({a.EmbeddingDimension}d, {a.WindowSamples}/{a.HopSamples} samples) |");
         sb.AppendLine($"| Thresholds | normal=`{a.EffectiveThreshold:F3}`, high=`{a.EffectiveHighConfidenceThreshold:F3}`, margin=`{a.IndeterminateScoreMargin:F3}` |");
         sb.AppendLine($"| Policy Switches | Prior={a.RecentOwnerPriorEnabled}, SessionAdapt={a.SessionOwnerAdaptationEnabled}, SpkDTD={a.SpeakerConditionedDtdEnabled}, LinearAEC={a.LinearAecForSpeakerEnabled} |");
         sb.AppendLine($"| Cohort | `{a.CohortPath ?? "none"}` ({(a.CohortSha256 is { Length: >= 12 } s ? s[..12] : "n/a")}) |");

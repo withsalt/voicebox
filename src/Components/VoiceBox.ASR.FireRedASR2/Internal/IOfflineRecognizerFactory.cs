@@ -7,12 +7,12 @@ namespace VoiceBox.ASR.FireRedASR2.Internal
     /// </summary>
     internal interface IOfflineRecognizerFactory
     {
-        OfflineRecognizer Create(FireRed2ASROptions options);
+        OfflineRecognizer Create(FireRed2AsrOptions options);
     }
 
     internal sealed class FileSystemOfflineRecognizerFactory : IOfflineRecognizerFactory
     {
-        public OfflineRecognizer Create(FireRed2ASROptions options)
+        public OfflineRecognizer Create(FireRed2AsrOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
             if (string.IsNullOrWhiteSpace(options.ModelPath))

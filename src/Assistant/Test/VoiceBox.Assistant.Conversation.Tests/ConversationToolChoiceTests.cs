@@ -20,7 +20,7 @@ public sealed class ConversationToolChoiceTests
                 tools.AddTool(tool);
                 tools.UseOptions(options =>
                 {
-                    options.StrictToolArguments = true;
+                    options.StrictArguments = true;
                     options.ToolChoice = LlmToolChoice.None;
                     options.ToolChoicePolicy = new StockPolicy();
                 });
@@ -85,7 +85,7 @@ public sealed class ConversationToolChoiceTests
         public void Dispose() { }
     }
 
-    private sealed class ScriptedService(string mode = "ok") : IToolCallingStreamLLMService
+    private sealed class ScriptedService(string mode = "ok") : IToolCallingLlmService
     {
         public List<LlmToolTurnRequest> Requests { get; } = [];
 

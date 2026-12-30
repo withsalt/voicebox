@@ -150,14 +150,6 @@ namespace VoiceBox.Core
             return this;
         }
 
-        public AudioServiceManager AddServiceWithoutConfigure<TService, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TImplementation>(string? name = null)
-            where TService : class
-            where TImplementation : class, TService
-        {
-            ObjectDisposedException.ThrowIf(_isDisposed, this);
-            return AddService<TService, TImplementation>(name).Configure<object>();
-        }
-
         private TService GetInstance<TService>(string? name = null) where TService : notnull
         {
             lock (_lock)
@@ -188,45 +180,45 @@ namespace VoiceBox.Core
 
         #endregion
 
-        #region GetInstance
+        #region GetService
 
-        public IAudioRecordService GetAudioRecordInstance(string? name = null) => GetInstance<IAudioRecordService>(name);
+        public IAudioRecordService GetAudioRecordService(string? name = null) => GetInstance<IAudioRecordService>(name);
 
-        public IAudioPlayService GetAudioPlayInstance(string? name = null) => GetInstance<IAudioPlayService>(name);
+        public IAudioPlayService GetAudioPlayService(string? name = null) => GetInstance<IAudioPlayService>(name);
 
-        public IAudioDuplexService GetAudioDuplexInstance(string? name = null) => GetInstance<IAudioDuplexService>(name);
+        public IAudioDuplexService GetAudioDuplexService(string? name = null) => GetInstance<IAudioDuplexService>(name);
 
-        public IVoiceActivityDetectService GetVoiceActivityDetectInstance(string? name = null) => GetInstance<IVoiceActivityDetectService>(name);
+        public IVoiceActivityDetectionService GetVadService(string? name = null) => GetInstance<IVoiceActivityDetectionService>(name);
 
-        public IDigitalNoiseReductionService GetDNRServiceInstance(string? name = null) => GetInstance<IDigitalNoiseReductionService>(name);
+        public IDigitalNoiseReductionService GetDnrService(string? name = null) => GetInstance<IDigitalNoiseReductionService>(name);
 
-        public IAcousticEchoCancellationService GetAECServiceInstance(string? name = null) => GetInstance<IAcousticEchoCancellationService>(name);
+        public IAcousticEchoCancellationService GetAecService(string? name = null) => GetInstance<IAcousticEchoCancellationService>(name);
 
-        public IAcousticProcessingMetricsSource GetAcousticProcessingMetricsSource(string? name = null)
+        public IAcousticProcessingMetricsSource GetAcousticMetricsSource(string? name = null)
         {
-            IAcousticEchoCancellationService processor = GetAECServiceInstance(name);
+            IAcousticEchoCancellationService processor = GetAecService(name);
             return processor as IAcousticProcessingMetricsSource
                 ?? throw new InvalidOperationException(
                     $"The registered {nameof(IAcousticEchoCancellationService)} does not expose {nameof(IAcousticProcessingMetricsSource)}.");
         }
 
-        public IHighPassFilterService GetHighPassFilterServiceInstance(string? name = null) => GetInstance<IHighPassFilterService>(name);
+        public IHighPassFilterService GetHpfService(string? name = null) => GetInstance<IHighPassFilterService>(name);
 
-        public IStreamASRService GetStreamASRServiceInstance(string? name = null) => GetInstance<IStreamASRService>(name);
+        public IStreamingAsrService GetStreamingAsrService(string? name = null) => GetInstance<IStreamingAsrService>(name);
 
-        public IASRService GetOfflineASRServiceInstance(string? name = null) => GetInstance<IASRService>(name);
+        public IAsrService GetAsrService(string? name = null) => GetInstance<IAsrService>(name);
 
-        public IWakeupService GetWakeupServiceInstance(string? name = null) => GetInstance<IWakeupService>(name);
+        public IWakeupService GetWakeupService(string? name = null) => GetInstance<IWakeupService>(name);
 
-        public ISpeakerService GetSpeakerServiceInstance(string? name = null) => GetInstance<ISpeakerService>(name);
+        public ISpeakerService GetSpeakerService(string? name = null) => GetInstance<ISpeakerService>(name);
 
-        public ITTSService GetTTSServiceInstance(string? name = null) => GetInstance<ITTSService>(name);
+        public ITtsService GetTtsService(string? name = null) => GetInstance<ITtsService>(name);
 
-        public IStreamTTSService GetStreamTTSServiceInstance(string? name = null) => GetInstance<IStreamTTSService>(name);
+        public IStreamingTtsService GetStreamingTtsService(string? name = null) => GetInstance<IStreamingTtsService>(name);
 
-        public ILLMService GetLLMServiceInstance(string? name = null) => GetInstance<ILLMService>(name);
+        public ILlmService GetLlmService(string? name = null) => GetInstance<ILlmService>(name);
 
-        public IStreamLLMService GetStreamLLMServiceInstance(string? name = null) => GetInstance<IStreamLLMService>(name);
+        public IStreamingLlmService GetStreamingLlmService(string? name = null) => GetInstance<IStreamingLlmService>(name);
 
         #endregion
 

@@ -16,7 +16,7 @@ internal interface IAssistantAudioOutput
 
     bool IsPlaying { get; }
 
-    int CurrentQueueSize { get; }
+    int QueueSize { get; }
 
     AudioServiceState State { get; }
 

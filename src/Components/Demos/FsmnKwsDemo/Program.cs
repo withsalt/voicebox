@@ -52,7 +52,7 @@ namespace FsmnKwsDemo
                 Threshold = 0.2f,
                 DebounceMs = 800,
                 ExecutionProvider = OnnxExecutionProvider.Cpu,
-                ThreadsNum = 1, // ~750K 参数小模型, 单线程已远超实时
+                ThreadCount = 1, // ~750K 参数小模型, 单线程已远超实时
             };
             // 唤醒词由 ModelDir/kws_meta.json 自动读取, 无需配置。
             return opts;
@@ -79,7 +79,7 @@ namespace FsmnKwsDemo
             using var service = new FsmnKwsService(Options.Create(BuildOptions()), lf.CreateLogger<FsmnKwsService>());
 
             int hits = 0;
-            service.OnWakeup += (_, e) =>
+            service.WakeupDetected += (_, e) =>
             {
                 hits++;
                 Console.WriteLine($">>> [#{hits}] 命中: keyword={e.Keyword} score={e.Score}% threshold={e.Threshold}% t={e.StartTimeMs}ms duration={e.DurationMs}ms");
@@ -142,18 +142,18 @@ namespace FsmnKwsDemo
                 })
                 .Build();
 
-            using var record = audioManager.GetAudioRecordInstance();
-            using var wake = audioManager.GetWakeupServiceInstance();
+            using var record = audioManager.GetAudioRecordService();
+            using var wake = audioManager.GetWakeupService();
 
             int hits = 0;
-            wake.OnWakeup += (_, e) =>
+            wake.WakeupDetected += (_, e) =>
             {
                 hits++;
                 Console.WriteLine($">>> [#{hits}] 命中: keyword={e.Keyword} score={e.Score}% threshold={e.Threshold}% t={e.StartTimeMs}ms");
             };
 
             // 全双工服务派发的是经过 WebRTC APM 处理后的音频。
-            record.OnDataAvailable += audio => wake.FeedAudio(audio);
+            record.AudioCaptured += audio => wake.FeedAudio(audio);
 
             var inputs = record.ListAudioDevices(AudioDeviceType.Input)?.OrderBy(d => d.Id).ToList();
             Console.WriteLine("可用输入设备:");

@@ -15,7 +15,7 @@ namespace VoiceBox.Wakeup.FsmnKws
     /// 单实例 + 单流式: 同一时刻只处理一路 16kHz/mono/float32 ([-1, 1]) 音频。
     /// <para>
     /// 流程: FeedAudio → kaldi fbank(80, hamming) → LFR(5,3)+CMVN → 流式 FSMN ONNX (带 cache,
-    /// 每输出帧 30ms) → CTC prefix beam search 关键词检测 → OnWakeup 事件。
+    /// 每输出帧 30ms) → CTC prefix beam search 关键词检测 → WakeupDetected 事件。
     /// 唤醒词可任意配置 (中文 char 全集建模), 多关键词共享一次解码。
     /// </para>
     /// </summary>
@@ -24,7 +24,7 @@ namespace VoiceBox.Wakeup.FsmnKws
         /// <summary>每个模型输出帧对应的毫秒数 (LFR 后帧移 30ms)。</summary>
         private const int OutputFrameMs = 30;
 
-        public event EventHandler<WakeupEventArgs>? OnWakeup;
+        public event EventHandler<WakeupEventArgs>? WakeupDetected;
 
         private readonly FsmnKwsOptions _options;
         private readonly ILogger<FsmnKwsService> _logger;
@@ -246,7 +246,7 @@ namespace VoiceBox.Wakeup.FsmnKws
 
         private void DispatchEvents(List<WakeupEventArgs> events)
         {
-            var handler = OnWakeup;
+            var handler = WakeupDetected;
             if (handler == null) return;
             foreach (var args in events)
             {
@@ -256,7 +256,7 @@ namespace VoiceBox.Wakeup.FsmnKws
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "OnWakeup handler exception for keyword '{Keyword}'", args.Keyword);
+                    _logger.LogWarning(ex, "WakeupDetected handler exception for keyword '{Keyword}'", args.Keyword);
                 }
             }
         }

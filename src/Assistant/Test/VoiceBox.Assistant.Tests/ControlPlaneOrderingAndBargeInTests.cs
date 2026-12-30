@@ -31,7 +31,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         using var harness = new TestAssistantHarness();
         await harness.Assistant.StartAsync();
 
-        SpeechEnqueueResult hostSpeech = await harness.Assistant.EnqueueSpeechAsync("宿主主动播报");
+        SpeechPlaybackHandle hostSpeech = await harness.Assistant.EnqueueSpeechAsync("宿主主动播报");
         await hostSpeech.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(hostSpeech.RequestId > 0);
 
@@ -54,8 +54,8 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
             .UseOptions(o =>
             {
-                o.ContinuousConversationEnabled = false;
-                o.ListeningMinDurationMs = 0;
+                o.Wakeup.EnableContinuousConversation = false;
+                o.ListeningMinDuration = TimeSpan.Zero;
                 o.ListeningMinRms = 0;
             })
             .UseAudio(duplex)
@@ -67,7 +67,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
             .Build();
 
         assistant.StateChanged += (_, e) => events.Add($"State:{e.From}->{e.To}");
-        assistant.BargeInValidation += (_, e) => events.Add($"BargeIn:{e.Kind}");
+        assistant.BargeInStateChanged += (_, e) => events.Add($"BargeIn:{e.Stage}");
         assistant.WakeModeChanged += (_, e) =>
         {
             events.Add($"Wake:{e.From}->{e.To}");
@@ -106,7 +106,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
             .UseOptions(o =>
             {
-                o.ListeningMinDurationMs = 0;
+                o.ListeningMinDuration = TimeSpan.Zero;
                 o.ListeningMinRms = 0;
             })
             .UseAudio(duplex)
@@ -116,7 +116,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
             .UseTts(tts)
             .AddBargeIn(new FakeDelayEstimatorFactory(), b =>
             {
-                b.MinDurationMs = 0;
+                b.MinDuration = TimeSpan.Zero;
                 b.MinRms = 0.03f;
             })
             .BuildForBenchmark(TimeProvider.System, new VoiceAssistantBenchmarkProbe(), playbackBargeInDetectorFactory: new StubBargeInDetectorFactory());
@@ -235,7 +235,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
             .UseOptions(o =>
             {
-                o.ListeningMinDurationMs = 0;
+                o.ListeningMinDuration = TimeSpan.Zero;
                 o.ListeningMinRms = 0;
             })
             .UseAudio(record, play)
@@ -252,7 +252,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
             if (sawThinking && e.From == AssistantState.Thinking && e.To == AssistantState.Idle)
                 firstIdle.TrySetResult(true);
         };
-        assistant.AssistantReplied += (_, e) => secondReply.TrySetResult(e.Text);
+        assistant.ResponsePlayed += (_, e) => secondReply.TrySetResult(e.Text);
 
         await assistant.StartAsync();
 
@@ -314,7 +314,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
             if (e.From == AssistantState.Speaking && e.To == AssistantState.Idle)
                 returnedIdle.TrySetResult(true);
         };
-        assistant.AssistantReplied += (_, e) => replied.TrySetResult(e.Text);
+        assistant.ResponsePlayed += (_, e) => replied.TrySetResult(e.Text);
 
         await assistant.StartAsync();
 
@@ -377,7 +377,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         }
     }
 
-    private sealed class GatedTtsService : VoiceBox.Core.Services.TTSService.IStreamTTSService
+    private sealed class GatedTtsService : VoiceBox.Core.Services.TTSService.IStreamingTtsService
     {
         private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -393,7 +393,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
 
         public VoiceBox.Core.Services.TTSService.Models.TtsVoice? GetDefaultVoice() => new VoiceBox.Core.Services.TTSService.Models.TtsVoice { Name = "test" };
 
-        public Task<VoiceBox.Core.Services.TTSService.Models.TtsResult> GetAudioAsync(
+        public Task<VoiceBox.Core.Services.TTSService.Models.TtsResult> SynthesizeAsync(
             string text,
             VoiceBox.Core.Services.TTSService.Models.TtsSynthesisOptions? options = null,
             CancellationToken ct = default) => Task.FromResult(new VoiceBox.Core.Services.TTSService.Models.TtsResult
@@ -404,7 +404,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
             Voice = "test",
         });
 
-        public async IAsyncEnumerable<VoiceBox.Core.Services.TTSService.Models.TtsAudioChunk> GetStreamAudioAsync(
+        public async IAsyncEnumerable<VoiceBox.Core.Services.TTSService.Models.TtsAudioChunk> SynthesizeStreamAsync(
             string text,
             VoiceBox.Core.Services.TTSService.Models.TtsSynthesisOptions? options = null,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
@@ -473,11 +473,11 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class FailingStartAsrService : IStreamASRService
+    private sealed class FailingStartAsrService : IStreamingAsrService
     {
         public Task<SessionInfo> StartSessionAsync(CancellationToken ct = default) => throw new InvalidOperationException("Simulated ASR startup failure.");
         public void FeedAudio(ReadOnlySpan<float> samples, string sessionId) { }
-        public async IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default) { await Task.CompletedTask; yield break; }
+        public async IAsyncEnumerable<AsrResult> StreamResultsAsync(string sessionId, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default) { await Task.CompletedTask; yield break; }
         public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default) => Task.FromResult<AsrResult?>(null);
         public Task CancelSessionAsync(string sessionId, CancellationToken ct = default) => Task.CompletedTask;
         public void Dispose() { }
@@ -487,7 +487,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
     {
         public bool EmitOnNextFeed { get; set; }
         public bool IsListening { get; private set; }
-        public event EventHandler<WakeupEventArgs>? OnWakeup;
+        public event EventHandler<WakeupEventArgs>? WakeupDetected;
         public void Start() => IsListening = true;
         public void Stop() => IsListening = false;
         public void FeedAudio(ReadOnlySpan<float> audioData)
@@ -495,7 +495,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
             if (EmitOnNextFeed)
             {
                 EmitOnNextFeed = false;
-                OnWakeup?.Invoke(this, new WakeupEventArgs("你好小智", 95, 50, 400, 0));
+                WakeupDetected?.Invoke(this, new WakeupEventArgs("你好小智", 95, 50, 400, 0));
             }
         }
         public void Dispose() { }

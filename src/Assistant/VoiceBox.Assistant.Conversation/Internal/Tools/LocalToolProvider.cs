@@ -1,4 +1,4 @@
-﻿using VoiceBox.Assistant.Conversation.Abstractions.Tools;
+using VoiceBox.Assistant.Conversation.Abstractions.Tools;
 
 namespace VoiceBox.Assistant.Conversation.Internal.Tools;
 
@@ -41,7 +41,7 @@ internal sealed class LocalToolProvider : IConversationToolProvider
         ArgumentNullException.ThrowIfNull(call);
         return _toolsByName.TryGetValue(call.ToolId.ToolName, out IConversationTool? tool)
             ? tool.ExecuteAsync(call, cancellationToken)
-            : ValueTask.FromResult(ConversationToolResult.Failure(ConversationToolResultKind.ProtocolError, "unknown_local_tool"));
+            : ValueTask.FromResult(ConversationToolResult.FromKind(ConversationToolResultKind.ProtocolError, "unknown_local_tool"));
     }
 
     public Task StopAsync() => Task.CompletedTask;

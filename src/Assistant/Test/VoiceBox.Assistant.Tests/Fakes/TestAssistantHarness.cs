@@ -150,13 +150,13 @@ internal sealed class TestAssistantHarness : IDisposable
         };
         assistant.UserSpeaking += (_, e) => RecordEvent($"UserSpeaking:{e.Text}");
         assistant.UserSpoke += (_, e) => RecordEvent($"UserSpoke:{e.Text}");
-        assistant.AssistantText += (_, e) => RecordEvent($"AssistantText:{e.Delta}");
-        assistant.AssistantResponseGenerated += (_, e) => RecordEvent($"AssistantResponseGenerated:{e.Text}");
-        assistant.AssistantReplied += (_, e) =>
+        assistant.ResponseTextDelta += (_, e) => RecordEvent($"ResponseTextDelta:{e.Text}");
+        assistant.ResponseGenerated += (_, e) => RecordEvent($"ResponseGenerated:{e.Text}");
+        assistant.ResponsePlayed += (_, e) =>
         {
             lock (_eventLock)
             {
-                _events.Add($"AssistantReplied:{e.Text}");
+                _events.Add($"ResponsePlayed:{e.Text}");
                 _replied = true;
             }
         };

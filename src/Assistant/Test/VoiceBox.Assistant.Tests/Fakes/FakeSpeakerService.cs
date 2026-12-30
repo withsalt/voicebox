@@ -5,12 +5,12 @@ using VoiceBox.Core.Services.SpeakerService.Models;
 namespace VoiceBox.Assistant.Tests.Fakes;
 
 /// <summary>
-/// Deterministic in-memory <see cref="IStreamSpeakerService"/> fake for unit tests. Implements
+/// Deterministic in-memory <see cref="IStreamingSpeakerService"/> fake for unit tests. Implements
 /// exact 20ms step buffering (<c>[320k, 320k + 560)</c>), single-stream and <c>batch=2</c> dual-stream
 /// processing, identity head projection (<c>mean[0..embDim)</c> L2-normalized), configurable per-step
 /// quality <c>q_t</c>, and optional synchronous gating hooks.
 /// </summary>
-internal sealed class FakeSpeakerService : IStreamSpeakerService
+internal sealed class FakeSpeakerService : IStreamingSpeakerService
 {
     private int _extractCallCount;
     private int _chunkCallCount;
@@ -30,9 +30,9 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
         int featureDim = 8)
     {
         SampleRate = sampleRate;
-        EmbeddingSize = embeddingSize;
-        FrameEmbeddingDim = embeddingSize;
-        FeatureDim = featureDim;
+        EmbeddingDimension = embeddingSize;
+        FrameEmbeddingDimension = embeddingSize;
+        FeatureDimension = featureDim;
         FrameLengthSamples = sampleRate * 25 / 1000;
         FrameShiftSamples = sampleRate * 10 / 1000;
         StepSamples = stepSamples;
@@ -42,14 +42,14 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
         _captureEmbedding = Normalize(CreateUnitVector(embeddingSize, 0));
     }
 
-    public int EmbeddingSize { get; }
+    public int EmbeddingDimension { get; }
     public int SampleRate { get; }
     public float Threshold { get; }
     public int StreamingWindowSamples => StreamingChunkSamples;
     public int StreamingHopSamples => StepSamples;
-    public int FeatureDim { get; }
-    public int FrameEmbeddingDim { get; }
-    public int CacheFloats => 16;
+    public int FeatureDimension { get; }
+    public int FrameEmbeddingDimension { get; }
+    public int CacheFloatCount => 16;
     public int FrameLengthSamples { get; }
     public int FrameShiftSamples { get; }
     public int StepSamples { get; }
@@ -60,7 +60,7 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
     public string? ModelDigest { get; set; }
     public string? CohortPath
     {
-        get => _hasCohortPathOverride ? _cohortPathOverride : TestSpeakerCohort.GetOrCreatePath(EmbeddingSize, ModelDigest);
+        get => _hasCohortPathOverride ? _cohortPathOverride : TestSpeakerCohort.GetOrCreatePath(EmbeddingDimension, ModelDigest);
         set
         {
             _hasCohortPathOverride = true;
@@ -76,21 +76,18 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
     public Func<ReadOnlySpan<float>, float[]>? StepEmbeddingSelector { get; set; }
     public Func<ReadOnlySpan<float>, float>? StepQualitySelector { get; set; }
     public IReadOnlyCollection<string> EnrolledSpeakers => Array.Empty<string>();
-    public event EventHandler<SpeakerEventArgs>? OnResult;
+    public event EventHandler<SpeakerEventArgs>? SpeakerVerified;
 
     public void SetCaptureEmbedding(float[] embedding) => Volatile.Write(ref _captureEmbedding, Normalize(embedding));
     public void SetLinearAecEmbedding(float[]? embedding) => Volatile.Write(ref _linearAecEmbedding, embedding is null ? null : Normalize(embedding));
     public void SetStepQualityQ(float q) => _stepQualityQ = q;
 
-    public IStreamingSpeakerState CreateState() => new FakeStreamingState(CacheFloats, StepSamples);
+    public IStreamingSpeakerState CreateState() => new FakeStreamingState(CacheFloatCount, StepSamples);
 
     public int ProcessChunk(
         ReadOnlySpan<float> pcmSamples,
         IStreamingSpeakerState state,
-        Span<float> dstH,
-        Span<float> dstW,
-        Span<float> dstQ,
-        Span<float> dstStepRms,
+        StreamingSpeakerChunkOutput output,
         ReadOnlySpan<float> deviceResidualPrior = default)
     {
         if (state is not FakeStreamingState s)
@@ -105,24 +102,18 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
 
         Interlocked.Increment(ref _chunkCallCount);
         OnProcessChunk?.Invoke(s.BufferedSpan);
-        EmitSteps(s.BufferedSpan, steps, Volatile.Read(ref _captureEmbedding), dstH, dstW, dstQ, dstStepRms);
+        EmitSteps(s.BufferedSpan, steps, Volatile.Read(ref _captureEmbedding), output);
         s.ConsumeSteps(steps);
         return steps;
     }
 
-    public int ProcessDualChunkBatch2(
+    public int ProcessDualChunk(
         ReadOnlySpan<float> pcmStream0,
         IStreamingSpeakerState state0,
         ReadOnlySpan<float> pcmStream1,
         IStreamingSpeakerState state1,
-        Span<float> dstH0,
-        Span<float> dstW0,
-        Span<float> dstQ0,
-        Span<float> dstStepRms0,
-        Span<float> dstH1,
-        Span<float> dstW1,
-        Span<float> dstQ1,
-        Span<float> dstStepRms1,
+        StreamingSpeakerChunkOutput output0,
+        StreamingSpeakerChunkOutput output1,
         ReadOnlySpan<float> deviceResidualPrior = default)
     {
         if (state0 is not FakeStreamingState s0 || state1 is not FakeStreamingState s1)
@@ -140,8 +131,8 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
         OnProcessChunk?.Invoke(s0.BufferedSpan);
         float[] emb0 = Volatile.Read(ref _captureEmbedding);
         float[] emb1 = Volatile.Read(ref _linearAecEmbedding) ?? emb0;
-        EmitSteps(s0.BufferedSpan, steps, emb0, dstH0, dstW0, dstQ0, dstStepRms0);
-        EmitSteps(s1.BufferedSpan, steps, emb1, dstH1, dstW1, dstQ1, dstStepRms1);
+        EmitSteps(s0.BufferedSpan, steps, emb0, output0);
+        EmitSteps(s1.BufferedSpan, steps, emb1, output1);
         s0.ConsumeSteps(steps);
         s1.ConsumeSteps(steps);
         return steps;
@@ -149,11 +140,11 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
 
     public bool ProjectPooledStats(ReadOnlySpan<double> mean, ReadOnlySpan<double> std, Span<float> dstEmbedding)
     {
-        if (mean.Length < EmbeddingSize || std.Length < EmbeddingSize || dstEmbedding.Length < EmbeddingSize)
+        if (mean.Length < EmbeddingDimension || std.Length < EmbeddingDimension || dstEmbedding.Length < EmbeddingDimension)
             return false;
-        for (int i = 0; i < EmbeddingSize; i++)
+        for (int i = 0; i < EmbeddingDimension; i++)
             dstEmbedding[i] = (float)mean[i];
-        return SpeakerEmbeddingMath.TryNormalizeInPlace(dstEmbedding.Slice(0, EmbeddingSize));
+        return SpeakerEmbeddingMath.TryNormalizeInPlace(dstEmbedding.Slice(0, EmbeddingDimension));
     }
 
     public float[] ExtractUtteranceEmbedding(
@@ -172,7 +163,7 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
     public bool TryAccumulateDeviceResidual(ReadOnlySpan<float> pcmSamples, float minFrameRms, Span<double> dstResidualSum, out int frameCount)
     {
         frameCount = 0;
-        if (pcmSamples.Length < FrameLengthSamples || dstResidualSum.Length < FeatureDim)
+        if (pcmSamples.Length < FrameLengthSamples || dstResidualSum.Length < FeatureDimension)
             return false;
 
         int frames = (pcmSamples.Length - FrameLengthSamples) / FrameShiftSamples + 1;
@@ -188,7 +179,7 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
             }
             if (energy / FrameLengthSamples < minEnergy)
                 continue;
-            for (int d = 0; d < FeatureDim; d++)
+            for (int d = 0; d < FeatureDimension; d++)
                 dstResidualSum[d] += (d + 1) * 0.05;
             frameCount++;
         }
@@ -202,7 +193,7 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
         => CompareEmbeddings(ExtractEmbedding(samples1), ExtractEmbedding(samples2));
     public void Enroll(string speakerName, ReadOnlySpan<float> samples) { }
     public bool Unenroll(string speakerName) => false;
-    public void FeedAudio(ReadOnlySpan<float> samples) => _ = OnResult;
+    public void FeedAudio(ReadOnlySpan<float> samples) => _ = SpeakerVerified;
     public void Reset() { }
     public void Dispose() { }
 
@@ -214,7 +205,7 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
         return copy;
     }
 
-    private void EmitSteps(ReadOnlySpan<float> pcm, int steps, float[] defaultEmb, Span<float> dstH, Span<float> dstW, Span<float> dstQ, Span<float> dstRms)
+    private void EmitSteps(ReadOnlySpan<float> pcm, int steps, float[] defaultEmb, StreamingSpeakerChunkOutput output)
     {
         int support = FrameShiftSamples + FrameLengthSamples;
         for (int s = 0; s < steps; s++)
@@ -228,11 +219,11 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
             float[] emb = StepEmbeddingSelector is { } sel ? Normalize(sel(span)) : defaultEmb;
             float q = StepQualitySelector is { } qSel ? qSel(span) : _stepQualityQ;
 
-            emb.AsSpan(0, FrameEmbeddingDim).CopyTo(dstH.Slice(s * FrameEmbeddingDim, FrameEmbeddingDim));
-            dstW.Slice(s * FrameEmbeddingDim, FrameEmbeddingDim).Fill(1f);
-            dstQ[s] = q;
-            if (!dstRms.IsEmpty)
-                dstRms[s] = rms;
+            emb.AsSpan(0, FrameEmbeddingDimension).CopyTo(output.FrameEmbeddings.Slice(s * FrameEmbeddingDimension, FrameEmbeddingDimension));
+            output.AttentionWeights.Slice(s * FrameEmbeddingDimension, FrameEmbeddingDimension).Fill(1f);
+            output.QualityProbabilities[s] = q;
+            if (!output.StepRms.IsEmpty)
+                output.StepRms[s] = rms;
         }
     }
 
@@ -248,7 +239,7 @@ internal sealed class FakeSpeakerService : IStreamSpeakerService
     private sealed class FakeStreamingState(int cacheFloats, int stepSamples) : IStreamingSpeakerState
     {
         private readonly List<float> _pcm = [];
-        public int CacheFloats { get; } = cacheFloats;
+        public int CacheFloatCount { get; } = cacheFloats;
         public int BufferedSampleCount => _pcm.Count;
         public ReadOnlySpan<float> BufferedSpan => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_pcm);
         public void Append(ReadOnlySpan<float> samples) { for (int i = 0; i < samples.Length; i++) _pcm.Add(samples[i]); }

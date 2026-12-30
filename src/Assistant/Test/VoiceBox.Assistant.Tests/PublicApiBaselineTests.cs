@@ -17,25 +17,26 @@ public sealed class PublicApiBaselineTests
         "VoiceBox.Assistant.Api.Configuration.VoiceAssistantSpeakerOptions",
         "VoiceBox.Assistant.Api.Configuration.VoiceAssistantSpeakerThresholds",
         "VoiceBox.Assistant.Api.Configuration.VoiceAssistantUserOptions",
+        "VoiceBox.Assistant.Api.Configuration.VoiceAssistantWakeupOptions",
         "VoiceBox.Assistant.Api.Events.ActiveUserChangedEventArgs",
         "VoiceBox.Assistant.Api.Events.AssistantFaultedEventArgs",
-        "VoiceBox.Assistant.Api.Events.AssistantReplyEventArgs",
-        "VoiceBox.Assistant.Api.Events.AssistantResponseGeneratedEventArgs",
+        "VoiceBox.Assistant.Api.Events.ResponsePlayedEventArgs",
+        "VoiceBox.Assistant.Api.Events.ResponseGeneratedEventArgs",
         "VoiceBox.Assistant.Api.Events.AssistantStateChangedEventArgs",
-        "VoiceBox.Assistant.Api.Events.AssistantTextEventArgs",
+        "VoiceBox.Assistant.Api.Events.ResponseTextDeltaEventArgs",
         "VoiceBox.Assistant.Api.Events.AssistantWakeMode",
         "VoiceBox.Assistant.Api.Events.AssistantWakeModeChangedEventArgs",
         "VoiceBox.Assistant.Api.Events.AssistantWakeupDetectedEventArgs",
-        "VoiceBox.Assistant.Api.Events.BargeInValidationEventArgs",
-        "VoiceBox.Assistant.Api.Events.BargeInValidationKind",
+        "VoiceBox.Assistant.Api.Events.BargeInStateChangedEventArgs",
+        "VoiceBox.Assistant.Api.Events.BargeInStage",
         "VoiceBox.Assistant.Api.Events.SpeakerRejectedEventArgs",
         "VoiceBox.Assistant.Api.Events.UserSpeakingEventArgs",
         "VoiceBox.Assistant.Api.Events.UserSpokeEventArgs",
-        "VoiceBox.Assistant.Api.Playback.SpeechEnqueueResult",
-        "VoiceBox.Assistant.Api.Playback.SpeechPlaybackQueuePosition",
+        "VoiceBox.Assistant.Api.Playback.SpeechPlaybackHandle",
+        "VoiceBox.Assistant.Api.Playback.SpeechQueuePosition",
         "VoiceBox.Assistant.Api.State.AssistantState",
         "VoiceBox.Assistant.Api.Users.ActiveUserChangeReason",
-        "VoiceBox.Assistant.Api.Users.AssistantSpeakerInfo",
+        "VoiceBox.Assistant.Api.Users.AssistantUserIdentity",
         "VoiceBox.Assistant.Api.Users.AssistantUserProfile",
         "VoiceBox.Assistant.Api.Users.SpeakerRejectionReason",
         "VoiceBox.Assistant.Api.Users.SpeakerRejectionStage",
@@ -59,24 +60,24 @@ public sealed class PublicApiBaselineTests
         MethodInfo[] enqueueMethods = facade.GetMethods(BindingFlags.Public | BindingFlags.Instance).Where(static m => m.Name == nameof(VoiceAssistant.EnqueueSpeechAsync)).ToArray();
 
         Assert.Single(enqueueMethods);
-        Assert.NotNull(facade.GetMethod(nameof(VoiceAssistant.StopCurrentSpeechPlayback), BindingFlags.Public | BindingFlags.Instance));
+        Assert.NotNull(facade.GetMethod(nameof(VoiceAssistant.StopCurrentSpeech), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.UserSpeaking), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.UserSpoke), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.StateChanged), BindingFlags.Public | BindingFlags.Instance));
-        Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.BargeInValidation), BindingFlags.Public | BindingFlags.Instance));
+        Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.BargeInStateChanged), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.WakeModeChanged), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.WakeupDetected), BindingFlags.Public | BindingFlags.Instance));
-        Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.AssistantText), BindingFlags.Public | BindingFlags.Instance));
-        Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.AssistantResponseGenerated), BindingFlags.Public | BindingFlags.Instance));
-        Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.AssistantReplied), BindingFlags.Public | BindingFlags.Instance));
+        Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.ResponseTextDelta), BindingFlags.Public | BindingFlags.Instance));
+        Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.ResponseGenerated), BindingFlags.Public | BindingFlags.Instance));
+        Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.ResponsePlayed), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.ActiveUserChanged), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.SpeakerRejected), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.Faulted), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetProperty(nameof(VoiceAssistant.ActiveUser), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetProperty(nameof(VoiceAssistant.RegisteredUsers), BindingFlags.Public | BindingFlags.Instance));
 
-        Assert.True(Enum.IsDefined(BargeInValidationKind.Heard));
-        Assert.True(Enum.IsDefined(BargeInValidationKind.Accepted));
+        Assert.True(Enum.IsDefined(BargeInStage.Heard));
+        Assert.True(Enum.IsDefined(BargeInStage.Accepted));
     }
 
     [Theory]
@@ -85,6 +86,7 @@ public sealed class PublicApiBaselineTests
     [InlineData(typeof(VoiceAssistantSpeakerOptions))]
     [InlineData(typeof(VoiceAssistantSpeakerThresholds))]
     [InlineData(typeof(VoiceAssistantUserOptions))]
+    [InlineData(typeof(VoiceAssistantWakeupOptions))]
     public void PublicConfigurationOptions_ExposeZeroInternalMembers(Type optionsType)
     {
         const BindingFlags nonPublicDeclared = BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;

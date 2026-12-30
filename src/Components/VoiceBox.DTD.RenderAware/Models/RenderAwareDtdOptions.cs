@@ -46,7 +46,7 @@ public sealed class RenderAwareDtdOptions : OnnxExecutionOptions
     /// ONNX intra-op thread count. This small 20 ms streaming model is fastest and most predictable
     /// with one thread by default.
     /// </summary>
-    public override int ThreadsNum { get; set; } = 1;
+    public override int ThreadCount { get; set; } = 1;
 
     internal string ResolveModelPath()
     {
@@ -66,7 +66,7 @@ public sealed class RenderAwareDtdOptions : OnnxExecutionOptions
         if (!float.IsFinite(TargetThreshold) || TargetThreshold < 0f || TargetThreshold > 1f)
             throw new ArgumentOutOfRangeException(nameof(TargetThreshold), TargetThreshold, "TargetThreshold must be finite and in [0, 1].");
 
-        if (ThreadsNum < 0)
-            throw new ArgumentOutOfRangeException(nameof(ThreadsNum), ThreadsNum, "ThreadsNum must be non-negative.");
+        if (ThreadCount < 0)
+            throw new ArgumentOutOfRangeException(nameof(ThreadCount), ThreadCount, "ThreadCount must be non-negative.");
     }
 }

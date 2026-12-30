@@ -21,7 +21,7 @@ internal sealed record McpServerRegistration(
     ConversationToolExecutionPolicy ExecutionPolicy,
     string DisplayName,
     bool UseMcpTasks,
-    int TaskPollingIntervalMs)
+    TimeSpan TaskPollingInterval)
 {
     public static McpServerRegistration Stdio(
         string alias,
@@ -68,5 +68,5 @@ internal sealed record McpServerRegistration(
             options.ExecutionPolicy,
             string.IsNullOrWhiteSpace(options.DisplayName) ? alias : options.DisplayName,
             options.UseMcpTasks,
-            options.TaskPollingIntervalMs);
+            options.TaskPollingInterval);
 }

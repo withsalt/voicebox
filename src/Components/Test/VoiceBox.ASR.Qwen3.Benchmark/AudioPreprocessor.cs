@@ -116,24 +116,24 @@ namespace VoiceBox.ASR.Qwen3.Benchmark
                 {
                     _dnr = p.DnrBackend switch
                     {
-                        DnrBackend.RNNoise => new RNNoiseDNRService(Options.Create(new RNNoiseOptions
+                        DnrBackend.RNNoise => new RNNoiseDnrService(Options.Create(new RNNoiseOptions
                         {
                             SampleRate = SampleRate,   // 16k 输入, 服务内部重采样到 48k 跑 RNNoise 再回 16k
                             ChannelCount = 1,
                         })),
-                        DnrBackend.DeepFilterNet => new DeepFilterNetDNRService(Options.Create(new DeepFilterNetOptions
+                        DnrBackend.DeepFilterNet => new DeepFilterNetDnrService(Options.Create(new DeepFilterNetOptions
                         {
                             SampleRate = SampleRate,   // 16k 输入, 服务内部重采样到 48k 原生率再回 16k
                             ChannelCount = 1,
                             ExecutionProvider = p.ExecutionProvider,
                         })),
-                        DnrBackend.Hush => new HushDNRService(Options.Create(new HushOptions
+                        DnrBackend.Hush => new HushDnrService(Options.Create(new HushOptions
                         {
                             SampleRate = SampleRate,   // Hush 原生 16k, 零重采样
                             ChannelCount = 1,
                             ExecutionProvider = p.ExecutionProvider,
                         })),
-                        _ => new DPDFNetDNRService(Options.Create(new DPDFNetOptions
+                        _ => new DPDFNetDnrService(Options.Create(new DPDFNetOptions
                         {
                             SampleRate = SampleRate,
                             ChannelCount = 1,

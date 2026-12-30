@@ -3,16 +3,16 @@
 Confucius4-R2T2 本地 ONNX 流式 ASR，目标框架 .NET 10。项目内包含独立的 ONNX tensor、Tokenizer、音频特征和 DSP 实现，以及 Confucius4 的包校验、Token 回退、稳定结果提交和会话生命周期管理。
 
 ```csharp
-services.AddConfucius4ASRService(o =>
+services.AddConfucius4AsrService(o =>
 {
     o.ModelPath = "/models/confucius4-fp16";
     o.ExecutionProvider = OnnxExecutionProvider.Cuda;
     o.Language = "Chinese"; // null：自动检测
 });
 
-var asr = provider.GetRequiredService<IStreamASRService>();
+var asr = provider.GetRequiredService<IStreamingAsrService>();
 var session = await asr.StartSessionAsync();
-var results = asr.GetStreamResultAsync(session.SessionId);
+var results = asr.StreamResultsAsync(session.SessionId);
 var consumer = Task.Run(async () =>
 {
     await foreach (var result in results)
@@ -25,7 +25,7 @@ await consumer;
 
 必须在 Finish 前取得结果枚举。每会话仅允许一个流式消费者；输出是累计快照，慢消费者可能跳过中间快照，但最终快照保留全部文本。`FeedAudio` 复制采样，返回后调用者可复用输入。浮点 PCM 应为单声道、16kHz，通常在 [-1, 1]。使用外部重采样器处理其他格式。
 
-`Confucius4ASRService` 还提供 `TranscribeAsync`（单窗口离线识别）、`CancelSessionAsync` 和 `DisposeAsync`。取消 Finish 的等待不会取消后台识别，可再次调用 Finish；主动终止使用 Cancel。关闭服务先停止接收并等待当前原生调用退出，再释放 ONNX 资源。单个服务用信号量串行访问共享缓存，多会话会产生排队；需要并行吞吐时部署多个实例并根据显存实测容量。
+`Confucius4AsrService` 还提供 `TranscribeAsync`（单窗口离线识别）、`CancelSessionAsync` 和 `DisposeAsync`。取消 Finish 的等待不会取消后台识别，可再次调用 Finish；主动终止使用 Cancel。关闭服务先停止接收并等待当前原生调用退出，再释放 ONNX 资源。单个服务用信号量串行访问共享缓存，多会话会产生排队；需要并行吞吐时部署多个实例并根据显存实测容量。
 
 默认 `SuppressOrtWarnings=true` 会隐藏 ORT 已知的 shape/EP placement、Memcpy 和 ScatterND 诊断警告；这些节点仍可能按设计在 CPU 上运行。设置 `SuppressOrtWarnings=false` 并设置 `ORT_LOG_VERBOSE=1` 可查看完整节点分配。
 
@@ -41,4 +41,4 @@ Demo 参考 `Qwen3ASRDemo`，通过 `AudioServiceManager` 组合 PortAudio 麦�
 dotnet run --project src/Components/Demos/Confucius4AsrDemo -c Release
 ```
 
-启动后列出输入设备并使用默认麦克风。按 Q、Esc 或 Ctrl+C 停止录音，程序等待当前及正在收尾的会话完成后退出。语言和推理分块在 `AddConfucius4ASRService` 中配置，默认中文、160 ms。示例不再使用原来的 WAV/离线/JSON 命令行参数。
+启动后列出输入设备并使用默认麦克风。按 Q、Esc 或 Ctrl+C 停止录音，程序等待当前及正在收尾的会话完成后退出。语言和推理分块在 `AddConfucius4AsrService` 中配置，默认中文、160 ms。示例不再使用原来的 WAV/离线/JSON 命令行参数。

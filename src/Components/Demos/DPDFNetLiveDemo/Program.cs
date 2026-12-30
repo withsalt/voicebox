@@ -51,7 +51,7 @@ namespace DPDFNetLiveDemo
                     o.SampleRate = SampleRate;
                     o.ChannelCount = ChannelCount;
                 })
-                .AddDPDFNetDNRService(o =>
+                .AddDPDFNetDnrService(o =>
                 {
                     o.SampleRate = SampleRate;
                     o.ChannelCount = ChannelCount;
@@ -77,17 +77,17 @@ namespace DPDFNetLiveDemo
                 })
                 .Build();
 
-            using var recordService = audio.GetAudioRecordInstance();
-            using var playService = audio.GetAudioPlayInstance();
+            using var recordService = audio.GetAudioRecordService();
+            using var playService = audio.GetAudioPlayService();
 
-            recordService.OnError += (_, e) => Console.WriteLine($"[录音错误] {e}");
-            playService.OnError += (_, e) => Console.WriteLine($"[播放错误] {e}");
-            playService.OnQueueOverflow += (_, e) => Console.WriteLine($"[播放队列溢出] 丢弃 {e}");
-            recordService.OnXrun += (_, e) => { Interlocked.Increment(ref _xrunCount); Console.WriteLine($"[Xrun] {e}"); };
-            playService.OnXrun += (_, e) => { Interlocked.Increment(ref _xrunCount); Console.WriteLine($"[Xrun] {e}"); };
+            recordService.ErrorOccurred += (_, e) => Console.WriteLine($"[录音错误] {e}");
+            playService.ErrorOccurred += (_, e) => Console.WriteLine($"[播放错误] {e}");
+            playService.QueueOverflowed += (_, e) => Console.WriteLine($"[播放队列溢出] 丢弃 {e}");
+            recordService.XrunOccurred += (_, e) => { Interlocked.Increment(ref _xrunCount); Console.WriteLine($"[Xrun] {e}"); };
+            playService.XrunOccurred += (_, e) => { Interlocked.Increment(ref _xrunCount); Console.WriteLine($"[Xrun] {e}"); };
 
             // 核心实时链路：录音块已由 PortAudioDuplexService 完成 AEC/DNR → 入播放队列。
-            recordService.OnDataAvailable += (data) =>
+            recordService.AudioCaptured += (data) =>
             {
                 Interlocked.Add(ref _framesIn, data.Length);
                 Interlocked.Add(ref _framesOut, data.Length);
@@ -144,7 +144,7 @@ namespace DPDFNetLiveDemo
                     case ConsoleKey.S:
                         Console.WriteLine($"已采集 {_framesIn / (double)SampleRate:F1}s，" +
                                           $"输出 {_framesOut / (double)SampleRate:F1}s，" +
-                                          $"播放队列 {playService.CurrentQueueSize}，" +
+                                          $"播放队列 {playService.QueueSize}，" +
                                           $"Xrun 次数 {_xrunCount}");
                         break;
                 }

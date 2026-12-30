@@ -48,9 +48,9 @@ internal sealed class EvaluationOptions
     public EvaluationOptions()
     {
         var defaults = new VoiceAssistantBargeInOptions();
-        PlaybackStartupGuardMs = defaults.StartupGuardMs;
+        PlaybackStartupGuardMs = (int)defaults.StartupGuard.TotalMilliseconds;
         ActiveNearEndWindowMs = BargeInTuning.DefaultActiveNearEndWindowMs;
-        MinDurationMs = defaults.MinDurationMs;
+        MinDurationMs = (int)defaults.MinDuration.TotalMilliseconds;
         MinRms = defaults.MinRms;
     }
 }

@@ -181,7 +181,7 @@ internal sealed class SpeakerProfileBuilder
         try
         {
             IReadOnlyList<AssistantUserProfile> users = SpeakerRegistryStore.LoadUsers(registryDirectory);
-            if (!users.Any(u => u.Enabled && string.Equals(u.UserId, userId, StringComparison.Ordinal)))
+            if (!users.Any(u => u.IsEnabled && string.Equals(u.UserId, userId, StringComparison.Ordinal)))
                 return false;
 
             string profilePath = SpeakerRegistryStore.ResolveUserProfilePath(registryDirectory, userId);
@@ -207,7 +207,7 @@ internal sealed class SpeakerProfileBuilder
             IReadOnlyList<AssistantUserProfile> users = SpeakerRegistryStore.LoadUsers(registryDirectory);
             foreach (AssistantUserProfile user in users)
             {
-                if (user.Enabled && HasUsableProfile(registryDirectory, user.UserId, requireDoubleTalkBank))
+                if (user.IsEnabled && HasUsableProfile(registryDirectory, user.UserId, requireDoubleTalkBank))
                     return true;
             }
             return false;
@@ -237,9 +237,9 @@ internal sealed class SpeakerProfileBuilder
         if (peers.Count == 0)
             return Array.Empty<SpeakerCollisionWarning>();
 
-        (_, _, float singleTalkThreshold) = SpeakerDecisionPolicy.ResolveThresholds(_speakerOptions.Threshold);
-        float blockThreshold = Math.Max(1.5f, singleTalkThreshold - _options.CollisionBlockOffsetBelowThreshold);
-        float warnThreshold = blockThreshold - _options.CollisionWarningMarginZ;
+        (_, _, float singleTalkThreshold) = SpeakerDecisionPolicy.ResolveThresholds(_speakerOptions.Thresholds);
+        float blockThreshold = Math.Max(1.5f, singleTalkThreshold - _options.CollisionRejectMargin);
+        float warnThreshold = blockThreshold - _options.CollisionWarningMargin;
 
         List<SpeakerCollisionWarning>? warnings = null;
         foreach (EnrolledSpeakerRecord peer in peers)
@@ -417,7 +417,7 @@ internal sealed class SpeakerProfileBuilder
             cleanBank.PairwiseP10,
             confirmationMin,
             maxSpread,
-            speakerOptions.Threshold,
+            speakerOptions.Thresholds,
             wakeupPhraseBank?.Bank.Prototypes.Count ?? 0,
             wakeupPhraseBank?.Retained.Count ?? 0,
             collisionWarnings);

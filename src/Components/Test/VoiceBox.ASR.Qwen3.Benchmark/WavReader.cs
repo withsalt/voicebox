@@ -4,7 +4,7 @@ namespace VoiceBox.ASR.Qwen3.Benchmark
 {
     /// <summary>
     /// 最小 PCM WAV 读取器, 专为 AIShell-1 16kHz / 16-bit / mono 设计。
-    /// 输出 float32 [-1, 1], 与 IStreamASRService.FeedAudio 期望一致。
+    /// 输出 float32 [-1, 1], 与 IStreamingAsrService.FeedAudio 期望一致。
     /// </summary>
     internal static class WavReader
     {

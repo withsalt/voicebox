@@ -117,7 +117,7 @@ flowchart TB
     Engine --> UserSlots --> Contract
     Engine -->|状态型公开事件| Publisher --> Host
     Modules -->|低频 ControlMessage + 完成回执| Mailbox
-    Modules -->|流式事件 AssistantText / UserSpeaking| Publisher
+    Modules -->|流式事件 ResponseTextDelta / UserSpeaking| Publisher
     Response --> UserSlots
     Contract -.-> Default
     Default --> Snapshot
@@ -163,7 +163,7 @@ internal enum TurnOnceFlags
     RecognitionCompleted = 1 << 1,
     ResponseGenerated = 1 << 2,
     PlaybackStarted = 1 << 3,
-    AssistantReplied = 1 << 4,
+    ResponsePlayed = 1 << 4,
     TurnCompleted = 1 << 5,
 }
 
@@ -199,7 +199,7 @@ internal sealed record TurnState(
    - 在 `Idle` 态开启一个无 ASR 阶段的真实回合（`Idle → Thinking → Speaking → Idle`），分配独立 `TurnId > 0`，遵守全部状态与打断规则。
 3. **宿主公开主动播报（`VoiceAssistant.EnqueueSpeechAsync`）**：
    - 使用 `ownerTurnId == null` 进入 `SpeechPlaybackCoordinator` 共享有序队列，不归属任何对话 `ActiveTurn`；
-   - 对话打断调用 `StopOwnedPlayback(ownerTurnId)` 严格按 `TurnId` 匹配，绝不误伤宿主主动播报；`VoiceAssistant.StopCurrentSpeechPlayback()` 按公开契约停止当前任意播放请求。
+   - 对话打断调用 `StopOwnedPlayback(ownerTurnId)` 严格按 `TurnId` 匹配，绝不误伤宿主主动播报；`VoiceAssistant.StopCurrentSpeech()` 按公开契约停止当前任意播放请求。
 
 ### 4.3 播放期打断身份策略、双轨混合多用户接管与单步原子转移
 
@@ -207,7 +207,7 @@ internal sealed record TurnState(
 
 - **身份确认关闭（默认用户槽模式）**：不装配 `SpeakerVerifier`，所有回合路由到单一默认用户槽（`Options.Users.DefaultUser`，默认 `UserId = "default"`），播放期打断使用通用 Render-Aware DTD（关闭说话人条件模型）。近端模块在 DTD 初步接受语音帧后可临时压低原回合播放增益（`PlaybackDuckGain`，默认 0.15），连续 `PlaybackDuckReleaseMs`（默认 200ms）无新近端证据则恢复；DTD 确认 `Interrupt` 后进入停播门，理由为 `audio-confirmed`。
 - **身份确认开启（多用户槽 + 开放集 1:N + 双轨混合打断）**：
-  - 唤醒、播放期打断与连续对话单讲均执行 **1:N 开放集声纹验证**（要求 `IStreamSpeakerService` + AS-Norm 背景库 + `speaker-registry-v1` 目录库）。未知说话人一律 **Fail-Closed Reject**（不设 Guest 槽，不触发 ASR/LLM，发出脱敏 `SpeakerRejected` 事件）；Top-1/Top-2 间距不足 `CompetitorMargin` 或长句前后半段（H1/H2）识别为不同注册用户时，拒绝并报告 `AmbiguousSpeakerConflict`。
+  - 唤醒、播放期打断与连续对话单讲均执行 **1:N 开放集声纹验证**（要求 `IStreamingSpeakerService` + AS-Norm 背景库 + `speaker-registry-v1` 目录库）。未知说话人一律 **Fail-Closed Reject**（不设 Guest 槽，不触发 ASR/LLM，发出脱敏 `SpeakerRejected` 事件）；Top-1/Top-2 间距不足 `CompetitorMargin` 或长句前后半段（H1/H2）识别为不同注册用户时，拒绝并报告 `AmbiguousSpeakerConflict`。
   - 同时启用打断时自动开启 `VoiceBox.DTD.RenderAware` 的目标说话人条件 DTD，采用固定的**双轨混合打断策略（Dual-Track Hybrid）**：
     1. **快车道（当前活跃用户）**：每次进入 `Speaking` 前，`BargeInDataPlaneController.SetActiveSpeakerConditioning(activeUserId)` 动态将当前播报用户的归一化条件向量写入 `speaker_conditioned_dtd`；当前用户本人开口时，若命中 `SpeakerConditionedDtdTier.FastConfirm`，毫秒级直接停播并标记为当前用户。
     2. **1:N 接管通道（其他已注册用户）**：当其他已注册用户打断当前播报时，虽然条件 DTD 相对当前用户可能落入 `RejectImpostor`，但只要注册用户数 > 1 且通用 DTD 检出强近端/Interrupt，即回退到共享单车道 1:N `StreamingSpeakerLane` 完成身份识别；匹配到任意已注册用户即停播旧回合、切换 `ActiveUserChanged(old → new, BargeIn)` 并路由至新用户的独立会话槽。
@@ -217,15 +217,15 @@ internal sealed record TurnState(
 当近端模块或 VAD 触发播放期打断确认并投递 `BargeInConfirmed` 到控制线程时，`TurnEngine` 执行**单步原子转移**（彻底取消跨回合的僵尸验证状态），严格遵循以下 7 步顺序：
 
 1. **校验**：验证 `ConversationState == Speaking && TurnId == ownerTurnId`（声纹模式另核验候选已获 Match 且 `MatchedUserId` 存在于静态注册表）；校验不通过则立即 `Abort(lease)` 返回，绝不先提交近端采集再回滚。
-2. **发布 `Heard`（EO-15）**：此时 `TurnState` 仍为 `Speaking`，入队 `BargeInValidation(Heard, source, diagnostics)`（不伴随 `StateChanged`）。
+2. **发布 `Heard`（EO-15）**：此时 `TurnState` 仍为 `Speaking`，入队 `BargeInStateChanged(Heard, source, diagnostics)`（不伴随 `StateChanged`）。
 3. **唯一物理停播（EO-24）**：先执行 `SpeechPlaybackCoordinator.StopOwnedPlayback(ownerTurnId)`（原子校验 owner 并清理设备队列，区分 `Stopped` 与 `AlreadyStopped`），再调用 `ResponseCoordinator.Cancel(ownerTurnId)` 将旧回合移入 `Retiring` 槽。
-4. **发布 `Accepted`（EO-12 / EO-13 / EO-24）**：入队携带已认证 `Speaker` 的 `BargeInValidation(Accepted, reason, newSpeaker)` 至单线程 FIFO `AssistantEventPublisher`。
+4. **发布 `Accepted`（EO-12 / EO-13 / EO-24）**：入队携带已认证 `User` 的 `BargeInStateChanged(Accepted, reason, newUser)` 至单线程 FIFO `AssistantEventPublisher`。
 5. **提交新 `TurnState` 并发布 `ActiveUserChanged` → `StateChanged(Speaking → Listening)`（EO-13 / EO-23 / EO-24）**：原子发布 `TurnState(Listening, newTurnId, IsPlaybackBargeIn: true, ActiveUserId: newUserId, SessionFocusUserId: newUserId)` 到 `TurnStateStore`；若焦点用户变化先入队 `ActiveUserChanged(old → new, BargeIn)`，随即入队 `StateChanged(Speaking → Listening)`。
 6. **同步创建 `RecognitionSession` 与预滚段绑定（EO-21）**：在 `NearEnd.TryCommit` 前同步按 `AudioBuffer.Processed.GetBounds()` 校验/裁剪 `lease.InitialSegment` 并打开 `RecognitionSession`（若轨代际已切则降级为空段），随后启动云端会话，会话就绪后在 `RecognitionSession._previewLock` 内 `OpenPreview()`，确保任何 `UserSpeaking` 严格晚于已入 FIFO 队列的 `Accepted`。
 7. **提交近端采集并清空候选**：在 `TurnStateStore` 与 `RecognitionSession` 均就绪后，提交 `NearEndCoordinator.TryCommit(lease, newTurnId, ...)`（同步感知 Step 6 降级并在需要时 rebase 至新流末端，保证直喂段严格落在初始段之后），并原子清空 `SpeechCandidate` 避免 `Thinking → Speaking` 遗留候选泄漏。
 
 停播发生在端点与 ASR 整句文本之前；端点后 ASR 识别完成时：
-- 若 `IsPlaybackBargeIn == true`，直接执行文本有效性检查（`AsrTextNormalizer.IsMeaningfulPlaybackBargeInText` 与 `PlaybackTextEchoGuard.Match`）：有效则发布 `UserSpoke` 进入 `Thinking → GenerateResponse`；为空、语气词或播放回声文本则直接完成回合回到 `Idle`，不再发射第二次 `BargeInValidation`。
+- 若 `IsPlaybackBargeIn == true`，直接执行文本有效性检查（`AsrTextNormalizer.IsMeaningfulPlaybackBargeInText` 与 `PlaybackTextEchoGuard.Match`）：有效则发布 `UserSpoke` 进入 `Thinking → GenerateResponse`；为空、语气词或播放回声文本则直接完成回合回到 `Idle`，不再发射第二次 `BargeInStateChanged`。
 - 若 ASR 启动失败（`RecognitionFailed`），确定性转回 `Idle`、停止近端采集与冷却、重开输入门，且在非连续对话 + 唤醒模式下调用 `WakeupSessionGate.ReturnToWakeWord()` 发布 `WakeModeChanged(→WaitingForWakeWord)`。
 
 ---
@@ -246,7 +246,7 @@ Module observation / async completion
 1. 每个能力模块唯一拥有自身的 session、worker、queue、buffer 与算法状态；这些私有状态不进入 `TurnState`。
 2. 实时输入型模块把音频侧判定归一化为 0-allocation `ControlMessage`，经 `ControlMailbox.TryEnqueueCritical` 非阻塞入队；异步执行型模块通过 `ControlMailbox.EnqueueAsync` 投递带 `TurnId` 的完成/失败消息并按需 `await ControlVerdict`（例如获取 `StateChanged(→Speaking)` 的精确 `PublicationSequence`）。
 3. 音频/高吞吐媒体数据流经专用类型化管线直通模块，绝不绕行 `ControlMailbox`。
-4. 非状态型流式公开事件（`AssistantText`、`UserSpeaking`）由所属模块直接交给 `AssistantEventPublisher`，严禁模块直接调用用户事件订阅者，也严禁流式事件反向修改 `TurnState`。
+4. 非状态型流式公开事件（`ResponseTextDelta`、`UserSpeaking`）由所属模块直接交给 `AssistantEventPublisher`，严禁模块直接调用用户事件订阅者，也严禁流式事件反向修改 `TurnState`。
 5. 模块之间需要反向通知时采用窄只读视图（如 `ITurnStateView`）或构造期注入的回调委托，不制造无多态价值的单实现内部微接口，也不引入循环依赖。
 6. 工具与 MCP 属于会话实现的内部扩展，不属于 Assistant 能力模块；会话输出 DTO 与 MCP DTO 永不进入 Assistant 控制面。
 
@@ -261,8 +261,8 @@ Module observation / async completion
 | Speech boundary、唤醒检出/超时、单讲声纹结果、打断确认 | 0-allocation `ControlMessage` → `ControlMailbox`（Critical 有界通道） | 是 |
 | ASR session 音频 Feed、LLM delta、TTS PCM、playback queue | 零拷贝 `AudioSegment` 单 `Channel<QueuedSegment>` / 直接 typed stream | 否 |
 | Recognition / Response / Playback 完成、失败、取消、后台回复启动 | 带 `TurnId` 的 `ControlMessage` → `ControlMailbox`（Normal 配额通道） | 是 |
-| 状态、wake mode、UserSpoke、BargeInValidation、Reply 等状态型公开事件 | `TurnEngine` / `AssistantLifecycle` → `AssistantEventPublisher` | 是 |
-| `AssistantText`、`UserSpeaking` 非状态型流式增量 | Module → `AssistantEventPublisher` | 否；不得反向修改 `TurnState` |
+| 状态、wake mode、UserSpoke、BargeInStateChanged、ResponsePlayed 等状态型公开事件 | `TurnEngine` / `AssistantLifecycle` → `AssistantEventPublisher` | 是 |
+| `ResponseTextDelta`、`UserSpeaking` 非状态型流式增量 | Module → `AssistantEventPublisher` | 否；不得反向修改 `TurnState` |
 | telemetry / benchmark probe / AEC delay metrics | 专用轻量探针与采样器 | 否 |
 
 ---
@@ -271,22 +271,22 @@ Module observation / async completion
 
 | 逻辑边界 | 目标目录 / 核心类型 | 说明 |
 |---|---|---|
-| `Public API` | `VoiceAssistant.cs`（含 `ActiveUser` / `RegisteredUsers` / `ActiveUserChanged` / `SpeakerRejected`）、`Api/Configuration/`（含 `VoiceAssistantUserOptions`）、`Api/Events/`（含 `ActiveUserChangedEventArgs`、`SpeakerRejectedEventArgs`）、`Api/Users/`（`AssistantUserProfile`、`AssistantSpeakerInfo`、`ActiveUserChangeReason`、`SpeakerRejectionReason`、`SpeakerRejectionStage`）、`Api/Playback/`、`Api/State/` | 唯一公开门面、全部公开配置/用户档案/事件/状态/主动播报模型 |
-| `Composition` | `Composition/Builder/VoiceAssistantBuilder.cs`（含 `UseConversationFactory`）、`Composition/Configuration/`（`VoiceAssistantValidator`、`VoiceAssistantOptionsCloner`、`AssistantTuning`）、`Composition/Wiring/AssistantRuntimeFactory.cs`、`Composition/Exceptions/AssistantCompositionException.cs` | 顺序无关的类型化 Builder、构建期校验（含 `VBX-COMP-020`）、公开配置深拷贝冻结、内部调优聚合与一次性装配 |
+| `Public API` | `VoiceAssistant.cs`（含 `ActiveUser` / `RegisteredUsers` / `ActiveUserChanged` / `SpeakerRejected`）、`Api/Configuration/`（含 `VoiceAssistantUserOptions` / `VoiceAssistantWakeupOptions`）、`Api/Events/`（含 `ActiveUserChangedEventArgs`、`SpeakerRejectedEventArgs`）、`Api/Users/`（`AssistantUserProfile`、`AssistantUserIdentity`、`ActiveUserChangeReason`、`SpeakerRejectionReason`、`SpeakerRejectionStage`）、`Api/Playback/`、`Api/State/` | 唯一公开门面、全部公开配置/用户档案/事件/状态/主动播报模型 |
+| `Composition` | `Composition/Builder/VoiceAssistantBuilder.cs`（含 `UseConversation(IConversationSessionFactory)`）、`Composition/Configuration/`（`VoiceAssistantValidator`、`VoiceAssistantOptionsCloner`、`AssistantTuning`）、`Composition/Wiring/AssistantRuntimeFactory.cs`、`Composition/Exceptions/AssistantCompositionException.cs` | 顺序无关的类型化 Builder、构建期校验（含 `VBX-COMP-020`）、公开配置深拷贝冻结、内部调优聚合与一次性装配 |
 | `Kernel` | `Kernel/`：`TurnStateMachine`、`TurnState`（含 `ActiveUserId` / `AuthSource` / `SessionFocusUserId`）、`TurnOnceFlags`、`TurnAuthorizationStatus`、`TurnUserAuthSource`、`BargeInDecisionDiagnostics`、`AssistantFailure` | 零外部依赖的纯静态状态转移核与不可变状态值模型 |
 | `Runtime / Control` | `Runtime/Control/`：`ControlMailbox`、`ControlLoop`、`ControlMessage`、`TurnStateStore`、`ITurnStateView`、`TurnEngine`（含 `ListeningTurnFlow` / `BargeInTurnFlow` / `ResponseTurnFlow` 与 `TurnSlots` `Active/Retiring`）、`VadSpeakerGate`、`VadSpeakerGateHost`、`InputGate` | 双通道控制邮箱、单消费者控制引擎与单讲/VAD 1:N 声纹门控 |
-| `Runtime / Users` | `Runtime/Users/UserSlotManager` | 多用户槽唯一所有者：管理默认用户槽与静态注册用户槽的惰性激活、LRU 休眠淘汰（`MaxWarmUserSlots` / `UserSlotIdleEvictTimeout`）、借用/自有会话生命周期、按用户 TTS 参数解析与隐私后台待播盒（`PendingBackgroundInbox`） |
+| `Runtime / Users` | `Runtime/Users/UserSlotManager` | 多用户槽唯一所有者：管理默认用户槽与静态注册用户槽的惰性激活、LRU 休眠淘汰（`MaxCachedSlots` / `SlotIdleTimeout`）、借用/自有会话生命周期、按用户 TTS 参数解析与隐私后台待播盒（`PendingBackgroundInbox`） |
 | `Runtime / Lifecycle` | `Runtime/Lifecycle/`：`AssistantLifecycle`、`AssistantTaskSupervisor` | 统一生命周期状态机、运行取消作用域、事件订阅、唯一故障闩锁、固定拓扑启停回滚与后台任务监管 |
 | `Runtime / Pipelines` | `Runtime/Pipelines/`：`CaptureConversationPipeline`、`RenderReferencePipeline`、`SpeakerCapturePipeline` | 采集、声纹与双讲实时帧处理管线 |
 | `Runtime / Publications` | `Runtime/Publications/`：`AssistantEventPublisher` | 单专用线程 FIFO 有序发布边界（含 `DrainAsync`、`WaitUntilDeliveredAsync` 与订阅者异常隔离） |
 | `Realtime` | `Realtime/Routing/AudioFrameRouter.cs`、`Realtime/Buffering/AudioBuffer.cs`、`Realtime/Buffering/AudioBufferCapacityCalculator.cs` | 单点写入的共享音频帧路由器与处理后采集轨道缓冲容器（封装 `VoiceBox.Core` 的 `AudioTrack` / `AudioTrackReader` / `AudioSegment`），由 Wakeup、CapturePipeline、BargeInDetector、NearEndTimeline、RecognitionSession 共享只读坐标消费 |
 | `Modules / AudioFrontend` | `Modules/AudioFrontend/`：`DuplexAssistantAudioFrontend`、`SplitAssistantAudioFrontend`、`AudioRecordInputAdapter`、`AudioPlayOutputAdapter`、`AssistantAudioFormat`、`SpeakerCaptureDescriptor`（internal）、`SpeakerCaptureFrame`（internal）、`SpeakerCaptureFrameFactory`（internal） | 纯叶音频前端：统一双工/分离音频输入输出与身份采点描述符 |
-| `Modules / TurnBoundary` | `Modules/TurnBoundary/`：`SpeechBoundaryIngress` | 直接订阅 `IVoiceActivityDetectService`（`VadSpeechEventArgs` 携带 `AudioSegment` 坐标）的零拷贝语音边界入口 |
-| `Modules / Recognition` | `Modules/Recognition/`：`RecognitionPipeline`、`RecognitionSession`（无锁 `Channel<QueuedSegment>` + `AudioTrackReader.TryReadExact` 按段读轨 + 单写者热缓存快照 + `_previewLock` + 统一终态机）、`AsrTextNormalizer` | 直接消费 `IStreamASRService` 的流式识别引擎 |
+| `Modules / TurnBoundary` | `Modules/TurnBoundary/`：`SpeechBoundaryIngress` | 直接订阅 `IVoiceActivityDetectionService`（`VadSpeechEventArgs` 携带 `AudioSegment` 坐标）的零拷贝语音边界入口 |
+| `Modules / Recognition` | `Modules/Recognition/`：`RecognitionPipeline`、`RecognitionSession`（无锁 `Channel<QueuedSegment>` + `AudioTrackReader.TryReadExact` 按段读轨 + 单写者热缓存快照 + `_previewLock` + 统一终态机）、`AsrTextNormalizer` | 直接消费 `IStreamingAsrService` 的流式识别引擎 |
 | `Modules / Response` | `Modules/Response/`：`ResponseCoordinator`、`ConversationResponseAdapter`（单类型单文件）、`ConversationBackgroundBridge` | 前台/后台会话流消费与播放编排 |
-| `Modules / Playback` | `Modules/Playback/`：`SpeechPlaybackCoordinator`、`BoundedPlaybackQueue`、`TtsPlaybackPump`、`PrerollGate`、`BoundedPlaybackWriter`、`PlaybackDrainWaiter`、`PlaybackStartupGuard`、`SentenceSplitter`、`TtsTextSanitizer` | 纯叶播放引擎：直接消费 `IStreamTTSService`，自持单 `AudioResampleService`，支持 owner-scoped 停播与压低增益 |
+| `Modules / Playback` | `Modules/Playback/`：`SpeechPlaybackCoordinator`、`BoundedPlaybackQueue`、`TtsPlaybackPump`、`PrerollGate`、`BoundedPlaybackWriter`、`PlaybackDrainWaiter`、`PlaybackStartupGuard`、`SentenceSplitter`、`TtsTextSanitizer` | 纯叶播放引擎：直接消费 `IStreamingTtsService`，自持单 `AudioResampleService`，支持 owner-scoped 停播与压低增益 |
 | `Modules / Wakeup` | `Modules/Wakeup/`：`WakeupSessionGate`、`WakeupDetectorAdapter`（独立门控标志无跨锁嵌套）、`WakeupPreRollTimeline`、`WakeupSpeakerAuthorization`、`WakeupModeState` | 唤醒门控、预滚切片与唤醒声纹授权 |
-| `Modules / Speaker` | `Modules/Speaker/`：`SpeakerVerifier`（1:N 开放集单车道提取 + 向量化 N 用户打分）、`Models/SpeakerTuning`、`Models/SpeakerProfile` / `EnrolledSpeakerRecord`、`Streaming/StreamingSpeakerLane`（专用单线程 80/120ms 真因果单流/播放期 `batch=2` 双流 ONNX 车道 + `(StreamEpoch, ResetGen)` 栅栏）、`Streaming/StreamingFrameRing`、`Streaming/SpeakerIntervalPooler`、`Buffering/NearEndQualityRing`、`Policies/SpeakerDecisionPolicy`（统一阈值校验 + 静态纯决策核：Top-1/Top-2 `CompetitorMargin` 门、300–400ms 高置信早停、≥800ms 0%-重叠 H1/H2 跨人一致性校验、离线注册确认与跨用户声纹碰撞检测）、`Policies/SpeakerScorer` / `SpeakerAsNormCohort`（纯 AS-Norm Z-score 打分、背景库 fail-closed 绑定与双讲向量正交去回声）、`State/SpeakerCompetitorBank`、`State/RecentSpeakerMatchState`（防粘滞最近匹配用户先验）、`Profiles/SpeakerRegistryStore`（`speaker-registry-v1` 目录式原子 JSON 索引）与 `Profiles/SpeakerProfileStore`（`speaker-profile-v4` format 9 单用户原型文件） | 纯叶原生真因果流式在线 1:N 声纹验证引擎（强制 `IStreamSpeakerService` + AS-Norm，无滑动窗口与余弦回退），零依赖 `Runtime` 与其他业务模块 |
+| `Modules / Speaker` | `Modules/Speaker/`：`SpeakerVerifier`（1:N 开放集单车道提取 + 向量化 N 用户打分）、`Models/SpeakerTuning`、`Models/SpeakerProfile` / `EnrolledSpeakerRecord`、`Streaming/StreamingSpeakerLane`（专用单线程 80/120ms 真因果单流/播放期 `batch=2` 双流 ONNX 车道 + `(StreamEpoch, ResetGen)` 栅栏）、`Streaming/StreamingFrameRing`、`Streaming/SpeakerIntervalPooler`、`Buffering/NearEndQualityRing`、`Policies/SpeakerDecisionPolicy`（统一阈值校验 + 静态纯决策核：Top-1/Top-2 `CompetitorMargin` 门、300–400ms 高置信早停、≥800ms 0%-重叠 H1/H2 跨人一致性校验、离线注册确认与跨用户声纹碰撞检测）、`Policies/SpeakerScorer` / `SpeakerAsNormCohort`（纯 AS-Norm Z-score 打分、背景库 fail-closed 绑定与双讲向量正交去回声）、`State/SpeakerCompetitorBank`、`State/RecentSpeakerMatchState`（防粘滞最近匹配用户先验）、`Profiles/SpeakerRegistryStore`（`speaker-registry-v1` 目录式原子 JSON 索引）与 `Profiles/SpeakerProfileStore`（`speaker-profile-v4` format 9 单用户原型文件） | 纯叶原生真因果流式在线 1:N 声纹验证引擎（强制 `IStreamingSpeakerService` + AS-Norm，无滑动窗口与余弦回退），零依赖 `Runtime` 与其他业务模块 |
 | `Modules / BargeIn` | `Modules/BargeIn/`：`NearEndCoordinator`（唯一状态锁 + 5 协作体：`NearEndTimeline`、`NearEndCaptureState`、`NearEndConfirmationJournal`、`PlaybackDuckingPolicy`、`NearEndSpeakerCandidate` + `Acoustic/SpeakerNearEndTrigger`）、`Models/BargeInTuning`、`Models/BargeInRuntimeOptions`（冻结运行时配置）、`PlaybackDuckingExecutor`、`SpeechCandidateOwner`、`BargeInDetector`、`BargeInDecisionJournal`、`PlaybackTextEchoGuard`；`RenderAware/`（`RenderAwarePlaybackBargeInDetector`、`Models/RenderAlignmentTuning`、`CompositeRenderDelayEstimator`、`Timeline/` 5 个 DTD 对齐与重采样组件、`RuntimeEchoProfile`、`RenderAwareDtdEvidencePolicy`、`AcousticPathChangeGuard`、`RenderAwareDetectorMetrics`、`DspHopMath`） | 完整自包含的双讲检测、近端采集与回声守卫模块 |
 | `Diagnostics` | `Diagnostics/`：`VoiceAssistantBenchmarkProbe`、`AecMetricsSampler` | 轻量评测探针与 AEC 延迟指标采样（`RecognitionAudioRecordingService` 归属 Demo） |
 | `SpeakerEnrollment` | `src/Assistant/VoiceBox.Assistant.SpeakerEnrollment/` | 独立声纹注册程序集，通过 `InternalsVisibleTo` 复用 `VoiceBox.Assistant` 内部声纹采点、策略与 profile 存储，同时保持 `VoiceBox.Assistant` 对外公开 API 仅收敛于 `Api/*` 与 Builder |
@@ -402,7 +402,7 @@ Conversation.Mcp ──▶ Conversation.Abstractions + ModelContextProtocol.*
 
 ## 10. 有序发布边界
 
-状态型公开事件与非状态型流式事件（`AssistantText`、`UserSpeaking`）统一汇入 **`AssistantEventPublisher`** 的单一 FIFO 队列，由唯一专用发布线程（`voicebox-assistant-events`）按 `PublicationSequence` 严格顺序派发给订阅者。
+状态型公开事件与非状态型流式事件（`ResponseTextDelta`、`UserSpeaking`）统一汇入 **`AssistantEventPublisher`** 的单一 FIFO 队列，由唯一专用发布线程（`voicebox-assistant-events`）按 `PublicationSequence` 严格顺序派发给订阅者。
 
 ### 10.1 释放规则
 
@@ -412,7 +412,7 @@ Conversation.Mcp ──▶ Conversation.Abstractions + ModelContextProtocol.*
 - **R4 Stop barrier 与 drain**：Stop barrier 后不再接受新业务事件；已入队事件经 `DrainAsync()` 排空后，`StateChanged(→Stopped)` 以最大序号最后发布。
 - **R5 取消语义**：turn 取消或 fault 时未入队的流式事件直接丢弃，已入队事件照常释放。
 - **R6 订阅者隔离**：订阅者阻塞仅延迟后续发布，不阻塞音频线程、控制线程或响应任务线程。
-- **R7 首可见增量栅栏**：`StateChanged(→Speaking)` 是唯一由流内容触发的状态转移。`ResponseCoordinator` 提交 `ResponseSpeakable` 并 `await _events.WaitUntilDeliveredAsync(verdict.PublicationSequence)` 后，才释放本轮首个 visible `AssistantText` 与 TTS 喂送；每轮最多栅栏一次，后续增量零额外等待。
+- **R7 首可见增量栅栏**：`StateChanged(→Speaking)` 是唯一由流内容触发的状态转移。`ResponseCoordinator` 提交 `ResponseSpeakable` 并 `await _events.WaitUntilDeliveredAsync(verdict.PublicationSequence)` 后，才释放本轮首个 visible `ResponseTextDelta` 与 TTS 喂送；每轮最多栅栏一次，后续增量零额外等待。
 - **R8 栅栏唯一性**：除 EO-08 外，流式事件不得触发状态转移。
 
 ### 10.2 事件顺序约束（EO-01 ~ EO-25）
@@ -427,31 +427,31 @@ Conversation.Mcp ──▶ Conversation.Abstractions + ModelContextProtocol.*
 | EO-04 | 保留 | `StateChanged(→Listening)` ≺ `StateChanged(→Recognizing)`（仅非打断常规回合发布 Recognizing） | `TurnState.IsPlaybackBargeIn` 显式区分 + 控制通道 FIFO |
 | EO-05 | 保留 | `StateChanged(→Recognizing)` ≺ `UserSpoke` | 控制通道 FIFO |
 | EO-06 | 保留 | `UserSpoke` ≺ `StateChanged(→Thinking)` | `TurnEngine` 同次转移按序入队 |
-| EO-07 | 保留 | `StateChanged(→Thinking)` ≺ 本 turn 首个 `AssistantText`（含 thinking） | `Thinking` 先入队后才调度 `ResponseRunner` |
-| EO-08 | 保留 | `StateChanged(→Speaking)` ≺ 本 turn 首个 visible `AssistantText` | 首可见增量栅栏（R7 + `ControlVerdict.PublicationSequence`） |
-| EO-09 | 保留 | `AssistantText` 流内 FIFO；thinking / visible 交错顺序与会话流一致 | 单 producer FIFO 入队 |
-| EO-10 | 保留 | `AssistantResponseGenerated` ≺ `AssistantReplied` | Normal 通道 FIFO |
-| EO-11 | 保留 | `AssistantReplied` ≺ `StateChanged(→Idle)` | `TurnEngine` 同次转移按序入队 |
-| EO-12 | 保留 | `BargeInValidation(Heard)` ≺ `BargeInValidation(Accepted)`（`Accepted` 在端点与 ASR 文本前发布，reason 为 `audio-confirmed` 或 `speaker-match`；整句 ASR 为空/填充词/回声文本时不发布第二事件，直接无回复回到 `Idle`） | `BargeInTurnFlow` 单步原子转移 + ASR 后基于 `IsPlaybackBargeIn` 过滤 |
-| EO-13 | 保留 | `BargeInValidation(Accepted)` ≺ `StateChanged(old→Listening)`（条件：`old≠Listening`） | `BargeInTurnFlow` 同次单步按序入队 |
-| **EO-14** | **已退役** | ~~`BargeInValidation(Rejected)` ≺ 恢复状态 ≺ `WakeModeChanged`~~ | 播放期打断已在授权时刻即时接受，运行期不再发射 `BargeInValidationKind.Rejected`（公开枚举值仅保留源码兼容）。ASR 启动失败确定性执行 `Listening → Idle`、停止近端采集与冷却、重开输入门并在非连续对话唤醒模式下发布 `WakeModeChanged(→WaitingForWakeWord)` |
+| EO-07 | 保留 | `StateChanged(→Thinking)` ≺ 本 turn 首个 `ResponseTextDelta`（含 thinking） | `Thinking` 先入队后才调度 `ResponseRunner` |
+| EO-08 | 保留 | `StateChanged(→Speaking)` ≺ 本 turn 首个 visible `ResponseTextDelta` | 首可见增量栅栏（R7 + `ControlVerdict.PublicationSequence`） |
+| EO-09 | 保留 | `ResponseTextDelta` 流内 FIFO；thinking / visible 交错顺序与会话流一致 | 单 producer FIFO 入队 |
+| EO-10 | 保留 | `ResponseGenerated` ≺ `ResponsePlayed` | Normal 通道 FIFO |
+| EO-11 | 保留 | `ResponsePlayed` ≺ `StateChanged(→Idle)` | `TurnEngine` 同次转移按序入队 |
+| EO-12 | 保留 | `BargeInStateChanged(Heard)` ≺ `BargeInStateChanged(Accepted)`（`Accepted` 在端点与 ASR 文本前发布，reason 为 `audio-confirmed` 或 `speaker-match`；整句 ASR 为空/填充词/回声文本时不发布第二事件，直接无回复回到 `Idle`） | `BargeInTurnFlow` 单步原子转移 + ASR 后基于 `IsPlaybackBargeIn` 过滤 |
+| EO-13 | 保留 | `BargeInStateChanged(Accepted)` ≺ `StateChanged(old→Listening)`（条件：`old≠Listening`） | `BargeInTurnFlow` 同次单步按序入队 |
+| **EO-14** | **已退役** | ~~`BargeInStateChanged(Rejected)` ≺ 恢复状态 ≺ `WakeModeChanged`~~ | 播放期打断已在授权时刻即时接受，运行期不再发射 Rejected 阶段（`BargeInStage` 仅包含 `Heard` / `Accepted`）。ASR 启动失败确定性执行 `Listening → Idle`、停止近端采集与冷却、重开输入门并在非连续对话唤醒模式下发布 `WakeModeChanged(→WaitingForWakeWord)` |
 | EO-15 | 保留 | `Heard` 发布时刻不伴随 `StateChanged`（状态仍为 `Speaking`） | `BargeInTurnFlow` 先入队 `Heard`，后更新状态至 `Listening` |
 | EO-16 | 保留 | `Faulted` ≺ `StateChanged(→Stopped)` | `ControlMailbox` terminal fault 收敛先于 Stop barrier 排空；`Stopped` 序号最大 |
 | EO-17 | 保留 | 启动 `StateChanged(→Idle)` ≺ 任何 turn 事件；停止时 `StateChanged(→Stopped)` 是最后一个业务事件 | `AssistantLifecycle` Start / Stop barrier + R4 |
-| EO-18 | 保留 | 每 turn exactly-once：`UserSpoke` / `AssistantResponseGenerated` / `AssistantReplied` ≤ 1；`Heard` / `Accepted` ≤ 1；`StateChanged` 无 `From == To` | `TurnStateMachine` + `TurnOnceFlags` 幂等位 + 单 FIFO 队列 |
+| EO-18 | 保留 | 每 turn exactly-once：`UserSpoke` / `ResponseGenerated` / `ResponsePlayed` ≤ 1；`Heard` / `Accepted` ≤ 1；`StateChanged` 无 `From == To` | `TurnStateMachine` + `TurnOnceFlags` 幂等位 + 单 FIFO 队列 |
 | EO-19 | 保留 | 全部事件 `sender` 为同一 `VoiceAssistant` 实例 | R1 |
 | EO-20 | 保留 | 同一回合内所有 `UserSpeaking` 严格先于 `UserSpoke`（流内 FIFO；final-only 模式 0 次 `UserSpeaking`） | `RecognitionSession._previewLock` 内预览入队与 `BeginFinish()` 关预览严格互斥 |
-| EO-21 | 保留 | 已接受打断回合的首条 `UserSpeaking` 严格晚于 `BargeInValidation(Accepted)` | `BargeInTurnFlow` 先入队 `Accepted`，会话就绪后才在 `RecognitionSession._previewLock` 内 `OpenPreview()` |
-| EO-22 | 新增 | 全部回合作用域公开事件（`WakeupDetected`、`UserSpeaking`、`UserSpoke`、`BargeInValidation(Accepted)`、`AssistantText`、`AssistantResponseGenerated`、`AssistantReplied`）均携带不可变说话人标识 `AssistantSpeakerInfo Speaker` | `TurnState.ActiveUserId` + `UserSlotManager.ResolveSpeakerInfo` |
+| EO-21 | 保留 | 已接受打断回合的首条 `UserSpeaking` 严格晚于 `BargeInStateChanged(Accepted)` | `BargeInTurnFlow` 先入队 `Accepted`，会话就绪后才在 `RecognitionSession._previewLock` 内 `OpenPreview()` |
+| EO-22 | 新增 | 全部回合作用域公开事件（`WakeupDetected`、`UserSpeaking`、`UserSpoke`、`BargeInStateChanged(Accepted)`、`ResponseTextDelta`、`ResponseGenerated`、`ResponsePlayed`）均携带不可变用户标识 `AssistantUserIdentity User` | `TurnState.ActiveUserId` + `UserSlotManager.ResolveSpeakerInfo` |
 | EO-23 | 新增 | 同一激活/切换路径中，`ActiveUserChanged` 严格先于对应的 `UserSpoke`（及唤醒场景下的 `WakeupDetected`） | `TurnEngine` 在提交焦点切换时先入队 `ActiveUserChanged`，再入队后续回合事件 |
-| EO-24 | 新增 | 播放期多用户打断顺序：`BargeInValidation(Heard)` ≺ 停播/取消旧响应 ≺ `BargeInValidation(Accepted, newSpeaker)` ≺ `ActiveUserChanged(old→new, BargeIn)` ≺ `StateChanged(Speaking→Listening)` ≺ `UserSpoke(newSpeaker)` | `BargeInTurnFlow` 7 步单步原子提交 |
-| EO-25 | 新增 | 隐私后台消息门控：当 `HoldPrivateBackgroundMessagesWhenInactive = true` 且 `BackgroundMessageSensitivity.Private` 消息所属用户非当前焦点（或处于待唤醒）时，消息暂存至该用户专属待播盒而不向其他用户播放；控制面 `TryStartBackgroundResponse` 原子校验焦点归属且绝不改写 `SessionFocusUserId`，待本人下次认证聚焦并回到 `Idle` 后按序排空播报 | `UserSlotManager.HandleBackgroundMessageAsync` + `BackgroundResponsePlayback` + `TurnStateMachine.TryStartBackgroundResponse` + `CompleteTurnState` 触发 `NotifyUserFocused` |
+| EO-24 | 新增 | 播放期多用户打断顺序：`BargeInStateChanged(Heard)` ≺ 停播/取消旧响应 ≺ `BargeInStateChanged(Accepted, newUser)` ≺ `ActiveUserChanged(old→new, BargeIn)` ≺ `StateChanged(Speaking→Listening)` ≺ `UserSpoke(newUser)` | `BargeInTurnFlow` 7 步单步原子提交 |
+| EO-25 | 新增 | 隐私后台消息门控：当 `DeferPrivateBackgroundMessages = true` 且 `BackgroundMessageSensitivity.Private` 消息所属用户非当前焦点（或处于待唤醒）时，消息暂存至该用户专属待播盒而不向其他用户播放；控制面 `TryStartBackgroundResponse` 原子校验焦点归属且绝不改写 `SessionFocusUserId`，待本人下次认证聚焦并回到 `Idle` 后按序排空播报 | `UserSlotManager.HandleBackgroundMessageAsync` + `BackgroundResponsePlayback` + `TurnStateMachine.TryStartBackgroundResponse` + `CompleteTurnState` 触发 `NotifyUserFocused` |
 
 ### 10.3 显式无序对
 
 以下事件对属于跨线程并发交错，没有先后保证，测试时须归一化处理：
 
-- **UO-01**：播放期音频线程事件（`Heard`、barge-in 相关 `StateChanged`）与响应线程事件（`AssistantText`、`AssistantResponseGenerated`、`AssistantReplied`）之间的交错；
+- **UO-01**：播放期音频线程事件（`Heard`、barge-in 相关 `StateChanged`）与响应线程事件（`ResponseTextDelta`、`ResponseGenerated`、`ResponsePlayed`）之间的交错；
 - **UO-02**：stop / clear 等播放操作与文本事件的相对时刻；
 - **UO-03**：取消或故障路径上“已发布事件集合”的截断点；
 - **UO-04**：订阅者阻塞对生产者的反压差异（见 R6）。
@@ -486,10 +486,10 @@ Conversation.Mcp ──▶ Conversation.Abstractions + ModelContextProtocol.*
 |---|:---:|---|---|
 | `AudioCapture` | 是 | `IAudioDuplexService` 或 `IAudioRecordService` | 提供有序采集帧及明确音频格式 |
 | `AudioPlayback` | 是 | `IAudioDuplexService` 或 `IAudioPlayService` | 承接 TTS 音频、drain、clear 与播放状态 |
-| `TurnBoundary` | 是 | `IVoiceActivityDetectService` | 决定何时开始 / 结束语音 |
-| `SpeechRecognition` | 是 | `IStreamASRService` | 独占消费 `GetStreamResultAsync` 实时产出 `UserSpeaking`，端点经 `FinishSessionAsync` 出最终整句，弃用经 `CancelSessionAsync` 取消 |
+| `TurnBoundary` | 是 | `IVoiceActivityDetectionService` | 决定何时开始 / 结束语音 |
+| `SpeechRecognition` | 是 | `IStreamingAsrService` | 独占消费 `StreamResultsAsync` 实时产出 `UserSpeaking`，端点经 `FinishSessionAsync` 出最终整句，弃用经 `CancelSessionAsync` 取消 |
 | `Conversation` | 是 | `IConversationSession`（仅未开启声纹时）或 `IConversationSessionFactory`（开启声纹时强制） | 按用户槽生成回答并管理各自独立的对话状态 |
-| `SpeechSynthesis` | 是 | `IStreamTTSService` | 将可播报文本转换为播放音频 |
+| `SpeechSynthesis` | 是 | `IStreamingTtsService` | 将可播报文本转换为播放音频 |
 
 ### 12.2 组合 Profile
 
@@ -509,19 +509,19 @@ var assistant = VoiceAssistant.CreateBuilder()
     .UseVad(vad)
     .UseAsr(asr)
     .UseTts(tts)
-    .UseConversationFactory(conversationFactory) // 开启声纹时强制；未开启声纹时可用 .UseConversation(session)
+    .UseConversation(conversationFactory) // 开启声纹时强制传 Factory；未开启声纹时也可传 .UseConversation(session)
     .AddWakeup(wakeup)
     .AddSpeakerVerification(speaker)
     .AddBargeIn(acousticPathDelayEstimatorFactory)
-    .AddAcousticMetricsSource(acousticMetricsSource) // 可选；供打断对齐读取延迟提示
+    .AddAcousticMetrics(acousticMetricsSource) // 可选；供打断对齐读取延迟提示
     .Build();
 ```
 
 组合规则：
 
-- `UseAudio`、`UseVad`、`UseAsr`、`UseTts`、`UseConversation` / `UseConversationFactory`（互斥）、`UseLoggerFactory`、`UseOptions` 均为显式单次注册，重复设置同一角色抛出 `AssistantCompositionException`；**`UseOptions` 与 `Add*` 方法可按任意顺序调用**，不再设置人为调用顺序陷阱；
-- **多用户会话构建约束（`VBX-COMP-020`）**：开启 `AddSpeakerVerification` 时必须调用 `.UseConversationFactory(IConversationSessionFactory)`，若使用单实例 `.UseConversation(session)` 在 `Build()` 阶段立即抛出 `AssistantCompositionException("VBX-COMP-020")`，防止多用户共享同一会话上下文导致串话；未开启声纹时保留 `.UseConversation(session)`（自动绑定默认用户槽，调用方借用生命周期）同时也支持 `.UseConversationFactory(factory)`；
-- `Api/Configuration/` 仅保留外部必需的公开配置项（`VoiceAssistantOptions`、`VoiceAssistantUserOptions`、`VoiceAssistantBargeInOptions`、`VoiceAssistantSpeakerOptions`、`VoiceAssistantSpeakerThresholds`）；是否启用唤醒、打断与在线多用户声纹验证分别由是否调用 `AddWakeup`、`AddBargeIn`、`AddSpeakerVerification` 决定（启用在线声纹验证时必须提供 `IStreamSpeakerService` 与身份采点时间线，与打断同时开启时自动启用动态说话人条件 DTD）；
+- `UseAudio`、`UseVad`、`UseAsr`、`UseTts`、`UseConversation`（`IConversationSession` 与 `IConversationSessionFactory` 重载互斥）、`UseLoggerFactory`、`UseOptions` 均为显式单次注册，重复设置同一角色抛出 `AssistantCompositionException`；**`UseOptions` 与 `Add*` 方法可按任意顺序调用**，不再设置人为调用顺序陷阱；
+- **多用户会话构建约束（`VBX-COMP-020`）**：开启 `AddSpeakerVerification` 时必须调用 `.UseConversation(IConversationSessionFactory)`，若使用单实例 `.UseConversation(session)` 在 `Build()` 阶段立即抛出 `AssistantCompositionException("VBX-COMP-020")`，防止多用户共享同一会话上下文导致串话；未开启声纹时保留 `.UseConversation(session)`（自动绑定默认用户槽，调用方借用生命周期）同时也支持 `.UseConversation(factory)`；
+- `Api/Configuration/` 仅保留外部必需的公开配置项（`VoiceAssistantOptions`、`VoiceAssistantUserOptions`、`VoiceAssistantWakeupOptions`、`VoiceAssistantBargeInOptions`、`VoiceAssistantSpeakerOptions`、`VoiceAssistantSpeakerThresholds`）；是否启用唤醒、打断与在线多用户声纹验证分别由是否调用 `AddWakeup`、`AddBargeIn`、`AddSpeakerVerification` 决定（启用在线声纹验证时必须提供 `IStreamingSpeakerService` 与身份采点时间线，与打断同时开启时自动启用动态说话人条件 DTD）；
 - 内部算法调优参数通过不可变 `AssistantTuning` / `BargeInTuning` / `RenderAlignmentTuning` / `SpeakerTuning` 记录归属对应模块与装配层，仅用于测试与离线评测通过 `UseTuning(...)` 覆写；
 - `VoiceAssistantBuilder` 是唯一 composition root，不接收 `IServiceProvider`、`IAudioServiceManager` 或反射扫描结果；
 - `Build()` 在订阅事件、创建后台任务或启动 provider 前同步完成全部选项范围校验、音频格式校验与能力依赖校验，随后一次性构造不可变运行期对象（中途异常按逆序清理）；
@@ -534,7 +534,7 @@ var assistant = VoiceAssistant.CreateBuilder()
 3. 音频输入/输出声明非零采样率与声道数（`VBX-COMP-005`），分离模式下录音与播放格式一致（`VBX-COMP-006`）；
 4. 可选模块依赖满足：
    - `Wakeup` 需要可定位处理采集时间线（`VBX-COMP-009`）；
-   - `AddSpeakerVerification` 需要 `IStreamSpeakerService` 实现（如 `VoiceBox.Speaker.Streaming`，缺失或不实现流式契约报 `VBX-COMP-004`）、identity capture tap 时间线（`VBX-COMP-013`）、`IConversationSessionFactory`（误传单实例 `UseConversation` 报 `VBX-COMP-020`），以及至少包含一位已启用兼容用户的目录式声纹注册表（`<RegistryDirectory>/registry.json` + `profiles/{userId}.speaker.v4.json`）；同时启用打断时自动挂载说话人条件 DTD 并校验其与声纹编码器及所有已注册用户条件向量的契约一致性（`VBX-COMP-014`）；
+   - `AddSpeakerVerification` 需要 `IStreamingSpeakerService` 实现（如 `VoiceBox.Speaker.Streaming`，缺失或不实现流式契约报 `VBX-COMP-004`）、identity capture tap 时间线（`VBX-COMP-013`）、`IConversationSessionFactory`（误传单实例 `UseConversation` 报 `VBX-COMP-020`），以及至少包含一位已启用兼容用户的目录式声纹注册表（`<RegistryDirectory>/registry.json` + `profiles/{userId}.speaker.v4.json`）；同时启用打断时自动挂载说话人条件 DTD 并校验其与声纹编码器及所有已注册用户条件向量的契约一致性（`VBX-COMP-014`）；
    - `BargeIn` 需要双工同步采集播放 + render reference + processed capture timeline（`VBX-COMP-008`）；
 5. `UseAudio(record, playback)` 若传入同一双工实例，按引用身份自动走 `DuplexAssistantAudioFrontend`，绝不重复启动。
 
@@ -545,14 +545,14 @@ var assistant = VoiceAssistant.CreateBuilder()
 | DNR / HPF | 上一 capture stage + 匹配音频格式 | 有序 `CaptureProcessorStage` | 构建失败，不绕过 |
 | AEC | capture stage + `AudioPlayback` + `RenderReference` + 已知时钟关系 | 有序 `CaptureProcessorStage`、可选 diagnostics | 构建失败，不降级 |
 | Wakeup | `AudioCapture` + `ProcessedCaptureTimeline`；`Confirmation.Enable` 时另需 `SpeakerEvidence` | `WakeupGate` | 身份确认开启时缺 Speaker 构建失败 |
-| 在线 Speaker verification | `AddSpeakerVerification` + `IStreamSpeakerService` + `SpeakerCaptureTimeline`（AEC/APM 后、独立 DNR 前）+ `speaker-registry-v1` / `speaker-profile-v4` + `IConversationSessionFactory` | 1:N `SpeakerEvidence`（及打断场景下的动态说话人条件 DTD 绑定） | 启用时为必需；关闭时不装配（走默认用户槽） |
+| 在线 Speaker verification | `AddSpeakerVerification` + `IStreamingSpeakerService` + `SpeakerCaptureTimeline`（AEC/APM 后、独立 DNR 前）+ `speaker-registry-v1` / `speaker-profile-v4` + `IConversationSessionFactory` | 1:N `SpeakerEvidence`（及打断场景下的动态说话人条件 DTD 绑定） | 启用时为必需；关闭时不装配（走默认用户槽） |
 | SingleTalk（逐句复核） | `AddSpeakerVerification` + `SpeakerEvidence` + `ProcessedCaptureTimeline` + `cleanNearEnd` bank | Listening 回合以 `PendingSpeaker` 打开，认证后绑定用户槽并解锁流式预览 | 缺依赖构建失败，不降级 |
 | Render-aware Barge-in | `SimultaneousCapturePlayback` + `TurnBoundary` + `RenderReference` + `ProcessedCaptureTimeline` + DTD | `BargeIn` + diagnostics | 构建失败，不自动退化 |
 | Conversation tools | 会话内部：`ConversationToolRuntime` + 本地/外部工具来源 | 工具增强会话输出 | 会话 Build 阶段失败；Assistant 不感知 |
 
 ### 12.6 Audio Frontend 边界
 
-- `DuplexAssistantAudioFrontend` 适配 `IAudioDuplexService`，提供 `OnProcessedCaptureFrame`、`OnDuplexAudioFrame`、`SpeakerCaptureDescriptor`（供在线验证与 `SpeakerEnrollment` 共享指纹）与统一启停；
+- `DuplexAssistantAudioFrontend` 适配 `IAudioDuplexService`，将 `ProcessedCaptureFrameReady`、`DuplexFrameCaptured` 封装提供给内部管线，并提供 `SpeakerCaptureDescriptor`（供在线验证与 `SpeakerEnrollment` 共享指纹）与统一启停；
 - `SplitAssistantAudioFrontend` 适配 `IAudioRecordService` + `IAudioPlayService`，建立单调 sequence / source range，不声明 `RenderReference` 或身份采点时间线；先启播放后启录音（失败回滚），先停录音后停播放；
 - 两者共享统一的输入/输出包装，消除重复内部类；AEC 延迟指标直接通过 `AecMetricsSampler` 消费 `VoiceBox.Core.Services.AcousticProcessing.AcousticProcessingMetrics`，仅在启用打断对齐的 `RenderReferencePipeline` 路径采样。
 
@@ -580,8 +580,8 @@ public interface IConversationSession : IAsyncDisposable
 ```
 
 - `ConversationRequest` 包含调用方生成的 `RequestId`、本轮受信任说话人身份 `ConversationUser User`（含已校验的 `UserId`、`DisplayName`、`Role`、`IsAuthenticated` 与不可变 `Attributes`，默认 `ConversationUser.Default`）、可选触发元数据 `ConversationTurnMetadata`、本轮文字和可选的 `ConversationAudio` 快照。音频为本轮送入 ASR 的 Float32 PCM，携带采样率和声道数；纯文字输入时为 null。请求不包含 prompt、历史、模型参数或音频时间线。快照独立持有采样数据，可在请求完成后继续使用；Assistant 只保留活动轮次的音频，跨轮记忆和音频存储由会话实现负责。
-- `IConversationSessionFactory` 负责按 `ConversationUser` 惰性创建并初始化每用户独立的 `IConversationSession`（例如 `UserConversationSessionFactory` 自动绑定 `UseBoundUser(user.UserId)`、注入防 Prompt Injection 清洗的 `UserIdentityContextProvider` 到 `SystemStable` 保护 KV/Prefix Cache，并通过 `IConversationSnapshotStore` / `FileConversationSnapshotStore` 按 `userId` 原子持久化与恢复各自历史）。
-- 强绑定防串户校验：启用 `UseBoundUser(userId)` 的会话在 `StreamAsync` 入口对 `request.User.UserId` 执行 Fail-Fast 强校验，拒绝任何跨用户请求进入错误会话槽。
+- `IConversationSessionFactory` 负责按 `ConversationUser` 惰性创建并初始化每用户独立的 `IConversationSession`（例如 `UserConversationSessionFactory` 自动绑定 `BindUser(user.UserId)`、注入防 Prompt Injection 清洗的 `UserIdentityContextProvider` 到 `SystemStable` 保护 KV/Prefix Cache，并通过 `IConversationSnapshotStore` / `FileConversationSnapshotStore` 按 `userId` 原子持久化与恢复各自历史）。
+- 强绑定防串户校验：启用 `BindUser(userId)` 的会话在 `StreamAsync` 入口对 `request.User.UserId` 执行 Fail-Fast 强校验，拒绝任何跨用户请求进入错误会话槽。
 - 跨槽共享无状态工具：`ConversationToolsBuilder.AddTool(..., owned: false)` 与 `AddToolProvider(..., owned: false)` 允许多个用户会话安全借用同一无状态本地工具或 MCP Server Provider 而不重复启停或释放；`ConversationToolCall.User` 与 `ConversationToolApprovalContext.User` 始终传递可信的 `ConversationUser` 供权限与审批策略校验。
 - `ConversationBackgroundMessage` 携带归属 `UserId` 与隐私级别 `BackgroundMessageSensitivity`（`Private` / `Public`，默认 `Private`），由 `UserSlotManager` 执行 EO-25 隐私门控。
 - 一次正常请求输出零个或多个 `ConversationTextDelta` / `ConversationThinkingDelta`，随后恰好一个 `ConversationCompleted`，之后结束。
@@ -601,7 +601,7 @@ public interface IConversationSession : IAsyncDisposable
 3. 首个可见增量仍经过 `StateChanged → Speaking` 首可见增量栅栏（R7）。
 4. `EndsTextSegment` 映射为强制语音边界：Assistant 创建内部 `TaskCompletionSource`，TTS 管线先接受该完整片段再继续拉取上游；纯文字会话无需模拟 TTS。
 5. 收到 `Completed` 通知控制面“生成完成”，不再提交历史（会话此前已完成提交）。
-6. TTS 排空后才触发 `AssistantReplied`；生成完成与播放完成仍是两个事件。
+6. TTS 排空后才触发 `ResponsePlayed`；生成完成与播放完成仍是两个事件。
 
 后台输出由独立的 `ConversationBackgroundBridge` 消费：
 
@@ -616,13 +616,13 @@ public interface IConversationSession : IAsyncDisposable
 
 `VoiceBox.Assistant.Conversation` 提供可选默认实现：
 
-- `ConversationBuilder(IStreamLLMService)` 组合默认文本会话；`UseTools(...)` 组合工具会话。`UseLoggerFactory(...)` 是可选的诊断出口，未配置时不输出日志。
+- `ConversationBuilder(IStreamingLlmService)` 组合默认文本会话；`UseTools(...)` 组合工具会话。`UseLoggerFactory(...)` 是可选的诊断出口，未配置时不输出日志。
 - `ConversationToolsBuilder.AddTool(IConversationTool)` 注册进程内工具；`AddToolProvider` 注册外部来源。默认工具运行时把本地工具接入与外部来源相同的执行路径。
 - `LlmConversationOptions` 保存 system prompt、历史轮数、响应 token 上限、thinking 开关以及 `Context`（token 预算与滚动摘要压缩配置）。提示词属于调用方，Assistant 不注入语音助手提示。
 - `IConversationContextProvider` 每轮在构建模型请求前调用一次，返回带注入位置的 `ConversationContextFragment`：默认 `TurnEphemeral` 附加在本轮用户消息内以保护前缀缓存，`SystemStable` 附加在 system 消息末尾；两者均不写入正式历史，工具续推复用本轮背景。
 - `IConversationTurnObserver` 与 `IConversationCompactor` 提供可选的冷路径异步扩展：回合提交、后台结果回填及轮次移出窗口通过有界后台队列按因果顺序派发，后台单飞滚动压缩在达到水位线时将较早轮次合并为前情摘要，并可通过 `IConversationSnapshotProvider` / `ConversationBuilder.RestoreSnapshot` 导出与恢复会话上下文快照。
 - 单会话串行门覆盖“构建 prompt → 生成 → 提交/清理”。生成完成时先检查取消，再原子提交内存历史，然后才产出 `Completed`；任何未提交退出路径都清理本轮暂存消息。
-- 工具会话要求 `IToolCallingStreamLLMService`，在 Build 阶段校验。工具运行时负责聚合、稳定命名、审批、参数校验、并发/重试预算与结果关联；本地工具和外部来源行走同一条执行路径。
+- 工具会话要求 `IToolCallingLlmService`，在 Build 阶段校验。工具运行时负责聚合、稳定命名、审批、参数校验、并发/重试预算与结果关联；本地工具和外部来源行走同一条执行路径。
 - 工具会话与文本会话一样逐段转发模型的可见文字，不等整轮生成结束。模型在发起工具调用之前说出的文字照常输出并计入本轮回答，同时随该调用回传给模型；工具之后的文字另起一行。
 - 调用的超时与取消由会话强制执行：到期或取消后会话不再等待该调用，迟到的结果被丢弃。同一批调用中，连续的无副作用调用并行执行，有副作用的调用保持模型给出的位置。只有只读工具会重试，且仅在超时或结果标记为瞬时故障时。
 - 会话自己说出的固定文字（后台执行提示、无法由模型总结时的结果兜底）来自 `ConversationToolOptions.Announcements`，默认中文，可整体替换。工具的 `ExecutionPrompt` 通过 `ConversationTextDelta(prompt, EndsTextSegment: true)` 表达；消费者消费并继续拉取后，工具才开始执行。前台状态提交成功后释放后台接受门，且该动作发生在 `Completed` 之前。
@@ -652,7 +652,7 @@ IConversationToolProvider files = McpToolProvider.CreateStdio("filesystem", opti
 ### 13.5 所有权与安全
 
 - `.UseConversation(session)` 是借用（仅未开启声纹认证时可用，自动挂到默认用户槽）：Assistant 独占运行期使用权，但不转移对象所有权，也不调用会话的 `DisposeAsync`。调用方在 Assistant 停止/释放后再释放会话。
-- `.UseConversationFactory(factory)` 创建的会话归属 `UserSlotManager` 所有：按用户槽惰性激活、在触发 `MaxWarmUserSlots` / `UserSlotIdleEvictTimeout` LRU 休眠或 Assistant `StopAsync`/`Dispose` 时由运行时负责停止、刷新快照并 `DisposeAsync`。
+- `.UseConversation(factory)` 创建的会话归属 `UserSlotManager` 所有：按用户槽惰性激活、在触发 `MaxCachedSlots` / `SlotIdleTimeout` LRU 休眠或 Assistant `StopAsync`/`Dispose` 时由运行时负责停止、刷新快照并 `DisposeAsync`。
 - 跨用户声纹碰撞防护：`SpeakerEnrollmentCoordinator` 注册新用户时默认扫描同注册表下其他兼容用户的 `CleanNearEnd` 声纹库，超过拦截阈值立即拒绝注册（`SpeakerCollisionWithExistingUser`），位于预警带时产出 `SpeakerCollisionWarning`。
 - 身份提示防注入：`UserIdentityContextProvider` 对 `DisplayName`、`Role` 及 `Attributes` 执行控制字符清洗、长度截断与转义，并明确声明当前身份字段仅来自受信任认证层，防止声纹用户名或语音文本冒充/覆盖用户身份。
 - 同一会话实例不能同时挂到多个运行中的 Assistant；运行期间调用方也不能另行驱动其生命周期。

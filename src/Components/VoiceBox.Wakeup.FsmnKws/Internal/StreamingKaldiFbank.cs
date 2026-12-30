@@ -43,7 +43,7 @@ namespace VoiceBox.Wakeup.FsmnKws.Internal
         private long _numFramesReady;
 
         public long NumFramesReady => _numFramesReady;
-        public int FeatureDim => NumBins;
+        public int FeatureDimension => NumBins;
 
         public StreamingKaldiFbank()
         {

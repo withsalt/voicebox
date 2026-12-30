@@ -16,16 +16,16 @@ public sealed class VoiceAssistantSpeakerOptions
     public string RegistryDirectory { get; set; } = Path.Combine("tmp", "speakers");
 
     /// <summary>说话人判定 AS-Norm Z-score 阈值配置（按唤醒、播放期打断、连续对话单讲分别设置）。默认各项均为 3.00。</summary>
-    public VoiceAssistantSpeakerThresholds Threshold { get; set; } = new(DefaultThreshold);
+    public VoiceAssistantSpeakerThresholds Thresholds { get; set; } = new(DefaultThreshold);
 
     /// <summary>当存在 2 个及以上注册用户时，Top-1 相对 Top-2 必须满足的最小 Z-score 分差（防止相近声线串户）。默认 0.65。</summary>
     public float CompetitorMargin { get; set; } = DefaultCompetitorMargin;
 
-    /// <summary>常规确认所需的最低有效语音时长（毫秒）。默认 500。</summary>
-    public int MinimumSpeechMs { get; set; } = 500;
+    /// <summary>常规确认所需的最低有效语音时长。默认 500ms。</summary>
+    public TimeSpan MinSpeechDuration { get; set; } = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>近期说话人匹配先验的有效时长（毫秒，播放期暂停衰减，换人切换归属，陌生人拒绝立即清空）。0 表示关闭；默认 30000。</summary>
-    public int RecentSpeakerPriorMs { get; set; } = 30000;
+    /// <summary>近期说话人匹配先验的有效窗口（播放期暂停衰减，换人切换归属，陌生人拒绝立即清空）。<see cref="TimeSpan.Zero"/> 表示关闭；默认 30 秒。</summary>
+    public TimeSpan RecentSpeakerPriorWindow { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>可选外部 AS-Norm 背景库（VBXC 二进制格式）路径；为空时使用 speaker provider 随模型携带的背景库。</summary>
     public string? AsNormCohortPath { get; set; }
@@ -43,24 +43,24 @@ public record struct VoiceAssistantSpeakerThresholds
 {
     public VoiceAssistantSpeakerThresholds(float? threshold)
     {
-        WakeupThreshold = threshold;
-        BargeInThreshold = threshold;
-        SingleTalkThreshold = threshold;
+        Wakeup = threshold;
+        BargeIn = threshold;
+        SingleTalk = threshold;
     }
 
-    public VoiceAssistantSpeakerThresholds(float? wakeupThreshold, float? bargeInThreshold, float? singleTalkThreshold)
+    public VoiceAssistantSpeakerThresholds(float? wakeup, float? bargeIn, float? singleTalk)
     {
-        WakeupThreshold = wakeupThreshold;
-        BargeInThreshold = bargeInThreshold;
-        SingleTalkThreshold = singleTalkThreshold;
+        Wakeup = wakeup;
+        BargeIn = bargeIn;
+        SingleTalk = singleTalk;
     }
 
     /// <summary>唤醒场景的说话人判定 AS-Norm Z-score 阈值。null 表示采用默认值。</summary>
-    public float? WakeupThreshold { get; set; }
+    public float? Wakeup { get; set; }
 
     /// <summary>播放期打断（barge-in）场景的说话人判定 AS-Norm Z-score 阈值。null 表示采用默认值。</summary>
-    public float? BargeInThreshold { get; set; }
+    public float? BargeIn { get; set; }
 
     /// <summary>连续对话单讲场景的说话人判定 AS-Norm Z-score 阈值。null 表示采用默认值。</summary>
-    public float? SingleTalkThreshold { get; set; }
+    public float? SingleTalk { get; set; }
 }

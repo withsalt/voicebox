@@ -99,7 +99,7 @@ internal sealed class UserSlotManager : IAsyncDisposable, IDisposable
 
     public IReadOnlyList<AssistantUserProfile> RegisteredUsers => _registeredUsers;
 
-    public AssistantSpeakerInfo? ActiveUser
+    public AssistantUserIdentity? ActiveUser
     {
         get
         {
@@ -118,11 +118,11 @@ internal sealed class UserSlotManager : IAsyncDisposable, IDisposable
     public AssistantUserProfile? TryGetProfile(string? userId)
         => !string.IsNullOrEmpty(userId) && _slotsByUserId.TryGetValue(userId, out UserSlot? slot) ? slot.Profile : null;
 
-    public AssistantSpeakerInfo ResolveSpeakerInfo(string? userId)
+    public AssistantUserIdentity ResolveSpeakerInfo(string? userId)
     {
         if (!string.IsNullOrEmpty(userId) && _slotsByUserId.TryGetValue(userId, out UserSlot? slot))
             return slot.SpeakerInfo;
-        return _defaultSlot?.SpeakerInfo ?? AssistantSpeakerInfo.Default;
+        return _defaultSlot?.SpeakerInfo ?? AssistantUserIdentity.Default;
     }
 
     public ConversationUser ResolveConversationUser(string? userId)
@@ -159,9 +159,9 @@ internal sealed class UserSlotManager : IAsyncDisposable, IDisposable
             _started = true;
             runCts = new CancellationTokenSource();
             _runCts = runCts;
-            if (_voiceprintMode && _options.Users.UserSlotIdleEvictTimeout > TimeSpan.Zero)
+            if (_voiceprintMode && _options.Users.SlotIdleTimeout > TimeSpan.Zero)
             {
-                TimeSpan period = ComputeIdleSweepPeriod(_options.Users.UserSlotIdleEvictTimeout);
+                TimeSpan period = ComputeIdleSweepPeriod(_options.Users.SlotIdleTimeout);
                 _idleEvictionTimer = _timeProvider.CreateTimer(static state => ((UserSlotManager)state!).TryScheduleIdleEviction(excludeUserId: null), this, period, period);
             }
         }
@@ -423,7 +423,7 @@ internal sealed class UserSlotManager : IAsyncDisposable, IDisposable
         }
 
         bool requireOwnerFocus = _voiceprintMode
-            && _options.Users.HoldPrivateBackgroundMessagesWhenInactive
+            && _options.Users.DeferPrivateBackgroundMessages
             && message.Sensitivity == BackgroundMessageSensitivity.Private;
 
         if (requireOwnerFocus)
@@ -503,7 +503,7 @@ internal sealed class UserSlotManager : IAsyncDisposable, IDisposable
                 }
 
                 bool requireOwnerFocus = _voiceprintMode
-                    && _options.Users.HoldPrivateBackgroundMessagesWhenInactive
+                    && _options.Users.DeferPrivateBackgroundMessages
                     && message.Sensitivity == BackgroundMessageSensitivity.Private;
                 BackgroundPlaybackResult outcome = await playback
                     .PlayAsync(slot.Profile.UserId, message.Text, requireOwnerFocus, cancellationToken)
@@ -544,8 +544,8 @@ internal sealed class UserSlotManager : IAsyncDisposable, IDisposable
                 return;
         }
 
-        int maxWarm = _options.Users.MaxWarmUserSlots;
-        TimeSpan idleTimeout = _options.Users.UserSlotIdleEvictTimeout;
+        int maxWarm = _options.Users.MaxCachedSlots;
+        TimeSpan idleTimeout = _options.Users.SlotIdleTimeout;
         if (maxWarm <= 0 && idleTimeout <= TimeSpan.Zero)
             return;
 
@@ -559,8 +559,8 @@ internal sealed class UserSlotManager : IAsyncDisposable, IDisposable
     {
         try
         {
-            int maxWarm = _options.Users.MaxWarmUserSlots;
-            TimeSpan idleTimeout = _options.Users.UserSlotIdleEvictTimeout;
+            int maxWarm = _options.Users.MaxCachedSlots;
+            TimeSpan idleTimeout = _options.Users.SlotIdleTimeout;
             long now = _timeProvider.GetTimestamp();
             List<UserSlot>? candidates = null;
             int warmCount = 0;
@@ -710,7 +710,7 @@ internal sealed class UserSlotManager : IAsyncDisposable, IDisposable
             int inboxCapacity)
         {
             Profile = profile;
-            SpeakerInfo = profile.ToSpeakerInfo(isAuthenticated);
+            SpeakerInfo = profile.ToUserIdentity(isAuthenticated);
             ConversationUser = profile.ToConversationUser(isAuthenticated);
             OwnsSession = ownsSession;
             Session = borrowedSession;
@@ -718,7 +718,7 @@ internal sealed class UserSlotManager : IAsyncDisposable, IDisposable
         }
 
         public AssistantUserProfile Profile { get; }
-        public AssistantSpeakerInfo SpeakerInfo { get; }
+        public AssistantUserIdentity SpeakerInfo { get; }
         public ConversationUser ConversationUser { get; }
         public bool OwnsSession { get; }
         public SemaphoreSlim ActivationGate { get; } = new(1, 1);

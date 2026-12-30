@@ -21,7 +21,7 @@ internal sealed class HojoPipeline : IHojoPipeline
     private readonly int _chunkFrames;
     public IReadOnlyList<TtsVoice> Voices => _model.Voices;
 
-    public HojoPipeline(HojoTTSOptions options)
+    public HojoPipeline(HojoTtsOptions options)
     {
         _model = new(options.ModelPath);
         _model.VoiceIndex(options.DefaultVoice);
@@ -44,7 +44,7 @@ internal sealed class HojoPipeline : IHojoPipeline
             if (options.SessionOptionsFactory is null)
             {
                 // Three sessions run sequentially. Idle worker spinning would consume all four E-cores
-                // even with ThreadsNum=2, competing with ASR and the active session.
+                // even with ThreadCount=2, competing with ASR and the active session.
                 sessionOptions.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
                 sessionOptions.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
             }

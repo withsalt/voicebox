@@ -15,7 +15,7 @@ namespace VoiceBox.ASR.Qwen3.Pump
     ///   3. whenever the accumulated length crosses a chunk boundary,
     ///      requests a re-transcription via the shared <see cref="Qwen3AsrRuntime"/>,
     ///   4. publishes the resulting <see cref="AsrResult"/> on the session's result
-    ///      channel for the <c>GetStreamResultAsync</c> consumer.
+    ///      channel for the <c>StreamResultsAsync</c> consumer.
     ///
     /// Concurrency between sessions is serialised by a <see cref="SemaphoreSlim"/>
     /// supplied by the service (the recognition gate) — Qwen3-ASR runs heavy ONNX
@@ -175,8 +175,8 @@ namespace VoiceBox.ASR.Qwen3.Pump
             string? prefix = _runtime.BuildStreamingPrefix(
                 _session.ChunkId,
                 _accumulatedRaw,
-                _session.UnfixedChunkNum,
-                _session.UnfixedTokenNum);
+                _session.UnfixedChunkCount,
+                _session.UnfixedTokenCount);
 
             _recognitionGate.Wait(ct);
             Qwen3AsrTranscription transcription;

@@ -8,7 +8,7 @@ public sealed class StreamingSpeakerOptions : OnnxExecutionOptions
 {
     public StreamingSpeakerOptions()
     {
-        ThreadsNum = 2;
+        ThreadCount = 2;
     }
 
     /// <summary>Input audio sample rate in Hz (fixed at 16000).</summary>
@@ -21,7 +21,7 @@ public sealed class StreamingSpeakerOptions : OnnxExecutionOptions
     public SampleFormat SampleFormat { get; set; } = SampleFormat.Float32;
 
     /// <summary>Directory containing <c>stream_sv_encoder.onnx</c>, <c>stream_sv_head.bin</c>, <c>config.ini</c>, and <c>cohort.bin</c>.</summary>
-    public string ModelDir { get; set; } = string.Empty;
+    public string ModelDirectory { get; set; } = string.Empty;
 
     /// <summary>Optional standalone cosine threshold (for <see cref="VoiceBox.Core.Services.SpeakerService.ISpeakerService.FeedAudio"/>).</summary>
     public float? Threshold { get; set; }

@@ -50,33 +50,33 @@ internal static class Program
                 options.ChannelCount = 1;
                 options.SampleFormat = SampleFormat.Float32;
             })
-            .AddFireRedVoiceActivityDetectService(options =>
+            .AddFireRedVadService(options =>
             {
                 options.SampleRate = 16000;
                 options.ChannelCount = 1;
                 options.SampleFormat = SampleFormat.Float32;
                 options.ExecutionProvider = OnnxProvider;
             })
-            .AddRNNoiseDNRService(options =>
+            .AddRNNoiseDnrService(options =>
             {
                 options.SampleRate = 16000;
                 options.ChannelCount = 1;
                 options.SampleFormat = SampleFormat.Float32;
             })
-            .AddConfucius4ASRService(options =>
+            .AddConfucius4AsrService(options =>
             {
                 options.ModelPath = ModelPath;
                 options.ExecutionProvider = OnnxProvider;
                 options.Language = "Chinese";
-                options.ChunkMilliseconds = 160;
+                options.ChunkDuration = TimeSpan.FromMilliseconds(160);
             })
             .Build();
 
         // 服务由 AudioServiceManager 统一释放，先停止录音并等待全部会话收尾。
-        var recordService = audioServiceProxy.GetAudioRecordInstance();
-        var vadService = audioServiceProxy.GetVoiceActivityDetectInstance();
-        var dnrService = audioServiceProxy.GetDNRServiceInstance();
-        var asrService = audioServiceProxy.GetStreamASRServiceInstance();
+        var recordService = audioServiceProxy.GetAudioRecordService();
+        var vadService = audioServiceProxy.GetVadService();
+        var dnrService = audioServiceProxy.GetDnrService();
+        var asrService = audioServiceProxy.GetStreamingAsrService();
 
         var inputDevices = recordService.ListAudioDevices(AudioDeviceType.Input)?.OrderBy(device => device.Id).ToList();
         Console.WriteLine("可用输入设备:");
@@ -145,7 +145,7 @@ internal static class Program
             }
         }
 
-        vadService.OnSpeechStarted += (_, _) =>
+        vadService.SpeechStarted += (_, _) =>
         {
             try
             {
@@ -158,7 +158,7 @@ internal static class Program
                     // Confucius4 创建会话同步完成；在返回 VAD 回调前接好首帧和结果流。
                     var session = asrService.StartSessionAsync().GetAwaiter().GetResult();
                     // 必须在 Finish 前取得枚举，不能延迟到后台任务里才订阅。
-                    var results = asrService.GetStreamResultAsync(session.SessionId);
+                    var results = asrService.StreamResultsAsync(session.SessionId);
                     currentSession = new RecognitionSession(session.SessionId, ReadResultsAsync(session.SessionId, results));
                     Console.WriteLine($"ASR会话已启动: {session.SessionId}");
                 }
@@ -169,7 +169,7 @@ internal static class Program
             }
         };
 
-        vadService.OnSpeaking += (_, e) =>
+        vadService.Speaking += (_, e) =>
         {
             try
             {
@@ -188,13 +188,13 @@ internal static class Program
             }
         };
 
-        vadService.OnSpeechEnded += (_, e) =>
+        vadService.SpeechEnded += (_, e) =>
         {
             Console.WriteLine($"检测到说话结束，时长 {e.Duration.TotalSeconds:F1}s");
             FinishCurrentSession();
         };
 
-        recordService.OnDataAvailable += samples =>
+        recordService.AudioCaptured += samples =>
         {
             if (stopRequested.Task.IsCompleted)
                 return;
@@ -219,8 +219,8 @@ internal static class Program
                 ReportFailure("处理录音失败", ex);
             }
         };
-        recordService.OnError += (_, e) => ReportFailure("录音失败", e.Exception);
-        recordService.OnXrun += (_, e) => Console.Error.WriteLine($"音频缓冲区溢出: {e}");
+        recordService.ErrorOccurred += (_, e) => ReportFailure("录音失败", e.Exception);
+        recordService.XrunOccurred += (_, e) => Console.Error.WriteLine($"音频缓冲区溢出: {e}");
 
         ConsoleCancelEventHandler cancel = (_, e) =>
         {

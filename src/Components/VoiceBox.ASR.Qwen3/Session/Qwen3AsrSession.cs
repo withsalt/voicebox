@@ -16,7 +16,7 @@ internal sealed class Qwen3AsrSession : AsrSession
     private readonly CancellationTokenSource _workStop = new();
     private readonly ILogger _logger;
     private readonly Qwen3AsrAudioPump _pump;
-    private readonly double _finishDrainTimeoutSec;
+    private readonly TimeSpan _finishDrainTimeout;
     private readonly object _bufferLock = new();
     private float[] _accumulated;
     private int _accumulatedLength;
@@ -28,8 +28,8 @@ internal sealed class Qwen3AsrSession : AsrSession
     public string Context { get; }
     public string? Language { get; }
     public int ChunkSizeSamples { get; }
-    public int UnfixedChunkNum { get; }
-    public int UnfixedTokenNum { get; }
+    public int UnfixedChunkCount { get; }
+    public int UnfixedTokenCount { get; }
     public int MaxNewTokens { get; }
     public ChannelReader<AsrResult> ResultReader => _resultChannel.Reader;
     public Qwen3SessionState State => (Qwen3SessionState)Volatile.Read(ref _state);
@@ -43,13 +43,13 @@ internal sealed class Qwen3AsrSession : AsrSession
         string context,
         string? language,
         int chunkSizeSamples,
-        int unfixedChunkNum,
-        int unfixedTokenNum,
+        int unfixedChunkCount,
+        int unfixedTokenCount,
         int maxNewTokens,
         int maxBufferChunks,
         IQwen3AsrRuntime runtime,
         SemaphoreSlim recognitionGate,
-        double finishDrainTimeoutSec,
+        TimeSpan finishDrainTimeout,
         ILogger? logger = null)
         : base(sessionId)
     {
@@ -60,11 +60,11 @@ internal sealed class Qwen3AsrSession : AsrSession
         Context = context ?? string.Empty;
         Language = language;
         ChunkSizeSamples = chunkSizeSamples;
-        UnfixedChunkNum = unfixedChunkNum;
-        UnfixedTokenNum = unfixedTokenNum;
+        UnfixedChunkCount = unfixedChunkCount;
+        UnfixedTokenCount = unfixedTokenCount;
         MaxNewTokens = maxNewTokens;
         _logger = logger ?? NullLogger.Instance;
-        _finishDrainTimeoutSec = finishDrainTimeoutSec;
+        _finishDrainTimeout = finishDrainTimeout;
 
         _audioChannel = Channel.CreateBounded<PooledAudio>(
             new BoundedChannelOptions(maxBufferChunks)
@@ -97,8 +97,8 @@ internal sealed class Qwen3AsrSession : AsrSession
     protected override async Task<AsrResult?> FinishSessionAsync()
     {
         using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-        if (_finishDrainTimeoutSec > 0)
-            drainCts.CancelAfter(TimeSpan.FromSeconds(_finishDrainTimeoutSec));
+        if (_finishDrainTimeout > TimeSpan.Zero)
+            drainCts.CancelAfter(_finishDrainTimeout);
         await _pump.StopAsync(drainCts.Token).ConfigureAwait(false);
         CancellationToken.ThrowIfCancellationRequested();
 

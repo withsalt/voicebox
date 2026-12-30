@@ -96,7 +96,7 @@ internal sealed class ToolBatchExecutor
 
             var parallel = new ParallelOptions
             {
-                MaxDegreeOfParallelism = _options.MaxParallelToolCalls,
+                MaxDegreeOfParallelism = _options.MaxParallelCalls,
                 CancellationToken = cancellationToken,
             };
             await Parallel.ForEachAsync(
@@ -118,7 +118,7 @@ internal sealed class ToolBatchExecutor
             return null;
 
         _logger.LogDebug("Tool {Tool} call {CallId} was rejected: its arguments do not match the input schema.", call.Tool.Id, call.CallId);
-        return ToolOutcome.From(ConversationToolResult.Failure(
+        return ToolOutcome.From(ConversationToolResult.FromKind(
             ConversationToolResultKind.InputRequired,
             "schema_validation_failed",
             structuredContentJson: violations));
@@ -137,7 +137,7 @@ internal sealed class ToolBatchExecutor
         CancellationToken cancellationToken)
     {
         ConversationToolDescriptor descriptor = call.Tool.Descriptor;
-        int maxAttempts = descriptor.Risk == ConversationToolRisk.ReadOnly ? 1 + _options.MaxToolRetryAttempts : 1;
+        int maxAttempts = descriptor.Risk == ConversationToolRisk.ReadOnly ? 1 + _options.MaxRetryAttempts : 1;
         long started = Stopwatch.GetTimestamp();
 
         int attempts = 1;
@@ -145,8 +145,8 @@ internal sealed class ToolBatchExecutor
         while (attempts < maxAttempts && IsRetryable(outcome.Result))
         {
             // A retry starts only if its backoff still fits the budget, and may only use what is left of it.
-            double backoffMs = _options.ToolRetryBaseDelayMs * Math.Pow(3, attempts - 1);
-            double remainingMs = _options.MaxToolRetryBudgetMs - Stopwatch.GetElapsedTime(started).TotalMilliseconds - backoffMs;
+            double backoffMs = _options.RetryBaseDelay.TotalMilliseconds * Math.Pow(3, attempts - 1);
+            double remainingMs = _options.MaxRetryBudget.TotalMilliseconds - Stopwatch.GetElapsedTime(started).TotalMilliseconds - backoffMs;
             // Written as a negation so a backoff that overflowed to infinity or NaN also ends the retries.
             if (!(remainingMs > 0))
                 break;

@@ -12,9 +12,9 @@ namespace VoiceAssistantDemo.Diagnostics;
 /// recognition errors can be reproduced without a microphone. This decorator does not own the
 /// provider. File I/O and signal statistics run at the endpoint, never on the capture callback.
 /// </summary>
-internal sealed class RecognitionAudioRecordingService : IStreamASRService
+internal sealed class RecognitionAudioRecordingService : IStreamingAsrService
 {
-    private readonly IStreamASRService _provider;
+    private readonly IStreamingAsrService _provider;
     private readonly string _directory;
     private readonly int _sampleRate;
     private readonly int _channels;
@@ -22,7 +22,7 @@ internal sealed class RecognitionAudioRecordingService : IStreamASRService
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<string, Recording> _recordings = new(StringComparer.Ordinal);
 
-    public RecognitionAudioRecordingService(IStreamASRService provider, string directory, int sampleRate, int channels, ILogger logger, int maxDurationSeconds = 60)
+    public RecognitionAudioRecordingService(IStreamingAsrService provider, string directory, int sampleRate, int channels, ILogger logger, int maxDurationSeconds = 60)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
@@ -71,7 +71,7 @@ internal sealed class RecognitionAudioRecordingService : IStreamASRService
         }
     }
 
-    public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default) => _provider.GetStreamResultAsync(sessionId, ct);
+    public IAsyncEnumerable<AsrResult> StreamResultsAsync(string sessionId, CancellationToken ct = default) => _provider.StreamResultsAsync(sessionId, ct);
 
     public async Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
     {

@@ -8,11 +8,11 @@ internal sealed class StreamingSpeakerModelConfig
     public required string ModelId { get; init; }
     public required string Variant { get; init; }
     public required int SampleRate { get; init; }
-    public required int FeatureDim { get; init; }
+    public required int FeatureDimension { get; init; }
     public required string WindowType { get; init; }
-    public required int EmbeddingSize { get; init; }
-    public required int FrameEmbeddingDim { get; init; }
-    public required int CacheFloats { get; init; }
+    public required int EmbeddingDimension { get; init; }
+    public required int FrameEmbeddingDimension { get; init; }
+    public required int CacheFloatCount { get; init; }
     public required int StepSamples { get; init; }
     public required int DefaultChunkSamples { get; init; }
     public required float AttentionUniformFloor { get; init; }
@@ -76,11 +76,11 @@ internal sealed class StreamingSpeakerModelConfig
             ModelId = modelId,
             Variant = variant,
             SampleRate = sampleRate,
-            FeatureDim = fbankBins,
+            FeatureDimension = fbankBins,
             WindowType = window,
-            EmbeddingSize = embDim,
-            FrameEmbeddingDim = frameDim,
-            CacheFloats = cacheFloats,
+            EmbeddingDimension = embDim,
+            FrameEmbeddingDimension = frameDim,
+            CacheFloatCount = cacheFloats,
             StepSamples = stepSamples,
             DefaultChunkSamples = chunkSamples,
             AttentionUniformFloor = attFloor,

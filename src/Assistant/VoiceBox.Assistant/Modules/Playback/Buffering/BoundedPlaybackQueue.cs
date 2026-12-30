@@ -45,7 +45,7 @@ internal sealed class BoundedPlaybackQueue : IDisposable
         IAsyncEnumerable<SpeakableTextDelta> text,
         CancellationToken callerCancellation,
         CancellationToken runCancellation,
-        SpeechPlaybackQueuePosition queuePosition,
+        SpeechQueuePosition queuePosition,
         TtsSynthesisOptions? ttsOptions = null)
     {
         SpeechPlaybackRequest request;
@@ -72,7 +72,7 @@ internal sealed class BoundedPlaybackQueue : IDisposable
                 if (_disposed || !_open)
                     throw new InvalidOperationException("Speech playback coordinator is not running.");
 
-                if (queuePosition == SpeechPlaybackQueuePosition.Head)
+                if (queuePosition == SpeechQueuePosition.Head)
                     _requests.AddFirst(request);
                 else
                     _requests.AddLast(request);

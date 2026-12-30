@@ -353,7 +353,7 @@ public sealed class ControlMailboxAndLifecycleTests
         publisher.PublishStateChanged(Api.State.AssistantState.Idle, Api.State.AssistantState.Stopped);
         publisher.PublishWakeModeChanged(Api.Events.AssistantWakeMode.Disabled, Api.Events.AssistantWakeMode.WaitingForWakeWord);
         publisher.PublishUserSpoke(new Api.Events.UserSpokeEventArgs { Text = "hi", SpeechDuration = TimeSpan.FromMilliseconds(100) });
-        publisher.PublishAssistantText(new Api.Events.AssistantTextEventArgs { Delta = "ok", IsThinking = false });
+        publisher.PublishResponseTextDelta(new Api.Events.ResponseTextDeltaEventArgs { Text = "ok", IsThinking = false });
     }
 
     private sealed class DelegateMailboxHandler(

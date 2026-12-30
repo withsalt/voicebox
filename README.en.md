@@ -29,7 +29,7 @@ The training code is also **fully open source**: [voicebox-kws-train-opensource]
 
 All models required by the project are available at **[ModelScope · withsalt/voicebox_models](https://www.modelscope.cn/models/withsalt/voicebox_models)**.
 
-The full model repository is large, so download only the models needed by your selected modules. This code repository already includes some small models (such as VAD and DNR models) and native libraries. Prepare ASR, TTS, LLM, and other models according to the demo configuration. Model paths are typically specified through module options such as `ModelPath` and `ModelDir`.
+The full model repository is large, so download only the models needed by your selected modules. This code repository already includes some small models (such as VAD and DNR models) and native libraries. Prepare ASR, TTS, LLM, and other models according to the demo configuration. Model paths are typically specified through module options such as `ModelPath` and `ModelDirectory`.
 
 To export models yourself, see the instructions in the corresponding directories under [scripts](scripts).
 
@@ -64,7 +64,7 @@ Solution entry points: [all projects](src/VoiceBox.All.slnx), [assistant](src/As
 | ASR (speech recognition) | `VoiceBox.ASR.Confucius4` | Local streaming recognition with Confucius4-R2T2 |
 | ASR (speech recognition) | `VoiceBox.ASR.FireRedASR2` | Local recognition with FireRedASR2; streaming recognition is not supported |
 | ASR (speech recognition) | `VoiceBox.ASR.DoubaoOnline` | Online streaming recognition through Volcengine Doubao speech services |
-| Speaker verification | [VoiceBox.Speaker.Streaming](src/Components/VoiceBox.Speaker.Streaming/README.md) | True causal streaming 256-dim speaker verification (`IStreamSpeakerService`) with built-in AS-Norm cohort and dual-stream inference; default recommended provider for `VoiceBox.Assistant` |
+| Speaker verification | [VoiceBox.Speaker.Streaming](src/Components/VoiceBox.Speaker.Streaming/README.md) | True causal streaming 256-dim speaker verification (`IStreamingSpeakerService`) with built-in AS-Norm cohort and dual-stream inference; default recommended provider for `VoiceBox.Assistant` |
 | Speaker verification | `VoiceBox.Speaker.CampPlus` | CAM++ speaker embedding extraction, enrollment, comparison, and sliding-window detection |
 | Speaker verification | [VoiceBox.Speaker.WeSpeaker](src/Components/VoiceBox.Speaker.WeSpeaker/README.md) | WeSpeaker CN-Celeb ResNet34 speaker embedding extraction and verification |
 | LLM (language model) | `VoiceBox.LLM.OpenAI` | OpenAI-compatible API with streaming text and structured tool calling |
@@ -104,7 +104,7 @@ Register optional capabilities through the builder:
 | Capability | Registration | Behavior and requirements |
 | --- | --- | --- |
 | Wake word detection and continuous conversation | `AddWakeup(wakeup)` | Starts a conversation after wake-up; supports multiple consecutive turns and returns to waiting for a wake word after an idle timeout or an end phrase |
-| Speaker verification | `AddSpeakerVerification(speaker)` | Set `Speaker.Confirmation.Enable = true` to enable owner verification (requires `IStreamSpeakerService`, e.g., `VoiceBox.Speaker.Streaming`); speaker enrollment is required on first use; automatically enables speaker-conditioned DTD when barge-in is also active |
+| Speaker verification | `AddSpeakerVerification(speaker)` | Enables multi-user online speaker verification (requires `IStreamingSpeakerService`, e.g., `VoiceBox.Speaker.Streaming`); speaker enrollment is required on first use; automatically enables speaker-conditioned DTD when barge-in is also active |
 | Interruption during playback | `AddBargeIn(delayEstimatorFactory)` | Can stop the current response when the user starts speaking; requires simultaneous capture and playback, a playback reference, and a processed capture timeline |
 | Business conversation | `UseConversation(session)` | The assistant consumes one uniform output stream; the session may be fully custom or the default LLM conversation extended with context, local tools, or MCP |
 
@@ -122,10 +122,10 @@ using VoiceBox.Core.Services.VadService;
 
 static async Task RunAssistantAsync(
     IAudioDuplexService audio,
-    IVoiceActivityDetectService vad,
-    IStreamASRService asr,
-    IStreamLLMService llm,
-    IStreamTTSService tts)
+    IVoiceActivityDetectionService vad,
+    IStreamingAsrService asr,
+    IStreamingLlmService llm,
+    IStreamingTtsService tts)
 {
     await using IConversationSession conversation = new ConversationBuilder(llm)
         .UseOptions(options => options.SystemPrompt = "Answer concisely in English.")
@@ -140,9 +140,9 @@ static async Task RunAssistantAsync(
         .Build();
 
     assistant.UserSpoke += (_, e) => Console.WriteLine($"User: {e.Text}");
-    assistant.AssistantText += (_, e) =>
+    assistant.ResponseTextDelta += (_, e) =>
     {
-        if (!e.IsThinking) Console.Write(e.Delta);
+        if (!e.IsThinking) Console.Write(e.Text);
     };
 
     await assistant.StartAsync();

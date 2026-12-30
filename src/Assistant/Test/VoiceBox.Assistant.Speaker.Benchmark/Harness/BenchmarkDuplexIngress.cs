@@ -53,24 +53,24 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
     public AudioOptionsBase Options { get; }
     public bool IsRecording { get; private set; }
     public bool IsPlaying => Volatile.Read(ref _playbackHeld);
-    public int CurrentQueueSize => Volatile.Read(ref _playbackHeld) ? 1600 : 0;
+    public int QueueSize => Volatile.Read(ref _playbackHeld) ? 1600 : 0;
     public AudioServiceState State { get; private set; } = AudioServiceState.Idle;
     public bool EnableAec { get; set; } = true;
     public bool EnableDnr { get; set; }
-    public bool EnableHighPassFilter { get; set; } = true;
+    public bool EnableHpf { get; set; } = true;
     public float PlaybackGain { get; private set; } = 1f;
     public long CurrentCaptureSamplePosition => Math.Max(0, Volatile.Read(ref _capturePosition) - Volatile.Read(ref _measuredOriginSample));
     public int CaptureProcessorDelaySamples => EnableAec ? Math.Max(0, _aecService.DelaySamples) : 0;
 
-    public event Action<ReadOnlySpan<float>>? OnDataAvailable;
-    public event EventHandler? OnPlaybackCompleted;
-    public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow { add { } remove { } }
-    public event EventHandler<AudioErrorEventArgs>? OnError { add { } remove { } }
-    public event EventHandler<AudioXrunEventArgs>? OnXrun { add { } remove { } }
-    public event DuplexAudioFrameHandler? OnDuplexAudioFrame;
-    public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
+    public event Action<ReadOnlySpan<float>>? AudioCaptured;
+    public event EventHandler? PlaybackCompleted;
+    public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed { add { } remove { } }
+    public event EventHandler<AudioErrorEventArgs>? ErrorOccurred { add { } remove { } }
+    public event EventHandler<AudioXrunEventArgs>? XrunOccurred { add { } remove { } }
+    public event DuplexAudioFrameHandler? DuplexFrameCaptured;
+    public event ProcessedCaptureFrameHandler? ProcessedCaptureFrameReady;
 
-    public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false) => [_virtualMicDevice];
+    public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool includeAllBackends = false) => [_virtualMicDevice];
 
     public int GetDefaultInputDevice() => 0;
 
@@ -128,7 +128,7 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
             // Non-barge-in multi-turn scenes (e.g. WarmSessionSecurity) play a stub reply between turns;
             // complete playback immediately so PlaybackDrainWaiter reopens InputGate for Turn 2.
             Volatile.Write(ref _playbackHeld, false);
-            OnPlaybackCompleted?.Invoke(this, EventArgs.Empty);
+            PlaybackCompleted?.Invoke(this, EventArgs.Empty);
         }
         return true;
     }
@@ -142,7 +142,7 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
             Volatile.Write(ref _playbackHeld, false);
         }
         if (wasPlaying)
-            OnPlaybackCompleted?.Invoke(this, EventArgs.Empty);
+            PlaybackCompleted?.Invoke(this, EventArgs.Empty);
     }
 
     public void CompletePlayback() => ClearQueue();
@@ -195,7 +195,7 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
             Timeline: timeline,
             RenderTimeline: renderTimeline,
             PlaybackGain: PlaybackGain);
-        OnDuplexAudioFrame?.Invoke(in duplex);
+        DuplexFrameCaptured?.Invoke(in duplex);
 
         if (!captureOutput.IsValid)
             return range;
@@ -208,8 +208,8 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
             processedAudio,
             DelaySamples: checked((int)Math.Min(int.MaxValue, Math.Max(0, range.EndSampleExclusive - captureOutput.SourceRange.EndSampleExclusive))),
             HasDiscontinuity: captureOutput.HasDiscontinuity);
-        OnProcessedCaptureFrame?.Invoke(in processed);
-        OnDataAvailable?.Invoke(processedAudio.Span);
+        ProcessedCaptureFrameReady?.Invoke(in processed);
+        AudioCaptured?.Invoke(processedAudio.Span);
         return range;
     }
 
@@ -245,8 +245,8 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
         Volatile.Write(ref _measuredOriginSample, end);
         var range = new CaptureRange(_streamEpoch, sequence, sequence, 0, end, _timeProvider.GetTimestamp());
         var processed = new ProcessedCaptureFrame(range, Options.SampleRate, Options.ChannelCount, audio, DelaySamples: 0, HasDiscontinuity: false);
-        OnProcessedCaptureFrame?.Invoke(in processed);
-        OnDataAvailable?.Invoke(audio);
+        ProcessedCaptureFrameReady?.Invoke(in processed);
+        AudioCaptured?.Invoke(audio);
     }
 
     public void Dispose()

@@ -85,9 +85,9 @@ public sealed class LifecycleAndOrderingTests
         int userSpokeIndex = IndexOf(events, "UserSpoke:你好世界");
         int thinkingIndex = IndexOf(events, "State:Recognizing->Thinking");
         int speakingIndex = IndexOf(events, "State:Thinking->Speaking");
-        int assistantTextIndex = IndexOf(events, "AssistantText:你好，");
-        int responseGeneratedIndex = IndexOf(events, "AssistantResponseGenerated:你好，我在。");
-        int repliedIndex = IndexOf(events, "AssistantReplied:你好，我在。");
+        int assistantTextIndex = IndexOf(events, "ResponseTextDelta:你好，");
+        int responseGeneratedIndex = IndexOf(events, "ResponseGenerated:你好，我在。");
+        int repliedIndex = IndexOf(events, "ResponsePlayed:你好，我在。");
         int returnIdleIndex = IndexOf(events, "State:Speaking->Idle");
 
         Assert.True(listeningIndex >= 0);
@@ -146,7 +146,7 @@ public sealed class LifecycleAndOrderingTests
 
         Assert.True(TurnStateMachine.TryPlaybackCompleted(speaking, 4, out TurnState idle));
         Assert.Equal(AssistantState.Idle, idle.ConversationState);
-        Assert.True(idle.CompletedFlags.HasFlag(TurnOnceFlags.AssistantReplied | TurnOnceFlags.TurnCompleted));
+        Assert.True(idle.CompletedFlags.HasFlag(TurnOnceFlags.ResponsePlayed | TurnOnceFlags.TurnCompleted));
         // Duplicate PlaybackCompleted or ReturnToIdle MUST be rejected.
         Assert.False(TurnStateMachine.TryPlaybackCompleted(idle, 4, out _));
         Assert.False(TurnStateMachine.TryReturnToIdle(idle, 4, out _));
@@ -216,7 +216,7 @@ public sealed class LifecycleAndOrderingTests
         ObjectDisposedException enqueueException = await Assert.ThrowsAsync<ObjectDisposedException>(() => harness.Assistant.EnqueueSpeechAsync("测试").AsTask());
         Assert.Contains(nameof(VoiceAssistant), enqueueException.ObjectName, StringComparison.Ordinal);
 
-        ObjectDisposedException stopPlaybackException = Assert.Throws<ObjectDisposedException>(() => harness.Assistant.StopCurrentSpeechPlayback());
+        ObjectDisposedException stopPlaybackException = Assert.Throws<ObjectDisposedException>(() => harness.Assistant.StopCurrentSpeech());
         Assert.Contains(nameof(VoiceAssistant), stopPlaybackException.ObjectName, StringComparison.Ordinal);
     }
 
@@ -279,7 +279,7 @@ public sealed class LifecycleAndOrderingTests
 
         Assert.Equal(AssistantState.Stopped, harness.Assistant.State);
         Assert.Equal(1, harness.Play.StopCount);
-        Assert.Throws<ObjectDisposedException>(() => harness.Assistant.StopCurrentSpeechPlayback());
+        Assert.Throws<ObjectDisposedException>(() => harness.Assistant.StopCurrentSpeech());
     }
 
     [Fact]
@@ -289,7 +289,7 @@ public sealed class LifecycleAndOrderingTests
         await harness.Assistant.StartAsync();
 
         var disposeReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Assistant.AssistantReplied += (_, _) =>
+        harness.Assistant.ResponsePlayed += (_, _) =>
         {
             harness.Assistant.Dispose();
             disposeReturned.TrySetResult();
@@ -313,7 +313,7 @@ public sealed class LifecycleAndOrderingTests
     {
         using var harness = new TestAssistantHarness(options =>
         {
-            options.ListeningMinDurationMs = 0;
+            options.ListeningMinDuration = TimeSpan.Zero;
             options.ListeningMinRms = 0;
         });
         var startEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -381,7 +381,7 @@ public sealed class LifecycleAndOrderingTests
         Assert.Equal(AssistantState.Stopped, harness.Assistant.State);
         Assert.Equal(0, harness.Play.StartCount);
         Assert.Equal(0, harness.Play.StopCount);
-        Assert.Throws<ObjectDisposedException>(() => harness.Assistant.StopCurrentSpeechPlayback());
+        Assert.Throws<ObjectDisposedException>(() => harness.Assistant.StopCurrentSpeech());
     }
 
     [Fact]

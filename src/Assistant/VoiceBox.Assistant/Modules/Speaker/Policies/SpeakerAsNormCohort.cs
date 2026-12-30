@@ -22,7 +22,7 @@ internal sealed class SpeakerAsNormCohort
     private const int MaxCohortBytes = 16 * 1024 * 1024;
     private const int MaxStackTopK = 256;
 
-    private readonly float[] _vectors; // Flat [Count * EmbeddingSize], unit L2-normalized
+    private readonly float[] _vectors; // Flat [Count * EmbeddingDimension], unit L2-normalized
 
     private SpeakerAsNormCohort(
         string cohortId,
@@ -37,7 +37,7 @@ internal sealed class SpeakerAsNormCohort
         CohortId = cohortId;
         ModelDigest = modelDigest;
         Count = count;
-        EmbeddingSize = embeddingSize;
+        EmbeddingDimension = embeddingSize;
         DefaultTopK = defaultTopK;
         PriorMean = priorMean;
         PriorStd = priorStd;
@@ -49,7 +49,7 @@ internal sealed class SpeakerAsNormCohort
     public string ModelDigest { get; }
     public string CohortVersion { get; }
     public int Count { get; }
-    public int EmbeddingSize { get; }
+    public int EmbeddingDimension { get; }
     public int DefaultTopK { get; }
     public float PriorMean { get; }
     public float PriorStd { get; }
@@ -129,7 +129,7 @@ internal sealed class SpeakerAsNormCohort
                 + "and Speaker.AsNormCohortPath is not configured.");
         }
 
-        if (!TryLoad(cohortPath, speaker.EmbeddingSize, speaker.ModelDigest, out SpeakerAsNormCohort? cohort, out string? error) || cohort is null)
+        if (!TryLoad(cohortPath, speaker.EmbeddingDimension, speaker.ModelDigest, out SpeakerAsNormCohort? cohort, out string? error) || cohort is null)
         {
             throw new InvalidOperationException(
                 $"Failed to load required AS-Norm cohort '{cohortPath}' for '{speaker.GetType().Name}': {error ?? "unknown error"}");
@@ -169,7 +169,7 @@ internal sealed class SpeakerAsNormCohort
         ushort dtype = useFloat16 ? DTypeFloat16 : DTypeFloat32;
         int elemSize = useFloat16 ? sizeof(ushort) : sizeof(float);
         int headerSize = 4 + 2 + 2 + 4 + 4 + 4 + 4 + 4 + 4 + idBytes.Length + 4 + digestBytes.Length;
-        var output = new byte[checked(headerSize + cohort.Count * cohort.EmbeddingSize * elemSize)];
+        var output = new byte[checked(headerSize + cohort.Count * cohort.EmbeddingDimension * elemSize)];
         Span<byte> span = output;
         int pos = 0;
 
@@ -177,7 +177,7 @@ internal sealed class SpeakerAsNormCohort
         BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(pos, 2), SupportedVersion); pos += 2;
         BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(pos, 2), dtype); pos += 2;
         BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(pos, 4), (uint)cohort.Count); pos += 4;
-        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(pos, 4), (uint)cohort.EmbeddingSize); pos += 4;
+        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(pos, 4), (uint)cohort.EmbeddingDimension); pos += 4;
         BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(pos, 4), (uint)cohort.DefaultTopK); pos += 4;
         BinaryPrimitives.WriteSingleLittleEndian(span.Slice(pos, 4), cohort.PriorMean); pos += 4;
         BinaryPrimitives.WriteSingleLittleEndian(span.Slice(pos, 4), cohort.PriorStd); pos += 4;
@@ -209,7 +209,7 @@ internal sealed class SpeakerAsNormCohort
     public bool TryComputeBankStats(SpeakerPrototypeBank bank, int topKOverride, float minStd, out BankStats? bankStats)
     {
         bankStats = null;
-        if (bank is null || !bank.IsUsable || bank.Centroid.Length != EmbeddingSize)
+        if (bank is null || !bank.IsUsable || bank.Centroid.Length != EmbeddingDimension)
             return false;
 
         if (!TryComputeStats(bank.Centroid, topKOverride, minStd, out Stats centroidStats))
@@ -219,7 +219,7 @@ internal sealed class SpeakerAsNormCohort
         for (int i = 0; i < bank.Prototypes.Count; i++)
         {
             float[] emb = bank.Prototypes[i].Embedding;
-            if (emb.Length != EmbeddingSize || !TryComputeStats(emb, topKOverride, minStd, out protoStats[i]))
+            if (emb.Length != EmbeddingDimension || !TryComputeStats(emb, topKOverride, minStd, out protoStats[i]))
                 return false;
         }
 
@@ -234,7 +234,7 @@ internal sealed class SpeakerAsNormCohort
     public bool TryComputeStats(ReadOnlySpan<float> unitEmbedding, int topKOverride, float minStd, out Stats stats)
     {
         stats = default;
-        if (unitEmbedding.Length != EmbeddingSize || !float.IsFinite(minStd) || minStd <= 0f)
+        if (unitEmbedding.Length != EmbeddingDimension || !float.IsFinite(minStd) || minStd <= 0f)
             return false;
 
         int k = topKOverride > 0 ? Math.Min(topKOverride, Count) : DefaultTopK;
@@ -253,7 +253,7 @@ internal sealed class SpeakerAsNormCohort
         int minIdx = 0;
         float minVal = float.PositiveInfinity;
 
-        int dim = EmbeddingSize;
+        int dim = EmbeddingDimension;
         ReadOnlySpan<float> matrix = _vectors;
         for (int row = 0; row < Count; row++)
         {

@@ -288,7 +288,7 @@ public sealed class SpeakerCandidateSessionTests
         private WakeupEventArgs? _queued;
 
         public bool IsListening { get; private set; }
-        public event EventHandler<WakeupEventArgs>? OnWakeup;
+        public event EventHandler<WakeupEventArgs>? WakeupDetected;
         public void Start() => IsListening = true;
         public void Stop() => IsListening = false;
         public void TriggerOnNextFeed(WakeupEventArgs args) => _queued = args;
@@ -298,7 +298,7 @@ public sealed class SpeakerCandidateSessionTests
             if (_queued is not { } args)
                 return;
             _queued = null;
-            OnWakeup?.Invoke(this, args);
+            WakeupDetected?.Invoke(this, args);
         }
 
         public void Dispose() { }

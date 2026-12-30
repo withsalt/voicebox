@@ -32,9 +32,10 @@ internal static class AudioBufferCapacityCalculator
         // and ASR SessionStart handshake always has headroom before ring wraparound.
         long requiredSamples = checked(SamplesFromMillisecondsChecked(MinimumRetentionMs, sampleRate, channels) + marginSamples);
 
-        if (options.WakeupPreRollMs > 0)
+        int wakeupPreRollMs = checked((int)Math.Round(options.Wakeup.PreRoll.TotalMilliseconds));
+        if (wakeupPreRollMs > 0)
         {
-            long wakeupSamples = checked(SamplesFromMillisecondsChecked(options.WakeupPreRollMs, sampleRate, channels) + marginSamples);
+            long wakeupSamples = checked(SamplesFromMillisecondsChecked(wakeupPreRollMs, sampleRate, channels) + marginSamples);
             requiredSamples = Math.Max(requiredSamples, wakeupSamples);
         }
 
@@ -46,12 +47,15 @@ internal static class AudioBufferCapacityCalculator
 
         if (singleTalkEffective)
         {
-            int singleTalkMs = Math.Max(SpeakerDecisionPolicy.AudioRetentionMs, options.Speaker.MinimumSpeechMs);
+            int minSpeechMs = checked((int)Math.Round(options.Speaker.MinSpeechDuration.TotalMilliseconds));
+            int singleTalkMs = Math.Max(SpeakerDecisionPolicy.AudioRetentionMs, minSpeechMs);
             long singleTalkSamples = checked(SamplesFromMillisecondsChecked(singleTalkMs, sampleRate, channels) + marginSamples);
             requiredSamples = Math.Max(requiredSamples, singleTalkSamples);
         }
 
-        int gateMs = Math.Max(options.ListeningMinDurationMs, options.BargeIn.MinDurationMs);
+        int listeningMinDurationMs = checked((int)Math.Round(options.ListeningMinDuration.TotalMilliseconds));
+        int bargeInMinDurationMs = checked((int)Math.Round(options.BargeIn.MinDuration.TotalMilliseconds));
+        int gateMs = Math.Max(listeningMinDurationMs, bargeInMinDurationMs);
         if (gateMs > 0)
         {
             long gateSamples = checked(SamplesFromMillisecondsChecked(gateMs, sampleRate, channels) + marginSamples);

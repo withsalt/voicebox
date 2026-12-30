@@ -1,7 +1,7 @@
 namespace VoiceBox.Core.Services.VadService.Models;
 
 /// <summary>
-/// Kind of segment-level speech event emitted by <see cref="IVoiceActivityDetectService"/>.
+/// Kind of segment-level speech event emitted by <see cref="IVoiceActivityDetectionService"/>.
 /// </summary>
 public enum VadSpeechEventKind
 {

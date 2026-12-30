@@ -29,11 +29,11 @@ public sealed class VoiceAssistantBuilder
 {
     private IAudioDuplexService? _duplexAudio;
     private SplitAudioRegistration? _splitAudio;
-    private IVoiceActivityDetectService? _turnBoundary;
-    private IStreamASRService? _recognition;
+    private IVoiceActivityDetectionService? _turnBoundary;
+    private IStreamingAsrService? _recognition;
     private IConversationSession? _conversation;
     private IConversationSessionFactory? _conversationFactory;
-    private IStreamTTSService? _speechSynthesis;
+    private IStreamingTtsService? _speechSynthesis;
     private IWakeupService? _wakeup;
     private ISpeakerService? _speaker;
     private IAcousticProcessingMetricsSource? _acousticMetricsSource;
@@ -78,15 +78,15 @@ public sealed class VoiceAssistantBuilder
         return this;
     }
 
-    public VoiceAssistantBuilder UseVad(IVoiceActivityDetectService turnBoundary)
+    public VoiceAssistantBuilder UseVad(IVoiceActivityDetectionService vad)
     {
-        _turnBoundary = SetOnce(_turnBoundary, turnBoundary, "TurnBoundary");
+        _turnBoundary = SetOnce(_turnBoundary, vad, "TurnBoundary");
         return this;
     }
 
-    public VoiceAssistantBuilder UseAsr(IStreamASRService recognition)
+    public VoiceAssistantBuilder UseAsr(IStreamingAsrService asr)
     {
-        _recognition = SetOnce(_recognition, recognition, "SpeechRecognition");
+        _recognition = SetOnce(_recognition, asr, "SpeechRecognition");
         return this;
     }
 
@@ -114,18 +114,33 @@ public sealed class VoiceAssistantBuilder
         return this;
     }
 
-    public VoiceAssistantBuilder UseTts(IStreamTTSService speechSynthesis)
+    public VoiceAssistantBuilder UseTts(IStreamingTtsService tts)
     {
-        _speechSynthesis = SetOnce(_speechSynthesis, speechSynthesis, "SpeechSynthesis");
+        _speechSynthesis = SetOnce(_speechSynthesis, tts, "SpeechSynthesis");
         return this;
     }
 
-    public VoiceAssistantBuilder AddWakeup(IWakeupService wakeup, int? preRollMs = null)
+    public VoiceAssistantBuilder AddWakeup(IWakeupService wakeup, Action<VoiceAssistantWakeupOptions>? configure = null)
     {
+        ArgumentNullException.ThrowIfNull(wakeup);
         EnsureNotConfiguring();
-        _wakeup = SetOnce(_wakeup, wakeup, "WakeupGate");
-        if (preRollMs is { } value)
-            _options.WakeupPreRollMs = value;
+        if (_wakeup is not null)
+            throw new AssistantCompositionException("VBX-COMP-002", "WakeupGate has already been registered for this builder.");
+
+        if (_options.Wakeup is null)
+            throw new InvalidOperationException("VoiceAssistantOptions.Wakeup cannot be null.");
+
+        VoiceAssistantWakeupOptions options = VoiceAssistantOptionsCloner.Clone(_options.Wakeup);
+        if (configure is not null)
+        {
+            _configuring = true;
+            try { configure(options); }
+            finally { _configuring = false; }
+            options = VoiceAssistantOptionsCloner.Clone(options);
+        }
+
+        _options.Wakeup = options;
+        _wakeup = wakeup;
         return this;
     }
 
@@ -154,7 +169,7 @@ public sealed class VoiceAssistantBuilder
         return this;
     }
 
-    public VoiceAssistantBuilder AddAcousticMetricsSource(IAcousticProcessingMetricsSource metricsSource)
+    public VoiceAssistantBuilder AddAcousticMetrics(IAcousticProcessingMetricsSource metricsSource)
     {
         _acousticMetricsSource = SetOnce(_acousticMetricsSource, metricsSource, "AcousticMetricsSource");
         return this;
@@ -240,11 +255,11 @@ public sealed class VoiceAssistantBuilder
         IAssistantAudioFrontend audio = CreateAudioFrontend(effectiveTimeProvider);
         try
         {
-            IVoiceActivityDetectService turnBoundary = Require(_turnBoundary, "VBX-COMP-001", "TurnBoundary");
-            IStreamASRService recognition = Require(_recognition, "VBX-COMP-001", "SpeechRecognition");
+            IVoiceActivityDetectionService turnBoundary = Require(_turnBoundary, "VBX-COMP-001", "TurnBoundary");
+            IStreamingAsrService recognition = Require(_recognition, "VBX-COMP-001", "SpeechRecognition");
             if (_conversation is null && _conversationFactory is null)
                 throw new AssistantCompositionException("VBX-COMP-001", "Required role 'Conversation' is missing before Build.");
-            IStreamTTSService synthesis = Require(_speechSynthesis, "VBX-COMP-001", "SpeechSynthesis");
+            IStreamingTtsService synthesis = Require(_speechSynthesis, "VBX-COMP-001", "SpeechSynthesis");
             VoiceAssistantOptions options = VoiceAssistantOptionsCloner.Clone(_options);
             return new VoiceAssistantBuildContext
             {
@@ -256,7 +271,7 @@ public sealed class VoiceAssistantBuilder
                 SpeechSynthesis = synthesis,
                 Wakeup = _wakeup,
                 Speaker = _speaker,
-                AcousticDiagnostics = _acousticMetricsSource,
+                AcousticMetrics = _acousticMetricsSource,
                 Options = options,
                 Tuning = _tuning,
                 BargeInEnabled = _bargeInSpecified,

@@ -2,7 +2,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Models
 {
     /// <summary>
     /// 单个唤醒词的运行时配置。可通过 <see cref="SherpaOnnxKwsOptions.AddKeyword"/> 添加,
-    /// 也可以通过 <see cref="SherpaOnnxKwsOptions.KeywordsFile"/> 批量加载。
+    /// 也可以通过 <see cref="SherpaOnnxKwsOptions.KeywordsFilePath"/> 批量加载。
     /// </summary>
     public sealed class KwsKeywordDefinition
     {

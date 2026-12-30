@@ -21,7 +21,7 @@ namespace VoiceBox.AEC.DFSMN.Models
         /// <summary>
         /// ONNX Runtime intra-op 线程数。DFSMN AEC 的 ONNX 模型较小，且运行在短时流式 hop 上，过多线程反而可能增加调度开销和回调竞争。
         /// </summary>
-        public override int ThreadsNum { get; set; } = 1;
+        public override int ThreadCount { get; set; } = 1;
 
         /// <summary>Input sample rate. Only 16 kHz is supported by this model package.</summary>
         public uint SampleRate { get; set; } = SupportedSampleRate;

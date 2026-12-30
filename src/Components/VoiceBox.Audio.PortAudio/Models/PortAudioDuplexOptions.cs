@@ -15,7 +15,7 @@ namespace VoiceBox.Audio.PortAudio.Models
         public uint PlayMaxQueueSize { get; set; } = 300;
 
         /// <summary>
-        /// 三路/四路全双工音频帧快照队列容量。仅当订阅 OnDuplexAudioFrame 时使用；
+        /// 三路/四路全双工音频帧快照队列容量。仅当订阅 DuplexFrameCaptured 时使用；
         /// 队列满时丢弃旧帧，避免阻塞实时音频回调。
         /// </summary>
         public uint DuplexFrameBufferCapacity { get; set; } = 128;

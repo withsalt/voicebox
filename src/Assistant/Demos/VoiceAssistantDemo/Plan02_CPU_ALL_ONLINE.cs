@@ -19,7 +19,7 @@ namespace VoiceAssistantDemo
 {
     internal class Plan02_CPU_ALL_ONLINE
     {
-        public static AssistantRequiredServices Buid(ILoggerFactory? loggerFactory = null)
+        public static AssistantRequiredServices Build(ILoggerFactory? loggerFactory = null)
         {
             string asrApiKey = GetRequiredEnvironmentVariable("VOLC_ASR_API_KEY");
             string ttsApiKey = GetRequiredEnvironmentVariable("VOLC_TTS_API_KEY");
@@ -72,7 +72,7 @@ namespace VoiceAssistantDemo
                     // 调低会更容易保留用户插话，也可能多留一些回声；WebRTC 默认值为 0.25。
                     //o.DominantNearendEnrThreshold = 0.35f;
                 })
-                .AddDPDFNetDNRService(o =>
+                .AddDPDFNetDnrService(o =>
                 {
                     o.SampleRate = AudioDefaults.SampleRate;
                     o.ChannelCount = AudioDefaults.ChannelCount;
@@ -80,7 +80,7 @@ namespace VoiceAssistantDemo
                     o.AttenuationLimitDb = 12f;
                     o.AttenuationMode = DPDFNetAttenuationMode.MagnitudeFloor;
                 })
-                .AddFireRedVoiceActivityDetectService(o =>
+                .AddFireRedVadService(o =>
                 {
                     o.SampleRate = AudioDefaults.SampleRate;
                     o.ChannelCount = AudioDefaults.ChannelCount;
@@ -100,13 +100,13 @@ namespace VoiceAssistantDemo
                     o.ChannelCount = AudioDefaults.ChannelCount;
                     o.SampleFormat = SampleFormat.Float32;
                 })
-                .AddDoubaoOnlineASRService(options =>
+                .AddDoubaoOnlineAsrService(options =>
                 {
                     options.ApiKey = asrApiKey;
                     options.StreamMode = SeedAsrStreamMode.Bidirectional;
                     options.PackageDurationMs = 100;
                 })
-                .AddOpenAILLMService(o =>
+                .AddOpenAILlmService(o =>
                 {
                     o.ApiKey = AudioDefaults.LlmApiKey;
                     o.Endpoint = llmEndpoint;
@@ -114,13 +114,13 @@ namespace VoiceAssistantDemo
                     o.MaxTokens = 4096;
                     o.Thinking = AudioDefaults.IsEnableThinking ? ThinkingMode.Enabled : ThinkingMode.Disabled;
                 })
-                .AddDoubaoOnlineTTSService(o =>
+                .AddDoubaoOnlineTtsService(o =>
                 {
                     o.ApiKey = ttsApiKey;
-                    o.DefaultVoice = AudioDefaults.TtsVoiceNameMap["DoubaoOnlineTTSService"];
+                    o.DefaultVoice = AudioDefaults.TtsVoiceNameMap["DoubaoOnlineTtsService"];
                     o.SampleRate = AudioDefaults.SampleRate;
                     o.ChannelCount = AudioDefaults.ChannelCount;
-                    o.SessionTimeoutSec = 10;
+                    o.SessionTimeout = TimeSpan.FromSeconds(10);
                 })
                 .Build();
 

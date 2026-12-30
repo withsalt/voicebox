@@ -25,7 +25,7 @@ namespace VoiceBox.TTS.DoubaoOnline.SpeakerCatalog
         /// <summary>接口版本 (Version)。</summary>
         public string Version { get; set; } = "2025-05-20";
 
-        /// <summary>请求超时 (秒)。</summary>
-        public int TimeoutSec { get; set; } = 15;
+        /// <summary>请求超时。</summary>
+        public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(15);
     }
 }

@@ -153,15 +153,15 @@ internal static class SpeakerProfileStore
     public static SpeakerProfileProvider DescribeProvider(ISpeakerService service)
     {
         ArgumentNullException.ThrowIfNull(service);
-        if (service is not IStreamSpeakerService enc)
-            throw new NotSupportedException($"SpeakerProfileStore requires an IStreamSpeakerService implementation, got '{service.GetType().Name}'.");
+        if (service is not IStreamingSpeakerService enc)
+            throw new NotSupportedException($"SpeakerProfileStore requires an IStreamingSpeakerService implementation, got '{service.GetType().Name}'.");
         string digest = !string.IsNullOrWhiteSpace(service.ModelDigest) ? service.ModelDigest.Trim().ToLowerInvariant() : SpeakerCaptureDescriptor.Unknown;
         return new SpeakerProfileProvider(
             ServiceId: service.GetType().Name,
             ServiceType: service.GetType().FullName ?? service.GetType().Name,
             ModelDigest: digest,
             SampleRate: service.SampleRate,
-            EmbeddingSize: service.EmbeddingSize,
+            EmbeddingDimension: service.EmbeddingDimension,
             ChunkSamples: enc.StreamingChunkSamples,
             StepSamples: enc.StepSamples);
     }
@@ -197,8 +197,8 @@ internal static class SpeakerProfileStore
     {
         if (!ConversationUser.IsValidUserId(profile.SpeakerId))
             throw new InvalidDataException($"Speaker profile '{path}' has invalid speakerId '{profile.SpeakerId}'.");
-        if (service is not IStreamSpeakerService enc)
-            throw new NotSupportedException($"SpeakerProfileStore requires an IStreamSpeakerService implementation, got '{service.GetType().Name}'.");
+        if (service is not IStreamingSpeakerService enc)
+            throw new NotSupportedException($"SpeakerProfileStore requires an IStreamingSpeakerService implementation, got '{service.GetType().Name}'.");
 
         SpeakerProfileProvider provider = profile.Provider ?? throw new InvalidDataException($"Speaker profile '{path}' has no provider section.");
         string serviceType = service.GetType().FullName ?? service.GetType().Name;
@@ -211,8 +211,8 @@ internal static class SpeakerProfileStore
         }
         if (provider.SampleRate != service.SampleRate)
             throw new InvalidDataException($"Speaker profile '{path}' sample rate {provider.SampleRate}Hz does not match {service.SampleRate}Hz.");
-        if (provider.EmbeddingSize != service.EmbeddingSize)
-            throw new InvalidDataException($"Speaker profile '{path}' embedding size {provider.EmbeddingSize} does not match {service.EmbeddingSize}.");
+        if (provider.EmbeddingDimension != service.EmbeddingDimension)
+            throw new InvalidDataException($"Speaker profile '{path}' embedding size {provider.EmbeddingDimension} does not match {service.EmbeddingDimension}.");
         if (provider.ChunkSamples <= 0 || provider.StepSamples != enc.StepSamples)
         {
             throw new InvalidDataException(
@@ -244,7 +244,7 @@ internal static class SpeakerProfileStore
             {
                 if (bank is null || bank.Centroid is null || bank.Prototypes is null)
                     throw new InvalidDataException($"Speaker profile '{path}' bank '{bankKind}' is incomplete.");
-                ValidateEmbedding(bank.Centroid, provider.EmbeddingSize, $"{path}:{variant.VariantId}:{bankKind}:centroid");
+                ValidateEmbedding(bank.Centroid, provider.EmbeddingDimension, $"{path}:{variant.VariantId}:{bankKind}:centroid");
                 if (bank.Prototypes.Count < SpeakerPrototypeBank.MinPrototypes || bank.Prototypes.Count > SpeakerPrototypeBank.MaxPrototypes)
                 {
                     int minP = SpeakerPrototypeBank.MinPrototypes;
@@ -255,12 +255,12 @@ internal static class SpeakerProfileStore
                 {
                     if (prototype is null || prototype.Embedding is null)
                         throw new InvalidDataException($"Speaker profile '{path}' bank '{bankKind}' contains a null prototype.");
-                    ValidateEmbedding(prototype.Embedding, provider.EmbeddingSize, $"{path}:{variant.VariantId}:{bankKind}:{prototype.Id}");
+                    ValidateEmbedding(prototype.Embedding, provider.EmbeddingDimension, $"{path}:{variant.VariantId}:{bankKind}:{prototype.Id}");
                 }
             }
 
             if (variant.ConditioningEmbedding is not null)
-                ValidateEmbedding(variant.ConditioningEmbedding, provider.EmbeddingSize, $"{path}:{variant.VariantId}:conditioningEmbedding");
+                ValidateEmbedding(variant.ConditioningEmbedding, provider.EmbeddingDimension, $"{path}:{variant.VariantId}:conditioningEmbedding");
         }
     }
 
@@ -308,7 +308,7 @@ internal static class SpeakerProfileStore
             document.Provider.ServiceType ?? string.Empty,
             string.IsNullOrWhiteSpace(document.Provider.ModelDigest) ? SpeakerCaptureDescriptor.Unknown : document.Provider.ModelDigest,
             document.Provider.SampleRate,
-            document.Provider.EmbeddingSize,
+            document.Provider.EmbeddingDimension,
             document.Provider.ChunkSamples,
             document.Provider.StepSamples);
 
@@ -332,16 +332,16 @@ internal static class SpeakerProfileStore
                             throw new InvalidDataException($"Speaker profile '{path}' bank '{name}' contains a null prototype.");
                         prototypes.Add(new SpeakerPrototype(
                             prototype.Id ?? string.Empty,
-                            DecodeEmbedding(prototype.Embedding ?? string.Empty, provider.EmbeddingSize, $"{path}:{name}:{prototype.Id}"),
+                            DecodeEmbedding(prototype.Embedding ?? string.Empty, provider.EmbeddingDimension, $"{path}:{name}:{prototype.Id}"),
                             prototype.Quality));
                     }
-                    float[] centroid = DecodeEmbedding(bank.Centroid, provider.EmbeddingSize, $"{path}:{name}:centroid");
+                    float[] centroid = DecodeEmbedding(bank.Centroid, provider.EmbeddingDimension, $"{path}:{name}:centroid");
                     banks[kind] = new SpeakerPrototypeBank(centroid, prototypes.AsReadOnly());
                 }
             }
 
             float[]? conditioning = variant.ConditioningEmbedding is not null
-                ? DecodeEmbedding(variant.ConditioningEmbedding, provider.EmbeddingSize, $"{path}:{variant.VariantId}:conditioningEmbedding")
+                ? DecodeEmbedding(variant.ConditioningEmbedding, provider.EmbeddingDimension, $"{path}:{variant.VariantId}:conditioningEmbedding")
                 : null;
 
             variants.Add(new SpeakerProfileVariant(
@@ -380,7 +380,7 @@ internal static class SpeakerProfileStore
                 ServiceType = profile.Provider.ServiceType,
                 ModelDigest = profile.Provider.ModelDigest,
                 SampleRate = profile.Provider.SampleRate,
-                EmbeddingSize = profile.Provider.EmbeddingSize,
+                EmbeddingDimension = profile.Provider.EmbeddingDimension,
                 ChunkSamples = profile.Provider.ChunkSamples,
                 StepSamples = profile.Provider.StepSamples,
             },
@@ -494,7 +494,7 @@ internal static class SpeakerProfileStore
         public string? ServiceType { get; set; }
         public string? ModelDigest { get; set; }
         public int SampleRate { get; set; }
-        public int EmbeddingSize { get; set; }
+        public int EmbeddingDimension { get; set; }
         public int ChunkSamples { get; set; }
         public int StepSamples { get; set; }
     }

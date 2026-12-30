@@ -30,6 +30,6 @@ namespace VoiceBox.ASR.DoubaoOnline.Transport
     /// <summary>创建 <see cref="IWebSocketChannel"/> 的工厂 (可注入以替换为 fake)。</summary>
     internal interface IWebSocketChannelFactory
     {
-        IWebSocketChannel Create(Uri uri, IReadOnlyDictionary<string, string> headers, int connectTimeoutSec);
+        IWebSocketChannel Create(Uri uri, IReadOnlyDictionary<string, string> headers, TimeSpan connectTimeout);
     }
 }

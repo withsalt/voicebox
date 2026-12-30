@@ -16,7 +16,7 @@ Euler, CFG=2.0)+ AudioVAE。双层循环与判停在宿主,ONNX 只承载 5 个�
 
 ```csharp
 var manager = new AudioServiceManager();
-manager.AddVoxCPMTTSService(o =>
+manager.AddVoxCPMTtsService(o =>
 {
     o.ModelPath = @"...\voxcpm-0.5b-onnx-int4";      // scripts/voxcpm-tts-onnx-export 导出
     o.ExecutionProvider = OnnxExecutionProvider.Cuda; // CPU 也可实时 (int4 RTF≈1.2)
@@ -27,8 +27,8 @@ manager.AddVoxCPMTTSService(o =>
         PromptText = "prompt 音频对应的文本",
     });
 });
-var tts = manager.Build().GetStreamTTSServiceInstance();
-await foreach (var chunk in tts.GetStreamAudioAsync("你好，世界。",
+var tts = manager.Build().GetStreamingTtsService();
+await foreach (var chunk in tts.SynthesizeStreamAsync("你好，世界。",
     new TtsSynthesisOptions { Voice = "xiaomei", Seed = 42 }))
 { /* 每块 1280 样本 (80ms) */ }
 ```

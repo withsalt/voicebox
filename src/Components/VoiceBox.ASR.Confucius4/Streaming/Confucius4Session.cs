@@ -43,8 +43,8 @@ internal sealed class Confucius4Session : AsrSession
         _options = options;
         _runtime = runtime;
         _inference = inference;
-        _audio = new float[checked(options.MaxWindowMilliseconds * 16)];
-        _nextDecode = (options.ChunkMilliseconds + options.LookaheadMilliseconds) * 16;
+        _audio = new float[options.MaxWindowSamples];
+        _nextDecode = checked(options.ChunkSamples + options.LookaheadSamples);
     }
 
     protected override Task StartSessionAsync(CancellationToken ct)
@@ -61,7 +61,7 @@ internal sealed class Confucius4Session : AsrSession
             if (!_accepting || FailureException is not null)
                 throw new InvalidOperationException("The session is finishing or has stopped.");
             if (samples.IsEmpty) return;
-            if (samples.Length > _options.MaxBufferedMilliseconds * 16 - Volatile.Read(ref _queuedSamples))
+            if (samples.Length > _options.MaxBufferedSamples - Volatile.Read(ref _queuedSamples))
                 throw new InvalidOperationException("Confucius4 audio queue is full. Slow the producer or provision more inference capacity.");
             foreach (float sample in samples)
                 if (!float.IsFinite(sample)) throw new ArgumentException("PCM must contain only finite samples.");
@@ -168,7 +168,7 @@ internal sealed class Confucius4Session : AsrSession
     private async Task<bool> AppendAudioAsync(float[] samples, int length, bool decodeDue)
     {
         int offset = 0;
-        int chunkSamples = _options.ChunkMilliseconds * 16;
+        int chunkSamples = _options.ChunkSamples;
         while (offset < length)
         {
             CancellationToken.ThrowIfCancellationRequested();
@@ -185,7 +185,7 @@ internal sealed class Confucius4Session : AsrSession
                 _samples = 0;
                 _prefix = _stable = "";
                 _mel.Reset();
-                _nextDecode = (_options.ChunkMilliseconds + _options.LookaheadMilliseconds) * 16;
+                _nextDecode = checked(_options.ChunkSamples + _options.LookaheadSamples);
                 decodeDue = false;
             }
             else if (_samples == _nextDecode)

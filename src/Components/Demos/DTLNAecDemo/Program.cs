@@ -41,7 +41,7 @@ namespace DTLNAecDemo
                     o.SampleRate = SampleRate;
                     o.ChannelCount = ChannelCount;
                     o.ModelSize = DtlnAecModelSize.Units128;
-                    o.ThreadsNum = 1;
+                    o.ThreadCount = 1;
                     o.ReferenceDelaySamples = 0;
                     o.OutputPrerollSamples = DtlnAecOptions.HopLength;
                     o.WarmupHops = 3;
@@ -62,17 +62,17 @@ namespace DTLNAecDemo
                 })
                 .Build();
 
-            using var recordService = audio.GetAudioRecordInstance();
-            using var playService = audio.GetAudioPlayInstance();
-            _metricsSource = audio.GetAcousticProcessingMetricsSource();
+            using var recordService = audio.GetAudioRecordService();
+            using var playService = audio.GetAudioPlayService();
+            _metricsSource = audio.GetAcousticMetricsSource();
 
-            recordService.OnError += (_, e) => Console.WriteLine($"[录音错误] {e}");
-            playService.OnError += (_, e) => Console.WriteLine($"[播放错误] {e}");
-            playService.OnQueueOverflow += (_, e) => Console.WriteLine($"[播放队列溢出] 丢弃 {e}");
-            recordService.OnXrun += (_, e) => { Interlocked.Increment(ref _xrunCount); Console.WriteLine($"[Xrun] {e}"); };
-            playService.OnXrun += (_, e) => { Interlocked.Increment(ref _xrunCount); Console.WriteLine($"[Xrun] {e}"); };
+            recordService.ErrorOccurred += (_, e) => Console.WriteLine($"[录音错误] {e}");
+            playService.ErrorOccurred += (_, e) => Console.WriteLine($"[播放错误] {e}");
+            playService.QueueOverflowed += (_, e) => Console.WriteLine($"[播放队列溢出] 丢弃 {e}");
+            recordService.XrunOccurred += (_, e) => { Interlocked.Increment(ref _xrunCount); Console.WriteLine($"[Xrun] {e}"); };
+            playService.XrunOccurred += (_, e) => { Interlocked.Increment(ref _xrunCount); Console.WriteLine($"[Xrun] {e}"); };
 
-            recordService.OnDataAvailable += data =>
+            recordService.AudioCaptured += data =>
             {
                 Interlocked.Add(ref _framesIn, data.Length);
                 if (_monitorMic)
@@ -149,7 +149,7 @@ namespace DTLNAecDemo
 
             while (!ct.IsCancellationRequested)
             {
-                if (_testToneEnabled && !_monitorMic && playService.CurrentQueueSize < 8)
+                if (_testToneEnabled && !_monitorMic && playService.QueueSize < 8)
                 {
                     FillTestTone(buffer, ref phase, sampleClock);
                     sampleClock += buffer.Length;

@@ -291,8 +291,8 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
             .AddWakeup(wakeup)
             .UseOptions(o =>
             {
-                o.ContinuousConversationEnabled = false;
-                o.ListeningMinDurationMs = 0;
+                o.Wakeup.EnableContinuousConversation = false;
+                o.ListeningMinDuration = TimeSpan.Zero;
                 o.ListeningMinRms = 0;
             })
             .Build();
@@ -440,7 +440,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
             .AddWakeup(wakeup)
             .UseOptions(o =>
             {
-                o.ListeningMinDurationMs = 0;
+                o.ListeningMinDuration = TimeSpan.Zero;
                 o.ListeningMinRms = 0;
             })
             .Build();
@@ -488,7 +488,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         await assistant.StopAsync();
     }
 
-    private sealed class PausingSpeechVadService : IVoiceActivityDetectService
+    private sealed class PausingSpeechVadService : IVoiceActivityDetectionService
     {
         private readonly object _gate = new();
         private bool _speaking;
@@ -498,10 +498,10 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         public ManualResetEventSlim PausedInPredict { get; } = new(false);
         public ManualResetEventSlim AllowPausedPredict { get; } = new(true);
 
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
-        public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
-        public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? SpeechStarted;
+        public event EventHandler<VadSpeechEventArgs>? Speaking;
+        public event EventHandler<VadSpeechEventArgs>? SpeechEnded;
+        public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated { add { } remove { } }
 
         public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
@@ -521,14 +521,14 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
                 {
                     _speaking = true;
                     _speechSegment = segment;
-                    OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, segment, segment, TimeSpan.Zero));
+                    SpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, segment, segment, TimeSpan.Zero));
                 }
                 else
                 {
                     _speechSegment = new AudioSegment(segment.StreamEpoch, _speechSegment.StartSample, segment.EndSampleExclusive);
                 }
 
-                OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, _speechSegment, segment, TimeSpan.Zero));
+                Speaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, _speechSegment, segment, TimeSpan.Zero));
             }
         }
 
@@ -541,7 +541,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
                 _speaking = false;
                 AudioSegment full = _speechSegment.IsNonEmpty ? _speechSegment : new AudioSegment(1, 0, 1);
                 _speechSegment = AudioSegment.Empty;
-                OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, full, AudioSegment.Empty, duration));
+                SpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, full, AudioSegment.Empty, duration));
             }
         }
 
@@ -566,19 +566,19 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         public AudioOptionsBase Options { get; } = new TestAudioOptions();
         public bool IsRecording { get; private set; }
         public bool IsPlaying => false;
-        public int CurrentQueueSize => 0;
+        public int QueueSize => 0;
         public AudioServiceState State => IsRecording ? AudioServiceState.Active : AudioServiceState.Idle;
         public bool EnableAec { get; set; } = true;
         public bool EnableDnr { get; set; }
-        public bool EnableHighPassFilter { get; set; }
+        public bool EnableHpf { get; set; }
 
-        public event Action<ReadOnlySpan<float>>? OnDataAvailable { add { } remove { } }
-        public event EventHandler<AudioErrorEventArgs>? OnError { add { } remove { } }
-        public event EventHandler<AudioXrunEventArgs>? OnXrun { add { } remove { } }
-        public event EventHandler? OnPlaybackCompleted { add { } remove { } }
-        public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow { add { } remove { } }
-        public event DuplexAudioFrameHandler? OnDuplexAudioFrame { add { } remove { } }
-        public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
+        public event Action<ReadOnlySpan<float>>? AudioCaptured { add { } remove { } }
+        public event EventHandler<AudioErrorEventArgs>? ErrorOccurred { add { } remove { } }
+        public event EventHandler<AudioXrunEventArgs>? XrunOccurred { add { } remove { } }
+        public event EventHandler? PlaybackCompleted { add { } remove { } }
+        public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed { add { } remove { } }
+        public event DuplexAudioFrameHandler? DuplexFrameCaptured { add { } remove { } }
+        public event ProcessedCaptureFrameHandler? ProcessedCaptureFrameReady;
 
         public void AdvanceSampleOffset(long delta) => _nextSample += delta;
 
@@ -594,10 +594,10 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
             var range = new CaptureRange(_streamEpoch, seq, seq, _nextSample, _nextSample + audio.Length, seq);
             _nextSample += audio.Length;
             var frame = new ProcessedCaptureFrame(range, 16000, 1, audio, DelaySamples: 0, HasDiscontinuity: hasDiscontinuity);
-            OnProcessedCaptureFrame?.Invoke(in frame);
+            ProcessedCaptureFrameReady?.Invoke(in frame);
         }
 
-        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false) => [];
+        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool includeAllBackends = false) => [];
         public int GetDefaultInputDevice() => 0;
         public int GetDefaultOutputDevice() => 0;
         public Task StartRecordingAsync(int deviceIndex = -1, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -616,7 +616,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         public void Dispose() { }
     }
 
-    private sealed class PausingVadService : IVoiceActivityDetectService
+    private sealed class PausingVadService : IVoiceActivityDetectionService
     {
         private readonly object _gate = new();
         private int _resetCount;
@@ -627,10 +627,10 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         public ConcurrentQueue<float[]> RecordedChunks { get; } = new();
         public int RecordedSamples => Volatile.Read(ref _recordedSamples);
 
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted { add { } remove { } }
-        public event EventHandler<VadSpeechEventArgs>? OnSpeaking { add { } remove { } }
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded { add { } remove { } }
-        public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? SpeechStarted { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? Speaking { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? SpeechEnded { add { } remove { } }
+        public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated { add { } remove { } }
 
         public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
@@ -655,7 +655,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         public void Dispose() { }
     }
 
-    private sealed class FramingSpeechVadService : IVoiceActivityDetectService
+    private sealed class FramingSpeechVadService : IVoiceActivityDetectionService
     {
         private readonly object _gate = new();
         private bool _speaking;
@@ -664,10 +664,10 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 
         public int ResetCount => Volatile.Read(ref _resetCount);
 
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
-        public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
-        public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? SpeechStarted;
+        public event EventHandler<VadSpeechEventArgs>? Speaking;
+        public event EventHandler<VadSpeechEventArgs>? SpeechEnded;
+        public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated { add { } remove { } }
 
         public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
@@ -686,14 +686,14 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
                     {
                         _speaking = true;
                         _speechSegment = chunkSeg;
-                        OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, chunkSeg, chunkSeg, TimeSpan.Zero));
+                        SpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, chunkSeg, chunkSeg, TimeSpan.Zero));
                     }
                     else
                     {
                         _speechSegment = new AudioSegment(chunkSeg.StreamEpoch, _speechSegment.StartSample, chunkSeg.EndSampleExclusive);
                     }
 
-                    OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, _speechSegment, chunkSeg, TimeSpan.Zero));
+                    Speaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, _speechSegment, chunkSeg, TimeSpan.Zero));
                 }
             }
         }
@@ -707,7 +707,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
                 _speaking = false;
                 AudioSegment full = _speechSegment.IsNonEmpty ? _speechSegment : new AudioSegment(1, 0, 1);
                 _speechSegment = AudioSegment.Empty;
-                OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, full, AudioSegment.Empty, duration));
+                SpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, full, AudioSegment.Empty, duration));
             }
         }
 

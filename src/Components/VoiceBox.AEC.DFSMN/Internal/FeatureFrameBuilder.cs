@@ -8,15 +8,15 @@ namespace VoiceBox.AEC.DFSMN.Internal
         private readonly int _bins;
         private readonly float[] _scratch;
 
-        public int FeatureDim => _bins * 3;
+        public int FeatureDimension => _bins * 3;
 
         public FeatureFrameBuilder(int frameLength, int bins, MvnTransform mvn)
         {
             _frameLength = frameLength;
             _bins = bins;
             _mvn = mvn;
-            if (mvn.Dimension != FeatureDim)
-                throw new ArgumentException($"MVN dimension must be {FeatureDim}.", nameof(mvn));
+            if (mvn.Dimension != FeatureDimension)
+                throw new ArgumentException($"MVN dimension must be {FeatureDimension}.", nameof(mvn));
 
             _fbank = new DfsmnFbankExtractor(frameLength, bins);
             _scratch = new float[frameLength];
@@ -26,8 +26,8 @@ namespace VoiceBox.AEC.DFSMN.Internal
         {
             if (near.Length != _frameLength || linear.Length != _frameLength || echo.Length != _frameLength)
                 throw new ArgumentException($"all input frames must have length {_frameLength}.");
-            if (destination.Length != FeatureDim)
-                throw new ArgumentException($"destination length must be {FeatureDim}.", nameof(destination));
+            if (destination.Length != FeatureDimension)
+                throw new ArgumentException($"destination length must be {FeatureDimension}.", nameof(destination));
 
             ComputeBranch(near, destination[.._bins]);
             ComputeBranch(linear, destination.Slice(_bins, _bins));

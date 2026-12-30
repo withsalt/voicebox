@@ -4,7 +4,7 @@ namespace VoiceBox.Core.Services.WakeupService
 {
     public interface IWakeupService : IDisposable
     {
-        event EventHandler<WakeupEventArgs>? OnWakeup;
+        event EventHandler<WakeupEventArgs>? WakeupDetected;
 
         void Start();
 

@@ -3,12 +3,12 @@ using VoiceBox.TTS.DoubaoOnline.Protocol;
 namespace VoiceBox.TTS.DoubaoOnline.Session
 {
     /// <summary>
-    /// 把 <see cref="DoubaoOnlineTTSOptions"/> 翻译成握手所需的 URI、鉴权请求头，以及
+    /// 把 <see cref="DoubaoOnlineTtsOptions"/> 翻译成握手所需的 URI、鉴权请求头，以及
     /// StartSession / TaskRequest 的 JSON payload。集中于此便于单测与复用。
     /// </summary>
     internal static class SeedTtsRequestBuilder
     {
-        public static Uri BuildUri(DoubaoOnlineTTSOptions options)
+        public static Uri BuildUri(DoubaoOnlineTtsOptions options)
         {
             string scheme = options.UseTls ? "wss" : "ws";
             string path = string.IsNullOrWhiteSpace(options.Path) ? "/api/v3/tts/bidirection" : options.Path;
@@ -18,7 +18,7 @@ namespace VoiceBox.TTS.DoubaoOnline.Session
         /// <summary>
         /// 构造握手请求头，使用新版控制台的 <c>X-Api-Key</c> 鉴权。
         /// </summary>
-        public static Dictionary<string, string> BuildHeaders(DoubaoOnlineTTSOptions options, string requestId, string connectId)
+        public static Dictionary<string, string> BuildHeaders(DoubaoOnlineTtsOptions options, string requestId, string connectId)
         {
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -43,7 +43,7 @@ namespace VoiceBox.TTS.DoubaoOnline.Session
         }
 
         /// <summary>构造 StartSession 的 JSON payload。<paramref name="voice"/> 为解析后的音色 ID。</summary>
-        public static string BuildStartSessionJson(DoubaoOnlineTTSOptions options, string voice, string uid)
+        public static string BuildStartSessionJson(DoubaoOnlineTtsOptions options, string voice, string uid)
         {
             var additions = new AdditionsConfig
             {

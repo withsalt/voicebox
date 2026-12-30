@@ -31,7 +31,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Internal
         public int SubsamplingFactor => 4;
         public int ChunkSize => EncoderMeta.T;
         public int ChunkShift => EncoderMeta.DecodeChunkLen;
-        public int FeatureDim => EncoderMeta.FeatureDim;
+        public int FeatureDimension => EncoderMeta.FeatureDimension;
 
         public TransducerModel(SherpaOnnxKwsOptions options)
         {
@@ -86,7 +86,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Internal
         /// </summary>
         public EncoderState CreateInitialEncoderState()
         {
-            int feat = EncoderMeta.FeatureDim;
+            int feat = EncoderMeta.FeatureDimension;
             int embedDim = EncoderMeta.EmbedDim;
             var state = new EncoderState();
 
@@ -133,7 +133,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Internal
         }
 
         /// <summary>
-        /// 运行 encoder。features 形状 [1, ChunkSize, FeatureDim]。
+        /// 运行 encoder。features 形状 [1, ChunkSize, FeatureDimension]。
         /// 输出 encoder_out (转为 float[] + shape), 并把新状态写回 <paramref name="state"/>。
         /// </summary>
         public (float[] EncoderOut, long[] EncoderOutShape) RunEncoder(float[] features, EncoderState state)
@@ -147,7 +147,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Internal
             var ortInputs = new OrtValue[totalInputs];
             try
             {
-                ortInputs[0] = OrtValue.CreateTensorValueFromMemory<float>(features, new long[] { 1, ChunkSize, FeatureDim });
+                ortInputs[0] = OrtValue.CreateTensorValueFromMemory<float>(features, new long[] { 1, ChunkSize, FeatureDimension });
 
                 for (int i = 0; i < state.NumFloatStates; i++)
                 {
@@ -259,7 +259,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Internal
             m.NumHeads = ParseIntList(meta["num_heads"]);
             m.CnnModuleKernels = ParseIntList(meta["cnn_module_kernels"]);
             m.LeftContextLen = ParseIntList(meta["left_context_len"]);
-            m.FeatureDim = 80;
+            m.FeatureDimension = 80;
             return m;
         }
 

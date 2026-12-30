@@ -572,7 +572,7 @@ internal static partial class SelfChecks
         using var processor = new PassthroughCaptureProcessor();
         using var ingress = new BenchmarkDuplexAudioIngress(processor, clock, sampleRate: 16000, channels: 1);
         var frames = new List<ProcessedCaptureFrame>();
-        ingress.OnProcessedCaptureFrame += (in ProcessedCaptureFrame frame) => frames.Add(frame);
+        ingress.ProcessedCaptureFrameReady += (in ProcessedCaptureFrame frame) => frames.Add(frame);
 
         ingress.StartAsync().GetAwaiter().GetResult();
         var bootstrap = new float[6400];

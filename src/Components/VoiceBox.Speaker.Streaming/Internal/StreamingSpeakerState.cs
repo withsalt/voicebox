@@ -18,12 +18,12 @@ internal sealed class StreamingSpeakerState : IStreamingSpeakerState
     {
         if (cacheFloats <= 0)
             throw new ArgumentOutOfRangeException(nameof(cacheFloats));
-        CacheFloats = cacheFloats;
+        CacheFloatCount = cacheFloats;
         Cache = new float[cacheFloats];
         _pcmTail = new float[InitialPcmCapacity];
     }
 
-    public int CacheFloats { get; }
+    public int CacheFloatCount { get; }
 
     public int BufferedSampleCount => _pcmCount;
 

@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
 
 namespace VoiceBox.Assistant.Conversation.Internal.Tools;
@@ -112,7 +112,7 @@ internal sealed class ConversationToolRuntime : IAsyncDisposable
     public ValueTask<ConversationToolResult> InvokeAsync(ConversationToolCall call, CancellationToken cancellationToken)
         => _providersByAlias.TryGetValue(call.ToolId.ServerAlias, out IConversationToolProvider? provider)
             ? provider.InvokeAsync(call, cancellationToken)
-            : ValueTask.FromResult(ConversationToolResult.Failure(ConversationToolResultKind.ProtocolError, "unknown_tool_provider"));
+            : ValueTask.FromResult(ConversationToolResult.FromKind(ConversationToolResultKind.ProtocolError, "unknown_tool_provider"));
 
     public Task StopAsync() => StopProvidersAsync();
 

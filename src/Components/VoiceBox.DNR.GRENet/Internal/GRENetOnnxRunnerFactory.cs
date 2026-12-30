@@ -11,6 +11,6 @@ internal static class GRENetOnnxRunnerFactory
             OnnxExecutionProvider.Cpu => new GRENetCpuOnnxRunner(modelPath, options),
             OnnxExecutionProvider.Cuda => new GRENetCudaOnnxRunner(modelPath, options),
             _ => throw new NotSupportedException(
-                $"GRENetDNRService supports CPU and CUDA execution providers only, got {options.ExecutionProvider}."),
+                $"GRENetDnrService supports CPU and CUDA execution providers only, got {options.ExecutionProvider}."),
         };
 }

@@ -43,18 +43,18 @@ namespace WakeWordDemo
                 })
                 .Build();
 
-            using var recordService = audioManager.GetAudioRecordInstance();
-            using var wakeupService = audioManager.GetWakeupServiceInstance();
+            using var recordService = audioManager.GetAudioRecordService();
+            using var wakeupService = audioManager.GetWakeupService();
 
             int hitCount = 0;
-            wakeupService.OnWakeup += (_, args) =>
+            wakeupService.WakeupDetected += (_, args) =>
             {
                 hitCount++;
                 Console.WriteLine(
                     $">>> [#{hitCount}] 唤醒命中: keyword={args.Keyword} score={args.Score}% threshold={args.Threshold}% t={args.StartTimeMs}ms");
             };
 
-            recordService.OnDataAvailable += (audio) =>
+            recordService.AudioCaptured += (audio) =>
             {
                 wakeupService.FeedAudio(audio);
             };

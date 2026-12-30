@@ -56,20 +56,20 @@ namespace VoiceBox.Audio.PortAudio
         private float _currentPlaybackGain = 1.0f;   // 仅回调线程访问
 
         // 事件
-        public event Action<ReadOnlySpan<float>>? OnDataAvailable;
-        public event EventHandler? OnPlaybackCompleted;
-        public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow;
-        public event EventHandler<AudioErrorEventArgs>? OnError;
-        public event EventHandler<AudioXrunEventArgs>? OnXrun;
-        public event DuplexAudioFrameHandler? OnDuplexAudioFrame;
-        public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
+        public event Action<ReadOnlySpan<float>>? AudioCaptured;
+        public event EventHandler? PlaybackCompleted;
+        public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed;
+        public event EventHandler<AudioErrorEventArgs>? ErrorOccurred;
+        public event EventHandler<AudioXrunEventArgs>? XrunOccurred;
+        public event DuplexAudioFrameHandler? DuplexFrameCaptured;
+        public event ProcessedCaptureFrameHandler? ProcessedCaptureFrameReady;
 
         public override AudioOptionsBase Options => _options.Value;
 
         public bool IsRecording => _isRecording;
         public bool IsPlaying => _playQueue.IsPlaying;
 
-        public int CurrentQueueSize => _playQueue.Count;
+        public int QueueSize => _playQueue.Count;
 
         /// <summary>
         /// 可选的采集处理器：在全双工回调内对麦克风信号做处理（典型为回声消除 AEC），
@@ -106,7 +106,7 @@ namespace VoiceBox.Audio.PortAudio
 
         public bool EnableAec { get => _enableAec; set => _enableAec = value; }
         public bool EnableDnr { get => _enableDnr; set => _enableDnr = value; }
-        public bool EnableHighPassFilter { get => _enableHpf; set => _enableHpf = value; }
+        public bool EnableHpf { get => _enableHpf; set => _enableHpf = value; }
 
         public PortAudioDuplexService(
             IOptions<PortAudioDuplexOptions> options,
@@ -327,7 +327,7 @@ namespace VoiceBox.Audio.PortAudio
                     Debug.WriteLine($"[ERROR] Full-duplex record processing task failed during start cleanup: {pipelineError.Message}\r\n{pipelineError.StackTrace}");
                 }
 
-                OnError?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to start full-duplex audio", AudioServiceState.Error));
+                ErrorOccurred?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to start full-duplex audio", AudioServiceState.Error));
                 throw;
             }
             finally
@@ -403,7 +403,7 @@ namespace VoiceBox.Audio.PortAudio
             catch (Exception ex)
             {
                 _state = AudioServiceState.Error;
-                OnError?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to stop full-duplex audio", AudioServiceState.Error));
+                ErrorOccurred?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to stop full-duplex audio", AudioServiceState.Error));
                 throw;
             }
         }
@@ -419,7 +419,7 @@ namespace VoiceBox.Audio.PortAudio
                 // 检测 xrun
                 if ((statusFlags & StreamCallbackFlags.InputOverflow) != 0)
                 {
-                    Task.Run(() => OnXrun?.Invoke(this, new AudioXrunEventArgs(AudioXrunType.InputOverflow, frameCount)));
+                    Task.Run(() => XrunOccurred?.Invoke(this, new AudioXrunEventArgs(AudioXrunType.InputOverflow, frameCount)));
                     Debug.WriteLine("[Warning] Input overflow detected (xrun)");
                     ResetRealtimeCaptureProcessorsAfterInputGap();
                 }
@@ -427,7 +427,7 @@ namespace VoiceBox.Audio.PortAudio
                 bool outputUnderflow = (statusFlags & StreamCallbackFlags.OutputUnderflow) != 0;
                 if (outputUnderflow)
                 {
-                    Task.Run(() => OnXrun?.Invoke(this, new AudioXrunEventArgs(AudioXrunType.OutputUnderflow, frameCount)));
+                    Task.Run(() => XrunOccurred?.Invoke(this, new AudioXrunEventArgs(AudioXrunType.OutputUnderflow, frameCount)));
                     Debug.WriteLine("[Warning] Output underflow detected (xrun)");
                 }
 
@@ -628,7 +628,7 @@ namespace VoiceBox.Audio.PortAudio
             in RenderSignalTimeline renderTimeline,
             bool hasDiscontinuity)
         {
-            if (OnDuplexAudioFrame is null)
+            if (DuplexFrameCaptured is null)
                 return null;
 
             var channel = _duplexFrameChannel;
@@ -735,7 +735,7 @@ namespace VoiceBox.Audio.PortAudio
             var recordChannel = _recordChannel;
             var cts = _cancellationTokenSource;
 
-            if (!_isRecording || (OnDataAvailable == null && OnProcessedCaptureFrame == null) || frameCount == 0
+            if (!_isRecording || (AudioCaptured == null && ProcessedCaptureFrameReady == null) || frameCount == 0
                 || input == nint.Zero
                 || recordChannel == null || cts?.IsCancellationRequested == true)
             {
@@ -782,7 +782,7 @@ namespace VoiceBox.Audio.PortAudio
             }
 
             if (_playQueue.Fill(outputSamples))
-                Task.Run(() => OnPlaybackCompleted?.Invoke(this, EventArgs.Empty));
+                Task.Run(() => PlaybackCompleted?.Invoke(this, EventArgs.Empty));
 
             ApplyPlaybackGain(outputPtr, totalSamples);
         }
@@ -832,7 +832,7 @@ namespace VoiceBox.Audio.PortAudio
         }
 
         /// <summary>
-        /// 录音消费循环 (DNR + OnDataAvailable 派发)。在专用 LongRunning 线程上同步阻塞消费,
+        /// 录音消费循环 (DNR + AudioCaptured 派发)。在专用 LongRunning 线程上同步阻塞消费,
         /// 线程提为 AboveNormal 并注册 MMCSS "Pro Audio", 避免推理满载时喂 ASR 的链路抖动。
         /// </summary>
         private void ProcessRecordQueueLoop(Channel<RecordAudioBuffer> recordChannel, CancellationToken token)
@@ -966,11 +966,11 @@ namespace VoiceBox.Audio.PortAudio
                                 forceDiscontinuity || inputGap || pipelineChanged);
                             forceDiscontinuity = false;
 
-                            ProcessedCaptureFrameHandler? processedHandler = OnProcessedCaptureFrame;
+                            ProcessedCaptureFrameHandler? processedHandler = ProcessedCaptureFrameReady;
                             if (processedHandler != null)
                                 InvokeProcessedCaptureFrameHandlers(processedHandler, in frame);
 
-                            Action<ReadOnlySpan<float>>? legacyHandler = OnDataAvailable;
+                            Action<ReadOnlySpan<float>>? legacyHandler = AudioCaptured;
                             if (legacyHandler != null)
                                 InvokeDataAvailableHandlers(legacyHandler, audio.Span);
                         }
@@ -1022,7 +1022,7 @@ namespace VoiceBox.Audio.PortAudio
                             }
                             previousRender = buffer.RenderTimeline;
 
-                            DuplexAudioFrameHandler? handler = OnDuplexAudioFrame;
+                            DuplexAudioFrameHandler? handler = DuplexFrameCaptured;
                             if (handler is null)
                                 continue;
 
@@ -1408,7 +1408,7 @@ namespace VoiceBox.Audio.PortAudio
 
             if (!_playQueue.TryEnqueue(data, out droppedSamples))
             {
-                OnQueueOverflow?.Invoke(this, new AudioQueueOverflowEventArgs(
+                QueueOverflowed?.Invoke(this, new AudioQueueOverflowEventArgs(
                     droppedSamples,
                     _playQueue.Count,
                     (int)_options.Value.PlayMaxQueueSize));

@@ -65,7 +65,7 @@ namespace DoubaoOnlineTtsDemo
                     options.ChannelCount = ChannelCount;
                     options.SampleFormat = SampleFormat.Float32;
                 })
-                .AddDoubaoOnlineTTSService(options =>
+                .AddDoubaoOnlineTtsService(options =>
                 {
                     options.ApiKey = creds.ApiKey;
                     options.ResourceId = creds.ResourceId ?? SeedTtsResourceIds.SeedTts20;
@@ -73,12 +73,12 @@ namespace DoubaoOnlineTtsDemo
                     options.SampleRate = SampleRate;
                     options.ChannelCount = ChannelCount;
                     // 双向流式：不确定服务端何时收尾，给足空闲超时。
-                    options.SessionTimeoutSec = 30;
+                    options.SessionTimeout = TimeSpan.FromSeconds(30);
                 })
                 .Build();
 
-            using var tts = audioServiceProxy.GetStreamTTSServiceInstance();
-            using var player = audioServiceProxy.GetAudioPlayInstance();
+            using var tts = audioServiceProxy.GetStreamingTtsService();
+            using var player = audioServiceProxy.GetAudioPlayService();
 
             // 可选：从 ListSpeakers 拉取音色列表 (需 AK/SK)。
             string? selectedVoice = creds.Voice;
@@ -155,7 +155,7 @@ namespace DoubaoOnlineTtsDemo
         private const double PrerollSeconds = 0.5;
 
         private static async Task SynthesizeAndPlayAsync(
-            IStreamTTSService tts, IAudioPlayService player, string text, string? voice, CancellationToken ct)
+            IStreamingTtsService tts, IAudioPlayService player, string text, string? voice, CancellationToken ct)
         {
             var options = new TtsSynthesisOptions { Voice = voice };
             int chunks = 0, totalFrames = 0;
@@ -173,7 +173,7 @@ namespace DoubaoOnlineTtsDemo
                 if (preroll.Count > 0) { player.TryEnqueue(preroll.ToArray(), out _); preroll.Clear(); }
             }
 
-            await foreach (var chunk in tts.GetStreamAudioAsync(text, options, ct).ConfigureAwait(false))
+            await foreach (var chunk in tts.SynthesizeStreamAsync(text, options, ct).ConfigureAwait(false))
             {
                 if (chunk.Samples.Length == 0) continue;
                 chunks++;
@@ -191,7 +191,7 @@ namespace DoubaoOnlineTtsDemo
             Console.WriteLine($"[完成] 块={chunks} 时长={(double)totalFrames / SampleRate:F2}s 起播延迟={latency}");
         }
 
-        private static async Task SaveAsync(IStreamTTSService tts, string arg, string? voice)
+        private static async Task SaveAsync(IStreamingTtsService tts, string arg, string? voice)
         {
             int sp = arg.IndexOf(' ');
             if (sp <= 0) { Console.WriteLine("用法: :save <文件.wav> <文本>"); return; }
@@ -199,7 +199,7 @@ namespace DoubaoOnlineTtsDemo
             string text = arg[(sp + 1)..].Trim();
             if (string.IsNullOrWhiteSpace(voice)) { Console.WriteLine("请先指定音色。"); return; }
 
-            var result = await tts.GetAudioAsync(text, new TtsSynthesisOptions { Voice = voice });
+            var result = await tts.SynthesizeAsync(text, new TtsSynthesisOptions { Voice = voice });
             WavWriter.Write(path, result.Samples, result.SampleRate, result.Channels);
             Console.WriteLine($"[已保存] {path} — {(double)result.Samples.Length / result.SampleRate:F2}s, 合成耗时 {result.ElapsedSeconds:F2}s");
         }

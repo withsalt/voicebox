@@ -15,16 +15,16 @@ VoiceBox 从上游 `DeepFilterNet3_ll_onnx.tar.gz` 构建 `combined_streaming.on
 
 ## 接入 VoiceBox
 
-组件面向 .NET 10。CPU 为默认执行提供者，`ThreadsNum` 默认为 `2`。宿主应用使用 CPU 时需引用 `Microsoft.ML.OnnxRuntime`，使用 CUDA 时需提供启用 CUDA 的 ONNX Runtime 和匹配的运行库。
+组件面向 .NET 10。CPU 为默认执行提供者，`ThreadCount` 默认为 `2`。宿主应用使用 CPU 时需引用 `Microsoft.ML.OnnxRuntime`，使用 CUDA 时需提供启用 CUDA 的 ONNX Runtime 和匹配的运行库。
 
 ```csharp
 using VoiceBox.Core;
 using VoiceBox.DNR.DeepFilterNet;
 
 using var manager = new AudioServiceManager();
-manager.AddDeepFilterNetDNRService(options => options.SampleRate = 48000);
+manager.AddDeepFilterNetDnrService(options => options.SampleRate = 48000);
 ```
 
-`Model` 默认为 `DeepFilterNetModel.Dfn3LowLatency`。如需指定自定义 `ModelDir`，该目录应包含与服务兼容的 `combined_streaming.onnx` 和 `config.ini`。
+`Model` 默认为 `DeepFilterNetModel.Dfn3LowLatency`。如需指定自定义 `ModelDirectory`，该目录应包含与服务兼容的 `combined_streaming.onnx` 和 `config.ini`。
 
-MiniAudio 双工采集需设置 `EnableDnr = true`。独立处理时，可用 `manager.GetDNRServiceInstance()` 获取服务，以 `Process(Span<float>)` 返回的样本数读取缓冲区开头的有效输出。换流时调用 `Reset()`。完整录音可使用 `VoiceBox.Core.Services.DNRService` 中的 `ProcessAll`。[麦克风实时降噪 Demo](../Demos/DeepFilterNetLiveDemo)
+MiniAudio 双工采集需设置 `EnableDnr = true`。独立处理时，可用 `manager.GetDnrService()` 获取服务，以 `Process(Span<float>)` 返回的样本数读取缓冲区开头的有效输出。换流时调用 `Reset()`。完整录音可使用 `VoiceBox.Core.Services.DNRService` 中的 `ProcessAll`。[麦克风实时降噪 Demo](../Demos/DeepFilterNetLiveDemo)

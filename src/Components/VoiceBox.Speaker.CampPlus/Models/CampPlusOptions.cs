@@ -19,13 +19,13 @@ namespace VoiceBox.Speaker.CampPlus.Models
         public SampleFormat SampleFormat { get; set; } = SampleFormat.Float32;
 
         /// <summary>ONNX intra-op 线程数。模型较小 (6.9M 参数), 默认 2 兼顾时延与 CPU 占用。</summary>
-        public override int ThreadsNum { get; set; } = 2;
+        public override int ThreadCount { get; set; } = 2;
 
         /// <summary>
         /// 模型目录 (含 campplus.onnx 与 config.ini)。
         /// 为空时使用内置目录 runtimes/models/speaker/campplus (随包拷贝到输出目录)。
         /// </summary>
-        public string ModelDir { get; set; } = string.Empty;
+        public string ModelDirectory { get; set; } = string.Empty;
 
         /// <summary>
         /// 判定阈值 (余弦相似度)。null 时使用模型 config.ini 的官方值 (0.31, 整段验证标定)。

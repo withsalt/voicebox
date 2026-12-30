@@ -20,7 +20,7 @@ namespace VoiceBox.Wakeup.OpenWakeWord
         private const int ChunkSamples = 1280;
         private const float Int16ScaleFactor = 32768f;
 
-        public event EventHandler<WakeupEventArgs>? OnWakeup;
+        public event EventHandler<WakeupEventArgs>? WakeupDetected;
 
         private readonly OpenWakeWordOptions _options;
         private readonly ILogger<OpenWakeWordService> _logger;
@@ -226,7 +226,7 @@ namespace VoiceBox.Wakeup.OpenWakeWord
 
         private void DispatchEvents(List<WakeupEventArgs> events)
         {
-            var handler = OnWakeup;
+            var handler = WakeupDetected;
             if (handler == null) return;
 
             foreach (var args in events)
@@ -237,7 +237,7 @@ namespace VoiceBox.Wakeup.OpenWakeWord
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "OnWakeup handler exception for '{Keyword}'", args.Keyword);
+                    _logger.LogWarning(ex, "WakeupDetected handler exception for '{Keyword}'", args.Keyword);
                 }
             }
         }

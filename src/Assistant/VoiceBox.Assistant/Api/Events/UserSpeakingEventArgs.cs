@@ -24,6 +24,6 @@ public sealed class UserSpeakingEventArgs : EventArgs
     /// <summary>Optional provider-reported language tag, or an empty string when unspecified.</summary>
     public string Language { get; init; } = string.Empty;
 
-    /// <summary>本轮已确认归属的说话人身份。</summary>
-    public AssistantSpeakerInfo Speaker { get; init; } = AssistantSpeakerInfo.Default;
+    /// <summary>本轮已确认归属的用户身份。</summary>
+    public AssistantUserIdentity User { get; init; } = AssistantUserIdentity.Default;
 }

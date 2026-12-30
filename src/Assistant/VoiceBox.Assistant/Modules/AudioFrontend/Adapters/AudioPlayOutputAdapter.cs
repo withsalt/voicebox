@@ -14,14 +14,14 @@ internal sealed class AudioPlayOutputAdapter(IAudioPlayService play) : IAssistan
 
     public bool IsPlaying => play.IsPlaying;
 
-    public int CurrentQueueSize => play.CurrentQueueSize;
+    public int QueueSize => play.QueueSize;
 
     public AudioServiceState State => play.State;
 
     public event EventHandler? OnPlaybackCompleted
     {
-        add => play.OnPlaybackCompleted += value;
-        remove => play.OnPlaybackCompleted -= value;
+        add => play.PlaybackCompleted += value;
+        remove => play.PlaybackCompleted -= value;
     }
 
     public bool TryEnqueue(ReadOnlySpan<float> samples, out int droppedSamples) => play.TryEnqueue(samples, out droppedSamples);

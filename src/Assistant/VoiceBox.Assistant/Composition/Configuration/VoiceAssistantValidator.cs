@@ -17,31 +17,38 @@ internal static class VoiceAssistantValidator
 
         if (options.MinSentenceChars < 1)
             throw new ArgumentException("MinSentenceChars must be >= 1.", optionsParameterName);
-        if (options.PlaybackTailBufferMs < 0)
-            throw new ArgumentException("PlaybackTailBufferMs must be >= 0.", optionsParameterName);
-        if (options.PlaybackPrerollMs < 0)
-            throw new ArgumentException("PlaybackPrerollMs must be >= 0.", optionsParameterName);
+        if (options.PlaybackTailBuffer < TimeSpan.Zero)
+            throw new ArgumentException("PlaybackTailBuffer must be >= TimeSpan.Zero.", optionsParameterName);
+        if (options.PlaybackPreRoll < TimeSpan.Zero)
+            throw new ArgumentException("PlaybackPreRoll must be >= TimeSpan.Zero.", optionsParameterName);
         if (options.TtsSpeed is { } ttsSpeed && (!float.IsFinite(ttsSpeed) || ttsSpeed <= 0))
             throw new ArgumentException("TtsSpeed must be null, finite, and > 0.", optionsParameterName);
-        if (options.ContinuousConversationIdleTimeout < TimeSpan.Zero)
-            throw new ArgumentException("ContinuousConversationIdleTimeout must be >= TimeSpan.Zero.", optionsParameterName);
-        if (options.EndConversationKeywords is null)
-            throw new ArgumentException("EndConversationKeywords must not be null.", optionsParameterName);
-        foreach (string? keyword in options.EndConversationKeywords)
-        {
-            if (string.IsNullOrWhiteSpace(keyword))
-                throw new ArgumentException("EndConversationKeywords cannot contain null or whitespace.", optionsParameterName);
-        }
-        if (options.ListeningMinDurationMs < 0)
-            throw new ArgumentException("ListeningMinDurationMs must be >= 0.", optionsParameterName);
+        if (options.ListeningMinDuration < TimeSpan.Zero)
+            throw new ArgumentException("ListeningMinDuration must be >= TimeSpan.Zero.", optionsParameterName);
         if (!float.IsFinite(options.ListeningMinRms) || options.ListeningMinRms < 0)
             throw new ArgumentException("ListeningMinRms must be finite and >= 0.", optionsParameterName);
-        if (options.WakeupPreRollMs is < 0 or > 60000)
-            throw new ArgumentException("WakeupPreRollMs must be within [0, 60000].", optionsParameterName);
 
+        ValidatePublicWakeup(options.Wakeup, optionsParameterName);
         ValidatePublicBargeIn(options.BargeIn, optionsParameterName);
         ValidatePublicSpeaker(options.Speaker, optionsParameterName);
         ValidatePublicUsers(options.Users, optionsParameterName);
+    }
+
+    private static void ValidatePublicWakeup(VoiceAssistantWakeupOptions wakeup, string optionsParameterName)
+    {
+        if (wakeup is null)
+            throw new ArgumentException("Wakeup must not be null.", optionsParameterName);
+        if (wakeup.IdleTimeout < TimeSpan.Zero)
+            throw new ArgumentException("Wakeup.IdleTimeout must be >= TimeSpan.Zero.", optionsParameterName);
+        if (wakeup.EndConversationKeywords is null)
+            throw new ArgumentException("Wakeup.EndConversationKeywords must not be null.", optionsParameterName);
+        foreach (string? keyword in wakeup.EndConversationKeywords)
+        {
+            if (string.IsNullOrWhiteSpace(keyword))
+                throw new ArgumentException("Wakeup.EndConversationKeywords cannot contain null or whitespace.", optionsParameterName);
+        }
+        if (wakeup.PreRoll < TimeSpan.Zero || wakeup.PreRoll > TimeSpan.FromSeconds(60))
+            throw new ArgumentException("Wakeup.PreRoll must be within [0, 60s].", optionsParameterName);
     }
 
     public static void ValidateTuning(AssistantTuning tuning, VoiceAssistantOptions publicOptions, string optionsParameterName)
@@ -68,12 +75,12 @@ internal static class VoiceAssistantValidator
     {
         if (bargeIn is null)
             throw new ArgumentException("BargeIn must not be null.", optionsParameterName);
-        if (bargeIn.MinDurationMs < 0)
-            throw new ArgumentException("BargeIn.MinDurationMs must be >= 0.", optionsParameterName);
+        if (bargeIn.MinDuration < TimeSpan.Zero)
+            throw new ArgumentException("BargeIn.MinDuration must be >= TimeSpan.Zero.", optionsParameterName);
         if (!float.IsFinite(bargeIn.MinRms) || bargeIn.MinRms < 0)
             throw new ArgumentException("BargeIn.MinRms must be finite and >= 0.", optionsParameterName);
-        if (bargeIn.StartupGuardMs < 0)
-            throw new ArgumentException("BargeIn.StartupGuardMs must be >= 0.", optionsParameterName);
+        if (bargeIn.StartupGuard < TimeSpan.Zero)
+            throw new ArgumentException("BargeIn.StartupGuard must be >= TimeSpan.Zero.", optionsParameterName);
         if (bargeIn.DtdModel is null)
             throw new ArgumentException("BargeIn.DtdModel must not be null.", optionsParameterName);
         if (!float.IsFinite(bargeIn.DtdModel.Threshold) || bargeIn.DtdModel.Threshold is <= 0f or >= 1f)
@@ -106,13 +113,13 @@ internal static class VoiceAssistantValidator
             throw new ArgumentException("Speaker must not be null.", optionsParameterName);
         if (string.IsNullOrWhiteSpace(speaker.RegistryDirectory))
             throw new ArgumentException("Speaker.RegistryDirectory cannot be null or empty.", optionsParameterName);
-        SpeakerDecisionPolicy.ValidatePublicThresholds(speaker.Threshold, optionsParameterName);
+        SpeakerDecisionPolicy.ValidatePublicThresholds(speaker.Thresholds, optionsParameterName);
         if (!float.IsFinite(speaker.CompetitorMargin) || speaker.CompetitorMargin is < 0f or > 10f)
             throw new ArgumentException("Speaker.CompetitorMargin must be finite and within [0, 10].", optionsParameterName);
-        if (speaker.MinimumSpeechMs is < 240 or > 60000)
-            throw new ArgumentException("Speaker.MinimumSpeechMs must be within [240, 60000].", optionsParameterName);
-        if (speaker.RecentSpeakerPriorMs is < 0 or > 60000)
-            throw new ArgumentException("Speaker.RecentSpeakerPriorMs must be within [0, 60000].", optionsParameterName);
+        if (speaker.MinSpeechDuration < TimeSpan.FromMilliseconds(240) || speaker.MinSpeechDuration > TimeSpan.FromSeconds(60))
+            throw new ArgumentException("Speaker.MinSpeechDuration must be within [240ms, 60s].", optionsParameterName);
+        if (speaker.RecentSpeakerPriorWindow < TimeSpan.Zero || speaker.RecentSpeakerPriorWindow > TimeSpan.FromSeconds(60))
+            throw new ArgumentException("Speaker.RecentSpeakerPriorWindow must be within [0, 60s].", optionsParameterName);
     }
 
     private static void ValidatePublicUsers(VoiceAssistantUserOptions users, string optionsParameterName)
@@ -121,10 +128,10 @@ internal static class VoiceAssistantValidator
             throw new ArgumentException("Users must not be null.", optionsParameterName);
         if (users.DefaultUser is null)
             throw new ArgumentException("Users.DefaultUser must not be null.", optionsParameterName);
-        if (users.MaxWarmUserSlots < 0)
-            throw new ArgumentException("Users.MaxWarmUserSlots must be >= 0.", optionsParameterName);
-        if (users.UserSlotIdleEvictTimeout < TimeSpan.Zero)
-            throw new ArgumentException("Users.UserSlotIdleEvictTimeout must be >= TimeSpan.Zero.", optionsParameterName);
+        if (users.MaxCachedSlots < 0)
+            throw new ArgumentException("Users.MaxCachedSlots must be >= 0.", optionsParameterName);
+        if (users.SlotIdleTimeout < TimeSpan.Zero)
+            throw new ArgumentException("Users.SlotIdleTimeout must be >= TimeSpan.Zero.", optionsParameterName);
         if (users.PendingBackgroundInboxCapacity < 1)
             throw new ArgumentException("Users.PendingBackgroundInboxCapacity must be >= 1.", optionsParameterName);
     }
@@ -133,7 +140,7 @@ internal static class VoiceAssistantValidator
     {
         if (speakerTuning is null)
             throw new ArgumentException("Tuning.Speaker must not be null.", optionsParameterName);
-        SpeakerDecisionPolicy.ValidateThresholds(publicSpeaker.Threshold, speakerTuning.HighConfidenceThreshold, optionsParameterName);
+        SpeakerDecisionPolicy.ValidateThresholds(publicSpeaker.Thresholds, speakerTuning.HighConfidenceThreshold, optionsParameterName);
         if (speakerTuning.InferenceTimeoutMs <= 0)
             throw new ArgumentException("Speaker.InferenceTimeoutMs must be > 0.", optionsParameterName);
         if (speakerTuning.AsNormTopK is < 0 or 1 or > 4096)
@@ -173,15 +180,15 @@ internal static class VoiceAssistantValidator
             {
                 throw new AssistantCompositionException(
                     "VBX-COMP-020",
-                    "Online multi-user speaker verification requires UseConversationFactory(...) so each enrolled user gets an isolated conversation session; "
-                    + "a single shared UseConversation(...) instance cannot be used with speaker verification.");
+                    "Online multi-user speaker verification requires UseConversation(IConversationSessionFactory) so each enrolled user gets an isolated conversation session; "
+                    + "a single shared UseConversation(IConversationSession) instance cannot be used with speaker verification.");
             }
-            if (context.Speaker is not IStreamSpeakerService streamingEncoder)
+            if (context.Speaker is not IStreamingSpeakerService streamingEncoder)
             {
                 string actual = context.Speaker?.GetType().FullName ?? "null";
                 throw new AssistantCompositionException(
                     "VBX-COMP-004",
-                    $"Online speaker verification requires an IStreamSpeakerService implementation (e.g., VoiceBox.Speaker.Streaming), got '{actual}'.");
+                    $"Online speaker verification requires an IStreamingSpeakerService implementation (e.g., VoiceBox.Speaker.Streaming), got '{actual}'.");
             }
             if (!audio.SupportsSpeakerCaptureTimeline || audio.SpeakerCapture is null)
             {
@@ -208,7 +215,7 @@ internal static class VoiceAssistantValidator
 
     private static void ValidateSpeakerGeometry(
         VoiceAssistantBuildContext context,
-        IStreamSpeakerService encoder,
+        IStreamingSpeakerService encoder,
         SpeakerPurposeSet effective,
         string optionsParameterName)
     {
@@ -217,22 +224,22 @@ internal static class VoiceAssistantValidator
         AssistantTuning tuning = context.Tuning;
         bool invalidGeometry = encoder.SampleRate <= 0
             || encoder.StepSamples <= 0
-            || encoder.FeatureDim <= 0
-            || encoder.CacheFloats <= 0
+            || encoder.FeatureDimension <= 0
+            || encoder.CacheFloatCount <= 0
             || encoder.FrameLengthSamples <= 0
             || encoder.FrameShiftSamples <= 0
             || encoder.StreamingChunkSamples < encoder.StepSamples
             || encoder.StreamingChunkSamples % encoder.StepSamples != 0
             || encoder.PlaybackChunkSamples < encoder.StepSamples
             || encoder.PlaybackChunkSamples % encoder.StepSamples != 0
-            || encoder.FrameEmbeddingDim <= 0
-            || encoder.EmbeddingSize <= 0;
+            || encoder.FrameEmbeddingDimension <= 0
+            || encoder.EmbeddingDimension <= 0;
         if (invalidGeometry)
         {
             throw new ArgumentException(
                 $"Streaming speaker encoder returned invalid geometry: sr={encoder.SampleRate}, step={encoder.StepSamples}, "
                 + $"chunk={encoder.StreamingChunkSamples}/{encoder.PlaybackChunkSamples}, frame={encoder.FrameLengthSamples}/{encoder.FrameShiftSamples}, "
-                + $"dims={encoder.FeatureDim}/{encoder.FrameEmbeddingDim}/{encoder.EmbeddingSize}, cache={encoder.CacheFloats}.",
+                + $"dims={encoder.FeatureDimension}/{encoder.FrameEmbeddingDimension}/{encoder.EmbeddingDimension}, cache={encoder.CacheFloatCount}.",
                 optionsParameterName);
         }
 
@@ -244,11 +251,13 @@ internal static class VoiceAssistantValidator
                 + $"got {audio.Input.SampleRate}Hz/{audio.Input.ChannelCount}ch.");
         }
 
-        int effectiveEarlyExitMs = Math.Min(tuning.Speaker.EarlyExitMinSpeechMs, options.Speaker.MinimumSpeechMs);
-        if (effective.Wakeup && options.WakeupPreRollMs < effectiveEarlyExitMs)
+        int minSpeechMs = checked((int)Math.Round(options.Speaker.MinSpeechDuration.TotalMilliseconds));
+        int wakeupPreRollMs = checked((int)Math.Round(options.Wakeup.PreRoll.TotalMilliseconds));
+        int effectiveEarlyExitMs = Math.Min(tuning.Speaker.EarlyExitMinSpeechMs, minSpeechMs);
+        if (effective.Wakeup && wakeupPreRollMs < effectiveEarlyExitMs)
         {
             throw new ArgumentException(
-                $"WakeupPreRollMs must be >= {effectiveEarlyExitMs} when wakeup speaker verification is enabled.",
+                $"Wakeup.PreRoll must be >= {effectiveEarlyExitMs}ms when wakeup speaker verification is enabled.",
                 optionsParameterName);
         }
         if (effective.BargeInCommand && context.BargeInEnabled && tuning.BargeIn.PlaybackMaxCandidateMs == 0)

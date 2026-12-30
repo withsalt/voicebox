@@ -15,14 +15,14 @@ namespace VoiceBox.LLM.LLamaSharp.Internal
     /// <see cref="SharedContext"/> (无状态路径复用的常驻 context)。
     ///
     /// 这一层只负责 "校验文件 / 加载 / 元数据解析 / profile 解析 / 预热 / Dispose";
-    /// 不感知 message 结构, 也不感知流式/非流式调用语义, 那些在 <c>LLamaSharpLLMService</c> 里组装。
+    /// 不感知 message 结构, 也不感知流式/非流式调用语义, 那些在 <c>LLamaSharpLlmService</c> 里组装。
     /// </summary>
     internal sealed class LlamaModelSession : IDisposable
     {
         private readonly ModelParams _modelParams;
         private int _disposed;
 
-        public LlamaModelSession(LLamaSharpLLMOptions options, IEnumerable<ILlamaModelProfile>? injectedProfiles = null)
+        public LlamaModelSession(LLamaSharpLlmOptions options, IEnumerable<ILlamaModelProfile>? injectedProfiles = null)
         {
             ValidateModelFile(options.ModelPath);
 
@@ -103,7 +103,7 @@ namespace VoiceBox.LLM.LLamaSharp.Internal
             Weights.Dispose();
         }
 
-        private static ModelParams BuildModelParams(LLamaSharpLLMOptions options)
+        private static ModelParams BuildModelParams(LLamaSharpLlmOptions options)
         {
             var p = new ModelParams(options.ModelPath)
             {
@@ -115,7 +115,7 @@ namespace VoiceBox.LLM.LLamaSharp.Internal
                 FlashAttention = options.FlashAttention,
                 LoadMode = options.LoadMode,
             };
-            if (options.Threads is int threads)
+            if (options.ThreadCount is int threads)
             {
                 p.Threads = threads;
                 p.BatchThreads = threads;

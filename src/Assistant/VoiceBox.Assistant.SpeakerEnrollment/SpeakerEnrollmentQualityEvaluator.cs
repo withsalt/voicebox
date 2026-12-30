@@ -24,7 +24,7 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
         _speaker = speaker ?? throw new ArgumentNullException(nameof(speaker));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _windows = new SpeakerWindowQualityEvaluator(
-            options.MinimumRms,
+            options.MinRms,
             speaker.SampleRate,
             minSpeechRatio: 0.5,
             options.MaxClippingRatio,
@@ -55,7 +55,7 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
             return new(SpeakerEnrollmentReasonCode.Clipping, quality, null);
         if (quality.DcOffset > _options.MaxDcOffset)
             return new(SpeakerEnrollmentReasonCode.DcOffset, quality, null);
-        if (quality.Rms < _options.MinimumRms)
+        if (quality.Rms < _options.MinRms)
             return new(SpeakerEnrollmentReasonCode.LowEnergy, quality, null);
         if (condition != SpeakerEnrollmentCondition.DoubleTalk && IsTooNoisy(capture, quality.Rms))
             return new(SpeakerEnrollmentReasonCode.TooNoisy, quality, null);
@@ -134,10 +134,10 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
 
     private float[]? TryExtract(ReadOnlySpan<float> audio)
     {
-        if (_speaker is not IStreamSpeakerService encoder)
-            throw new NotSupportedException($"SpeakerEnrollment requires an IStreamSpeakerService implementation, got '{_speaker.GetType().Name}'.");
+        if (_speaker is not IStreamingSpeakerService encoder)
+            throw new NotSupportedException($"SpeakerEnrollment requires an IStreamingSpeakerService implementation, got '{_speaker.GetType().Name}'.");
         float[] embedding = encoder.ExtractUtteranceEmbedding(audio);
-        if (embedding is null || embedding.Length != _speaker.EmbeddingSize)
+        if (embedding is null || embedding.Length != _speaker.EmbeddingDimension)
             return null;
         return SpeakerEmbeddingMath.TryNormalizeInPlace(embedding) ? embedding : null;
     }

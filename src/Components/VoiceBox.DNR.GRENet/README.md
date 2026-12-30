@@ -19,7 +19,7 @@ VoiceBox 使用上游 `cp_model_casual_whamr/g_00515000` checkpoint 重新导出
 
 组件面向 .NET 10，宿主应用需提供带原生库的 ONNX Runtime 包。
 
-| 执行提供者 | 宿主应用的 NuGet 依赖 | 默认 `ThreadsNum` |
+| 执行提供者 | 宿主应用的 NuGet 依赖 | 默认 `ThreadCount` |
 | --- | --- | --- |
 | CPU（默认） | `Microsoft.ML.OnnxRuntime` | 2 |
 | CUDA（Windows、Linux） | `Microsoft.ML.OnnxRuntime.Gpu`，另需兼容的 NVIDIA 驱动、CUDA 和 cuDNN | 1 |
@@ -30,12 +30,12 @@ using VoiceBox.Core.Onnx;
 using VoiceBox.DNR.GRENet;
 
 using var manager = new AudioServiceManager();
-manager.AddGRENetDNRService(options => options.ExecutionProvider = OnnxExecutionProvider.Cpu);
+manager.AddGRENetDnrService(options => options.ExecutionProvider = OnnxExecutionProvider.Cpu);
 ```
 
-通过音频后端（如果MiniAudio）双工采集时，在 `AddMiniAudioDuplexService` 的配置中设置 `EnableDnr = true`。直接处理音频时，可以通过 `manager.GetDNRServiceInstance()` 获取服务。也可以在 `IServiceCollection` 上调用 `AddGRENetDNRService` 来注册默认 DNR 服务。
+通过音频后端（如果MiniAudio）双工采集时，在 `AddMiniAudioDuplexService` 的配置中设置 `EnableDnr = true`。直接处理音频时，可以通过 `manager.GetDnrService()` 获取服务。也可以在 `IServiceCollection` 上调用 `AddGRENetDnrService` 来注册默认 DNR 服务。
 
-`GRENetOptions` 的音频格式固定为 **16 kHz、单声道、Float32**。`Model` 留空时加载随包提供的模型，指定路径时需使用与组件流式接口兼容的 ONNX 模型。
+`GRENetOptions` 的音频格式固定为 **16 kHz、单声道、Float32**。`ModelPath` 留空时加载随包提供的模型，指定路径时需使用与组件流式接口兼容的 ONNX 模型。
 
 ## 流式处理
 

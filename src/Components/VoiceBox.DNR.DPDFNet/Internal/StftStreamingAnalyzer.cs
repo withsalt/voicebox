@@ -6,7 +6,7 @@ namespace VoiceBox.DNR.DPDFNet.Internal
     ///
     /// 内部缓冲布局：buffer 始终持有"最近 win 个样本"。每帧将旧样本左移一个 hop，
     /// 再把新 hop 拷到尾部，因此相邻帧重叠 (win - hop) 个样本。
-    /// 非线程安全：由上层 <see cref="DPDFNetDNRService"/> 持锁串行调用。
+    /// 非线程安全：由上层 <see cref="DPDFNetDnrService"/> 持锁串行调用。
     /// </summary>
     internal sealed class StftStreamingAnalyzer
     {

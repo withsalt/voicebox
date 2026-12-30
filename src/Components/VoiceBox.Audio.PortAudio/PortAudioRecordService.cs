@@ -19,17 +19,17 @@ namespace VoiceBox.Audio.PortAudio
         private volatile bool _isRecording = false;
         private int _currentDeviceIndex = -1;
 
-        public event Action<ReadOnlySpan<float>>? OnDataAvailable;
+        public event Action<ReadOnlySpan<float>>? AudioCaptured;
 
         /// <summary>
         /// 错误事件
         /// </summary>
-        public event EventHandler<AudioErrorEventArgs>? OnError;
+        public event EventHandler<AudioErrorEventArgs>? ErrorOccurred;
 
         /// <summary>
         /// Xrun 事件（音频缓冲区下溢/上溢）
         /// </summary>
-        public event EventHandler<AudioXrunEventArgs>? OnXrun;
+        public event EventHandler<AudioXrunEventArgs>? XrunOccurred;
 
         private Channel<(float[] Buffer, int Length)>? _dataChannel;
         private Task? _processingTask;
@@ -182,7 +182,7 @@ namespace VoiceBox.Audio.PortAudio
                         Debug.WriteLine($"[ERROR] Failed to clean up recording stream after start failure: {cleanupError.Message}\r\n{cleanupError.StackTrace}");
                     }
 
-                    OnError?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to start recording", AudioServiceState.Error));
+                    ErrorOccurred?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to start recording", AudioServiceState.Error));
                     throw;
                 }
                 finally
@@ -244,7 +244,7 @@ namespace VoiceBox.Audio.PortAudio
                 catch (Exception ex)
                 {
                     _state = AudioServiceState.Error;
-                    OnError?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to stop recording", AudioServiceState.Error));
+                    ErrorOccurred?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to stop recording", AudioServiceState.Error));
                     throw;
                 }
         }
@@ -254,7 +254,7 @@ namespace VoiceBox.Audio.PortAudio
             // 检测 xrun（输入溢出）
             if ((statusFlags & StreamCallbackFlags.InputOverflow) != 0)
             {
-                Task.Run(() => OnXrun?.Invoke(this, new AudioXrunEventArgs(AudioXrunType.InputOverflow, frameCount)));
+                Task.Run(() => XrunOccurred?.Invoke(this, new AudioXrunEventArgs(AudioXrunType.InputOverflow, frameCount)));
                 Debug.WriteLine("[Warning] Input overflow detected (xrun)");
             }
 
@@ -263,7 +263,7 @@ namespace VoiceBox.Audio.PortAudio
             var dataChannel = _dataChannel;
             var cts = _cancellationTokenSource;
 
-            if (!_isRecording || OnDataAvailable == null || frameCount == 0 || dataChannel == null || cts?.IsCancellationRequested == true)
+            if (!_isRecording || AudioCaptured == null || frameCount == 0 || dataChannel == null || cts?.IsCancellationRequested == true)
             {
                 return StreamCallbackResult.Continue;
             }
@@ -319,7 +319,7 @@ namespace VoiceBox.Audio.PortAudio
             }
             catch (Exception ex)
             {
-                OnError?.Invoke(this, new AudioErrorEventArgs(ex, $"Failed to switch device to {deviceIndex}", _state));
+                ErrorOccurred?.Invoke(this, new AudioErrorEventArgs(ex, $"Failed to switch device to {deviceIndex}", _state));
                 throw;
             }
             finally
@@ -346,7 +346,7 @@ namespace VoiceBox.Audio.PortAudio
                             }
 
                             var memory = new ReadOnlySpan<float>(item.Buffer, 0, item.Length);
-                            OnDataAvailable?.Invoke(memory);
+                            AudioCaptured?.Invoke(memory);
                         }
                         finally
                         {

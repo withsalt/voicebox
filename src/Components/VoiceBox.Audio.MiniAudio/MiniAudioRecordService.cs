@@ -32,11 +32,11 @@ public sealed class MiniAudioRecordService : MiniAudioServiceBase, IAudioRecordS
 
     public bool IsRecording => _isRecording;
 
-    public event Action<ReadOnlySpan<float>>? OnDataAvailable;
+    public event Action<ReadOnlySpan<float>>? AudioCaptured;
 
-    public event EventHandler<AudioErrorEventArgs>? OnError;
+    public event EventHandler<AudioErrorEventArgs>? ErrorOccurred;
 
-    public event EventHandler<AudioXrunEventArgs>? OnXrun
+    public event EventHandler<AudioXrunEventArgs>? XrunOccurred
     {
         // MiniAudio does not expose backend xrun status flags.
         add { }
@@ -276,7 +276,7 @@ public sealed class MiniAudioRecordService : MiniAudioServiceBase, IAudioRecordS
             {
                 try
                 {
-                    MiniAudioServiceHelpers.InvokeDataHandlers(OnDataAvailable, item.Buffer.AsSpan(0, item.Length));
+                    MiniAudioServiceHelpers.InvokeDataHandlers(AudioCaptured, item.Buffer.AsSpan(0, item.Length));
                 }
                 finally
                 {
@@ -312,7 +312,7 @@ public sealed class MiniAudioRecordService : MiniAudioServiceBase, IAudioRecordS
     }
 
     private void RaiseError(Exception exception, string message)
-        => MiniAudioServiceHelpers.InvokeEventHandlers(OnError, this, new AudioErrorEventArgs(exception, message, _state));
+        => MiniAudioServiceHelpers.InvokeEventHandlers(ErrorOccurred, this, new AudioErrorEventArgs(exception, message, _state));
 
     private void RaiseErrorAsync(Exception exception, string message)
         => _ = Task.Run(() => RaiseError(exception, message));

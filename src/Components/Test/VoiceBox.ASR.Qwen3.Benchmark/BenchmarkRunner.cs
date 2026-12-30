@@ -33,11 +33,11 @@ namespace VoiceBox.ASR.Qwen3.Benchmark
             var services = new ServiceCollection();
             services.AddSingleton(_loggerFactory);
             services.AddLogging();
-            services.AddQwen3ASRService(o =>
+            services.AddQwen3AsrService(o =>
             {
                 o.ModelPath = _config.ModelDir;
                 o.ExecutionProvider = ParseProvider(_config.ExecutionProvider);
-                o.ChunkSizeSec = _config.ChunkSizeSec;
+                o.ChunkDuration = TimeSpan.FromSeconds(_config.ChunkSizeSec);
                 o.MaxNewTokens = _config.MaxNewTokens;
                 o.MaxConcurrentInferences = 1;
                 o.MaxConcurrentSessions = 1;
@@ -45,7 +45,7 @@ namespace VoiceBox.ASR.Qwen3.Benchmark
 
             var warmupSw = Stopwatch.StartNew();
             await using var provider = services.BuildServiceProvider();
-            var asr = provider.GetRequiredService<IStreamASRService>();
+            var asr = provider.GetRequiredService<IStreamingAsrService>();
             warmupSw.Stop();
             _logger.LogInformation("ASR 服务就绪 (含 warmup): {Ms:F0}ms", warmupSw.Elapsed.TotalMilliseconds);
 
@@ -115,7 +115,7 @@ namespace VoiceBox.ASR.Qwen3.Benchmark
         }
 
         private async Task<SampleResult> ProcessOneAsync(
-            IStreamASRService asr,
+            IStreamingAsrService asr,
             AudioPreprocessor preprocessor,
             RealNoiseSource? realNoise,
             DatasetEntry entry,

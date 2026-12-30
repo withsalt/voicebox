@@ -18,7 +18,7 @@ public sealed record SpeakerEnrollmentResult(
     double PairwiseP10,
     double ConfirmationMinScore,
     double WithinSpeakerSpread,
-    VoiceAssistantSpeakerThresholds Threshold,
+    VoiceAssistantSpeakerThresholds Thresholds,
     int WakeupPhrasePrototypeCount = 0,
     int WakeupPhraseSegmentsRetained = 0,
     IReadOnlyList<SpeakerCollisionWarning>? CollisionWarnings = null)

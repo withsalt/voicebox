@@ -52,7 +52,7 @@ namespace VoiceBox.Speaker.CampPlus.Internal
         private long _numFramesReady;
 
         public long NumFramesReady => _numFramesReady;
-        public int FeatureDim => _numBins;
+        public int FeatureDimension => _numBins;
 
         public StreamingKaldiFbank(int numBins = 80, string windowType = "povey",
             float preemphCoef = 0.97f, bool removeDcOffset = true, float sampleScale = 32768f,

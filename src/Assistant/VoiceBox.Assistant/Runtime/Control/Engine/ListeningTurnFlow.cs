@@ -935,7 +935,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         {
             Text = text,
             SpeechDuration = speechDuration,
-            Speaker = deps.UserSlots.ResolveSpeakerInfo(userId),
+            User = deps.UserSlots.ResolveSpeakerInfo(userId),
         });
     }
 
@@ -1016,7 +1016,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             return true;
         if (!deps.UserSlots.ContainsUser(candidateUserId))
             return false;
-        if (deps.Options.Users.AllowContinuousConversationUserSwitch)
+        if (deps.Options.Users.AllowContinuousConversationSwitch)
             return true;
         if (state.WakeMode == AssistantWakeMode.ContinuousConversation
             && !string.IsNullOrEmpty(state.SessionFocusUserId)

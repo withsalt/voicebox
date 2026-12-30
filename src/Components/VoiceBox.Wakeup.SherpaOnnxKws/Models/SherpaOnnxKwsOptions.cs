@@ -43,7 +43,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Models
         /// 可选: 关键词文件路径 (每行一个关键词, token 之间空格分隔, 可选 :score, #threshold, @phrase 后缀)。
         /// 启动时会与 <see cref="Keywords"/> 合并; 若两者都为空则会抛异常。
         /// </summary>
-        public string KeywordsFile { get; set; } = string.Empty;
+        public string KeywordsFilePath { get; set; } = string.Empty;
 
         /// <summary>用代码方式动态添加的关键词列表。</summary>
         public IList<KwsKeywordDefinition> Keywords { get; } = new List<KwsKeywordDefinition>();
@@ -52,11 +52,11 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Models
         public int MaxActivePaths { get; set; } = 4;
 
         /// <summary>关键词命中后需保持的尾部空白帧数, 用于稳定触发。默认 1。</summary>
-        public int NumTrailingBlanks { get; set; } = 1;
+        public int TrailingBlankCount { get; set; } = 1;
 
         /// <summary>
         /// 命中即触发: 一旦 beam 中任意一条假设走到关键词结尾节点, 且平均声学概率 ≥ 阈值,
-        /// 立即触发, 不再等待 <see cref="NumTrailingBlanks"/> 个尾部空白帧。
+        /// 立即触发, 不再等待 <see cref="TrailingBlankCount"/> 个尾部空白帧。
         /// <para>
         /// 用途: 解决连续/快速说话场景。原算法只看最佳假设, 并要求关键词后还要有静音帧;
         /// 当用户说 "小爱同学打开灯" 时, 关键词路径在 "学" 刚出现后立即被新词路径挤出最佳位,
@@ -167,7 +167,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Models
         /// <para>
         /// 用于弥补 ASR 模型对小语料关键词置信度低的问题: 把模型常误识的结果当作合法
         /// token 序列一起注册。例如 "小爱同学" 常被解成 "小爱通学" / "小爱同鞋", 把它们
-        /// 作为 variants 注册后，OnWakeup 事件里的 keyword 字段仍是 "小爱同学"。
+        /// 作为 variants 注册后，WakeupDetected 事件里的 keyword 字段仍是 "小爱同学"。
         /// </para>
         /// 每条变体都会经 AutoTokenizer 解析, 因此必须由中文/英文/中英混排构成,
         /// 不能直接传入 token 字符串。

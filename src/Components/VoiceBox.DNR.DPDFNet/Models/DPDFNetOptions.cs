@@ -15,7 +15,7 @@ namespace VoiceBox.DNR.DPDFNet.Models
         /// DPDFNet runs one 10 ms streaming frame at a time. A small ORT thread pool avoids
         /// oversubscribing CPU cores when it is combined with AEC/VAD in live pipelines.
         /// </summary>
-        public override int ThreadsNum { get; set; } = 2;
+        public override int ThreadCount { get; set; } = 2;
 
         /// <summary>
         /// 输入音频采样率 (Hz)。必须为 16000（DPDFNet 原生工作率）。

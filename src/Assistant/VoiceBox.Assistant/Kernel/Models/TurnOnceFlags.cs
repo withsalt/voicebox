@@ -8,6 +8,6 @@ internal enum TurnOnceFlags
     RecognitionCompleted = 1 << 1,
     ResponseGenerated = 1 << 2,
     PlaybackStarted = 1 << 3,
-    AssistantReplied = 1 << 4,
+    ResponsePlayed = 1 << 4,
     TurnCompleted = 1 << 5,
 }

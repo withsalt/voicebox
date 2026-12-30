@@ -64,10 +64,10 @@ namespace WeSpeakerSpeakerLiveDemo
                 })
                 .Build();
 
-            using var recordService = audio.GetAudioRecordInstance();
-            using var sv = audio.GetSpeakerServiceInstance();
+            using var recordService = audio.GetAudioRecordService();
+            using var sv = audio.GetSpeakerService();
 
-            sv.OnResult += (_, e) =>
+            sv.SpeakerVerified += (_, e) =>
             {
                 if (e.BestSpeaker is null) return;
                 long observedWindows = Interlocked.Increment(ref _observedWindowCount);
@@ -83,7 +83,7 @@ namespace WeSpeakerSpeakerLiveDemo
                 WriteLiveStatus(strengthLine, infoLine);
             };
 
-            recordService.OnDataAvailable += data =>
+            recordService.AudioCaptured += data =>
             {
                 if (_enrolling)
                 {

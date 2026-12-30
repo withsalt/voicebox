@@ -86,7 +86,7 @@ internal sealed record SpeakerCaptureDescriptor(
             sampleRate,
             channels,
             audio.Options.SampleFormat,
-            audio.EnableHighPassFilter,
+            audio.EnableHpf,
             audio.EnableAec,
             acousticDiagnostics?.GetType().Name,
             captureProcessorDigest: null,
@@ -98,7 +98,7 @@ internal sealed record SpeakerCaptureDescriptor(
     {
         try
         {
-            IReadOnlyList<AudioDevice> devices = audio.ListAudioDevices(AudioDeviceType.Input, enumAllDevices: false);
+            IReadOnlyList<AudioDevice> devices = audio.ListAudioDevices(AudioDeviceType.Input, includeAllBackends: false);
             if (devices is null || devices.Count == 0)
                 return null;
 

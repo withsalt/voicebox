@@ -38,7 +38,7 @@ internal static class SpeakerBenchmarkEvaluator
 
         using AudioServiceManager serviceManager = BuildSpeakerServiceManager(options);
         using var trialContext = new BenchmarkTrialContext();
-        ISpeakerService speaker = serviceManager.GetSpeakerServiceInstance();
+        ISpeakerService speaker = serviceManager.GetSpeakerService();
         string tempProfileDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-bench-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempProfileDir);
 
@@ -80,7 +80,7 @@ internal static class SpeakerBenchmarkEvaluator
 
         using AudioServiceManager serviceManager = BuildSpeakerServiceManager(options);
         using var trialContext = new BenchmarkTrialContext();
-        ISpeakerService speaker = serviceManager.GetSpeakerServiceInstance();
+        ISpeakerService speaker = serviceManager.GetSpeakerService();
         string tempProfileDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-sweep-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempProfileDir);
 
@@ -167,7 +167,7 @@ internal static class SpeakerBenchmarkEvaluator
                     o.PlaybackChunkMs = options.WindowMsOverride.Value;
                 }
                 if (!string.IsNullOrWhiteSpace(options.SpeakerModelDir))
-                    o.ModelDir = options.SpeakerModelDir;
+                    o.ModelDirectory = options.SpeakerModelDir;
             });
         }
         else
@@ -384,7 +384,7 @@ internal static class SpeakerBenchmarkEvaluator
                 SpeakerProvider: options.SpeakerProvider.ToLowerInvariant(),
                 ModelId: speaker.ModelId ?? speaker.GetType().Name,
                 ModelDigest: speaker.ModelDigest ?? "unknown",
-                EmbeddingSize: speaker.EmbeddingSize,
+                EmbeddingDimension: speaker.EmbeddingDimension,
                 SampleRate: speaker.SampleRate,
                 WindowSamples: speaker.StreamingWindowSamples,
                 HopSamples: speaker.StreamingHopSamples,

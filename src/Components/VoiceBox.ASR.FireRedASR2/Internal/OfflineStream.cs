@@ -32,7 +32,7 @@ namespace VoiceBox.ASR.FireRedASR2.Internal
             _wavFrontend = new WavFrontend(mvnFilePath, new FrontendConfEntity
             {
                 SampleRate = metadata.SampleRate,
-                NumMels = metadata.FeatureDim,
+                NumMels = metadata.FeatureDimension,
             });
 
             _tokens = new List<long> { metadata.SosId };

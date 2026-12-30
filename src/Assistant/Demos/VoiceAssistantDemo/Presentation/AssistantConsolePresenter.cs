@@ -26,10 +26,10 @@ internal sealed class AssistantConsolePresenter : IDisposable
         _assistant.WakeModeChanged += OnWakeModeChanged;
         _assistant.WakeupDetected += OnWakeupDetected;
         _assistant.UserSpoke += OnUserSpoke;
-        _assistant.BargeInValidation += OnBargeInValidation;
-        _assistant.AssistantText += OnAssistantText;
-        _assistant.AssistantResponseGenerated += OnResponseCompleted;
-        _assistant.AssistantReplied += OnResponseCompleted;
+        _assistant.BargeInStateChanged += OnBargeInStateChanged;
+        _assistant.ResponseTextDelta += OnResponseTextDelta;
+        _assistant.ResponseGenerated += OnResponseCompleted;
+        _assistant.ResponsePlayed += OnResponseCompleted;
         _assistant.ActiveUserChanged += OnActiveUserChanged;
         _assistant.SpeakerRejected += OnSpeakerRejected;
         _assistant.Faulted += OnFaulted;
@@ -63,10 +63,10 @@ internal sealed class AssistantConsolePresenter : IDisposable
         _assistant.WakeModeChanged -= OnWakeModeChanged;
         _assistant.WakeupDetected -= OnWakeupDetected;
         _assistant.UserSpoke -= OnUserSpoke;
-        _assistant.BargeInValidation -= OnBargeInValidation;
-        _assistant.AssistantText -= OnAssistantText;
-        _assistant.AssistantResponseGenerated -= OnResponseCompleted;
-        _assistant.AssistantReplied -= OnResponseCompleted;
+        _assistant.BargeInStateChanged -= OnBargeInStateChanged;
+        _assistant.ResponseTextDelta -= OnResponseTextDelta;
+        _assistant.ResponseGenerated -= OnResponseCompleted;
+        _assistant.ResponsePlayed -= OnResponseCompleted;
         _assistant.ActiveUserChanged -= OnActiveUserChanged;
         _assistant.SpeakerRejected -= OnSpeakerRejected;
         _assistant.Faulted -= OnFaulted;
@@ -115,7 +115,7 @@ internal sealed class AssistantConsolePresenter : IDisposable
     {
         if (_disposed)
             return;
-        string speakerTag = e.Speaker.IsAuthenticated ? $" ({e.Speaker.DisplayName})" : string.Empty;
+        string speakerTag = e.User.IsAuthenticated ? $" ({e.User.DisplayName})" : string.Empty;
         _display.WriteLines($"  [唤醒] {e.Wakeup.Keyword}{speakerTag}");
     }
 
@@ -123,7 +123,7 @@ internal sealed class AssistantConsolePresenter : IDisposable
     {
         if (_disposed)
             return;
-        string label = e.Speaker.IsAuthenticated ? e.Speaker.DisplayName : "我";
+        string label = e.User.IsAuthenticated ? e.User.DisplayName : "我";
         _display.WriteLines($"  {label}：{e.Text}");
     }
 
@@ -152,22 +152,22 @@ internal sealed class AssistantConsolePresenter : IDisposable
         _display.WriteLines($"  [声纹拦截] 阶段={e.Stage}, 原因={reason}");
     }
 
-    private void OnBargeInValidation(object? sender, BargeInValidationEventArgs e)
+    private void OnBargeInStateChanged(object? sender, BargeInStateChangedEventArgs e)
     {
         if (_disposed)
             return;
-        if (e.Kind == BargeInValidationKind.Heard)
+        if (e.Stage == BargeInStage.Heard)
             _display.ShowImmediateStatus("🔴 听到你说话了...");
     }
 
-    private void OnAssistantText(object? sender, AssistantTextEventArgs e)
+    private void OnResponseTextDelta(object? sender, ResponseTextDeltaEventArgs e)
     {
         if (_disposed)
             return;
         if (e.IsThinking)
-            _display.AppendThinking(e.Delta);
+            _display.AppendThinking(e.Text);
         else
-            _display.AppendReply(e.Delta);
+            _display.AppendReply(e.Text);
     }
 
     private void OnResponseCompleted(object? sender, EventArgs e)

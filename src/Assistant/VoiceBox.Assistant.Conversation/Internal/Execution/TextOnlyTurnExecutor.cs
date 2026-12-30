@@ -7,14 +7,14 @@ namespace VoiceBox.Assistant.Conversation.Internal.Execution;
 /// <summary>Streams one prompt through the borrowed provider, reusing its stateful conversation.</summary>
 internal sealed class TextOnlyTurnExecutor : ITurnExecutor
 {
-    private readonly IStreamLLMService _service;
-    private readonly ILLMConversation? _conversation;
+    private readonly IStreamingLlmService _service;
+    private readonly ILlmConversation? _conversation;
     private int _disposed;
 
-    public TextOnlyTurnExecutor(IStreamLLMService service)
+    public TextOnlyTurnExecutor(IStreamingLlmService service)
     {
         _service = service ?? throw new ArgumentNullException(nameof(service));
-        _conversation = (service as IConversationalLLMService)?.CreateConversation();
+        _conversation = (service as IConversationalLlmService)?.CreateConversation();
     }
 
     public async IAsyncEnumerable<TurnEvent> ExecuteAsync(

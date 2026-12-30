@@ -174,8 +174,8 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
 
         var options = new VoiceAssistantSpeakerOptions
         {
-            MinimumSpeechMs = 400,
-            Threshold = new(1.60f),
+            MinSpeechDuration = TimeSpan.FromMilliseconds(400),
+            Thresholds = new(1.60f),
         };
         var speakerTuning = new SpeakerTuning { HighConfidenceThreshold = 2.40f };
 
@@ -528,7 +528,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
         private readonly SpeechPlaybackCoordinator _playback;
         private readonly CancellationTokenSource _playbackCts;
         private readonly Task _playbackWorker;
-        private readonly SpeechEnqueueResult _playbackResult;
+        private readonly SpeechPlaybackHandle _playbackResult;
         private readonly RenderReferencePipeline _pipeline;
         private readonly FixedDelayMetrics _metrics;
         private readonly AudioTrack _track;
@@ -549,7 +549,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
             SpeechPlaybackCoordinator playback,
             CancellationTokenSource playbackCts,
             Task playbackWorker,
-            SpeechEnqueueResult playbackResult,
+            SpeechPlaybackHandle playbackResult,
             RenderAwarePlaybackBargeInDetector detector,
             NearEndCoordinator nearEnd,
             RenderReferencePipeline pipeline,
@@ -582,13 +582,13 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
             var options = new VoiceAssistantOptions
             {
                 MinSentenceChars = 1,
-                PlaybackPrerollMs = 0,
-                PlaybackTailBufferMs = 0,
+                PlaybackPreRoll = TimeSpan.Zero,
+                PlaybackTailBuffer = TimeSpan.Zero,
                 BargeIn = new VoiceAssistantBargeInOptions
                 {
-                    MinDurationMs = 180,
+                    MinDuration = TimeSpan.FromMilliseconds(180),
                     MinRms = 0.03f,
-                    StartupGuardMs = 0,
+                    StartupGuard = TimeSpan.Zero,
                     EnableSpeculativeDucking = enableSpeculativeDucking,
                 },
             };
@@ -648,7 +648,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
 
             snapshots.Publish(TurnState.Initial with { ConversationState = AssistantState.Speaking, TurnId = 1 });
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            SpeechEnqueueResult result = await playback.EnqueueAsync(1, EmitHoldAsync(started), CancellationToken.None);
+            SpeechPlaybackHandle result = await playback.EnqueueAsync(1, EmitHoldAsync(started), CancellationToken.None);
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(SpinWait.SpinUntil(() => playback.IsPlaybackActive, TimeSpan.FromSeconds(5)));
 

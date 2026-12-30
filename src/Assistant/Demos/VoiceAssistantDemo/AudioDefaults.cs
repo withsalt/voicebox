@@ -41,10 +41,10 @@ namespace VoiceAssistantDemo
         /// </summary>
         public static Dictionary<string, string> TtsVoiceNameMap = new Dictionary<string, string>
         {
-            { "Qwen3TTSService", "serena" },
-            { "VoxCPMTTSService", "xiaoxiao_female" },
-            { "DoubaoOnlineTTSService", "zh_female_vv_uranus_bigtts" },
-            { "HojoTTSService", "hojo_zh_f_01" },
+            { "Qwen3TtsService", "serena" },
+            { "VoxCPMTtsService", "xiaoxiao_female" },
+            { "DoubaoOnlineTtsService", "zh_female_vv_uranus_bigtts" },
+            { "HojoTtsService", "hojo_zh_f_01" },
         };
 
         public static float TtsSpeed = 1.0f;

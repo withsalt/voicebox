@@ -19,7 +19,7 @@ namespace VoiceBox.ASR.DoubaoOnline.Session
     {
         private readonly SeedAsrSession _session;
         private readonly IWebSocketChannel _channel;
-        private readonly DoubaoOnlineASROptions _options;
+        private readonly DoubaoOnlineAsrOptions _options;
         private readonly string _requestJson;
         private readonly string _language;
         private readonly ILogger _logger;
@@ -32,7 +32,7 @@ namespace VoiceBox.ASR.DoubaoOnline.Session
         public SeedAsrConnectionWorker(
             SeedAsrSession session,
             IWebSocketChannel channel,
-            DoubaoOnlineASROptions options,
+            DoubaoOnlineAsrOptions options,
             string requestJson,
             ILogger? logger = null)
         {
@@ -43,7 +43,7 @@ namespace VoiceBox.ASR.DoubaoOnline.Session
             _logger = logger ?? NullLogger.Instance;
             _transportStop = CancellationTokenSource.CreateLinkedTokenSource(session.CancellationToken);
             _language = string.Empty;
-            _frameSamples = Math.Max(1, checked((int)((long)options.SampleRate * options.Channels * options.PackageDurationMs / 1000)));
+            _frameSamples = Math.Max(1, checked((int)((long)options.SampleRate * options.ChannelCount * options.PackageDurationMs / 1000)));
         }
 
         /// <summary>
@@ -192,7 +192,7 @@ namespace VoiceBox.ASR.DoubaoOnline.Session
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             catch (Exception ex)
             {
-                _ = _session.FailAsync(new DoubaoOnlineASRException("Send loop faulted.", ex));
+                _ = _session.FailAsync(new DoubaoOnlineAsrException("Send loop faulted.", ex));
                 try { _logger.LogWarning(ex, "SeedASR send loop faulted (session {SessionId}).", _session.SessionId); }
                 catch { /* The transport failure already owns session cleanup. */ }
             }
@@ -211,7 +211,7 @@ namespace VoiceBox.ASR.DoubaoOnline.Session
         private async Task ThrottleAsync(Stopwatch clock, long samplesSent, CancellationToken ct)
         {
             if (!_options.ThrottleSendToRealtime) return;
-            double audioMs = samplesSent * 1000.0 / (_options.SampleRate * Math.Max(1, _options.Channels));
+            double audioMs = samplesSent * 1000.0 / (_options.SampleRate * Math.Max(1, _options.ChannelCount));
             double elapsedMs = clock.Elapsed.TotalMilliseconds;
             double aheadMs = audioMs - elapsedMs;
             // 只有当发送快于实时时才补 sleep; 麦克风实时流几乎不会触发。留 20ms 容差避免过度抖动。
@@ -246,7 +246,7 @@ namespace VoiceBox.ASR.DoubaoOnline.Session
                     {
                         // 对端关闭。若最终结果尚未产生, 用最近一次结果收尾, 否则视为异常。
                         if (!_session.FinalResult.IsCompleted)
-                            _ = _session.FailAsync(new DoubaoOnlineASRException("Connection closed before final result."));
+                            _ = _session.FailAsync(new DoubaoOnlineAsrException("Connection closed before final result."));
                         break;
                     }
 
@@ -273,7 +273,7 @@ namespace VoiceBox.ASR.DoubaoOnline.Session
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             catch (Exception ex)
             {
-                _ = _session.FailAsync(new DoubaoOnlineASRException("Receive loop faulted.", ex));
+                _ = _session.FailAsync(new DoubaoOnlineAsrException("Receive loop faulted.", ex));
                 try { _logger.LogError(ex, "SeedASR receive loop faulted (session {SessionId}).", _session.SessionId); }
                 catch { /* The transport failure already owns session cleanup. */ }
             }

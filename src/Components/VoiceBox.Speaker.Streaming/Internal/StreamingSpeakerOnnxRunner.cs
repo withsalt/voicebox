@@ -37,9 +37,9 @@ internal sealed class StreamingSpeakerOnnxRunner : IDisposable
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"Streaming speaker encoder ONNX not found: {modelPath}", modelPath);
 
-        _featureDim = config.FeatureDim;
-        _frameDim = config.FrameEmbeddingDim;
-        _cacheFloats = config.CacheFloats;
+        _featureDim = config.FeatureDimension;
+        _frameDim = config.FrameEmbeddingDimension;
+        _cacheFloats = config.CacheFloatCount;
         _useCpuIoBinding = options.ExecutionProvider == OnnxExecutionProvider.Cpu && options.SessionOptionsFactory is null;
 
         SessionOptions? sessionOptions = null;
@@ -248,12 +248,12 @@ internal sealed class StreamingSpeakerOnnxRunner : IDisposable
 
     private static void ValidateContract(InferenceSession session, StreamingSpeakerModelConfig config, string modelPath)
     {
-        RequireTensor(session.InputMetadata, FbankInputName, expectedRank: 3, lastDim: config.FeatureDim, "input", modelPath);
-        RequireTensor(session.InputMetadata, CacheInputName, expectedRank: 2, lastDim: config.CacheFloats, "input", modelPath);
-        RequireTensor(session.OutputMetadata, HOutputName, expectedRank: 3, lastDim: config.FrameEmbeddingDim, "output", modelPath);
-        RequireTensor(session.OutputMetadata, WOutputName, expectedRank: 3, lastDim: config.FrameEmbeddingDim, "output", modelPath);
+        RequireTensor(session.InputMetadata, FbankInputName, expectedRank: 3, lastDim: config.FeatureDimension, "input", modelPath);
+        RequireTensor(session.InputMetadata, CacheInputName, expectedRank: 2, lastDim: config.CacheFloatCount, "input", modelPath);
+        RequireTensor(session.OutputMetadata, HOutputName, expectedRank: 3, lastDim: config.FrameEmbeddingDimension, "output", modelPath);
+        RequireTensor(session.OutputMetadata, WOutputName, expectedRank: 3, lastDim: config.FrameEmbeddingDimension, "output", modelPath);
         RequireTensor(session.OutputMetadata, QOutputName, expectedRank: 2, lastDim: -1, "output", modelPath);
-        RequireTensor(session.OutputMetadata, CacheOutputName, expectedRank: 2, lastDim: config.CacheFloats, "output", modelPath);
+        RequireTensor(session.OutputMetadata, CacheOutputName, expectedRank: 2, lastDim: config.CacheFloatCount, "output", modelPath);
     }
 
     private static void RequireTensor(IReadOnlyDictionary<string, NodeMetadata> meta, string name, int expectedRank, int lastDim, string kind, string path)

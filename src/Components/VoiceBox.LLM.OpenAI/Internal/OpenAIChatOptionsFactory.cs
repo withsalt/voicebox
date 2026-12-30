@@ -5,17 +5,17 @@ using VoiceBox.Core.Services.LLMService.Models;
 namespace VoiceBox.LLM.OpenAI.Internal
 {
     /// <summary>
-    /// 把 <see cref="OpenAILLMOptions"/> (服务级默认) 与单次调用的 <see cref="LlmCompleteOptions"/>
+    /// 把 <see cref="OpenAILlmOptions"/> (服务级默认) 与单次调用的 <see cref="LlmCompleteOptions"/>
     /// (按调用覆盖) 折叠为 OpenAI 的 <see cref="ChatCompletionOptions"/>。
     ///
     /// 协议差异提示: OpenAI 协议没有 <c>top_k</c> / <c>repetition_penalty</c> 字段, 所以
     /// <see cref="LlmCompleteOptions.TopK"/> 与 <see cref="LlmCompleteOptions.RepetitionPenalty"/>
     /// 在此被有意忽略; 抑制重复请用服务级的
-    /// <see cref="OpenAILLMOptions.FrequencyPenalty"/> / <see cref="OpenAILLMOptions.PresencePenalty"/>。
+    /// <see cref="OpenAILlmOptions.FrequencyPenalty"/> / <see cref="OpenAILlmOptions.PresencePenalty"/>。
     /// </summary>
     internal static class OpenAIChatOptionsFactory
     {
-        public static ChatCompletionOptions Build(OpenAILLMOptions baseOptions, LlmCompleteOptions? perCall)
+        public static ChatCompletionOptions Build(OpenAILlmOptions baseOptions, LlmCompleteOptions? perCall)
         {
             int maxTokens = perCall?.MaxTokens ?? baseOptions.MaxTokens;
             bool doSample = perCall?.DoSample ?? baseOptions.DoSample;
@@ -78,20 +78,12 @@ namespace VoiceBox.LLM.OpenAI.Internal
             return options;
         }
 
-        private static ThinkingMode? ResolveThinkingMode(OpenAILLMOptions baseOptions, LlmCompleteOptions? perCall)
+        private static ThinkingMode? ResolveThinkingMode(OpenAILlmOptions baseOptions, LlmCompleteOptions? perCall)
         {
             if (baseOptions.Thinking is ThinkingMode thinking)
                 return thinking;
 
-            if (perCall?.EnableThinking == true)
-                return ThinkingMode.Enabled;
-
-            return baseOptions.EnableThinking switch
-            {
-                true => ThinkingMode.Enabled,
-                false => ThinkingMode.Disabled,
-                null => null,
-            };
+            return perCall?.EnableThinking == true ? ThinkingMode.Enabled : null;
         }
 
         private static BinaryData ToThinkingJson(ThinkingMode thinking)

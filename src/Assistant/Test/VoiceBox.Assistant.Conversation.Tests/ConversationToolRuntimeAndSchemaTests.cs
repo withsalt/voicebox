@@ -135,7 +135,7 @@ public sealed class ConversationToolRuntimeAndSchemaTests
         public void Dispose() { }
     }
 
-    private sealed class FakeToolCallingLlmService : IToolCallingStreamLLMService
+    private sealed class FakeToolCallingLlmService : IToolCallingLlmService
     {
         public Task<LlmCompletionResult> CompleteAsync(IReadOnlyList<ChatMessage> messages, LlmCompleteOptions? options = null, CancellationToken ct = default)
             => Task.FromResult(new LlmCompletionResult { Text = string.Empty });
@@ -158,7 +158,7 @@ public sealed class ConversationToolRuntimeAndSchemaTests
         public void Dispose() { }
     }
 
-    private sealed class CustomEnumerableLlmService : IToolCallingStreamLLMService
+    private sealed class CustomEnumerableLlmService : IToolCallingLlmService
     {
         public CancellationToken ObservedEnumeratorToken { get; private set; }
 

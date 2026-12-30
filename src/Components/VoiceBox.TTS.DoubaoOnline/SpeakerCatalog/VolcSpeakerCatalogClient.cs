@@ -32,8 +32,8 @@ namespace VoiceBox.TTS.DoubaoOnline.SpeakerCatalog
 
             _ownsHttp = http is null;
             _http = http ?? new HttpClient();
-            if (_ownsHttp && _options.TimeoutSec > 0)
-                _http.Timeout = TimeSpan.FromSeconds(_options.TimeoutSec);
+            if (_ownsHttp && _options.Timeout > TimeSpan.Zero)
+                _http.Timeout = _options.Timeout;
         }
 
         /// <summary>
@@ -94,14 +94,14 @@ namespace VoiceBox.TTS.DoubaoOnline.SpeakerCatalog
             string json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
-                throw new DoubaoOnlineTTSException($"ListSpeakers failed: HTTP {(int)response.StatusCode}. Body: {Truncate(json, 512)}");
+                throw new DoubaoOnlineTtsException($"ListSpeakers failed: HTTP {(int)response.StatusCode}. Body: {Truncate(json, 512)}");
 
             ListSpeakersResponse? parsed;
             try { parsed = JsonSerializer.Deserialize<ListSpeakersResponse>(json, JsonOptions); }
-            catch (JsonException ex) { throw new DoubaoOnlineTTSException("Failed to parse ListSpeakers response.", ex); }
+            catch (JsonException ex) { throw new DoubaoOnlineTtsException("Failed to parse ListSpeakers response.", ex); }
 
             if (parsed?.Result is null)
-                throw new DoubaoOnlineTTSException($"ListSpeakers returned no result. Body: {Truncate(json, 512)}");
+                throw new DoubaoOnlineTtsException($"ListSpeakers returned no result. Body: {Truncate(json, 512)}");
 
             return new VolcSpeakerListResult
             {

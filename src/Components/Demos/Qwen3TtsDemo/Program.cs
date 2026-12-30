@@ -68,7 +68,7 @@ namespace Qwen3TtsDemo
             });
 
             var ttsOptions = BuildTtsOptions(schedule);
-            using var tts = new Qwen3TTSService(Options.Create(ttsOptions), loggerFactory.CreateLogger<Qwen3TTSService>());
+            using var tts = new Qwen3TtsService(Options.Create(ttsOptions), loggerFactory.CreateLogger<Qwen3TtsService>());
 
             // 触发模型加载 + 预热 (一次性, 不计入首包)。
             var loadSw = System.Diagnostics.Stopwatch.StartNew();
@@ -92,7 +92,7 @@ namespace Qwen3TtsDemo
                 if (whole)
                 {
                     var sw = System.Diagnostics.Stopwatch.StartNew();
-                    var r = await tts.GetAudioAsync(text, new TtsSynthesisOptions { Voice = voice, Language = "auto" }).ConfigureAwait(false);
+                    var r = await tts.SynthesizeAsync(text, new TtsSynthesisOptions { Voice = voice, Language = "auto" }).ConfigureAwait(false);
                     sw.Stop();
                     double d = (double)r.Samples.Length / SampleRate;
                     Console.WriteLine($"[whole {i + 1}/{iters}] 时长={d,5:F2}s  墙钟={sw.Elapsed.TotalSeconds,5:F2}s  RTF={sw.Elapsed.TotalSeconds / Math.Max(1e-6, d):F3}");
@@ -111,7 +111,7 @@ namespace Qwen3TtsDemo
 
         /// <summary>跑一次流式合成, 返回 (首包ms, 音频时长s, 墙钟s, 块数)。不经过 PortAudio。</summary>
         private static async Task<(double firstMs, double durSec, double wallSec, int chunks)> MeasureStreamAsync(
-            IStreamTTSService tts, string text, string? voice)
+            IStreamingTtsService tts, string text, string? voice)
         {
             var options = new TtsSynthesisOptions { Voice = voice, Language = "auto" };
             int chunks = 0;
@@ -119,7 +119,7 @@ namespace Qwen3TtsDemo
             var sw = System.Diagnostics.Stopwatch.StartNew();
             double firstMs = double.NaN;
 
-            await foreach (var chunk in tts.GetStreamAudioAsync(text, options).ConfigureAwait(false))
+            await foreach (var chunk in tts.SynthesizeStreamAsync(text, options).ConfigureAwait(false))
             {
                 if (chunk.Samples.Length == 0) continue;
                 if (double.IsNaN(firstMs)) firstMs = sw.Elapsed.TotalMilliseconds;
@@ -150,21 +150,21 @@ namespace Qwen3TtsDemo
                 b.AddSimpleConsole(o => { o.SingleLine = true; o.TimestampFormat = "HH:mm:ss.fff "; });
             });
 
-            using var tts = new Qwen3TTSService(Options.Create(ttsOptions), loggerFactory.CreateLogger<Qwen3TTSService>());
+            using var tts = new Qwen3TtsService(Options.Create(ttsOptions), loggerFactory.CreateLogger<Qwen3TtsService>());
             using var player = new PortAudioPlayService(playOptions);
 
             // 诊断: 订阅播放器事件, 确认"结尾停顿"是否为播放缓冲欠载 (underrun)。
             // playClock 在每次合成开始时重置, 故 [xrun] 的 t=+Xs 即相对该次合成起点的时刻;
             // 若 [xrun] 出现在 [完成] 之后的尾部排空期, 即坐实结尾停顿 = 队列见底插静音。
             var playClock = System.Diagnostics.Stopwatch.StartNew();
-            player.OnXrun += (_, e) =>
+            player.XrunOccurred += (_, e) =>
             {
                 if (e.XrunType == AudioXrunType.OutputUnderflow)
-                    Console.WriteLine($"  [xrun] 输出欠载 frames={e.FrameCount} 队列={player.CurrentQueueSize} t=+{playClock.Elapsed.TotalSeconds:F2}s");
+                    Console.WriteLine($"  [xrun] 输出欠载 frames={e.FrameCount} 队列={player.QueueSize} t=+{playClock.Elapsed.TotalSeconds:F2}s");
             };
-            player.OnQueueOverflow += (_, e) =>
-                Console.WriteLine($"  [overflow] 丢弃={e.DroppedSamples} 样本 队列={e.CurrentQueueSize}/{e.MaxQueueSize}");
-            player.OnError += (_, e) => Console.WriteLine($"  [audio-error] {e.Exception.GetType().Name}: {e.Message}");
+            player.QueueOverflowed += (_, e) =>
+                Console.WriteLine($"  [overflow] 丢弃={e.DroppedSamples} 样本 队列={e.QueueSize}/{e.MaxQueueSize}");
+            player.ErrorOccurred += (_, e) => Console.WriteLine($"  [audio-error] {e.Exception.GetType().Name}: {e.Message}");
 
             var voices = tts.ListVoices();
             Console.WriteLine($"Qwen3-TTS Demo — 采样率 {tts.OutputSampleRate}Hz, {voices.Count} 个内置音色 ({Provider})");
@@ -229,7 +229,7 @@ namespace Qwen3TtsDemo
             Console.WriteLine("再见。");
         }
 
-        private static async Task SynthesizeAndPlayAsync(IStreamTTSService tts, PortAudioPlayService player,
+        private static async Task SynthesizeAndPlayAsync(IStreamingTtsService tts, PortAudioPlayService player,
             string text, string? voice, string language, System.Diagnostics.Stopwatch playClock, CancellationToken ct)
         {
             // 播放预缓冲: 先攒够 ~0.5s 再起播, 避免小首块导致 PortAudio 队列欠载 (RTF<1 时缓冲只增不减)。
@@ -252,7 +252,7 @@ namespace Qwen3TtsDemo
                 player.TryEnqueue(samples, out _);
             }
 
-            await foreach (var chunk in tts.GetStreamAudioAsync(text, options, ct).ConfigureAwait(false))
+            await foreach (var chunk in tts.SynthesizeStreamAsync(text, options, ct).ConfigureAwait(false))
             {
                 if (chunk.Samples.Length == 0) continue;
                 first ??= DateTime.UtcNow;
@@ -284,11 +284,11 @@ namespace Qwen3TtsDemo
             Console.WriteLine($"[完成] 块={chunks} 时长={dur:F2}s 首包={latency} 生成结束 t=+{prodEnd:F2}s");
         }
 
-        private static async Task BenchAsync(ITTSService tts, string text, string? voice, string language, CancellationToken ct)
+        private static async Task BenchAsync(ITtsService tts, string text, string? voice, string language, CancellationToken ct)
         {
             var options = new TtsSynthesisOptions { Voice = voice, Language = language };
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var result = await tts.GetAudioAsync(text, options, ct).ConfigureAwait(false);
+            var result = await tts.SynthesizeAsync(text, options, ct).ConfigureAwait(false);
             sw.Stop();
             double dur = (double)result.Samples.Length / result.SampleRate;
             double rtf = sw.Elapsed.TotalSeconds / Math.Max(1e-6, dur);
@@ -298,9 +298,9 @@ namespace Qwen3TtsDemo
         // ---------------------------------------------------------------------
         // helpers
         // ---------------------------------------------------------------------
-        private static Qwen3TTSOptions BuildTtsOptions(int[]? schedule)
+        private static Qwen3TtsOptions BuildTtsOptions(int[]? schedule)
         {
-            var o = new Qwen3TTSOptions
+            var o = new Qwen3TtsOptions
             {
                 ModelPath = ModelPath,
                 ExecutionProvider = Provider,

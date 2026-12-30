@@ -16,7 +16,7 @@ namespace VoiceBox.Assistant.Modules.Playback.Controllers;
 /// </summary>
 internal sealed class TtsPlaybackPump
 {
-    private readonly IStreamTTSService _tts;
+    private readonly IStreamingTtsService _tts;
     private readonly TtsSynthesisOptions? _ttsOptions;
     private readonly BoundedPlaybackWriter _playbackWriter;
     private readonly PlaybackDrainWaiter _drainWaiter;
@@ -28,7 +28,7 @@ internal sealed class TtsPlaybackPump
     private float[] _scratch;
 
     public TtsPlaybackPump(
-        IStreamTTSService tts,
+        IStreamingTtsService tts,
         TtsSynthesisOptions? ttsOptions,
         IAssistantAudioOutput playback,
         ILogger logger,
@@ -187,7 +187,7 @@ internal sealed class TtsPlaybackPump
         int sampleCount = 0;
         bool speechScheduled = false;
 
-        await foreach (TtsAudioChunk ttsChunk in _tts.GetStreamAudioAsync(sentence, _ttsOptions, ct).WithCancellation(ct).ConfigureAwait(false))
+        await foreach (TtsAudioChunk ttsChunk in _tts.SynthesizeStreamAsync(sentence, _ttsOptions, ct).WithCancellation(ct).ConfigureAwait(false))
         {
             if (ttsChunk.Samples.Length == 0)
                 continue;

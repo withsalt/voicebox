@@ -27,7 +27,7 @@ namespace VoiceBox.ASR.Qwen3.Internal
         public string? BuildStreamingPrefix(int chunkId, string accumulatedRaw, int unfixedChunkNum, int unfixedTokenNum)
             => StreamingPromptPlanner.BuildPrefix(chunkId, accumulatedRaw, unfixedChunkNum, unfixedTokenNum, _tokenizer);
 
-        public Qwen3AsrRuntime(Qwen3ASROptions options, ILogger logger)
+        public Qwen3AsrRuntime(Qwen3AsrOptions options, ILogger logger)
         {
             ArgumentNullException.ThrowIfNull(options);
             ArgumentException.ThrowIfNullOrWhiteSpace(options.ModelPath);
@@ -36,13 +36,13 @@ namespace VoiceBox.ASR.Qwen3.Internal
 
             string metadataPath = Path.Combine(options.ModelPath, "metadata.json");
             if (!File.Exists(metadataPath))
-                throw new FileNotFoundException("metadata.json not found in the model directory (Qwen3ASROptions.ModelPath).", metadataPath);
+                throw new FileNotFoundException("metadata.json not found in the model directory (Qwen3AsrOptions.ModelPath).", metadataPath);
             _metadata = JsonSerializer.Deserialize<Qwen3AsrMetadata>(File.ReadAllText(metadataPath))
                         ?? throw new InvalidOperationException("Failed to parse metadata.json.");
 
             string preprocPath = Path.Combine(options.ModelPath, "preprocessor_config.json");
             if (!File.Exists(preprocPath))
-                throw new FileNotFoundException("preprocessor_config.json not found in the model directory (Qwen3ASROptions.ModelPath).", preprocPath);
+                throw new FileNotFoundException("preprocessor_config.json not found in the model directory (Qwen3AsrOptions.ModelPath).", preprocPath);
             var preproc = JsonSerializer.Deserialize<PreprocessorConfig>(File.ReadAllText(preprocPath))
                           ?? throw new InvalidOperationException("Failed to parse preprocessor_config.json.");
 
@@ -268,7 +268,7 @@ namespace VoiceBox.ASR.Qwen3.Internal
         /// shapes that never grow). Honors <see cref="OnnxExecutionOptions.SessionOptionsFactory"/>
         /// as a verbatim override when the caller has supplied one.
         /// </summary>
-        private static SessionOptions BuildSessionOptions(Qwen3ASROptions options, SessionPurpose purpose)
+        private static SessionOptions BuildSessionOptions(Qwen3AsrOptions options, SessionPurpose purpose)
         {
             if (options.SessionOptionsFactory is not null)
                 return options.SessionOptionsFactory();
@@ -301,7 +301,7 @@ namespace VoiceBox.ASR.Qwen3.Internal
             // Failure here is non-fatal — sessions still work, just without sharing.
             bool sharedRegistered = TryEnsureSharedCudaAllocator(options.GpuDeviceId, "kNextPowerOfTwo");
 
-            var so = OnnxSessionFactory.CreateCuda(options.GpuDeviceId, options.ThreadsNum, tuning, purpose);
+            var so = OnnxSessionFactory.CreateCuda(options.GpuDeviceId, options.ThreadCount, tuning, purpose);
             if (sharedRegistered)
                 so.AddSessionConfigEntry("session.use_env_allocators", "1");
             return so;

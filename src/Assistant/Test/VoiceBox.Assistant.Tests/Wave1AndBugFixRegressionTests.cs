@@ -62,7 +62,7 @@ public sealed class Wave1AndBugFixRegressionTests
         using var encoder = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, chunkSamples: 1920, stepSamples: 320);
         encoder.SetCaptureEmbedding(owner);
         var descriptor = new SpeakerCaptureDescriptor("tap", 16000, 1, "aec", "ns", "none", "fp-bug1");
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400, Threshold = new(1.6f) };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400), Thresholds = new(1.6f) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(encoder, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         var bank = new SpeakerPrototypeBank(owner, [new SpeakerPrototype("p1", owner, 1f), new SpeakerPrototype("p2", owner, 1f)]);
         var variant = new SpeakerProfileVariant(
@@ -281,13 +281,13 @@ public sealed class Wave1AndBugFixRegressionTests
         var options = new VoiceAssistantOptions
         {
             MinSentenceChars = 1,
-            PlaybackPrerollMs = 0,
-            PlaybackTailBufferMs = 0,
+            PlaybackPreRoll = TimeSpan.Zero,
+            PlaybackTailBuffer = TimeSpan.Zero,
             BargeIn = new VoiceAssistantBargeInOptions
             {
-                MinDurationMs = 180,
+                MinDuration = TimeSpan.FromMilliseconds(180),
                 MinRms = 0.03f,
-                StartupGuardMs = 0,
+                StartupGuard = TimeSpan.Zero,
             },
         };
         var bargeInTuning = new BargeInTuning
@@ -510,7 +510,7 @@ public sealed class Wave1AndBugFixRegressionTests
         // Arrange
         using var encoder = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
         var options = new VoiceAssistantOptions();
-        options.Speaker.MinimumSpeechMs = minimumSpeechMs;
+        options.Speaker.MinSpeechDuration = TimeSpan.FromMilliseconds(minimumSpeechMs);
 
         // Act
         VoiceBox.Assistant.Composition.Configuration.VoiceAssistantValidator.ValidateOptions(options, nameof(options));
@@ -779,15 +779,15 @@ public sealed class Wave1AndBugFixRegressionTests
         using var harness = new TestAssistantHarness(configureOptions: o =>
         {
             o.MinSentenceChars = 1;
-            o.PlaybackPrerollMs = 0;
-            o.PlaybackTailBufferMs = 0;
-            o.BargeIn.StartupGuardMs = 0;
+            o.PlaybackPreRoll = TimeSpan.Zero;
+            o.PlaybackTailBuffer = TimeSpan.Zero;
+            o.BargeIn.StartupGuard = TimeSpan.Zero;
         });
         harness.Play.AutoCompletePlayback = false;
         await harness.Assistant.StartAsync();
 
         // Act 1: Start unowned host speech and emit mic frames while it is actively playing.
-        SpeechEnqueueResult hostSpeech = await harness.Assistant.EnqueueSpeechAsync("系统主动播报。");
+        SpeechPlaybackHandle hostSpeech = await harness.Assistant.EnqueueSpeechAsync("系统主动播报。");
         Assert.True(SpinWait.SpinUntil(() => harness.Play.IsPlaying, TimeSpan.FromSeconds(5)));
 
         harness.Record.EmitData(CreateTone(320, 0.25f, 440f));
@@ -845,9 +845,9 @@ public sealed class Wave1AndBugFixRegressionTests
         public SampleFormat SampleFormat => SampleFormat.Float32;
         public AudioServiceState State => AudioServiceState.Active;
         public bool IsPlaying { get; private set; }
-        public int CurrentQueueSize { get; private set; }
+        public int QueueSize { get; private set; }
         public event EventHandler? PlaybackCompleted { add { } remove { } }
-        public void ClearQueue() { IsPlaying = false; CurrentQueueSize = 0; }
+        public void ClearQueue() { IsPlaying = false; QueueSize = 0; }
         public void SetGain(float gain) { }
 
         public bool TryEnqueue(ReadOnlySpan<float> data, out int droppedSamples)
@@ -855,7 +855,7 @@ public sealed class Wave1AndBugFixRegressionTests
             onTryEnqueue();
             droppedSamples = 0;
             IsPlaying = true;
-            CurrentQueueSize = data.Length;
+            QueueSize = data.Length;
             return true;
         }
     }

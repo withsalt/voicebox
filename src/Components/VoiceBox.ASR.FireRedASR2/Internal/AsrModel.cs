@@ -109,7 +109,7 @@ namespace VoiceBox.ASR.FireRedASR2.Internal
                 PadId = DefaultPadId,
                 SosId = sosId,
                 EosId = eosId,
-                FeatureDim = DefaultFeatureDim,
+                FeatureDimension = DefaultFeatureDim,
                 SampleRate = DefaultSampleRate,
                 ChunkLength = chunkLength,
                 ShiftLength = shiftLength,

@@ -16,7 +16,7 @@ namespace VoiceBox.TTS.DoubaoOnline.Session
     {
         private readonly SeedTtsSession _session;
         private readonly IWebSocketChannel _channel;
-        private readonly DoubaoOnlineTTSOptions _options;
+        private readonly DoubaoOnlineTtsOptions _options;
         private readonly string _startSessionJson;
         private readonly ILogger _logger;
         private readonly SemaphoreSlim _sendLock = new(1, 1);
@@ -26,7 +26,7 @@ namespace VoiceBox.TTS.DoubaoOnline.Session
         public SeedTtsConnectionWorker(
             SeedTtsSession session,
             IWebSocketChannel channel,
-            DoubaoOnlineTTSOptions options,
+            DoubaoOnlineTtsOptions options,
             string startSessionJson,
             ILogger? logger = null)
         {
@@ -58,18 +58,18 @@ namespace VoiceBox.TTS.DoubaoOnline.Session
         }
 
         /// <summary>
-        /// 等待一个握手门完成，带连接超时保护：<see cref="DoubaoOnlineTTSOptions.ConnectTimeoutSec"/> 内
+        /// 等待一个握手门完成，带连接超时保护：<see cref="DoubaoOnlineTtsOptions.ConnectTimeout"/> 内
         /// 未收到对应下行事件则抛超时 (避免服务端建连后静默导致挂起)。门本身也可能以服务端错误收尾。
         /// </summary>
         private async Task AwaitHandshakeAsync(Task gate, string what, CancellationToken ct)
         {
-            if (_options.ConnectTimeoutSec > 0)
+            if (_options.ConnectTimeout > TimeSpan.Zero)
             {
-                try { await gate.WaitAsync(TimeSpan.FromSeconds(_options.ConnectTimeoutSec), ct).ConfigureAwait(false); }
+                try { await gate.WaitAsync(_options.ConnectTimeout, ct).ConfigureAwait(false); }
                 catch (TimeoutException)
                 {
-                    throw new DoubaoOnlineTTSException(
-                        $"Timed out after {_options.ConnectTimeoutSec}s waiting for {what} (session {_session.SessionId}).");
+                    throw new DoubaoOnlineTtsException(
+                        $"Timed out after {_options.ConnectTimeout.TotalSeconds:F1}s waiting for {what} (session {_session.SessionId}).");
                 }
             }
             else
@@ -152,7 +152,7 @@ namespace VoiceBox.TTS.DoubaoOnline.Session
                     {
                         // 对端关闭。若会话尚未正常结束, 视为异常收尾。
                         if (!_session.SessionFinished.IsCompleted)
-                            _session.TrySetError(new DoubaoOnlineTTSException("Connection closed before session finished."));
+                            _session.TrySetError(new DoubaoOnlineTtsException("Connection closed before session finished."));
                         break;
                     }
 
@@ -164,7 +164,7 @@ namespace VoiceBox.TTS.DoubaoOnline.Session
             catch (Exception ex)
             {
                 _logger.LogError(ex, "SeedTTS receive loop faulted (session {SessionId}).", _session.SessionId);
-                _session.TrySetError(new DoubaoOnlineTTSException("Receive loop faulted.", ex));
+                _session.TrySetError(new DoubaoOnlineTtsException("Receive loop faulted.", ex));
             }
         }
 

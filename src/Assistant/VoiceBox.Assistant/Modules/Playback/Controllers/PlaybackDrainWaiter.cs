@@ -50,7 +50,7 @@ internal sealed class PlaybackDrainWaiter
                 Volatile.Write(ref completedSignal, nextSignal);
 
                 int completedBeforeCheck = Volatile.Read(ref completedEvents);
-                if (_playback.CurrentQueueSize == 0 && !_playback.IsPlaying)
+                if (_playback.QueueSize == 0 && !_playback.IsPlaying)
                 {
                     // OnPlaybackCompleted confirms the hardware backend actually finished draining,
                     // allowing immediate exit. Without the event (e.g. MiniAudio/PortAudio brief gap
@@ -93,7 +93,7 @@ internal sealed class PlaybackDrainWaiter
         {
             cancellationToken.ThrowIfCancellationRequested();
             TimeSpan elapsed = _timeProvider.GetElapsedTime(startTimestamp);
-            int queueSize = _playback.CurrentQueueSize;
+            int queueSize = _playback.QueueSize;
             bool isPlaying = _playback.IsPlaying;
             _logger.LogWarning(
                 "播放排空轮询超时 ({Waited:F0}ms / {Safety:F0}ms, queueSize={QueueSize}, isPlaying={IsPlaying}), 可能存在播放堆积。",

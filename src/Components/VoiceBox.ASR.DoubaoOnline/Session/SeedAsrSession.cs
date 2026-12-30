@@ -14,7 +14,7 @@ internal sealed class SeedAsrSession : AsrSession
     private readonly Channel<AsrResult> _resultChannel;
     private readonly TaskCompletionSource<AsrResult> _finalResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly long _maxBufferedSamples;
-    private readonly DoubaoOnlineASROptions? _options;
+    private readonly DoubaoOnlineAsrOptions? _options;
     private readonly ILogger _logger;
     private readonly SeedAsrConnectionWorker? _worker;
     private long _bufferedSamples;
@@ -37,7 +37,7 @@ internal sealed class SeedAsrSession : AsrSession
         string connectId,
         long maxBufferedSamples,
         IWebSocketChannel? channel = null,
-        DoubaoOnlineASROptions? options = null,
+        DoubaoOnlineAsrOptions? options = null,
         string? requestJson = null,
         ILogger? logger = null)
         : base(sessionId)
@@ -98,9 +98,9 @@ internal sealed class SeedAsrSession : AsrSession
         AsrResult? result;
         try
         {
-            result = _options!.FinishTimeoutSec <= 0
+            result = _options!.FinishTimeout <= TimeSpan.Zero
                 ? await FinalResult.WaitAsync(ct).ConfigureAwait(false)
-                : await FinalResult.WaitAsync(TimeSpan.FromSeconds(_options.FinishTimeoutSec), ct).ConfigureAwait(false);
+                : await FinalResult.WaitAsync(_options.FinishTimeout, ct).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -111,8 +111,8 @@ internal sealed class SeedAsrSession : AsrSession
         }
 
         using var stopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        int budget = _options.FinishTimeoutSec > 0 ? _options.FinishTimeoutSec : 10;
-        stopCts.CancelAfter(TimeSpan.FromSeconds(budget));
+        TimeSpan budget = _options.FinishTimeout > TimeSpan.Zero ? _options.FinishTimeout : TimeSpan.FromSeconds(10);
+        stopCts.CancelAfter(budget);
         await _worker.StopAsync(stopCts.Token).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         return result;

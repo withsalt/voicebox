@@ -27,7 +27,7 @@ namespace VoiceBox.Wakeup.FsmnKws.Models
         /// ONNX intra-op 线程数。本模型仅 ~750K 参数, 单线程即远超实时
         /// (多线程反而引入线程池调度/自旋开销), 故默认 1 而非基类的"自动 (半核数)"。
         /// </summary>
-        public override int ThreadsNum { get; set; } = 1;
+        public override int ThreadCount { get; set; } = 1;
 
         /// <summary>流式 KWS ONNX 模型路径 (kws_streaming.onnx)。</summary>
         public string ModelPath { get; set; } = string.Empty;

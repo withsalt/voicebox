@@ -3,6 +3,7 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Streaming;
 using VoiceBox.Core.Services.SpeakerService;
+using VoiceBox.Core.Services.SpeakerService.Models;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 
@@ -121,24 +122,24 @@ internal sealed class SpeakerDecisionPolicy
 
     public static (float Wakeup, float BargeIn, float SingleTalk) ResolveThresholds(VoiceAssistantSpeakerThresholds thresholds)
         => (
-            thresholds.WakeupThreshold ?? VoiceAssistantSpeakerOptions.DefaultThreshold,
-            thresholds.BargeInThreshold ?? VoiceAssistantSpeakerOptions.DefaultThreshold,
-            thresholds.SingleTalkThreshold ?? VoiceAssistantSpeakerOptions.DefaultThreshold);
+            thresholds.Wakeup ?? VoiceAssistantSpeakerOptions.DefaultThreshold,
+            thresholds.BargeIn ?? VoiceAssistantSpeakerOptions.DefaultThreshold,
+            thresholds.SingleTalk ?? VoiceAssistantSpeakerOptions.DefaultThreshold);
 
     public static void ValidatePublicThresholds(VoiceAssistantSpeakerThresholds thresholds, string parameterName)
     {
         (float wakeup, float bargeIn, float singleTalk) = ResolveThresholds(thresholds);
-        ValidateSpeakerThresholdArgument(wakeup, "Speaker.Threshold.WakeupThreshold", parameterName);
-        ValidateSpeakerThresholdArgument(bargeIn, "Speaker.Threshold.BargeInThreshold", parameterName);
-        ValidateSpeakerThresholdArgument(singleTalk, "Speaker.Threshold.SingleTalkThreshold", parameterName);
+        ValidateSpeakerThresholdArgument(wakeup, "Speaker.Thresholds.Wakeup", parameterName);
+        ValidateSpeakerThresholdArgument(bargeIn, "Speaker.Thresholds.BargeIn", parameterName);
+        ValidateSpeakerThresholdArgument(singleTalk, "Speaker.Thresholds.SingleTalk", parameterName);
     }
 
     public static void ValidateThresholds(VoiceAssistantSpeakerThresholds thresholds, float? explicitHighConfidenceThreshold, string parameterName)
     {
         (float wakeup, float bargeIn, float singleTalk) = ResolveThresholds(thresholds);
-        ValidateSpeakerThresholdArgument(wakeup, "Speaker.Threshold.WakeupThreshold", parameterName);
-        ValidateSpeakerThresholdArgument(bargeIn, "Speaker.Threshold.BargeInThreshold", parameterName);
-        ValidateSpeakerThresholdArgument(singleTalk, "Speaker.Threshold.SingleTalkThreshold", parameterName);
+        ValidateSpeakerThresholdArgument(wakeup, "Speaker.Thresholds.Wakeup", parameterName);
+        ValidateSpeakerThresholdArgument(bargeIn, "Speaker.Thresholds.BargeIn", parameterName);
+        ValidateSpeakerThresholdArgument(singleTalk, "Speaker.Thresholds.SingleTalk", parameterName);
 
         if (explicitHighConfidenceThreshold is { } high)
         {
@@ -176,7 +177,7 @@ internal sealed class SpeakerDecisionPolicy
     }
 
     public static SpeakerDecisionPolicy Create(
-        IStreamSpeakerService encoder,
+        IStreamingSpeakerService encoder,
         VoiceAssistantSpeakerOptions options,
         int audioSampleRate,
         int audioChannels,
@@ -204,23 +205,25 @@ internal sealed class SpeakerDecisionPolicy
                 $"Streaming encoder invalid geometry: step={stepSamples}, chunk={chunkSamples}/{playbackChunkSamples}, frame={frameLen}/{frameShift}.");
         }
 
-        if (options.MinimumSpeechMs is < 240 or > 60000)
-            throw new InvalidOperationException("Speaker.MinimumSpeechMs must be within [240, 60000].");
+        int minSpeechMs = checked((int)Math.Round(options.MinSpeechDuration.TotalMilliseconds));
+        int recentPriorMs = checked((int)Math.Round(options.RecentSpeakerPriorWindow.TotalMilliseconds));
+        if (minSpeechMs is < 240 or > 60000)
+            throw new InvalidOperationException("Speaker.MinSpeechDuration must be within [240ms, 60s].");
         if (effectiveTuning.EarlyExitMinSpeechMs is < 240 or > 60000)
             throw new InvalidOperationException("Speaker.EarlyExitMinSpeechMs must be within [240, 60000].");
         if (effectiveTuning.InferenceTimeoutMs <= 0)
             throw new InvalidOperationException("Speaker.InferenceTimeoutMs must be > 0.");
 
-        int effectiveEarlyExitMs = Math.Min(effectiveTuning.EarlyExitMinSpeechMs, options.MinimumSpeechMs);
-        int effectiveHalfSplitMs = Math.Max(HalfSplitMinSpeechMs, options.MinimumSpeechMs);
-        int baseRetentionMs = Math.Max(AudioRetentionMs, options.MinimumSpeechMs);
+        int effectiveEarlyExitMs = Math.Min(effectiveTuning.EarlyExitMinSpeechMs, minSpeechMs);
+        int effectiveHalfSplitMs = Math.Max(HalfSplitMinSpeechMs, minSpeechMs);
+        int baseRetentionMs = Math.Max(AudioRetentionMs, minSpeechMs);
         int effectiveRetentionMs = checked(baseRetentionMs + (effective.Wakeup ? Math.Max(0, wakeupPreRollMs) : 0) + 500);
         long retentionSamples = MillisecondsToSamples(encoder.SampleRate, effectiveRetentionMs);
 
         if (!float.IsFinite(effectiveTuning.IndeterminateScoreMargin) || effectiveTuning.IndeterminateScoreMargin is < 0f or > 10f)
             throw new InvalidOperationException("Speaker.IndeterminateScoreMargin must be finite and within [0, 10].");
 
-        (float wakeupThreshold, float bargeInThreshold, float singleTalkThreshold) = ResolveThresholds(options.Threshold);
+        (float wakeupThreshold, float bargeInThreshold, float singleTalkThreshold) = ResolveThresholds(options.Thresholds);
         ValidatePurposeThreshold(wakeupThreshold, "Wakeup");
         ValidatePurposeThreshold(bargeInThreshold, "BargeIn");
         ValidatePurposeThreshold(singleTalkThreshold, "SingleTalk");
@@ -233,12 +236,12 @@ internal sealed class SpeakerDecisionPolicy
                 throw new InvalidOperationException($"Speaker high-confidence AS-Norm Z-score threshold {high} must be within ({maxThreshold}, 20].");
         }
 
-        int minSpeechSamples = MillisecondsToSamples(encoder.SampleRate, options.MinimumSpeechMs);
+        int minSpeechSamples = MillisecondsToSamples(encoder.SampleRate, minSpeechMs);
         int earlyExitMinSamples = MillisecondsToSamples(encoder.SampleRate, effectiveEarlyExitMs);
         int halfSplitMinSamples = MillisecondsToSamples(encoder.SampleRate, effectiveHalfSplitMs);
         int earlyRejectMinSamples = MillisecondsToSamples(encoder.SampleRate, 1200);
         TimeSpan inferenceTimeout = TimeSpan.FromMilliseconds(effectiveTuning.InferenceTimeoutMs);
-        int recentSpeakerPriorSamples = MillisecondsToSamples(encoder.SampleRate, options.RecentSpeakerPriorMs);
+        int recentSpeakerPriorSamples = MillisecondsToSamples(encoder.SampleRate, recentPriorMs);
         if (!float.IsFinite(options.CompetitorMargin) || options.CompetitorMargin is < 0f or > 10f)
             throw new InvalidOperationException("Speaker.CompetitorMargin must be finite and within [0, 10].");
         float competitorMargin = options.CompetitorMargin;
@@ -275,7 +278,7 @@ internal sealed class SpeakerDecisionPolicy
         PurposePolicy singleTalkConfirmation = CreatePurpose(singleTalkThreshold, "SingleTalk");
 
         int effectiveMinPooledMs = Math.Min(MinPooledSpeechMs, effectiveEarlyExitMs);
-        long maxEvalWindowSamples = MillisecondsToSamples(encoder.SampleRate, Math.Max(MaxEvaluationWindowMs, options.MinimumSpeechMs));
+        long maxEvalWindowSamples = MillisecondsToSamples(encoder.SampleRate, Math.Max(MaxEvaluationWindowMs, minSpeechMs));
         int maxEvalSamples = checked((int)Math.Min(retentionSamples, maxEvalWindowSamples));
         int minPooledSamples = MillisecondsToSamples(encoder.SampleRate, effectiveMinPooledMs);
 
@@ -457,8 +460,8 @@ internal sealed class SpeakerDecisionPolicy
         ArgumentNullException.ThrowIfNull(options);
         if (!bank.IsUsable)
             throw new InvalidOperationException("Speaker prototype bank needs at least two prototypes and a centroid.");
-        if (speaker is not IStreamSpeakerService encoder)
-            throw new NotSupportedException($"Enrollment confirmation requires an IStreamSpeakerService implementation, got '{speaker.GetType().Name}'.");
+        if (speaker is not IStreamingSpeakerService encoder)
+            throw new NotSupportedException($"Enrollment confirmation requires an IStreamingSpeakerService implementation, got '{speaker.GetType().Name}'.");
 
         SpeakerTuning effectiveTuning = tuning ?? SpeakerTuning.Default;
         var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: isDoubleTalkContext, SingleTalk: !isDoubleTalkContext);
@@ -892,7 +895,7 @@ internal sealed class SpeakerDecisionPolicy
         reason = SpeakerVerificationReason.InsufficientSpeech;
     }
 
-    private static bool TryExtractWithQuality(IStreamSpeakerService encoder, ReadOnlySpan<float> pcm, float minFrameRms, out float[]? embedding, out float meanQualityQ)
+    private static bool TryExtractWithQuality(IStreamingSpeakerService encoder, ReadOnlySpan<float> pcm, float minFrameRms, out float[]? embedding, out float meanQualityQ)
     {
         embedding = null;
         meanQualityQ = 0f;
@@ -904,7 +907,7 @@ internal sealed class SpeakerDecisionPolicy
         if (maxSteps <= 0)
             return false;
 
-        int dim = encoder.FrameEmbeddingDim;
+        int dim = encoder.FrameEmbeddingDimension;
         float[] h = ArrayPool<float>.Shared.Rent(checked(maxSteps * dim));
         float[] w = ArrayPool<float>.Shared.Rent(checked(maxSteps * dim));
         float[] q = ArrayPool<float>.Shared.Rent(maxSteps);
@@ -912,7 +915,7 @@ internal sealed class SpeakerDecisionPolicy
         try
         {
             using IStreamingSpeakerState state = encoder.CreateState();
-            int emitted = encoder.ProcessChunk(pcm, state, h, w, q, rms);
+            int emitted = encoder.ProcessChunk(pcm, state, new StreamingSpeakerChunkOutput(h, w, q, rms));
             if (emitted <= 0)
                 return false;
 
@@ -939,7 +942,7 @@ internal sealed class SpeakerDecisionPolicy
             }
             meanQualityQ = qCount > 0 ? (float)(qSum / qCount) : 0f;
 
-            var emb = new float[encoder.EmbeddingSize];
+            var emb = new float[encoder.EmbeddingDimension];
             if (!SpeakerIntervalPooler.PoolAndProject(encoder, h.AsSpan(0, emitted * dim), w.AsSpan(0, emitted * dim), emitted, emb))
                 return false;
 
@@ -956,7 +959,7 @@ internal sealed class SpeakerDecisionPolicy
     }
 
     private static bool TryComputeHalfSplit(
-        IStreamSpeakerService encoder,
+        IStreamingSpeakerService encoder,
         List<ReadOnlyMemory<float>> runAudios,
         List<float[]> runEmbeddings,
         List<float> runWeights,

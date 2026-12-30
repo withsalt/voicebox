@@ -10,7 +10,7 @@ namespace VoiceBox.DNR.DPDFNet.Internal
     ///   输入  spec[1,1,F,2] (实/虚部) + state_in[S]
     ///   输出  spec_e[1,1,F,2]         + state_out[S]
     /// 状态在帧间循环传递；初始状态由模型 metadata (erb/spec 归一化初值) 构造。
-    /// 非线程安全：由上层 <see cref="DPDFNetDNRService"/> 持锁串行调用。
+    /// 非线程安全：由上层 <see cref="DPDFNetDnrService"/> 持锁串行调用。
     /// </summary>
     internal sealed class DpdfnetOnnxRunner : IDisposable
     {

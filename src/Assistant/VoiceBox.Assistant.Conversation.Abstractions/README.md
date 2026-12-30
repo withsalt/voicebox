@@ -114,7 +114,7 @@ internal sealed class WeatherTool : IConversationTool
         catch (HttpRequestException)
         {
             // IsTransient 允许消费方对只读工具重试这次调用。
-            return ConversationToolResult.Error("weather_network_error", "天气服务暂时不可用。", isTransient: true);
+            return ConversationToolResult.ToolError("weather_network_error", "天气服务暂时不可用。", isTransient: true);
         }
     }
 
@@ -131,8 +131,8 @@ ConversationToolResult result = await tool.ExecuteAsync(call, cancellationToken)
 
 - `ConversationToolCall` 在构造时验证调用 ID、工具身份、枚举值和 JSON 对象参数，并持有参数的独立副本：
   从 `JsonElement` 构造后，原 `JsonDocument` 可以立即释放；也可以直接从 JSON 文本构造。
-- `ConversationToolResult` 通过工厂方法创建：`Success(content, structuredContentJson)`、`Error(errorCode, content, isTransient)`，
-  以及用于超时、协议错误等其他分类的 `Failure(kind, errorCode, ...)`。`Content` 是文字说明，
+- `ConversationToolResult` 通过工厂方法创建：`Success(content, structuredContentJson)`、`ToolError(errorCode, content, isTransient)`，
+  以及用于超时、协议错误等其他分类的 `FromKind(kind, errorCode, ...)`。`Content` 是文字说明，
   `StructuredContentJson` 是可选的结构化结果，`IsTransient` 表示失败是否值得重试。
 - 工具和工具来源必须响应取消令牌。消费方可以在超时或取消后不再等待某次调用，此后返回的结果会被丢弃。
 

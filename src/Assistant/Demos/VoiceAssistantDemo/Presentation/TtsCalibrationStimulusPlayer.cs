@@ -16,7 +16,7 @@ internal sealed class TtsCalibrationStimulusPlayer : ISpeakerEnrollmentStimulusP
     private const string CalibrationText = "现在我来念一段校准语音，请你在我说话的同时自然地朗读屏幕上的句子，不用等我停下来。" + "天气预报说明天多云转晴，气温十八到二十六度，适合出门散步。";
 
     private readonly IAudioDuplexService _audio;
-    private readonly ITTSService _tts;
+    private readonly ITtsService _tts;
     private readonly string? _voice;
     private readonly float? _speed;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -54,7 +54,7 @@ internal sealed class TtsCalibrationStimulusPlayer : ISpeakerEnrollmentStimulusP
         await PrepareAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public TtsCalibrationStimulusPlayer(IAudioDuplexService audio, ITTSService tts, string? voice, float? speed)
+    public TtsCalibrationStimulusPlayer(IAudioDuplexService audio, ITtsService tts, string? voice, float? speed)
     {
         _audio = audio ?? throw new ArgumentNullException(nameof(audio));
         _tts = tts ?? throw new ArgumentNullException(nameof(tts));
@@ -142,7 +142,7 @@ internal sealed class TtsCalibrationStimulusPlayer : ISpeakerEnrollmentStimulusP
 
     private async Task<float[]> SynthesizeAsync(CancellationToken cancellationToken)
     {
-        TtsResult result = await _tts.GetAudioAsync(
+        TtsResult result = await _tts.SynthesizeAsync(
             CalibrationText,
             new TtsSynthesisOptions
             {
@@ -192,7 +192,7 @@ internal sealed class TtsCalibrationStimulusPlayer : ISpeakerEnrollmentStimulusP
             if (position >= pcm.Length)
                 position = 0;
             // Keep roughly half a second queued ahead of the device.
-            if (_audio.CurrentQueueSize > blockSamples * 5)
+            if (_audio.QueueSize > blockSamples * 5)
                 await Task.Delay(50, cancellationToken).ConfigureAwait(false);
         }
     }

@@ -4,7 +4,7 @@ using VoiceBox.Core.Services.VadService.Models;
 
 namespace VoiceBox.Assistant.Tests.Fakes;
 
-internal sealed class FakeVadService : IVoiceActivityDetectService
+internal sealed class FakeVadService : IVoiceActivityDetectionService
 {
     private readonly object _sync = new();
     private AudioSegment _lastObservedSegment;
@@ -23,10 +23,10 @@ internal sealed class FakeVadService : IVoiceActivityDetectService
     /// </summary>
     internal Func<float[], AudioSegment>? WriteAudioToPipeline { get; set; }
 
-    public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
-    public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
-    public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
-    public event EventHandler<VadProbabilityEventArgs>? OnProbability;
+    public event EventHandler<VadSpeechEventArgs>? SpeechEnded;
+    public event EventHandler<VadSpeechEventArgs>? SpeechStarted;
+    public event EventHandler<VadSpeechEventArgs>? Speaking;
+    public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated;
 
     public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
     {
@@ -38,7 +38,7 @@ internal sealed class FakeVadService : IVoiceActivityDetectService
             _lastObservedSegment = segment;
     }
 
-    public void EmitProbability(VadProbabilityEventArgs args) => OnProbability?.Invoke(this, args);
+    public void EmitProbability(VadProbabilityEventArgs args) => ProbabilityUpdated?.Invoke(this, args);
 
     public void EmitSpeechStarted()
     {
@@ -51,7 +51,7 @@ internal sealed class FakeVadService : IVoiceActivityDetectService
                 : new AudioSegment(1, 0, 1);
         }
 
-        OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, anchor, anchor, TimeSpan.Zero));
+        SpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, anchor, anchor, TimeSpan.Zero));
     }
 
     public void EmitSpeechStarted(AudioSegment speechSegment)
@@ -62,7 +62,7 @@ internal sealed class FakeVadService : IVoiceActivityDetectService
             if (speechSegment.IsNonEmpty)
                 _lastObservedSegment = speechSegment;
         }
-        OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, speechSegment, speechSegment, TimeSpan.Zero));
+        SpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, speechSegment, speechSegment, TimeSpan.Zero));
     }
 
     public void EmitSpeaking(float[] samples)
@@ -101,7 +101,7 @@ internal sealed class FakeVadService : IVoiceActivityDetectService
             speech = _activeSpeechSegment;
         }
 
-        OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, speech, chunk, TimeSpan.Zero));
+        Speaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, speech, chunk, TimeSpan.Zero));
     }
 
     public void EmitSpeaking(AudioSegment speechSegment, AudioSegment chunkSegment)
@@ -112,7 +112,7 @@ internal sealed class FakeVadService : IVoiceActivityDetectService
             if (chunkSegment.IsNonEmpty)
                 _lastObservedSegment = chunkSegment;
         }
-        OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, speechSegment, chunkSegment, TimeSpan.Zero));
+        Speaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, speechSegment, chunkSegment, TimeSpan.Zero));
     }
 
     public void EmitSpeechEnded(TimeSpan duration)
@@ -126,14 +126,14 @@ internal sealed class FakeVadService : IVoiceActivityDetectService
             _activeSpeechSegment = AudioSegment.Empty;
         }
 
-        OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, speech, AudioSegment.Empty, duration));
+        SpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, speech, AudioSegment.Empty, duration));
     }
 
     public void EmitSpeechEnded(AudioSegment speechSegment, TimeSpan duration)
     {
         lock (_sync)
             _activeSpeechSegment = AudioSegment.Empty;
-        OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, speechSegment, AudioSegment.Empty, duration));
+        SpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, speechSegment, AudioSegment.Empty, duration));
     }
 
     public void Reset()

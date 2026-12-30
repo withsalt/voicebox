@@ -101,8 +101,8 @@ public sealed class SpeakerScoringAndVerifierTests
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
         var options = new VoiceAssistantSpeakerOptions
         {
-            MinimumSpeechMs = 400,
-            Threshold = new(1.60f),
+            MinSpeechDuration = TimeSpan.FromMilliseconds(400),
+            Thresholds = new(1.60f),
         };
         var speakerTuning = new SpeakerTuning
         {
@@ -153,8 +153,8 @@ public sealed class SpeakerScoringAndVerifierTests
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
         var options = new VoiceAssistantSpeakerOptions
         {
-            MinimumSpeechMs = 400,
-            Threshold = new(1.60f),
+            MinSpeechDuration = TimeSpan.FromMilliseconds(400),
+            Thresholds = new(1.60f),
         };
         var speakerTuning = new SpeakerTuning { HighConfidenceThreshold = 2.40f };
 
@@ -220,8 +220,8 @@ public sealed class SpeakerScoringAndVerifierTests
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
         var options = new VoiceAssistantSpeakerOptions
         {
-            MinimumSpeechMs = 400,
-            Threshold = new(1.60f),
+            MinSpeechDuration = TimeSpan.FromMilliseconds(400),
+            Thresholds = new(1.60f),
         };
         var speakerTuning = new SpeakerTuning { HighConfidenceThreshold = 2.25f };
 
@@ -462,9 +462,9 @@ public sealed class SpeakerScoringAndVerifierTests
 
         var options = new VoiceAssistantSpeakerOptions
         {
-            MinimumSpeechMs = 400,
-            Threshold = new(borderlineZ + 0.15f),
-            RecentSpeakerPriorMs = 1000,
+            MinSpeechDuration = TimeSpan.FromMilliseconds(400),
+            Thresholds = new(borderlineZ + 0.15f),
+            RecentSpeakerPriorWindow = TimeSpan.FromMilliseconds(1000),
         };
         var speakerTuning = new SpeakerTuning
         {
@@ -566,8 +566,8 @@ public sealed class SpeakerScoringAndVerifierTests
 
             var options = new VoiceAssistantSpeakerOptions
             {
-                MinimumSpeechMs = 400,
-                Threshold = new(strictThreshold),
+                MinSpeechDuration = TimeSpan.FromMilliseconds(400),
+                Thresholds = new(strictThreshold),
             };
             var speakerTuning = new SpeakerTuning { HighConfidenceThreshold = strictThreshold + 0.80f };
 

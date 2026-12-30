@@ -11,8 +11,8 @@ namespace VoiceBox.Speaker.WeSpeaker.Internal
         public string InputName { get; private set; } = "feats";
         public string OutputName { get; private set; } = "embs";
         public int SampleRate { get; private set; } = 16000;
-        public int FeatureDim { get; private set; } = 80;
-        public int EmbeddingSize { get; private set; } = 256;
+        public int FeatureDimension { get; private set; } = 80;
+        public int EmbeddingDimension { get; private set; } = 256;
         public float Threshold { get; private set; } = 0.55f;
 
         public int FrameLengthMs { get; private set; } = 25;
@@ -42,8 +42,8 @@ namespace VoiceBox.Speaker.WeSpeaker.Internal
                 InputName = GetString(map, "input_name", "feats"),
                 OutputName = GetString(map, "output_name", "embs"),
                 SampleRate = GetInt(map, "sample_rate", 16000, configPath),
-                FeatureDim = GetInt(map, "feature_dim", 80, configPath),
-                EmbeddingSize = GetInt(map, "embedding_size", 256, configPath),
+                FeatureDimension = GetInt(map, "feature_dim", 80, configPath),
+                EmbeddingDimension = GetInt(map, "embedding_size", 256, configPath),
                 Threshold = GetFloat(map, "threshold", 0.55f, configPath),
                 FrameLengthMs = GetInt(map, "frame_length_ms", 25, configPath),
                 FrameShiftMs = GetInt(map, "frame_shift_ms", 10, configPath),
@@ -76,10 +76,10 @@ namespace VoiceBox.Speaker.WeSpeaker.Internal
                 throw Invalid($"Unsupported tensor names '{InputName}'/'{OutputName}' (expect feats/embs).", configPath);
             if (SampleRate != 16000)
                 throw Invalid($"Unsupported sample_rate {SampleRate} (expect 16000).", configPath);
-            if (FeatureDim != 80 || NumMelBins != 80)
-                throw Invalid($"Unsupported feature dimensions {FeatureDim}/{NumMelBins} (expect 80/80).", configPath);
-            if (EmbeddingSize != 256)
-                throw Invalid($"Unsupported embedding_size {EmbeddingSize} (expect 256).", configPath);
+            if (FeatureDimension != 80 || NumMelBins != 80)
+                throw Invalid($"Unsupported feature dimensions {FeatureDimension}/{NumMelBins} (expect 80/80).", configPath);
+            if (EmbeddingDimension != 256)
+                throw Invalid($"Unsupported embedding_size {EmbeddingDimension} (expect 256).", configPath);
             if (FrameLengthMs != 25 || FrameShiftMs != 10)
                 throw Invalid($"Unsupported frame config {FrameLengthMs}/{FrameShiftMs}ms (expect 25/10).", configPath);
             if (WindowType != "hamming")

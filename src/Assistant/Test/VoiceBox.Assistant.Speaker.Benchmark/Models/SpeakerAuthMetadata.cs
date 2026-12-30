@@ -6,7 +6,7 @@ internal sealed record SpeakerAuthMetadata(
     string SpeakerProvider,
     string ModelId,
     string ModelDigest,
-    int EmbeddingSize,
+    int EmbeddingDimension,
     int SampleRate,
     int WindowSamples,
     int HopSamples,

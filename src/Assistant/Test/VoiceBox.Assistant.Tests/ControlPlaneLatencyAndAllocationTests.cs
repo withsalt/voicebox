@@ -83,11 +83,11 @@ public sealed class ControlPlaneLatencyAndAllocationTests
         using var harness = new TestAssistantHarness();
         await harness.Assistant.StartAsync();
 
-        SpeechEnqueueResult result = await harness.Assistant.EnqueueSpeechAsync("系统播报测试");
+        SpeechPlaybackHandle result = await harness.Assistant.EnqueueSpeechAsync("系统播报测试");
         Assert.True(result.RequestId > 0);
         await result.Completion.WaitAsync(TimeSpan.FromSeconds(5));
 
-        harness.Assistant.StopCurrentSpeechPlayback();
+        harness.Assistant.StopCurrentSpeech();
         await harness.Assistant.StopAsync();
     }
 

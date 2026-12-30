@@ -30,8 +30,8 @@ namespace VoiceBox.Speaker.WeSpeaker.Internal
 
         public WeSpeakerOnnxRunner(string modelPath, WeSpeakerOptions options, WeSpeakerModelConfig config)
         {
-            _featureDim = config.FeatureDim;
-            _embeddingSize = config.EmbeddingSize;
+            _featureDim = config.FeatureDimension;
+            _embeddingSize = config.EmbeddingDimension;
             _useReusableIoBinding = options.ExecutionProvider == OnnxExecutionProvider.Cpu && options.SessionOptionsFactory is null;
             using var sessionOptions = OnnxSessionFactory.Create(options, SessionPurpose.Dynamic);
             _session = new InferenceSession(modelPath, sessionOptions);

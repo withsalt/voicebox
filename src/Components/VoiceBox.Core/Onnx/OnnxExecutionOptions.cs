@@ -14,7 +14,7 @@ namespace VoiceBox.Core.Onnx
         public int GpuDeviceId { get; set; } = 0;
 
         /// <summary>ONNX intra-op 线程数。≤0 表示自动 (CPU 核数的一半)。</summary>
-        public virtual int ThreadsNum { get; set; } = 0;
+        public virtual int ThreadCount { get; set; } = 0;
 
         /// <summary>
         /// CUDA EP 高级选项。仅在 <see cref="ExecutionProvider"/> 为 <see cref="OnnxExecutionProvider.Cuda"/>

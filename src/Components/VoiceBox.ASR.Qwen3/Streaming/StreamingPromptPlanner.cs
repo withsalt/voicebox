@@ -6,10 +6,10 @@ namespace VoiceBox.ASR.Qwen3.Streaming
     /// <summary>
     /// Rolling re-transcription state machine. Mirrors the Python
     /// <c>ASRStreamingState</c> contract:
-    ///   - First <c>UnfixedChunkNum</c> rounds run without a prefix prompt to let
+    ///   - First <c>UnfixedChunkCount</c> rounds run without a prefix prompt to let
     ///     the model converge.
     ///   - Subsequent rounds re-encode the cumulative waveform but seed the prompt
-    ///     with the previously decoded text minus its last <c>UnfixedTokenNum</c>
+    ///     with the previously decoded text minus its last <c>UnfixedTokenCount</c>
     ///     BPE tokens, which damps boundary jitter near the latest acoustic frames.
     ///
     /// The planner is stateless: callers retain the running raw decoded string and

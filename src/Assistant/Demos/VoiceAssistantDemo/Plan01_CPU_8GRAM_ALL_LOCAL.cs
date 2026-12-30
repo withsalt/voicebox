@@ -22,7 +22,7 @@ namespace VoiceAssistantDemo
     {
         public static OnnxExecutionProvider OnnxExecutionProvider = OnnxExecutionProvider.Cpu;
 
-        public static AssistantRequiredServices Buid(ILoggerFactory? loggerFactory = null)
+        public static AssistantRequiredServices Build(ILoggerFactory? loggerFactory = null)
         {
             IAudioServiceManager manager = new AudioServiceManager()
                 .AddLogger(loggerFactory ?? NullLoggerFactory.Instance)
@@ -53,7 +53,7 @@ namespace VoiceAssistantDemo
                     // 调低会更容易保留用户插话，也可能多留一些回声；WebRTC 默认值为 0.25。
                     //o.DominantNearendEnrThreshold = 0.35f;
                 })
-                .AddDPDFNetDNRService(o =>
+                .AddDPDFNetDnrService(o =>
                 {
                     o.SampleRate = AudioDefaults.SampleRate;
                     o.ChannelCount = AudioDefaults.ChannelCount;
@@ -62,7 +62,7 @@ namespace VoiceAssistantDemo
                     o.AttenuationMode = DPDFNetAttenuationMode.MagnitudeFloor;
                     o.ExecutionProvider = OnnxExecutionProvider;
                 })
-                .AddFireRedVoiceActivityDetectService(o =>
+                .AddFireRedVadService(o =>
                 {
                     o.SampleRate = AudioDefaults.SampleRate;
                     o.ChannelCount = AudioDefaults.ChannelCount;
@@ -84,20 +84,20 @@ namespace VoiceAssistantDemo
                     o.SampleFormat = SampleFormat.Float32;
                     o.ExecutionProvider = OnnxExecutionProvider;
                 })
-                .AddFireRed2ASRService(o =>
+                .AddFireRed2AsrService(o =>
                 {
                     o.ModelPath = AudioDefaults.FireRedAsr2Path;
                     o.ExecutionProvider = OnnxExecutionProvider;
                 })
-                .AddHojoTTSService(o =>
+                .AddHojoTtsService(o =>
                 {
                     o.ModelPath = AudioDefaults.HojoTtsPath;
-                    o.DefaultVoice = AudioDefaults.TtsVoiceNameMap["HojoTTSService"];
-                    o.ThreadsNum = 2;
+                    o.DefaultVoice = AudioDefaults.TtsVoiceNameMap["HojoTtsService"];
+                    o.ThreadCount = 2;
                     o.ChunkFrames = 40;
                     o.ExecutionProvider = OnnxExecutionProvider;
                 })
-                .AddLLamaSharpLLMService(o =>
+                .AddLLamaSharpLlmService(o =>
                 {
                     o.ModelPath = AudioDefaults.LlmGgufModelPath;
                     o.ContextSize = 8192;

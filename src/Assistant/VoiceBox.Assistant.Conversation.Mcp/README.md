@@ -93,4 +93,4 @@ await using IConversationSession session = new ConversationBuilder(llm)
 完整 OAuth 流程不在当前范围内。
 
 Provider 能力：`VoiceBox.LLM.OpenAI` 与 `VoiceBox.LLM.LLamaSharp` 均实现
-`IToolCallingStreamLLMService`，支持构建默认工具会话。
+`IToolCallingLlmService`，支持构建默认工具会话。

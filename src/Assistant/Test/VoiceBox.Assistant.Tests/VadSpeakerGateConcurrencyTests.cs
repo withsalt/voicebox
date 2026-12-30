@@ -414,7 +414,7 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         var options = new VoiceAssistantOptions
         {
-            ListeningMinDurationMs = 0,
+            ListeningMinDuration = TimeSpan.Zero,
             ListeningMinRms = 0,
         };
         var asr = new FakeAsrService
@@ -433,7 +433,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         var audioFormat = new AssistantAudioFormat(frontend.Input, 16000, 1);
         var startupGuard = new PlaybackStartupGuard();
         var echoGuard = new PlaybackTextEchoGuard();
-        var journal = new BargeInDecisionJournal(options.ListeningMinDurationMs, options.ListeningMinRms, audioFormat, NullLogger.Instance);
+        var journal = new BargeInDecisionJournal((int)options.ListeningMinDuration.TotalMilliseconds, options.ListeningMinRms, audioFormat, NullLogger.Instance);
         using var userSlots = new UserSlotManager(
             options,
             voiceprintMode: true,
@@ -482,7 +482,7 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         var controllableVerifier = new ControllableSpeakerVerifier();
         var speakerGate = new VadSpeakerGate(controllableVerifier, mailbox, tasks, lifecycle, NullLogger.Instance);
-        var speechIngress = new SpeechBoundaryIngress(mailbox, snapshots, options.ListeningMinDurationMs, options.ListeningMinRms, nearEnd: null, speakerGate);
+        var speechIngress = new SpeechBoundaryIngress(mailbox, snapshots, (int)options.ListeningMinDuration.TotalMilliseconds, options.ListeningMinRms, nearEnd: null, speakerGate);
         var capturePipeline = new CaptureConversationPipeline(
             audioBuffer,
             wakeup: null,
@@ -744,8 +744,8 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         var options = new VoiceAssistantOptions
         {
-            ContinuousConversationEnabled = false,
-            ListeningMinDurationMs = 0,
+            Wakeup = new VoiceAssistantWakeupOptions { EnableContinuousConversation = false },
+            ListeningMinDuration = TimeSpan.Zero,
             ListeningMinRms = 0,
         };
         var asr = new FakeAsrService
@@ -771,7 +771,7 @@ public sealed class VadSpeakerGateConcurrencyTests
             NullLogger.Instance);
         var startupGuard = new PlaybackStartupGuard();
         var echoGuard = new PlaybackTextEchoGuard();
-        var journal = new BargeInDecisionJournal(options.ListeningMinDurationMs, options.ListeningMinRms, audioFormat, NullLogger.Instance);
+        var journal = new BargeInDecisionJournal((int)options.ListeningMinDuration.TotalMilliseconds, options.ListeningMinRms, audioFormat, NullLogger.Instance);
         using var userSlots = new UserSlotManager(
             options,
             voiceprintMode: true,
@@ -811,7 +811,7 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         var controllableVerifier = new ControllableSpeakerVerifier();
         var speakerGate = new VadSpeakerGate(controllableVerifier, mailbox, tasks, lifecycle, NullLogger.Instance);
-        var speechIngress = new SpeechBoundaryIngress(mailbox, snapshots, options.ListeningMinDurationMs, options.ListeningMinRms, nearEnd: null, speakerGate);
+        var speechIngress = new SpeechBoundaryIngress(mailbox, snapshots, (int)options.ListeningMinDuration.TotalMilliseconds, options.ListeningMinRms, nearEnd: null, speakerGate);
         var capturePipeline = new CaptureConversationPipeline(
             audioBuffer,
             wakeup,
@@ -1015,19 +1015,19 @@ public sealed class VadSpeakerGateConcurrencyTests
         public AudioOptionsBase Options { get; } = new TestAudioOptions();
         public bool IsRecording { get; private set; }
         public bool IsPlaying { get; private set; }
-        public int CurrentQueueSize => 0;
+        public int QueueSize => 0;
         public AudioServiceState State => IsRecording ? AudioServiceState.Active : AudioServiceState.Idle;
         public bool EnableAec { get; set; } = true;
         public bool EnableDnr { get; set; }
-        public bool EnableHighPassFilter { get; set; }
+        public bool EnableHpf { get; set; }
 
-        public event Action<ReadOnlySpan<float>>? OnDataAvailable { add { } remove { } }
-        public event EventHandler<AudioErrorEventArgs>? OnError { add { } remove { } }
-        public event EventHandler<AudioXrunEventArgs>? OnXrun { add { } remove { } }
-        public event EventHandler? OnPlaybackCompleted { add { } remove { } }
-        public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow { add { } remove { } }
-        public event DuplexAudioFrameHandler? OnDuplexAudioFrame;
-        public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
+        public event Action<ReadOnlySpan<float>>? AudioCaptured { add { } remove { } }
+        public event EventHandler<AudioErrorEventArgs>? ErrorOccurred { add { } remove { } }
+        public event EventHandler<AudioXrunEventArgs>? XrunOccurred { add { } remove { } }
+        public event EventHandler? PlaybackCompleted { add { } remove { } }
+        public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed { add { } remove { } }
+        public event DuplexAudioFrameHandler? DuplexFrameCaptured;
+        public event ProcessedCaptureFrameHandler? ProcessedCaptureFrameReady;
 
         public AudioSegment EmitIdentityAndProcessed(float[] audio)
         {
@@ -1050,14 +1050,14 @@ public sealed class VadSpeakerGateConcurrencyTests
                 start,
                 false,
                 new DuplexCaptureTimeline(timeline, timeline, timeline));
-            OnDuplexAudioFrame?.Invoke(in duplexFrame);
+            DuplexFrameCaptured?.Invoke(in duplexFrame);
 
             var processedFrame = new ProcessedCaptureFrame(range, 16000, 1, audio, DelaySamples: 0, HasDiscontinuity: false);
-            OnProcessedCaptureFrame?.Invoke(in processedFrame);
+            ProcessedCaptureFrameReady?.Invoke(in processedFrame);
             return AudioSegment.From(in range);
         }
 
-        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false) => [];
+        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool includeAllBackends = false) => [];
         public int GetDefaultInputDevice() => 0;
         public int GetDefaultOutputDevice() => 0;
         public Task StartRecordingAsync(int deviceIndex = -1, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -1080,18 +1080,18 @@ public sealed class VadSpeakerGateConcurrencyTests
         public void Dispose() { }
     }
 
-    private sealed class GatedFakeSpeakerService(TaskCompletionSource<bool> entered, TaskCompletionSource<bool> release) : IStreamSpeakerService
+    private sealed class GatedFakeSpeakerService(TaskCompletionSource<bool> entered, TaskCompletionSource<bool> release) : IStreamingSpeakerService
     {
         private readonly FakeSpeakerService _inner = new();
 
-        public int EmbeddingSize => _inner.EmbeddingSize;
+        public int EmbeddingDimension => _inner.EmbeddingDimension;
         public int SampleRate => _inner.SampleRate;
         public float Threshold => _inner.Threshold;
         public int StreamingWindowSamples => _inner.StreamingWindowSamples;
         public int StreamingHopSamples => _inner.StreamingHopSamples;
-        public int FeatureDim => _inner.FeatureDim;
-        public int FrameEmbeddingDim => _inner.FrameEmbeddingDim;
-        public int CacheFloats => _inner.CacheFloats;
+        public int FeatureDimension => _inner.FeatureDimension;
+        public int FrameEmbeddingDimension => _inner.FrameEmbeddingDimension;
+        public int CacheFloatCount => _inner.CacheFloatCount;
         public int FrameLengthSamples => _inner.FrameLengthSamples;
         public int FrameShiftSamples => _inner.FrameShiftSamples;
         public int StepSamples => _inner.StepSamples;
@@ -1102,10 +1102,10 @@ public sealed class VadSpeakerGateConcurrencyTests
         public string? ModelDigest => _inner.ModelDigest;
         public string? CohortPath => _inner.CohortPath;
         public IReadOnlyCollection<string> EnrolledSpeakers => _inner.EnrolledSpeakers;
-        public event EventHandler<SpeakerEventArgs>? OnResult
+        public event EventHandler<SpeakerEventArgs>? SpeakerVerified
         {
-            add => _inner.OnResult += value;
-            remove => _inner.OnResult -= value;
+            add => _inner.SpeakerVerified += value;
+            remove => _inner.SpeakerVerified -= value;
         }
 
         public IStreamingSpeakerState CreateState() => _inner.CreateState();
@@ -1113,35 +1113,26 @@ public sealed class VadSpeakerGateConcurrencyTests
         public int ProcessChunk(
             ReadOnlySpan<float> pcmSamples,
             IStreamingSpeakerState state,
-            Span<float> dstH,
-            Span<float> dstW,
-            Span<float> dstQ,
-            Span<float> dstStepRms,
+            StreamingSpeakerChunkOutput output,
             ReadOnlySpan<float> deviceResidualPrior = default)
         {
             entered.TrySetResult(true);
             _ = release.Task.Wait(TimeSpan.FromSeconds(10));
-            return _inner.ProcessChunk(pcmSamples, state, dstH, dstW, dstQ, dstStepRms, deviceResidualPrior);
+            return _inner.ProcessChunk(pcmSamples, state, output, deviceResidualPrior);
         }
 
-        public int ProcessDualChunkBatch2(
+        public int ProcessDualChunk(
             ReadOnlySpan<float> pcmStream0,
             IStreamingSpeakerState state0,
             ReadOnlySpan<float> pcmStream1,
             IStreamingSpeakerState state1,
-            Span<float> dstH0,
-            Span<float> dstW0,
-            Span<float> dstQ0,
-            Span<float> dstStepRms0,
-            Span<float> dstH1,
-            Span<float> dstW1,
-            Span<float> dstQ1,
-            Span<float> dstStepRms1,
+            StreamingSpeakerChunkOutput output0,
+            StreamingSpeakerChunkOutput output1,
             ReadOnlySpan<float> deviceResidualPrior = default)
         {
             entered.TrySetResult(true);
             _ = release.Task.Wait(TimeSpan.FromSeconds(10));
-            return _inner.ProcessDualChunkBatch2(pcmStream0, state0, pcmStream1, state1, dstH0, dstW0, dstQ0, dstStepRms0, dstH1, dstW1, dstQ1, dstStepRms1, deviceResidualPrior);
+            return _inner.ProcessDualChunk(pcmStream0, state0, pcmStream1, state1, output0, output1, deviceResidualPrior);
         }
 
         public bool ProjectPooledStats(ReadOnlySpan<double> mean, ReadOnlySpan<double> std, Span<float> dstEmbedding) => _inner.ProjectPooledStats(mean, std, dstEmbedding);

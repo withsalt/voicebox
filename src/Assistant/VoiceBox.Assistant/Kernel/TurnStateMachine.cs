@@ -357,7 +357,7 @@ internal static class TurnStateMachine
         ArgumentNullException.ThrowIfNull(current);
         if (!IsCurrent(current, turnId) ||
             current.ConversationState != AssistantState.Speaking ||
-            current.CompletedFlags.HasFlag(TurnOnceFlags.AssistantReplied))
+            current.CompletedFlags.HasFlag(TurnOnceFlags.ResponsePlayed))
         {
             next = current;
             return false;
@@ -370,7 +370,7 @@ internal static class TurnStateMachine
             AuthSource = TurnUserAuthSource.None,
             Authorization = TurnAuthorizationStatus.NotRequired,
             IsPlaybackBargeIn = false,
-            CompletedFlags = current.CompletedFlags | TurnOnceFlags.AssistantReplied | TurnOnceFlags.TurnCompleted,
+            CompletedFlags = current.CompletedFlags | TurnOnceFlags.ResponsePlayed | TurnOnceFlags.TurnCompleted,
         };
         return true;
     }

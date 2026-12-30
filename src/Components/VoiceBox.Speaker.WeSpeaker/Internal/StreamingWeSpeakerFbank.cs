@@ -53,7 +53,7 @@ namespace VoiceBox.Speaker.WeSpeaker.Internal
         private long _numFramesReady;
 
         public long NumFramesReady => _numFramesReady;
-        public int FeatureDim => _numBins;
+        public int FeatureDimension => _numBins;
 
         public StreamingWeSpeakerFbank(int numBins = 80, string windowType = "hamming",
             float preemphCoef = 0.97f, bool removeDcOffset = true, float sampleScale = 32768f,

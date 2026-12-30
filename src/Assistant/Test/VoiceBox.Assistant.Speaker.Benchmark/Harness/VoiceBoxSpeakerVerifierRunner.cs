@@ -34,16 +34,16 @@ internal static class VoiceBoxSpeakerVerifierRunner
         var opts = new VoiceAssistantSpeakerOptions
         {
             RegistryDirectory = registryDirectory,
-            Threshold = new VoiceAssistantSpeakerThresholds(
+            Thresholds = new VoiceAssistantSpeakerThresholds(
                 benchmarkOptions.WakeupThresholdOverride ?? baseThreshold,
                 benchmarkOptions.BargeInThresholdOverride ?? baseThreshold,
                 benchmarkOptions.SingleTalkThresholdOverride ?? baseThreshold),
             AsNormCohortPath = benchmarkOptions.CohortPath,
         };
         if (benchmarkOptions.MinimumSpeechMsOverride is > 0)
-            opts.MinimumSpeechMs = benchmarkOptions.MinimumSpeechMsOverride.Value;
+            opts.MinSpeechDuration = TimeSpan.FromMilliseconds(benchmarkOptions.MinimumSpeechMsOverride.Value);
         if (benchmarkOptions.DisableRecentOwnerPrior)
-            opts.RecentSpeakerPriorMs = 0;
+            opts.RecentSpeakerPriorWindow = TimeSpan.Zero;
         return opts;
     }
 
@@ -113,8 +113,8 @@ internal static class VoiceBoxSpeakerVerifierRunner
         var timelineMapper = new BufferedCaptureTimelineMapper();
         var frameFactory = new SpeakerCaptureFrameFactory(descriptor);
 
-        IStreamSpeakerService streamingEncoder = speaker as IStreamSpeakerService
-            ?? throw new NotSupportedException($"SpeakerVerifier requires IStreamSpeakerService (use --provider streaming), got '{speaker.GetType().Name}'.");
+        IStreamingSpeakerService streamingEncoder = speaker as IStreamingSpeakerService
+            ?? throw new NotSupportedException($"SpeakerVerifier requires IStreamingSpeakerService (use --provider streaming), got '{speaker.GetType().Name}'.");
 
         using SpeakerVerifier verifier = SpeakerVerifier.Create(
             streamingEncoder,
@@ -279,7 +279,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
                             delayHint = new RenderDelayHint(aecMetrics.DelayMs, aecMetrics.TimestampTicks, IsStable: false);
                     }
 
-                    bool decisionEnabled = playbackNow && processedEnd >= scene.PlaybackActiveStartSample + (long)bargeInOpts.StartupGuardMs * SampleRate / 1000;
+                    bool decisionEnabled = playbackNow && processedEnd >= scene.PlaybackActiveStartSample + (long)bargeInOpts.StartupGuard.TotalMilliseconds * SampleRate / 1000;
                     bool echoLearning = playbackNow && (isPureEcho || processedEnd < scene.OracleSpeechOnsetSample);
                     _ = detector.Push(in duplex, delayHint, decisionEnabled, echoLearning, qualityObservationEnabled: playbackNow);
 
@@ -315,7 +315,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
                     {
                         BargeInDecision dtdDec = detector.GetRecentDecision(
                             TimeSpan.FromMilliseconds(BargeInTuning.DefaultActiveNearEndWindowMs),
-                            BargeInTuning.NormalizeMinDurationMs(bargeInOpts.MinDurationMs),
+                            BargeInTuning.NormalizeMinDurationMs((int)bargeInOpts.MinDuration.TotalMilliseconds),
                             bargeInOpts.MinRms);
                         if (dtdDec.Action == BargeInAction.Interrupt)
                             dtdInterrupted = true;
@@ -650,7 +650,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
             System.Text.Json.JsonElement root = doc.RootElement;
             if (root.TryGetProperty("speaker_embedding_dim", out var dimEl)
                 && TryReadJsonInt(dimEl, out int dim)
-                && dim != speaker.EmbeddingSize)
+                && dim != speaker.EmbeddingDimension)
             {
                 return false;
             }

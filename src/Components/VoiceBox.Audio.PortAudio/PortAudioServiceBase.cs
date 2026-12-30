@@ -41,10 +41,10 @@ namespace VoiceBox.Audio.PortAudio
             _portAudioReferenceAcquired = true;
         }
 
-        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false)
+        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool includeAllBackends = false)
         {
             CheckDisposed();
-            IAudioDeviceEnumtor deviceEnumtor = enumAllDevices ? new AllHostApiAudioDeviceEnumtor() : new DefaultHostApiAudioDeviceEnumtor();
+            IAudioDeviceEnumtor deviceEnumtor = includeAllBackends ? new AllHostApiAudioDeviceEnumtor() : new DefaultHostApiAudioDeviceEnumtor();
             return deviceEnumtor.ListAudioDevices(deviceType);
         }
 

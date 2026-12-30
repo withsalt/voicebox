@@ -13,17 +13,17 @@ namespace VoiceBox.Core.Services.AudioService.Models
         /// <summary>
         /// 当前队列大小
         /// </summary>
-        public int CurrentQueueSize { get; }
+        public int QueueSize { get; }
 
         /// <summary>
         /// 最大队列大小
         /// </summary>
         public int MaxQueueSize { get; }
 
-        public AudioQueueOverflowEventArgs(int droppedSamples, int currentQueueSize, int maxQueueSize)
+        public AudioQueueOverflowEventArgs(int droppedSamples, int queueSize, int maxQueueSize)
         {
             DroppedSamples = droppedSamples;
-            CurrentQueueSize = currentQueueSize;
+            QueueSize = queueSize;
             MaxQueueSize = maxQueueSize;
         }
     }

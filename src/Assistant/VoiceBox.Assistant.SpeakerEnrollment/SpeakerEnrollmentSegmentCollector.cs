@@ -7,7 +7,7 @@ namespace VoiceBox.Assistant.SpeakerEnrollment;
 
 /// <summary>
 /// Collects one enrollment segment from the identity tap by buffering contiguous PCM keyed by
-/// <see cref="CaptureRange"/> and aligning frame-level VAD <c>OnProbability</c> observations
+/// <see cref="CaptureRange"/> and aligning frame-level VAD <c>ProbabilityUpdated</c> observations
 /// onto exact sample offsets. Retryable capture failures (discontinuity, missing double-talk render)
 /// complete normally with <see cref="Capture.FailureReason"/> instead of throwing exceptions.
 /// </summary>

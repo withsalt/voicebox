@@ -5,7 +5,7 @@ using VoiceBox.Core.Services.TTSService.Models;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 
-internal sealed class BenchmarkStubTtsService : IStreamTTSService
+internal sealed class BenchmarkStubTtsService : IStreamingTtsService
 {
     private readonly bool _holdPlayback;
     private TaskCompletionSource _release = CompletedRelease();
@@ -27,7 +27,7 @@ internal sealed class BenchmarkStubTtsService : IStreamTTSService
 
     public TtsVoice? GetDefaultVoice() => new() { Name = "benchmark" };
 
-    public Task<TtsResult> GetAudioAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
+    public Task<TtsResult> SynthesizeAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         return Task.FromResult(new TtsResult
@@ -39,7 +39,7 @@ internal sealed class BenchmarkStubTtsService : IStreamTTSService
         });
     }
 
-    public async IAsyncEnumerable<TtsAudioChunk> GetStreamAudioAsync(
+    public async IAsyncEnumerable<TtsAudioChunk> SynthesizeStreamAsync(
         string text,
         TtsSynthesisOptions? options = null,
         [EnumeratorCancellation] CancellationToken ct = default)

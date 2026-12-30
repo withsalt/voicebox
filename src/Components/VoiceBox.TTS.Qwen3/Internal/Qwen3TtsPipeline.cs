@@ -13,7 +13,7 @@ namespace VoiceBox.TTS.Qwen3.Internal
     /// </summary>
     internal sealed class Qwen3TtsPipeline : IDisposable
     {
-        private readonly Qwen3TTSOptions _options;
+        private readonly Qwen3TtsOptions _options;
         private readonly ILogger? _logger;
         private readonly Qwen3ModelConfig _cfg;
         private readonly EmbeddingStore _store;
@@ -34,7 +34,7 @@ namespace VoiceBox.TTS.Qwen3.Internal
         public int Channels => 1;
         public string DefaultVoiceName { get; }
 
-        public Qwen3TtsPipeline(Qwen3TTSOptions options, ILogger? logger)
+        public Qwen3TtsPipeline(Qwen3TtsOptions options, ILogger? logger)
         {
             _options = options;
             _logger = logger;
@@ -64,7 +64,7 @@ namespace VoiceBox.TTS.Qwen3.Internal
                 // Codec is fp32 either way. CUDA is the default when the main EP is CUDA; CPU remains
                 // available for low-VRAM/debug fallback.
                 bool codecOnCuda = options.ExecutionProvider == OnnxExecutionProvider.Cuda;
-                codecSo = codecOnCuda ? OnnxSessionFactory.Create(options) : OnnxSessionFactory.CreateCpu(options.ThreadsNum);
+                codecSo = codecOnCuda ? OnnxSessionFactory.Create(options) : OnnxSessionFactory.CreateCpu(options.ThreadCount);
                 // Talker keeps its growing KV in VRAM via IO-binding on CUDA (no per-frame KV copy).
                 bool talkerIoBinding = options.ExecutionProvider == OnnxExecutionProvider.Cuda;
                 talker = new TalkerDecoder(Path.Combine(options.ModelPath, "talker.onnx"), so, _cfg, talkerIoBinding, options.GpuDeviceId);

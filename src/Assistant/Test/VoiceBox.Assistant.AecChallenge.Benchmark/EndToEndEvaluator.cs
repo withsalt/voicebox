@@ -42,7 +42,7 @@ internal sealed class EndToEndEvaluator : IDisposable
 
     private readonly EndToEndOptions _options;
     private readonly EvaluationDatasetManifest _manifest;
-    private readonly VoxCPMTTSService _synthesizer;
+    private readonly VoxCPMTtsService _synthesizer;
     private readonly Dictionary<string, TtsResult> _ttsCache = new(StringComparer.Ordinal);
     private readonly BenchmarkTimeProvider _timeProvider = new();
     private readonly WebRtcApmService _mainAec;
@@ -61,13 +61,13 @@ internal sealed class EndToEndEvaluator : IDisposable
         _options = options;
         _manifest = EvaluationDatasetManifest.Load(options.DatasetRoot);
 
-        _synthesizer = new VoxCPMTTSService(Options.Create(new VoxCPMTTSOptions
+        _synthesizer = new VoxCPMTtsService(Options.Create(new VoxCPMTtsOptions
         {
             ModelPath = options.TtsModelPath,
             ExecutionProvider = options.TtsExecutionProvider,
             DefaultVoice = options.TtsVoice,
             DefaultSeed = 23,
-            MaxLen = 220,
+            MaxTokenLength = 220,
         }));
 
         // Force the output format before constructing the Assistant service graph.
@@ -109,22 +109,22 @@ internal sealed class EndToEndEvaluator : IDisposable
             SampleRate = EvaluationOptions.TargetSampleRate,
             ChannelCount = 1,
             ExecutionProvider = options.ExecutionProvider,
-            ThreadsNum = 1,
+            ThreadCount = 1,
             SpeechThreshold = 0.9f,
         };
         if (!string.IsNullOrWhiteSpace(options.VadModelDirectory))
         {
-            vadOptions.VADModelPath = Path.Combine(options.VadModelDirectory, "fireredvad_stream_vad_with_cache.onnx");
-            vadOptions.CMVNPath = Path.Combine(options.VadModelDirectory, "cmvn.ark");
+            vadOptions.ModelPath = Path.Combine(options.VadModelDirectory, "fireredvad_stream_vad_with_cache.onnx");
+            vadOptions.CmvnPath = Path.Combine(options.VadModelDirectory, "cmvn.ark");
         }
-        _vad = new BootstrapThenRealVadService(new FireRedVoiceActivityDetectService(Options.Create(vadOptions)));
-        IStreamASRService realAsr = new Qwen3ASRService(
-            Options.Create(new Qwen3ASROptions
+        _vad = new BootstrapThenRealVadService(new FireRedVadService(Options.Create(vadOptions)));
+        IStreamingAsrService realAsr = new Qwen3AsrService(
+            Options.Create(new Qwen3AsrOptions
             {
                 ModelPath = options.AsrModelPath,
                 ExecutionProvider = options.ExecutionProvider,
                 ForceLanguage = "Chinese",
-                ChunkSizeSec = 2.0,
+                ChunkDuration = TimeSpan.FromSeconds(2.0),
                 MaxConcurrentSessions = 2,
                 MaxConcurrentInferences = 1,
             }));
@@ -137,16 +137,16 @@ internal sealed class EndToEndEvaluator : IDisposable
                 services.AddSingleton<IAudioRecordService>(_audio);
                 services.AddSingleton<IAudioPlayService>(_audio);
                 services.AddSingleton<IAcousticEchoCancellationService>(_clockedMainAec);
-                services.AddSingleton<IVoiceActivityDetectService>(_vad);
-                services.AddSingleton<IStreamASRService>(_asr);
-                services.AddSingleton<IStreamLLMService>(_llm);
-                services.AddSingleton<IStreamTTSService>(_tts);
+                services.AddSingleton<IVoiceActivityDetectionService>(_vad);
+                services.AddSingleton<IStreamingAsrService>(_asr);
+                services.AddSingleton<IStreamingLlmService>(_llm);
+                services.AddSingleton<IStreamingTtsService>(_tts);
             });
         if (!string.IsNullOrWhiteSpace(options.SpeakerModelDir))
         {
             serviceManager.AddCampPlusSpeakerService(speaker =>
             {
-                speaker.ModelDir = options.SpeakerModelDir;
+                speaker.ModelDirectory = options.SpeakerModelDir;
                 speaker.SampleRate = EvaluationOptions.TargetSampleRate;
                 speaker.ChannelCount = 1;
                 speaker.WindowMs = 500;
@@ -157,7 +157,7 @@ internal sealed class EndToEndEvaluator : IDisposable
         }
 
         _services = (AudioServiceManager)serviceManager.Build();
-        _speaker = string.IsNullOrWhiteSpace(options.SpeakerModelDir) ? null : _services.GetSpeakerServiceInstance();
+        _speaker = string.IsNullOrWhiteSpace(options.SpeakerModelDir) ? null : _services.GetSpeakerService();
     }
 
     public async Task<EndToEndCaseResult> EvaluateAsync(PreparedEndToEndCase testCase, CancellationToken cancellationToken)
@@ -214,7 +214,7 @@ internal sealed class EndToEndEvaluator : IDisposable
             .UseAsr(_asr)
             .UseConversation(conversationFactory)
             .UseTts(_tts)
-            .AddAcousticMetricsSource(_clockedMainAec)
+            .AddAcousticMetrics(_clockedMainAec)
             .AddBargeIn(new WebRtcAec3DelayEstimatorFactory());
         if (_speaker is not null)
             builder.AddSpeakerVerification(_speaker);
@@ -222,16 +222,16 @@ internal sealed class EndToEndEvaluator : IDisposable
         SpeakerPurposeSet? purposes = _speaker is null ? null : new SpeakerPurposeSet(Wakeup: false, BargeInCommand: true, SingleTalk: false);
         using var assistant = builder.BuildForBenchmark(_timeProvider, probe, speakerPurposesOverride: purposes);
 
-        var terminal = new TaskCompletionSource<BargeInValidationEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-        BargeInValidationEventArgs? heard = null;
-        BargeInValidationEventArgs? timeoutAcceptance = null;
+        var terminal = new TaskCompletionSource<BargeInStateChangedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        BargeInStateChangedEventArgs? heard = null;
+        BargeInStateChangedEventArgs? timeoutAcceptance = null;
         string? recognizedFromUserSpoke = null;
         AssistantFaultedEventArgs? assistantFault = null;
         long heardSample = -1;
         bool asrTimedOut = false;
         try
         {
-            assistant.BargeInValidation += OnValidation;
+            assistant.BargeInStateChanged += OnValidation;
             assistant.UserSpoke += OnUserSpoke;
             assistant.Faulted += OnFaulted;
             await assistant.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -257,8 +257,8 @@ internal sealed class EndToEndEvaluator : IDisposable
                 nearRirSamples,
                 noiseSamples,
                 testCase.CallbackSamples,
-                assistantOptions!.BargeIn.StartupGuardMs,
-                assistantOptions.BargeIn.MinDurationMs,
+                (int)assistantOptions!.BargeIn.StartupGuard.TotalMilliseconds,
+                (int)assistantOptions.BargeIn.MinDuration.TotalMilliseconds,
                 // Noise recorded in the case's own room already carries that room's acoustics;
                 // convolving it again would double-reverberate it. Only geometry-less external
                 // sources need spatializing.
@@ -351,7 +351,7 @@ internal sealed class EndToEndEvaluator : IDisposable
                 }
             }
 
-            BargeInValidationEventArgs? outcome = terminal.Task.IsCompletedSuccessfully ? terminal.Task.Result : null;
+            BargeInStateChangedEventArgs? outcome = terminal.Task.IsCompletedSuccessfully ? terminal.Task.Result : null;
             BargeInDecision? probeDecision = probe.GetSnapshot().AcceptedDecision;
             string recognized = recognizedFromUserSpoke ?? string.Empty;
             string reference = PreparedSpeechTranscript.ResolvePreparedReference(_manifest, testCase, speech);
@@ -441,7 +441,7 @@ internal sealed class EndToEndEvaluator : IDisposable
                 RecognizedText = recognized,
                 Heard = heard is not null,
                 EarlyFalseTrigger = earlyFalseTrigger,
-                Accepted = outcome?.Kind == BargeInValidationKind.Accepted,
+                Accepted = outcome?.Stage == BargeInStage.Accepted,
                 Rejected = false,
                 PlaybackDucked = _audio.PlaybackDuckCapturePosition >= 0,
                 PlaybackStopped = _audio.PlaybackClearCapturePosition >= 0,
@@ -577,7 +577,7 @@ internal sealed class EndToEndEvaluator : IDisposable
         }
         finally
         {
-            assistant.BargeInValidation -= OnValidation;
+            assistant.BargeInStateChanged -= OnValidation;
             assistant.UserSpoke -= OnUserSpoke;
             assistant.Faulted -= OnFaulted;
             _tts.ReleaseCase();
@@ -593,9 +593,9 @@ internal sealed class EndToEndEvaluator : IDisposable
         void OnFaulted(object? sender, AssistantFaultedEventArgs args)
             => Interlocked.CompareExchange(ref assistantFault, args, null);
 
-        void OnValidation(object? sender, BargeInValidationEventArgs args)
+        void OnValidation(object? sender, BargeInStateChangedEventArgs args)
         {
-            if (args.Kind == BargeInValidationKind.Heard && heard is null)
+            if (args.Stage == BargeInStage.Heard && heard is null)
             {
                 heard = args;
                 heardSample = _audio.CurrentCaptureSamplePosition;
@@ -604,7 +604,7 @@ internal sealed class EndToEndEvaluator : IDisposable
             // KWS on); it is issued before any recognition text exists. The whole-utterance
             // transcript follows through UserSpoke, or the turn ends without a response. Do not
             // let the stop event make the evaluator score an empty transcript.
-            if (args.Kind == BargeInValidationKind.Accepted)
+            if (args.Stage == BargeInStage.Accepted)
             {
                 timeoutAcceptance ??= args;
                 if (!testCase.OracleExpectAccepted)
@@ -636,7 +636,7 @@ internal sealed class EndToEndEvaluator : IDisposable
     {
         if (_ttsCache.TryGetValue(prompt, out TtsResult? cached))
             return cached;
-        TtsResult result = await _synthesizer.GetAudioAsync(
+        TtsResult result = await _synthesizer.SynthesizeAsync(
             prompt,
             new TtsSynthesisOptions
             {

@@ -19,7 +19,7 @@ namespace VoiceBox.Speaker.Streaming;
 /// utterance embedding extraction.
 /// Thread-safe: ONNX invocations are serialized internally; pure FBank/head projection is lock-free.
 /// </summary>
-public sealed class StreamingSpeakerService : IStreamSpeakerService
+public sealed class StreamingSpeakerService : IStreamingSpeakerService
 {
     private const string EncoderFileName = "stream_sv_encoder.onnx";
     private const string HeadFileName = "stream_sv_head.bin";
@@ -78,7 +78,7 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
         string cohortPath = Path.Combine(modelDir, CohortFileName);
 
         _config = StreamingSpeakerModelConfig.Load(configPath);
-        _head = StreamingSpeakerHeadProjector.Load(headPath, _config.FrameEmbeddingDim, _config.EmbeddingSize, _config.FeatureDim);
+        _head = StreamingSpeakerHeadProjector.Load(headPath, _config.FrameEmbeddingDimension, _config.EmbeddingDimension, _config.FeatureDimension);
         _fbank = new StatelessKaldiFbank();
         StreamingSpeakerOnnxRunner? runner = null;
         try
@@ -98,22 +98,22 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
         _chunkSamples = checked(opt.ChunkMs * _config.SampleRate / 1000);
         _playbackChunkSamples = checked(opt.PlaybackChunkMs * _config.SampleRate / 1000);
         _minEnrollSamples = checked(opt.MinEnrollMs * _config.SampleRate / 1000);
-        _standaloneState = new StreamingSpeakerState(_config.CacheFloats);
+        _standaloneState = new StreamingSpeakerState(_config.CacheFloatCount);
 
         _logger.LogInformation(
-            "Streaming speaker loaded: id={ModelId}, variant={Variant}, dim={Dim}, cache={CacheFloats}, chunk={ChunkMs}ms/{PlaybackChunkMs}ms, digest={Digest}",
+            "Streaming speaker loaded: id={ModelId}, variant={Variant}, dim={Dim}, cache={CacheFloatCount}, chunk={ChunkMs}ms/{PlaybackChunkMs}ms, digest={Digest}",
             _config.ModelId,
             _config.Variant,
-            _config.EmbeddingSize,
-            _config.CacheFloats,
+            _config.EmbeddingDimension,
+            _config.CacheFloatCount,
             opt.ChunkMs,
             opt.PlaybackChunkMs,
             _modelDigest[..12]);
     }
 
-    public event EventHandler<SpeakerEventArgs>? OnResult;
+    public event EventHandler<SpeakerEventArgs>? SpeakerVerified;
 
-    public int EmbeddingSize => _config.EmbeddingSize;
+    public int EmbeddingDimension => _config.EmbeddingDimension;
     public int SampleRate => _config.SampleRate;
     public float Threshold => _threshold;
     public int StreamingWindowSamples => _chunkSamples;
@@ -121,9 +121,9 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
     public string? ModelId => _config.ModelId;
     public string? ModelDigest => _modelDigest;
     public string? CohortPath => _cohortPath;
-    public int FeatureDim => _config.FeatureDim;
-    public int FrameEmbeddingDim => _config.FrameEmbeddingDim;
-    public int CacheFloats => _config.CacheFloats;
+    public int FeatureDimension => _config.FeatureDimension;
+    public int FrameEmbeddingDimension => _config.FrameEmbeddingDimension;
+    public int CacheFloatCount => _config.CacheFloatCount;
     public int FrameLengthSamples => StatelessKaldiFbank.FrameLength;
     public int FrameShiftSamples => StatelessKaldiFbank.FrameShift;
     public int StepSamples => _config.StepSamples;
@@ -139,20 +139,17 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
     public IStreamingSpeakerState CreateState()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        return new StreamingSpeakerState(_config.CacheFloats);
+        return new StreamingSpeakerState(_config.CacheFloatCount);
     }
 
     public int ProcessChunk(
         ReadOnlySpan<float> pcmSamples,
         IStreamingSpeakerState state,
-        Span<float> dstH,
-        Span<float> dstW,
-        Span<float> dstQ,
-        Span<float> dstStepRms,
+        StreamingSpeakerChunkOutput output,
         ReadOnlySpan<float> deviceResidualPrior = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (state is not StreamingSpeakerState s || s.CacheFloats != _config.CacheFloats)
+        if (state is not StreamingSpeakerState s || s.CacheFloatCount != _config.CacheFloatCount)
             throw new ArgumentException("State must be created by this StreamingSpeakerService instance.", nameof(state));
 
         ReadOnlySpan<float> anchor = ResolveAnchor(deviceResidualPrior);
@@ -165,9 +162,9 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
         }
 
         int frames = steps * 2;
-        ValidateDestinations(steps, dstH, dstW, dstQ, dstStepRms);
+        ValidateDestinations(steps, output.FrameEmbeddings, output.AttentionWeights, output.QualityProbabilities, output.StepRms);
 
-        int fbLen = frames * _config.FeatureDim;
+        int fbLen = frames * _config.FeatureDimension;
         float[] fbankBuf = ArrayPool<float>.Shared.Rent(fbLen);
         bool appended = false;
         bool consumed = false;
@@ -175,12 +172,12 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
         {
             s.AppendPcm(pcmSamples);
             appended = true;
-            _fbank.ComputeNormalizedFrames(s.BufferedPcm, frames, anchor, _head.GlobalFbankStd, _config.CmvnStdFloor, _config.CmvnClamp, fbankBuf, dstStepRms);
+            _fbank.ComputeNormalizedFrames(s.BufferedPcm, frames, anchor, _head.GlobalFbankStd, _config.CmvnStdFloor, _config.CmvnClamp, fbankBuf, output.StepRms);
 
             lock (_onnxLock)
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-                _runner.RunSingle(fbankBuf.AsSpan(0, fbLen), frames, s.Cache, dstH, dstW, dstQ);
+                _runner.RunSingle(fbankBuf.AsSpan(0, fbLen), frames, s.Cache, output.FrameEmbeddings, output.AttentionWeights, output.QualityProbabilities);
             }
 
             s.ConsumeSteps(steps);
@@ -195,63 +192,68 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
         }
     }
 
-    public int ProcessDualChunkBatch2(
-        ReadOnlySpan<float> pcmStream0,
-        IStreamingSpeakerState state0,
-        ReadOnlySpan<float> pcmStream1,
-        IStreamingSpeakerState state1,
-        Span<float> dstH0,
-        Span<float> dstW0,
-        Span<float> dstQ0,
-        Span<float> dstStepRms0,
-        Span<float> dstH1,
-        Span<float> dstW1,
-        Span<float> dstQ1,
-        Span<float> dstStepRms1,
+    public int ProcessDualChunk(
+        ReadOnlySpan<float> primarySamples,
+        IStreamingSpeakerState primaryState,
+        ReadOnlySpan<float> secondarySamples,
+        IStreamingSpeakerState secondaryState,
+        StreamingSpeakerChunkOutput primaryOutput,
+        StreamingSpeakerChunkOutput secondaryOutput,
         ReadOnlySpan<float> deviceResidualPrior = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (state0 is not StreamingSpeakerState s0 || s0.CacheFloats != _config.CacheFloats)
-            throw new ArgumentException("state0 must be created by this StreamingSpeakerService instance.", nameof(state0));
-        if (state1 is not StreamingSpeakerState s1 || s1.CacheFloats != _config.CacheFloats)
-            throw new ArgumentException("state1 must be created by this StreamingSpeakerService instance.", nameof(state1));
+        if (primaryState is not StreamingSpeakerState s0 || s0.CacheFloatCount != _config.CacheFloatCount)
+            throw new ArgumentException("primaryState must be created by this StreamingSpeakerService instance.", nameof(primaryState));
+        if (secondaryState is not StreamingSpeakerState s1 || s1.CacheFloatCount != _config.CacheFloatCount)
+            throw new ArgumentException("secondaryState must be created by this StreamingSpeakerService instance.", nameof(secondaryState));
         if (ReferenceEquals(s0, s1))
-            throw new ArgumentException("state0 and state1 must be distinct streaming state instances.", nameof(state1));
+            throw new ArgumentException("primaryState and secondaryState must be distinct streaming state instances.", nameof(secondaryState));
 
         ReadOnlySpan<float> anchor = ResolveAnchor(deviceResidualPrior);
         int prevBuf0 = s0.BufferedSampleCount;
         int prevBuf1 = s1.BufferedSampleCount;
         int steps = Math.Min(
-            StatelessKaldiFbank.CountSteps(checked(prevBuf0 + pcmStream0.Length)),
-            StatelessKaldiFbank.CountSteps(checked(prevBuf1 + pcmStream1.Length)));
+            StatelessKaldiFbank.CountSteps(checked(prevBuf0 + primarySamples.Length)),
+            StatelessKaldiFbank.CountSteps(checked(prevBuf1 + secondarySamples.Length)));
         if (steps <= 0)
         {
-            s0.AppendPcm(pcmStream0);
-            s1.AppendPcm(pcmStream1);
+            s0.AppendPcm(primarySamples);
+            s1.AppendPcm(secondarySamples);
             return 0;
         }
 
         int frames = steps * 2;
-        ValidateDestinations(steps, dstH0, dstW0, dstQ0, dstStepRms0);
-        ValidateDestinations(steps, dstH1, dstW1, dstQ1, dstStepRms1);
+        ValidateDestinations(steps, primaryOutput.FrameEmbeddings, primaryOutput.AttentionWeights, primaryOutput.QualityProbabilities, primaryOutput.StepRms);
+        ValidateDestinations(steps, secondaryOutput.FrameEmbeddings, secondaryOutput.AttentionWeights, secondaryOutput.QualityProbabilities, secondaryOutput.StepRms);
 
-        int fbLen = frames * _config.FeatureDim;
+        int fbLen = frames * _config.FeatureDimension;
         float[] fb0 = ArrayPool<float>.Shared.Rent(fbLen);
         float[] fb1 = ArrayPool<float>.Shared.Rent(fbLen);
         bool appended = false;
         bool consumed = false;
         try
         {
-            s0.AppendPcm(pcmStream0);
-            s1.AppendPcm(pcmStream1);
+            s0.AppendPcm(primarySamples);
+            s1.AppendPcm(secondarySamples);
             appended = true;
-            _fbank.ComputeNormalizedFrames(s0.BufferedPcm, frames, anchor, _head.GlobalFbankStd, _config.CmvnStdFloor, _config.CmvnClamp, fb0, dstStepRms0);
-            _fbank.ComputeNormalizedFrames(s1.BufferedPcm, frames, anchor, _head.GlobalFbankStd, _config.CmvnStdFloor, _config.CmvnClamp, fb1, dstStepRms1);
+            _fbank.ComputeNormalizedFrames(s0.BufferedPcm, frames, anchor, _head.GlobalFbankStd, _config.CmvnStdFloor, _config.CmvnClamp, fb0, primaryOutput.StepRms);
+            _fbank.ComputeNormalizedFrames(s1.BufferedPcm, frames, anchor, _head.GlobalFbankStd, _config.CmvnStdFloor, _config.CmvnClamp, fb1, secondaryOutput.StepRms);
 
             lock (_onnxLock)
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-                _runner.RunBatch2(fb0.AsSpan(0, fbLen), fb1.AsSpan(0, fbLen), frames, s0.Cache, s1.Cache, dstH0, dstW0, dstQ0, dstH1, dstW1, dstQ1);
+                _runner.RunBatch2(
+                    fb0.AsSpan(0, fbLen),
+                    fb1.AsSpan(0, fbLen),
+                    frames,
+                    s0.Cache,
+                    s1.Cache,
+                    primaryOutput.FrameEmbeddings,
+                    primaryOutput.AttentionWeights,
+                    primaryOutput.QualityProbabilities,
+                    secondaryOutput.FrameEmbeddings,
+                    secondaryOutput.AttentionWeights,
+                    secondaryOutput.QualityProbabilities);
             }
 
             s0.ConsumeSteps(steps);
@@ -291,26 +293,26 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
 
         ReadOnlySpan<float> anchor = ResolveAnchor(deviceResidualPrior);
         int frames = steps * 2;
-        int fbLen = checked(frames * _config.FeatureDim);
-        int hwLen = checked(steps * _config.FrameEmbeddingDim);
+        int fbLen = checked(frames * _config.FeatureDimension);
+        int hwLen = checked(steps * _config.FrameEmbeddingDimension);
 
         float[] fbBuf = ArrayPool<float>.Shared.Rent(fbLen);
         float[] hBuf = ArrayPool<float>.Shared.Rent(hwLen);
         float[] wBuf = ArrayPool<float>.Shared.Rent(hwLen);
         float[] qBuf = ArrayPool<float>.Shared.Rent(steps);
-        float[] cacheBuf = ArrayPool<float>.Shared.Rent(_config.CacheFloats);
+        float[] cacheBuf = ArrayPool<float>.Shared.Rent(_config.CacheFloatCount);
         try
         {
-            cacheBuf.AsSpan(0, _config.CacheFloats).Clear();
+            cacheBuf.AsSpan(0, _config.CacheFloatCount).Clear();
             _fbank.ComputeNormalizedFrames(pcmSamples, frames, anchor, _head.GlobalFbankStd, _config.CmvnStdFloor, _config.CmvnClamp, fbBuf, Span<float>.Empty);
 
             lock (_onnxLock)
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-                _runner.RunSingle(fbBuf.AsSpan(0, fbLen), frames, cacheBuf.AsSpan(0, _config.CacheFloats), hBuf, wBuf, qBuf);
+                _runner.RunSingle(fbBuf.AsSpan(0, fbLen), frames, cacheBuf.AsSpan(0, _config.CacheFloatCount), hBuf, wBuf, qBuf);
             }
 
-            var embedding = new float[_config.EmbeddingSize];
+            var embedding = new float[_config.EmbeddingDimension];
             ReadOnlySpan<float> mask = activeStepMask.IsEmpty ? ReadOnlySpan<float>.Empty : activeStepMask.Slice(0, steps);
             if (!_head.PoolAndProject(hBuf, wBuf, steps, mask, _config.AttentionUniformFloor, embedding))
                 throw new ArgumentException("Audio produced a non-finite or degenerate speaker embedding.", nameof(pcmSamples));
@@ -400,16 +402,17 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
                 return;
             }
 
-            float[] h = ArrayPool<float>.Shared.Rent(maxSteps * _config.FrameEmbeddingDim);
-            float[] w = ArrayPool<float>.Shared.Rent(maxSteps * _config.FrameEmbeddingDim);
+            float[] h = ArrayPool<float>.Shared.Rent(maxSteps * _config.FrameEmbeddingDimension);
+            float[] w = ArrayPool<float>.Shared.Rent(maxSteps * _config.FrameEmbeddingDimension);
             float[] q = ArrayPool<float>.Shared.Rent(maxSteps);
             float[] rms = ArrayPool<float>.Shared.Rent(maxSteps);
             try
             {
-                int emitted = ProcessChunk(samples, _standaloneState, h, w, q, rms);
-                if (emitted > 0 && OnResult is not null)
+                var output = new StreamingSpeakerChunkOutput(h, w, q, rms);
+                int emitted = ProcessChunk(samples, _standaloneState, output);
+                if (emitted > 0 && SpeakerVerified is not null)
                 {
-                    var emb = new float[_config.EmbeddingSize];
+                    var emb = new float[_config.EmbeddingDimension];
                     if (_head.PoolAndProject(h, w, emitted, ReadOnlySpan<float>.Empty, _config.AttentionUniformFloor, emb))
                     {
                         string? best = null;
@@ -443,7 +446,7 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
         }
 
         if (eventArgs is not null)
-            OnResult?.Invoke(this, eventArgs);
+            SpeakerVerified?.Invoke(this, eventArgs);
     }
 
     public void Reset()
@@ -466,7 +469,7 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
         {
             _standaloneState.Dispose();
             _profiles.Clear();
-            OnResult = null;
+            SpeakerVerified = null;
         }
     }
 
@@ -474,10 +477,10 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
     {
         if (deviceResidualPrior.IsEmpty)
             return _head.GlobalFbankMean;
-        if (deviceResidualPrior.Length != _config.FeatureDim)
+        if (deviceResidualPrior.Length != _config.FeatureDimension)
         {
             throw new ArgumentException(
-                $"deviceResidualPrior length {deviceResidualPrior.Length} != expected {_config.FeatureDim}.",
+                $"deviceResidualPrior length {deviceResidualPrior.Length} != expected {_config.FeatureDimension}.",
                 nameof(deviceResidualPrior));
         }
         return deviceResidualPrior;
@@ -485,7 +488,7 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
 
     private void ValidateDestinations(int steps, Span<float> dstH, Span<float> dstW, Span<float> dstQ, Span<float> dstStepRms)
     {
-        int hwReq = checked(steps * _config.FrameEmbeddingDim);
+        int hwReq = checked(steps * _config.FrameEmbeddingDimension);
         if (dstH.Length < hwReq)
             throw new ArgumentException($"dstH length {dstH.Length} < required {hwReq}.", nameof(dstH));
         if (dstW.Length < hwReq)
@@ -523,16 +526,16 @@ public sealed class StreamingSpeakerService : IStreamSpeakerService
 
     private static string ResolveModelDir(StreamingSpeakerOptions options)
     {
-        if (!string.IsNullOrWhiteSpace(options.ModelDir))
+        if (!string.IsNullOrWhiteSpace(options.ModelDirectory))
         {
-            if (!Directory.Exists(options.ModelDir))
-                throw new DirectoryNotFoundException($"Streaming speaker model directory not found: {options.ModelDir}");
-            return options.ModelDir;
+            if (!Directory.Exists(options.ModelDirectory))
+                throw new DirectoryNotFoundException($"Streaming speaker model directory not found: {options.ModelDirectory}");
+            return options.ModelDirectory;
         }
 
         string dir = Path.Combine(AppContext.BaseDirectory, "runtimes", "models", "speaker", "streaming");
         if (!Directory.Exists(dir))
-            throw new DirectoryNotFoundException($"Built-in streaming speaker model not found at '{dir}'. Set StreamingSpeakerOptions.ModelDir.");
+            throw new DirectoryNotFoundException($"Built-in streaming speaker model not found at '{dir}'. Set StreamingSpeakerOptions.ModelDirectory.");
         return dir;
     }
 }

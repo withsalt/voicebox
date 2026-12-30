@@ -59,11 +59,11 @@ namespace SherpaOnnxKwsDemo
                 KeywordsThreshold = 0.20f,
                 KeywordsScore = 3.0f,
                 MaxActivePaths = 8,
-                NumTrailingBlanks = 1,
+                TrailingBlankCount = 1,
                 DebounceMs = 800,
                 ConfusionVariants = KwsConfusionVariants.None,
                 ExecutionProvider = OnnxExecutionProvider.Cpu,
-                ThreadsNum = 2,
+                ThreadCount = 2,
             };
 
             // 使用 AddKeywordWithVariants 注册「主关键词 + 发音变体」: 命中任一变体都上报 "叮当叮当"。
@@ -102,7 +102,7 @@ namespace SherpaOnnxKwsDemo
             using var service = new SherpaOnnxKwsService(ioptions, lf.CreateLogger<SherpaOnnxKwsService>());
 
             int hits = 0;
-            service.OnWakeup += (_, e) =>
+            service.WakeupDetected += (_, e) =>
             {
                 hits++;
                 Console.WriteLine($">>> [#{hits}] 命中: keyword={e.Keyword} score={e.Score}% threshold={e.Threshold}% t={e.StartTimeMs}ms duration={e.DurationMs}ms");
@@ -141,7 +141,7 @@ namespace SherpaOnnxKwsDemo
                     options.ChannelCount = 1;
                     options.SampleFormat = SampleFormat.Float32;
                 })
-                .AddDPDFNetDNRService(options =>
+                .AddDPDFNetDnrService(options =>
                 {
                     options.SampleRate = 16000;
                     options.ChannelCount = 1;
@@ -160,22 +160,22 @@ namespace SherpaOnnxKwsDemo
                     o.KeywordsThreshold = template.KeywordsThreshold;
                     o.KeywordsScore = template.KeywordsScore;
                     o.MaxActivePaths = template.MaxActivePaths;
-                    o.NumTrailingBlanks = template.NumTrailingBlanks;
+                    o.TrailingBlankCount = template.TrailingBlankCount;
                     o.DebounceMs = template.DebounceMs;
                     foreach (var k in template.Keywords) o.Keywords.Add(k);
                     o.ExecutionProvider = template.ExecutionProvider;
-                    o.ThreadsNum = template.ThreadsNum;
+                    o.ThreadCount = template.ThreadCount;
                     o.EmitImmediately = true;
                     o.ConfusionVariants = template.ConfusionVariants;
                 })
                 .Build();
 
-            using var record = audioManager.GetAudioRecordInstance();
-            using var dnr = audioManager.GetDNRServiceInstance();
-            using var wake = audioManager.GetWakeupServiceInstance();
+            using var record = audioManager.GetAudioRecordService();
+            using var dnr = audioManager.GetDnrService();
+            using var wake = audioManager.GetWakeupService();
 
             int hits = 0;
-            wake.OnWakeup += (_, e) =>
+            wake.WakeupDetected += (_, e) =>
             {
                 hits++;
                 Console.WriteLine($">>> [#{hits}] 命中: keyword={e.Keyword} score={e.Score}% threshold={e.Threshold}% t={e.StartTimeMs}ms");
@@ -183,7 +183,7 @@ namespace SherpaOnnxKwsDemo
 
             // 音频管道: 录音 → 降噪 → 唤醒词识别
             float[] audioBuffer = new float[16000]; // 1秒缓冲区
-            record.OnDataAvailable += audio =>
+            record.AudioCaptured += audio =>
             {
                 // 确保缓冲区足够大
                 if (audio.Length > audioBuffer.Length)

@@ -29,7 +29,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Internal
         }
 
         /// <summary>
-        /// 把 options 中通过 KeywordsFile + Keywords 提供的关键词全部编码成 EncodedKeyword 列表。
+        /// 把 options 中通过 KeywordsFilePath + Keywords 提供的关键词全部编码成 EncodedKeyword 列表。
         /// 任意一个关键词中包含 tokens.txt 中找不到的 token 时抛 <see cref="InvalidDataException"/>。
         /// </summary>
         public static List<EncodedKeyword> EncodeAll(SherpaOnnxKwsOptions options, SymbolTable symbols)
@@ -44,11 +44,11 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Internal
                 if (seenTokenIds.Add(string.Join(' ', ek.TokenIds))) encoded.Add(ek);
             }
 
-            if (!string.IsNullOrWhiteSpace(options.KeywordsFile))
+            if (!string.IsNullOrWhiteSpace(options.KeywordsFilePath))
             {
-                if (!File.Exists(options.KeywordsFile))
-                    throw new FileNotFoundException($"Keywords file not found: {options.KeywordsFile}", options.KeywordsFile);
-                foreach (var line in File.ReadAllLines(options.KeywordsFile))
+                if (!File.Exists(options.KeywordsFilePath))
+                    throw new FileNotFoundException($"Keywords file not found: {options.KeywordsFilePath}", options.KeywordsFilePath);
+                foreach (var line in File.ReadAllLines(options.KeywordsFilePath))
                 {
                     if (TryEncodeLine(line, symbols, options, out var ek)) AddUnique(ek);
                 }
@@ -100,7 +100,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Internal
             }
 
             if (encoded.Count == 0)
-                throw new InvalidOperationException("At least one keyword must be provided via KeywordsFile or AddKeyword().");
+                throw new InvalidOperationException("At least one keyword must be provided via KeywordsFilePath or AddKeyword().");
             return encoded;
         }
 

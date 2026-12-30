@@ -24,13 +24,13 @@ public sealed class ModelToolTests(ITestOutputHelper output)
         var tool = new LlmToolDefinition("get_stock", "查询商品的实时库存，sku 是商品编号。", schema, strict: true);
         var user = ChatMessage.User("请用库存工具查询商品 A17 的实时库存，得到结果后告诉我商品编号和件数。");
         string? protocol = Environment.GetEnvironmentVariable("VOICEBOX_LLAMA_TEST_PROTOCOL");
-        using var service = new LLamaSharpLLMService(Options.Create(new LLamaSharpLLMOptions
+        using var service = new LLamaSharpLlmService(Options.Create(new LLamaSharpLlmOptions
         {
             ModelPath = Environment.GetEnvironmentVariable("VOICEBOX_LLAMA_TEST_MODEL")!,
             ToolProtocol = string.IsNullOrWhiteSpace(protocol) ? null : Enum.Parse<LlamaToolProtocol>(protocol),
             ContextSize = 4096,
             MaxTokens = 256,
-            Threads = 6,
+            ThreadCount = 6,
             StreamChannelCapacity = 1,
         }));
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));

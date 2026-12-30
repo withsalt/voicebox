@@ -60,9 +60,9 @@ public sealed class AudioBufferPipelineRegressionTests
         var audioFormat = new AssistantAudioFormat(new AudioRecordInputAdapter(record), sampleRate, channels);
         var options = new VoiceAssistantOptions
         {
-            WakeupPreRollMs = wakeupPreRollMs,
-            ListeningMinDurationMs = listeningMinMs,
-            BargeIn = new VoiceAssistantBargeInOptions { MinDurationMs = bargeInMinMs },
+            Wakeup = new VoiceAssistantWakeupOptions { PreRoll = TimeSpan.FromMilliseconds(wakeupPreRollMs) },
+            ListeningMinDuration = TimeSpan.FromMilliseconds(listeningMinMs),
+            BargeIn = new VoiceAssistantBargeInOptions { MinDuration = TimeSpan.FromMilliseconds(bargeInMinMs) },
         };
 
         // Act
@@ -82,7 +82,7 @@ public sealed class AudioBufferPipelineRegressionTests
         var bargeInRuntime = BargeInRuntimeOptions.From(new VoiceAssistantBargeInOptions(), audioFormat, identityRequired: false, tuning: bargeInTuning);
         var options = new VoiceAssistantOptions
         {
-            Speaker = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 45_000 },
+            Speaker = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(45_000) },
         };
 
         // Act
@@ -114,7 +114,7 @@ public sealed class AudioBufferPipelineRegressionTests
         record.Options.SampleRate = 192_000;
         record.Options.ChannelCount = 8;
         var audioFormat = new AssistantAudioFormat(new AudioRecordInputAdapter(record), 192_000, 8);
-        var options = new VoiceAssistantOptions { WakeupPreRollMs = 2_000_000 };
+        var options = new VoiceAssistantOptions { Wakeup = new VoiceAssistantWakeupOptions { PreRoll = TimeSpan.FromMilliseconds(2_000_000) } };
 
         // Act & Assert
         Assert.Throws<ArgumentOutOfRangeException>(() =>
@@ -528,7 +528,7 @@ public sealed class AudioBufferPipelineRegressionTests
         using var wakeupGate = WakeupSessionGate.Create(
             wakeupService,
             audioFormat,
-            new VoiceAssistantOptions { WakeupPreRollMs = 500 },
+            new VoiceAssistantOptions { Wakeup = new VoiceAssistantWakeupOptions { PreRoll = TimeSpan.FromMilliseconds(500) } },
             speakerEvidence: null,
             TimeProvider.System,
             NullLogger.Instance);
@@ -702,12 +702,12 @@ public sealed class AudioBufferPipelineRegressionTests
             frontend.Output,
             new PlaybackStartupGuard(),
             NullLogger.Instance,
-            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackPrerollMs = 0, PlaybackTailBufferMs = 0 },
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackPreRoll = TimeSpan.Zero, PlaybackTailBuffer = TimeSpan.Zero },
             16000,
             1);
         using var playCts = new CancellationTokenSource();
         Task playbackLoop = playback.Start(playCts.Token);
-        _ = await playback.EnqueueSpeechAsync("播报中", SpeechPlaybackQueuePosition.Tail, CancellationToken.None);
+        _ = await playback.EnqueueSpeechAsync("播报中", SpeechQueuePosition.Tail, CancellationToken.None);
         await WaitUntilAsync(() => play.IsPlaying, TimeSpan.FromSeconds(5));
 
         var dtdDecision = new BargeInDecision(
@@ -741,7 +741,7 @@ public sealed class AudioBufferPipelineRegressionTests
             PlaybackRecognitionAudioLimitMs = 1000,
         };
         NearEndCoordinator nearEnd = NearEndCoordinator.Create(
-            new VoiceAssistantBargeInOptions { MinDurationMs = 100, MinRms = 0.01f, StartupGuardMs = 0 },
+            new VoiceAssistantBargeInOptions { MinDuration = TimeSpan.FromMilliseconds(100), MinRms = 0.01f, StartupGuard = TimeSpan.Zero },
             track,
             conversation,
             detector,
@@ -849,7 +849,7 @@ public sealed class AudioBufferPipelineRegressionTests
         using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
             .UseOptions(o =>
             {
-                o.ListeningMinDurationMs = 0;
+                o.ListeningMinDuration = TimeSpan.Zero;
                 o.ListeningMinRms = 0;
             })
             .UseAudio(record, play)
@@ -909,7 +909,7 @@ public sealed class AudioBufferPipelineRegressionTests
             frontend.Output,
             new PlaybackStartupGuard(),
             NullLogger.Instance,
-            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackPrerollMs = 0, PlaybackTailBufferMs = 0 },
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackPreRoll = TimeSpan.Zero, PlaybackTailBuffer = TimeSpan.Zero },
             16000,
             1);
         using var detector = new NoOpPlaybackBargeInDetector();
@@ -950,7 +950,7 @@ public sealed class AudioBufferPipelineRegressionTests
         // Arrange
         using var harness = new TestAssistantHarness(configureOptions: o =>
         {
-            o.ListeningMinDurationMs = 0;
+            o.ListeningMinDuration = TimeSpan.Zero;
             o.ListeningMinRms = 0;
         });
         harness.Asr.ResultText = "对齐成功";
@@ -994,7 +994,7 @@ public sealed class AudioBufferPipelineRegressionTests
         throw new TimeoutException($"Timed out after {timeout.TotalMilliseconds:F0}ms waiting for condition.");
     }
 
-    private sealed class RecordingControlledAsr : IStreamASRService
+    private sealed class RecordingControlledAsr : IStreamingAsrService
     {
         private readonly object _lock = new();
         private readonly Dictionary<string, List<float>> _samplesBySession = new(StringComparer.Ordinal);
@@ -1043,7 +1043,7 @@ public sealed class AudioBufferPipelineRegressionTests
             throw new TimeoutException($"Timed out waiting for {minCount} samples on session '{sessionId}'.");
         }
 
-        public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default) => AsyncEnumerable.Empty<AsrResult>();
+        public IAsyncEnumerable<AsrResult> StreamResultsAsync(string sessionId, CancellationToken ct = default) => AsyncEnumerable.Empty<AsrResult>();
 
         public async Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
         {
@@ -1059,7 +1059,7 @@ public sealed class AudioBufferPipelineRegressionTests
     }
 
     private sealed class BlockingFeedAsrService(TaskCompletionSource enteredFeed, TaskCompletionSource cancelCalled, ManualResetEventSlim allowReturn)
-        : IStreamASRService
+        : IStreamingAsrService
     {
         private int _calls;
 
@@ -1074,7 +1074,7 @@ public sealed class AudioBufferPipelineRegressionTests
             }
         }
 
-        public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default) => AsyncEnumerable.Empty<AsrResult>();
+        public IAsyncEnumerable<AsrResult> StreamResultsAsync(string sessionId, CancellationToken ct = default) => AsyncEnumerable.Empty<AsrResult>();
 
         public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
             => Task.FromResult<AsrResult?>(new AsrResult { Text = "ok" });
@@ -1088,7 +1088,7 @@ public sealed class AudioBufferPipelineRegressionTests
         public void Dispose() { }
     }
 
-    private sealed class StrictContiguityThrowingOnceVad : IVoiceActivityDetectService
+    private sealed class StrictContiguityThrowingOnceVad : IVoiceActivityDetectionService
     {
         private bool _hasTimeline;
         private long _streamEpoch;
@@ -1098,10 +1098,10 @@ public sealed class AudioBufferPipelineRegressionTests
         public int ResetCount { get; private set; }
         public int SuccessfulPredicts { get; private set; }
 
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted { add { } remove { } }
-        public event EventHandler<VadSpeechEventArgs>? OnSpeaking { add { } remove { } }
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded { add { } remove { } }
-        public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? SpeechStarted { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? Speaking { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? SpeechEnded { add { } remove { } }
+        public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated { add { } remove { } }
 
         public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
@@ -1132,7 +1132,7 @@ public sealed class AudioBufferPipelineRegressionTests
         public void Dispose() { }
     }
 
-    private sealed class RecordingSegmentsVad : IVoiceActivityDetectService
+    private sealed class RecordingSegmentsVad : IVoiceActivityDetectionService
     {
         private readonly object _sync = new();
         private readonly List<AudioSegment> _segments = [];
@@ -1144,10 +1144,10 @@ public sealed class AudioBufferPipelineRegressionTests
             get { lock (_sync) return _segments.ToArray(); }
         }
 
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted { add { } remove { } }
-        public event EventHandler<VadSpeechEventArgs>? OnSpeaking { add { } remove { } }
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded { add { } remove { } }
-        public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? SpeechStarted { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? Speaking { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? SpeechEnded { add { } remove { } }
+        public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated { add { } remove { } }
 
         public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {

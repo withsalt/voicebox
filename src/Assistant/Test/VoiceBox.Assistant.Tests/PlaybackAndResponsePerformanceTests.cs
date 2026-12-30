@@ -172,7 +172,7 @@ public sealed class PlaybackAndResponsePerformanceTests(ITestOutputHelper output
         public SampleFormat SampleFormat => SampleFormat.Float32;
         public AudioServiceState State => AudioServiceState.Active;
         public bool IsPlaying => false;
-        public int CurrentQueueSize => 0;
+        public int QueueSize => 0;
         public bool TryEnqueue(ReadOnlySpan<float> samples, out int droppedSamples)
         {
             EnqueuedSamples += samples.Length;

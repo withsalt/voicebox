@@ -1,13 +1,13 @@
 namespace VoiceBox.Core.Services.SpeakerService;
 
 /// <summary>
-/// Per-stream causal state handle for <see cref="IStreamSpeakerService"/>, encapsulating the
+/// Per-stream causal state handle for <see cref="IStreamingSpeakerService"/>, encapsulating the
 /// fixed-size FIR neural cache and the sub-step PCM frame tail without exposing mutable internals.
 /// </summary>
 public interface IStreamingSpeakerState : IDisposable
 {
     /// <summary>Total float elements held by the causal neural cache.</summary>
-    int CacheFloats { get; }
+    int CacheFloatCount { get; }
 
     /// <summary>Number of unconsumed PCM samples currently buffered before the next 20ms step.</summary>
     int BufferedSampleCount { get; }

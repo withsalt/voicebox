@@ -29,10 +29,10 @@ public sealed class DfsmnAecVadServiceTests
         var started = new List<VadSpeechEventArgs>();
         var speaking = new List<VadSpeechEventArgs>();
         var ended = new List<VadSpeechEventArgs>();
-        service.OnProbability += (_, e) => probabilities.Add(e);
-        service.OnSpeechStarted += (_, e) => started.Add(e);
-        service.OnSpeaking += (_, e) => speaking.Add(e);
-        service.OnSpeechEnded += (_, e) => ended.Add(e);
+        service.ProbabilityUpdated += (_, e) => probabilities.Add(e);
+        service.SpeechStarted += (_, e) => started.Add(e);
+        service.Speaking += (_, e) => speaking.Add(e);
+        service.SpeechEnded += (_, e) => ended.Add(e);
 
         // Feed enough input for 6 valid output hops (6 * 320 + 640 delay = 2560 samples).
         int totalInputSamples = 2560;
@@ -104,8 +104,8 @@ public sealed class DfsmnAecVadServiceTests
 
         var started = new List<AudioSegment>();
         var probSegments = new List<AudioSegment>();
-        service.OnSpeechStarted += (_, e) => started.Add(e.SpeechSegment);
-        service.OnProbability += (_, e) => probSegments.Add(e.Segment);
+        service.SpeechStarted += (_, e) => started.Add(e.SpeechSegment);
+        service.ProbabilityUpdated += (_, e) => probSegments.Add(e.Segment);
 
         float[] capture = new float[HopLength];
         float[] render = new float[HopLength];
@@ -133,7 +133,7 @@ public sealed class DfsmnAecVadServiceTests
     {
         var runner = new SequenceDfsmnRunner([1f, 1f, 1f, 1f]);
         using var service = CreateService(runner, minSpeechHops: 1);
-        service.OnProbability += (_, _) => { };
+        service.ProbabilityUpdated += (_, _) => { };
 
         float[] capture = new float[HopLength];
         float[] render = new float[HopLength];
@@ -149,7 +149,7 @@ public sealed class DfsmnAecVadServiceTests
     {
         var runner = new SequenceDfsmnRunner([1f, 1f]);
         using var service = CreateService(runner, minSpeechHops: 1);
-        service.OnProbability += (_, _) => { };
+        service.ProbabilityUpdated += (_, _) => { };
 
         float[] capture = new float[HopLength];
         float[] render = new float[HopLength];
@@ -161,7 +161,7 @@ public sealed class DfsmnAecVadServiceTests
 
         // Subsequent valid stream must work cleanly with zero cross-mode contamination.
         var probs = new List<AudioSegment>();
-        service.OnProbability += (_, e) => probs.Add(e.Segment);
+        service.ProbabilityUpdated += (_, e) => probs.Add(e.Segment);
         service.Process(capture, render, new AudioSegment(1, 0, 320));
         service.Process(capture, render, new AudioSegment(1, 320, 640));
         service.FeedAudio(new float[HopLength], new AudioSegment(1, 0, HopLength));
@@ -176,9 +176,9 @@ public sealed class DfsmnAecVadServiceTests
         using var service = CreateService(runner, minSpeechHops: 1, minSilenceHops: 2);
 
         var timeline = new List<string>();
-        service.OnProbability += (_, e) => timeline.Add($"prob:{e.Segment.StartSample}");
-        service.OnSpeechStarted += (_, e) => timeline.Add($"start:{e.SpeechSegment.StartSample}");
-        service.OnSpeaking += (_, e) => timeline.Add($"speak:{e.ChunkSegment.StartSample}");
+        service.ProbabilityUpdated += (_, e) => timeline.Add($"prob:{e.Segment.StartSample}");
+        service.SpeechStarted += (_, e) => timeline.Add($"start:{e.SpeechSegment.StartSample}");
+        service.Speaking += (_, e) => timeline.Add($"speak:{e.ChunkSegment.StartSample}");
 
         float[] capture = new float[HopLength];
         float[] render = new float[HopLength];
@@ -197,7 +197,7 @@ public sealed class DfsmnAecVadServiceTests
         var runner = new SequenceDfsmnRunner([1f, 1f]);
         using var service = CreateService(runner, minSpeechHops: 1);
         var probs = new List<AudioSegment>();
-        service.OnProbability += (_, e) => probs.Add(e.Segment);
+        service.ProbabilityUpdated += (_, e) => probs.Add(e.Segment);
 
         float[] capture = new float[HopLength];
         float[] render = new float[HopLength];
@@ -218,7 +218,7 @@ public sealed class DfsmnAecVadServiceTests
         var runner = new SequenceDfsmnRunner([1f, 1f, 1f, 1f]);
         using var service = CreateService(runner, minSpeechHops: 1);
         var probs = new List<AudioSegment>();
-        service.OnProbability += (_, e) => probs.Add(e.Segment);
+        service.ProbabilityUpdated += (_, e) => probs.Add(e.Segment);
 
         float[] capture = new float[HopLength];
         float[] render = new float[HopLength];
@@ -241,13 +241,13 @@ public sealed class DfsmnAecVadServiceTests
     public void Process_ProbabilityOnlyToSpeechTransition_UsesUnifiedSmootherWithoutDivergence()
     {
         // SmoothWindowHops = 3, Threshold = 0.55f: hops 1..3 = 1.0 (prob-only), hop 4 = 0.0 (speech attached).
-        // Unified smoother -> (1 + 1 + 0) / 3 = 0.667 >= 0.55 -> BOTH OnProbability.IsSpeech AND speech state machine agree!
+        // Unified smoother -> (1 + 1 + 0) / 3 = 0.667 >= 0.55 -> BOTH ProbabilityUpdated.IsSpeech AND speech state machine agree!
         var runner = new SequenceDfsmnRunner([1f, 1f, 1f, 0f]);
         using var service = CreateService(runner, smoothWindowHops: 3, minSpeechHops: 1, minSilenceHops: 2);
 
         var probs = new List<VadProbabilityEventArgs>();
         var started = new List<AudioSegment>();
-        service.OnProbability += (_, e) => probs.Add(e);
+        service.ProbabilityUpdated += (_, e) => probs.Add(e);
 
         float[] capture = new float[HopLength];
         float[] render = new float[HopLength];
@@ -255,7 +255,7 @@ public sealed class DfsmnAecVadServiceTests
             service.Process(capture, render, new AudioSegment(1, step * HopLength, (step + 1) * HopLength));
 
         // Attach speech subscriber AFTER hops 0..2 were enqueued as probability-only.
-        service.OnSpeechStarted += (_, e) => started.Add(e.SpeechSegment);
+        service.SpeechStarted += (_, e) => started.Add(e.SpeechSegment);
         service.FeedAudio(new float[3 * HopLength], new AudioSegment(1, 0, 3 * HopLength));
         Assert.Equal(3, probs.Count);
         Assert.Empty(started);
@@ -279,8 +279,8 @@ public sealed class DfsmnAecVadServiceTests
 
         var started = new List<AudioSegment>();
         var ended = new List<AudioSegment>();
-        service.OnSpeechStarted += (_, e) => started.Add(e.SpeechSegment);
-        service.OnSpeechEnded += (_, e) => ended.Add(e.SpeechSegment);
+        service.SpeechStarted += (_, e) => started.Add(e.SpeechSegment);
+        service.SpeechEnded += (_, e) => ended.Add(e.SpeechSegment);
 
         float[] capture = new float[HopLength];
         float[] render = new float[HopLength];
@@ -305,12 +305,12 @@ public sealed class DfsmnAecVadServiceTests
 
         int probCount = 0;
         int speechCount = 0;
-        service.OnProbability += (_, _) =>
+        service.ProbabilityUpdated += (_, _) =>
         {
             if (++probCount == 1)
                 service.ResetVad();
         };
-        service.OnSpeaking += (_, _) => speechCount++;
+        service.Speaking += (_, _) => speechCount++;
 
         float[] capture = new float[HopLength];
         float[] render = new float[HopLength];
@@ -325,7 +325,7 @@ public sealed class DfsmnAecVadServiceTests
         var runner2 = new SequenceDfsmnRunner([1f, 1f, 1f]);
         var disposableService = CreateService(runner2, minSpeechHops: 1);
         int disposedProbs = 0;
-        disposableService.OnProbability += (_, _) =>
+        disposableService.ProbabilityUpdated += (_, _) =>
         {
             if (++disposedProbs == 1)
                 disposableService.Dispose();
@@ -388,7 +388,7 @@ public sealed class DfsmnAecVadServiceTests
     {
         private int _index;
 
-        public int FeatureDim => DfsmnAecOptions.DefaultFeatureDim;
+        public int FeatureDimension => DfsmnAecOptions.DefaultFeatureDim;
         public int MaskBins => DfsmnAecOptions.DefaultMaskBins;
         public bool HasVadProbabilities => hasVad;
         public int ResetCount { get; private set; }

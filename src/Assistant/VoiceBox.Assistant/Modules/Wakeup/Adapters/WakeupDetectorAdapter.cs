@@ -26,9 +26,9 @@ internal sealed class WakeupDetectorAdapter
 
     private long GateEpoch => Volatile.Read(ref _gateState) >> 1;
 
-    public void Subscribe(EventHandler<WakeupEventArgs> handler) => _wakeup.OnWakeup += handler;
+    public void Subscribe(EventHandler<WakeupEventArgs> handler) => _wakeup.WakeupDetected += handler;
 
-    public void Unsubscribe(EventHandler<WakeupEventArgs> handler) => _wakeup.OnWakeup -= handler;
+    public void Unsubscribe(EventHandler<WakeupEventArgs> handler) => _wakeup.WakeupDetected -= handler;
 
     /// <summary>Updates the lock-free gate epoch and active latch without acquiring <see cref="_stateLock"/>.</summary>
     public void SetGateState(long epoch, bool active) => Volatile.Write(ref _gateState, (epoch << 1) | (active ? 1L : 0L));

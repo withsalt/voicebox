@@ -84,7 +84,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
 
         using var fake = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 256);
         const int steps = 100; // 2.0s at 20ms/step
-        int dim = fake.FrameEmbeddingDim;
+        int dim = fake.FrameEmbeddingDimension;
         var packedH = new float[steps * dim];
         var packedW = new float[steps * dim];
         for (int i = 0; i < packedH.Length; i++)
@@ -92,7 +92,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
             packedH[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
             packedW[i] = (float)(rng.NextDouble() * 0.5);
         }
-        var emb = new float[fake.EmbeddingSize];
+        var emb = new float[fake.EmbeddingDimension];
 
         // Warmup JIT.
         for (int i = 0; i < 20; i++)
@@ -180,7 +180,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
             Assert.True(loaded, error);
             Assert.NotNull(bundled);
             Assert.Equal(400, bundled!.Count);
-            Assert.Equal(256, bundled.EmbeddingSize);
+            Assert.Equal(256, bundled.EmbeddingDimension);
             Assert.Equal(50, bundled.DefaultTopK);
             Assert.True(bundled.PriorMean is > 0.20f and < 0.35f, $"Unexpected WeSpeaker PriorMean={bundled.PriorMean}");
             Assert.True(bundled.PriorStd is > 0.04f and < 0.12f, $"Unexpected WeSpeaker PriorStd={bundled.PriorStd}");
@@ -207,7 +207,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
             Assert.True(campLoaded, campError);
             Assert.NotNull(campBundled);
             Assert.Equal(400, campBundled!.Count);
-            Assert.Equal(192, campBundled.EmbeddingSize);
+            Assert.Equal(192, campBundled.EmbeddingDimension);
             Assert.Equal(50, campBundled.DefaultTopK);
             Assert.True(campBundled.PriorMean is > 0.20f and < 0.35f, $"Unexpected CampPlus PriorMean={campBundled.PriorMean}");
             Assert.True(campBundled.PriorStd is > 0.04f and < 0.12f, $"Unexpected CampPlus PriorStd={campBundled.PriorStd}");

@@ -45,7 +45,7 @@ namespace OpenAILLMDemo
             string baseUrl = Environment.GetEnvironmentVariable("OPENAI_BASE_URL") ?? DefaultBaseUrl;
             string model = Environment.GetEnvironmentVariable("OPENAI_MODEL") ?? DefaultModel;
 
-            var options = Options.Create(new OpenAILLMOptions
+            var options = Options.Create(new OpenAILlmOptions
             {
                 ApiKey = apiKey,
                 Endpoint = new Uri(baseUrl),
@@ -57,7 +57,7 @@ namespace OpenAILLMDemo
             });
 
             Console.WriteLine($"连接 OpenAI 兼容端点: {baseUrl} (model={model}) ...");
-            using var llm = new OpenAILLMService(options, loggerFactory.CreateLogger<OpenAILLMService>());
+            using var llm = new OpenAILlmService(options, loggerFactory.CreateLogger<OpenAILlmService>());
             Console.WriteLine("就绪。");
             Console.WriteLine();
 
@@ -91,7 +91,7 @@ namespace OpenAILLMDemo
                 ? value
                 : throw new InvalidOperationException($"Missing required environment variable: {name}.");
 
-        private static async Task RunTextStreaming(IStreamLLMService llm)
+        private static async Task RunTextStreaming(IStreamingLlmService llm)
         {
             Console.WriteLine("=== 文本流式问答 ===");
             Console.WriteLine("输入 :q 退出");
@@ -131,7 +131,7 @@ namespace OpenAILLMDemo
             }
         }
 
-        private static async Task RunMultiTurnChat(IStreamLLMService llm)
+        private static async Task RunMultiTurnChat(IStreamingLlmService llm)
         {
             const int MaxTurns = 20;
 
@@ -202,7 +202,7 @@ namespace OpenAILLMDemo
                 history.RemoveAt(1);
         }
 
-        private static async Task RunOneShotComplete(ILLMService llm)
+        private static async Task RunOneShotComplete(ILlmService llm)
         {
             Console.WriteLine("=== 一次性补全 (CompleteAsync) ===");
             Console.WriteLine("输入 :q 退出");

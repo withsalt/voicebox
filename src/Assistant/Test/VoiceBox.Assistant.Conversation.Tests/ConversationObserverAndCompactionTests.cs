@@ -226,7 +226,7 @@ public sealed class ConversationObserverAndCompactionTests
                 o.Context.CompactionTriggerTurns = 2;
                 o.Context.MinRecentVerbatimTurns = 1;
             })
-            .UseContextCompaction(compactor)
+            .UseCompaction(compactor)
             .UseTools(t => t.AddToolProvider(provider))
             .Build();
 
@@ -275,7 +275,7 @@ public sealed class ConversationObserverAndCompactionTests
             })
             .AddContextProvider(contextProvider)
             .AddTurnObserver(observer)
-            .UseContextCompaction(compactor)
+            .UseCompaction(compactor)
             .Build();
 
         // Act
@@ -332,7 +332,7 @@ public sealed class ConversationObserverAndCompactionTests
                 o.Context.CompactionTriggerTurns = 3;
                 o.Context.MinRecentVerbatimTurns = 1;
             })
-            .UseContextCompaction(compactor)
+            .UseCompaction(compactor)
             .Build();
 
         // Act: 第 1~3 轮触发第 1 次压缩（挂起）。
@@ -386,7 +386,7 @@ public sealed class ConversationObserverAndCompactionTests
             })
             .UseTokenEstimator(new CharCountTokenEstimator())
             .AddContextProvider(provider)
-            .UseContextCompaction(compactor)
+            .UseCompaction(compactor)
             .Build();
 
         // Act
@@ -428,7 +428,7 @@ public sealed class ConversationObserverAndCompactionTests
                 o.Context.OverBudgetCompactionWaitTimeout = TimeSpan.FromMilliseconds(60);
             })
             .UseTokenEstimator(new CharCountTokenEstimator())
-            .UseContextCompaction(compactor)
+            .UseCompaction(compactor)
             .Build();
 
         // Act
@@ -472,7 +472,7 @@ public sealed class ConversationObserverAndCompactionTests
                 o.Context.MinRecentVerbatimTurns = 1;
                 o.Context.CompactionTimeout = TimeSpan.FromMilliseconds(50);
             })
-            .UseContextCompaction(compactor)
+            .UseCompaction(compactor)
             .Build();
 
         // Act
@@ -519,7 +519,7 @@ public sealed class ConversationObserverAndCompactionTests
                 o.Context.MinRecentVerbatimTurns = 1;
             })
             .AddTurnObserver(observer)
-            .UseContextCompaction(compactor)
+            .UseCompaction(compactor)
             .Build();
 
         // Act
@@ -579,7 +579,7 @@ public sealed class ConversationObserverAndCompactionTests
                 o.Context.MinRecentVerbatimTurns = 1;
             })
             .AddTurnObserver(observer)
-            .UseContextCompaction(compactor)
+            .UseCompaction(compactor)
             .UseTools(t => t.AddTool(new GatedBackgroundTool("slow_job", releaseBgTool.Task)))
             .Build();
 
@@ -647,7 +647,7 @@ public sealed class ConversationObserverAndCompactionTests
                 o.Context.OverBudgetCompactionWaitTimeout = TimeSpan.FromSeconds(3);
             })
             .UseTokenEstimator(new CharCountTokenEstimator())
-            .UseContextCompaction(compactor)
+            .UseCompaction(compactor)
             .UseTools(t => t.AddTool(new GatedBackgroundTool("slow_job", releaseBgTool.Task)))
             .Build();
 
@@ -844,7 +844,7 @@ public sealed class ConversationObserverAndCompactionTests
                 o.Context.CompactionTriggerTurns = 2;
                 o.Context.MinRecentVerbatimTurns = 1;
             })
-            .UseContextCompaction(compactor)
+            .UseCompaction(compactor)
             .UseTools(t => t.AddToolProvider(provider))
             .Build();
 
@@ -949,7 +949,7 @@ public sealed class ConversationObserverAndCompactionTests
                 o.Context.MinRecentVerbatimTurns = 1;
             })
             .AddTurnObserver(observerA)
-            .UseContextCompaction(compactorA)
+            .UseCompaction(compactorA)
             .Build();
 
         for (int i = 1; i <= 3; i++)
@@ -1045,7 +1045,7 @@ public sealed class ConversationObserverAndCompactionTests
                 o.Context.OverBudgetCompactionWaitTimeout = TimeSpan.FromSeconds(2);
             })
             .UseTokenEstimator(new CharCountTokenEstimator())
-            .UseContextCompaction(compactor)
+            .UseCompaction(compactor)
             .Build();
 
         await DrainAsync(session.StreamAsync(new ConversationRequest(Guid.NewGuid(), new string('一', 30))));
@@ -1196,7 +1196,7 @@ public sealed class ConversationObserverAndCompactionTests
         public int EstimateMessageTokens(ChatMessage message) => 4 + GetText(message).Length;
     }
 
-    private sealed class SequenceStreamLlmService(IReadOnlyList<string> replies) : IStreamLLMService
+    private sealed class SequenceStreamLlmService(IReadOnlyList<string> replies) : IStreamingLlmService
     {
         private int _index;
 
@@ -1220,7 +1220,7 @@ public sealed class ConversationObserverAndCompactionTests
         public void Dispose() { }
     }
 
-    private sealed class CancelThirdTurnLlmService(CancellationTokenSource cts) : IStreamLLMService
+    private sealed class CancelThirdTurnLlmService(CancellationTokenSource cts) : IStreamingLlmService
     {
         private int _calls;
 
@@ -1245,7 +1245,7 @@ public sealed class ConversationObserverAndCompactionTests
         public void Dispose() { }
     }
 
-    private sealed class CapturingCompleteLlmService(string reply) : ILLMService
+    private sealed class CapturingCompleteLlmService(string reply) : ILlmService
     {
         public IReadOnlyList<ChatMessage>? CapturedMessages { get; private set; }
         public LlmCompleteOptions? CapturedOptions { get; private set; }
@@ -1309,7 +1309,7 @@ public sealed class ConversationObserverAndCompactionTests
         public void Dispose() { }
     }
 
-    private sealed class SimpleToolLlmService : IToolCallingStreamLLMService
+    private sealed class SimpleToolLlmService : IToolCallingLlmService
     {
         public async IAsyncEnumerable<LlmTurnEvent> StreamTurnAsync(LlmToolTurnRequest request, [EnumeratorCancellation] CancellationToken ct = default)
         {
@@ -1330,7 +1330,7 @@ public sealed class ConversationObserverAndCompactionTests
         public void Dispose() { }
     }
 
-    private sealed class CapturingToolLlmService : IToolCallingStreamLLMService
+    private sealed class CapturingToolLlmService : IToolCallingLlmService
     {
         public List<LlmToolTurnRequest> Requests { get; } = [];
 
@@ -1384,7 +1384,7 @@ public sealed class ConversationObserverAndCompactionTests
         public void Dispose() { }
     }
 
-    private sealed class MixedFgThenBgLlmService(string fgTool, string bgTool) : IToolCallingStreamLLMService
+    private sealed class MixedFgThenBgLlmService(string fgTool, string bgTool) : IToolCallingLlmService
     {
         private int _calls;
 
@@ -1413,7 +1413,7 @@ public sealed class ConversationObserverAndCompactionTests
         public void Dispose() { }
     }
 
-    private sealed class BackgroundToolRaceLlmService(string toolName) : IToolCallingStreamLLMService
+    private sealed class BackgroundToolRaceLlmService(string toolName) : IToolCallingLlmService
     {
         private int _foregroundCalls;
 

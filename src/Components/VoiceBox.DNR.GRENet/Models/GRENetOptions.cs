@@ -8,13 +8,13 @@ namespace VoiceBox.DNR.GRENet.Models;
 /// </summary>
 public sealed class GRENetOptions : OnnxExecutionOptions
 {
-    private int? _threadsNum;
+    private int? _threadCount;
 
     /// <summary>ONNX intra-op threads. Defaults to two on CPU and one otherwise.</summary>
-    public override int ThreadsNum
+    public override int ThreadCount
     {
-        get => _threadsNum ?? (ExecutionProvider == OnnxExecutionProvider.Cpu ? 2 : 1);
-        set => _threadsNum = value;
+        get => _threadCount ?? (ExecutionProvider == OnnxExecutionProvider.Cpu ? 2 : 1);
+        set => _threadCount = value;
     }
 
     /// <summary>Input sample rate. GRE-Net accepts 16 kHz audio only.</summary>
@@ -27,5 +27,5 @@ public sealed class GRENetOptions : OnnxExecutionOptions
     public SampleFormat SampleFormat { get; set; } = SampleFormat.Float32;
 
     /// <summary>Path to a custom streaming ONNX model. An empty value loads the bundled stream.onnx on either provider.</summary>
-    public string Model { get; set; } = string.Empty;
+    public string ModelPath { get; set; } = string.Empty;
 }

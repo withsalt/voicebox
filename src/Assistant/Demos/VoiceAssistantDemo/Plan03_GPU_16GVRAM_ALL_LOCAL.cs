@@ -25,7 +25,7 @@ namespace VoiceAssistantDemo
     {
         public static OnnxExecutionProvider OnnxExecutionProvider = OnnxExecutionProvider.Cuda;
 
-        public static AssistantRequiredServices Buid(ILoggerFactory? loggerFactory = null)
+        public static AssistantRequiredServices Build(ILoggerFactory? loggerFactory = null)
         {
             IAudioServiceManager manager = new AudioServiceManager()
                 .AddLogger(loggerFactory ?? NullLoggerFactory.Instance)
@@ -57,7 +57,7 @@ namespace VoiceAssistantDemo
                     // 调低会更容易保留用户插话，也可能多留一些回声；WebRTC 默认值为 0.25。
                     //o.DominantNearendEnrThreshold = 0.35f;
                 })
-                //.AddDPDFNetDNRService(o =>
+                //.AddDPDFNetDnrService(o =>
                 //{
                 //    o.SampleRate = AudioDefaults.SampleRate;
                 //    o.ChannelCount = AudioDefaults.ChannelCount;
@@ -76,7 +76,7 @@ namespace VoiceAssistantDemo
                 //    o.DoubleTalk.NearEndThreshold = 2.0f;  // 调小=更早冻结(更护近端, 回声可能多漏); 调大=更保守
                 //    o.DoubleTalk.HangoverMs = 120f;        // 词间停顿时维持冻结的时长
                 //})
-                //.AddDPDFNetDNRService(o =>
+                //.AddDPDFNetDnrService(o =>
                 //{
                 //    o.SampleRate = AudioSampleRate;
                 //    o.ChannelCount = AudioChannelCount;
@@ -90,18 +90,18 @@ namespace VoiceAssistantDemo
                 //    o.CutoffFrequency = 100;  // 截止频率 100Hz，滤除直流偏置与低频隆隆声
                 //    o.Order = 2;              // 二阶 Butterworth
                 //})
-                //.AddRNNoiseDNRService(options =>
+                //.AddRNNoiseDnrService(options =>
                 //{
                 //    options.SampleRate = 16000;
                 //    options.ChannelCount = 1;
                 //    options.SampleFormat = SampleFormat.Float32;
                 //})
-                .AddFireRedVoiceActivityDetectService(o =>
+                .AddFireRedVadService(o =>
                 {
                     o.SampleRate = AudioDefaults.SampleRate;
                     o.ChannelCount = AudioDefaults.ChannelCount;
                     o.SampleFormat = SampleFormat.Float32;
-                    o.ThreadsNum = 1;
+                    o.ThreadCount = 1;
                     o.SpeechThreshold = 0.6f;
                 })
                 .AddFsmnKwsService(o =>
@@ -118,12 +118,12 @@ namespace VoiceAssistantDemo
                     o.SampleFormat = SampleFormat.Float32;
                     o.ExecutionProvider = OnnxExecutionProvider;
                 })
-                .AddConfucius4ASRService(options =>
+                .AddConfucius4AsrService(options =>
                 {
                     options.ModelPath = AudioDefaults.Confucius4AsrPath;
                     options.ExecutionProvider = OnnxExecutionProvider;
                 })
-                .AddLLamaSharpLLMService(o =>
+                .AddLLamaSharpLlmService(o =>
                 {
                     o.ModelPath = AudioDefaults.LlmGgufModelPath;
                     o.ContextSize = 8192;
@@ -137,18 +137,18 @@ namespace VoiceAssistantDemo
                     o.RepetitionPenalty = 1.1f;
                     o.EnableSessionCache = true;
                 })
-                //.AddQwen3TTSService(o =>
+                //.AddQwen3TtsService(o =>
                 //{
                 //    o.ModelPath = AudioDefaults.Qwen3TtsPath;
                 //    o.ExecutionProvider = OnnxExecutionProvider;
-                //    o.DefaultVoice = AudioDefaults.TtsVoiceNameMap["Qwen3TTSService"]; ;
+                //    o.DefaultVoice = AudioDefaults.TtsVoiceNameMap["Qwen3TtsService"]; ;
                 //    o.StreamChunkSchedule = [1, 2, 2, 4, 4, 8];
                 //})
-                .AddVoxCPMTTSService(o =>
+                .AddVoxCPMTtsService(o =>
                 {
                     o.ModelPath = AudioDefaults.VoxCPMTtsPath;
                     o.ExecutionProvider = OnnxExecutionProvider;
-                    o.DefaultVoice = AudioDefaults.TtsVoiceNameMap["VoxCPMTTSService"];
+                    o.DefaultVoice = AudioDefaults.TtsVoiceNameMap["VoxCPMTtsService"];
                     o.CloneVoices.Add(new VoxCpmCloneVoice { Name = "sichuan_female", PromptWavPath = "./voices/sichuan_female.wav", PromptText = "你晓不晓得，今天天气巴适得很，我准备出去逛一哈，买点菜，晚上回来整火锅。" });
                     o.CloneVoices.Add(new VoxCpmCloneVoice { Name = "sichuan_male", PromptWavPath = "./voices/sichuan_male.wav", PromptText = "你晓不晓得，今天天气巴适得很，我准备出去逛一哈，买点菜，晚上回来整火锅。" });
                     o.CloneVoices.Add(new VoxCpmCloneVoice { Name = "xiaoxiao_female", PromptWavPath = "./voices/xiaoxiao_female.wav", PromptText = "你好，很高兴认识你。今天天气不错，我准备去公园散步，看看花草树木，也听听孩子们的笑声。" });

@@ -29,7 +29,7 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IDi
         _input = new AudioRecordInputAdapter(_record);
         _output = new AudioPlayOutputAdapter(_play);
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _record.OnDataAvailable += OnRecordDataAvailable;
+        _record.AudioCaptured += OnRecordDataAvailable;
     }
 
     public IAssistantAudioInput Input => _input;
@@ -85,7 +85,7 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IDi
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _record.OnDataAvailable -= OnRecordDataAvailable;
+        _record.AudioCaptured -= OnRecordDataAvailable;
     }
 
     private void OnRecordDataAvailable(ReadOnlySpan<float> audio)

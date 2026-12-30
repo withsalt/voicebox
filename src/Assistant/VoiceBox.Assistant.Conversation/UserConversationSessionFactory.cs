@@ -11,14 +11,14 @@ namespace VoiceBox.Assistant.Conversation;
 /// </summary>
 public sealed class UserConversationSessionFactory : IConversationSessionFactory
 {
-    private readonly IStreamLLMService _llm;
+    private readonly IStreamingLlmService _llm;
     private readonly Action<ConversationUser, ConversationBuilder>? _configure;
     private readonly IConversationSnapshotStore? _snapshotStore;
     private readonly ILoggerFactory? _loggerFactory;
     private readonly bool _injectUserIdentity;
 
     public UserConversationSessionFactory(
-        IStreamLLMService llm,
+        IStreamingLlmService llm,
         Action<ConversationUser, ConversationBuilder>? configure = null,
         IConversationSnapshotStore? snapshotStore = null,
         ILoggerFactory? loggerFactory = null,
@@ -38,13 +38,13 @@ public sealed class UserConversationSessionFactory : IConversationSessionFactory
 
         var builder = new ConversationBuilder(_llm)
             .UseConversationId($"user:{user.UserId}")
-            .UseBoundUser(user.UserId);
+            .BindUser(user.UserId);
 
         if (_loggerFactory is not null)
             builder.UseLoggerFactory(_loggerFactory);
 
         if (_injectUserIdentity)
-            builder.UseUserIdentityContext();
+            builder.AddUserIdentityContext();
 
         if (_snapshotStore is not null)
         {

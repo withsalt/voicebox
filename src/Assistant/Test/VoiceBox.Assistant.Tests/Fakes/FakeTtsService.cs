@@ -4,7 +4,7 @@ using VoiceBox.Core.Services.TTSService.Models;
 
 namespace VoiceBox.Assistant.Tests.Fakes;
 
-internal sealed class FakeTtsService : IStreamTTSService
+internal sealed class FakeTtsService : IStreamingTtsService
 {
     public int OutputSampleRate => 16000;
     public int OutputChannels => 1;
@@ -13,7 +13,7 @@ internal sealed class FakeTtsService : IStreamTTSService
     public IReadOnlyList<TtsVoice> ListVoices() => [new TtsVoice { Name = "test" }];
     public TtsVoice? GetDefaultVoice() => new TtsVoice { Name = "test" };
 
-    public Task<TtsResult> GetAudioAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
+    public Task<TtsResult> SynthesizeAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         return Task.FromResult(new TtsResult
@@ -25,7 +25,7 @@ internal sealed class FakeTtsService : IStreamTTSService
         });
     }
 
-    public async IAsyncEnumerable<TtsAudioChunk> GetStreamAudioAsync(
+    public async IAsyncEnumerable<TtsAudioChunk> SynthesizeStreamAsync(
         string text,
         TtsSynthesisOptions? options = null,
         [EnumeratorCancellation] CancellationToken ct = default)

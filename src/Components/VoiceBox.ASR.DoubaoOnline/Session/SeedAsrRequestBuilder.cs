@@ -3,12 +3,12 @@ using VoiceBox.ASR.DoubaoOnline.Protocol;
 namespace VoiceBox.ASR.DoubaoOnline.Session
 {
     /// <summary>
-    /// 把 <see cref="DoubaoOnlineASROptions"/> 翻译成握手所需的 URI、鉴权请求头，
+    /// 把 <see cref="DoubaoOnlineAsrOptions"/> 翻译成握手所需的 URI、鉴权请求头，
     /// 以及 full client request 的 payload。集中于此便于单测与复用。
     /// </summary>
     internal static class SeedAsrRequestBuilder
     {
-        public static Uri BuildUri(DoubaoOnlineASROptions options)
+        public static Uri BuildUri(DoubaoOnlineAsrOptions options)
         {
             string scheme = options.UseTls ? "wss" : "ws";
             string path = options.StreamMode.ToRequestPath();
@@ -18,7 +18,7 @@ namespace VoiceBox.ASR.DoubaoOnline.Session
         /// <summary>
         /// 构造握手请求头，使用新版控制台的 <c>X-Api-Key</c> 鉴权。
         /// </summary>
-        public static Dictionary<string, string> BuildHeaders(DoubaoOnlineASROptions options, string requestId, string connectId)
+        public static Dictionary<string, string> BuildHeaders(DoubaoOnlineAsrOptions options, string requestId, string connectId)
         {
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -40,7 +40,7 @@ namespace VoiceBox.ASR.DoubaoOnline.Session
         }
 
         /// <summary>把识别相关配置映射到 full client request 的 JSON payload 字符串。</summary>
-        public static string BuildRequestJson(DoubaoOnlineASROptions options)
+        public static string BuildRequestJson(DoubaoOnlineAsrOptions options)
         {
             var payload = new RequestPayload
             {
@@ -51,7 +51,7 @@ namespace VoiceBox.ASR.DoubaoOnline.Session
                     Codec = "raw",
                     Rate = options.SampleRate,
                     Bits = 16,
-                    Channel = options.Channels,
+                    Channel = options.ChannelCount,
                 },
                 Request = new RequestConfig
                 {

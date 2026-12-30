@@ -33,8 +33,8 @@ namespace VoiceAssistantDemo
 
             display.WriteLines(string.Empty, "  正在唤醒语音助手, 首次启动需要加载模型, 请稍候...", string.Empty);
 
-            //using var services = Plan01_CPU_8GRAM_ALL_LOCAL.Buid(loggerFactory);
-            using var services = Plan04_MIX_8GVRAM_ASR_GPU_TTS_CPU_LLM_ONLINE.Buid(loggerFactory);
+            //using var services = Plan01_CPU_8GRAM_ALL_LOCAL.Build(loggerFactory);
+            using var services = Plan04_MIX_8GVRAM_ASR_GPU_TTS_CPU_LLM_ONLINE.Build(loggerFactory);
 
             //tts
             var tts = services.Tts;
@@ -48,7 +48,7 @@ namespace VoiceAssistantDemo
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
                 RegistryDirectory = Path.Combine("tmp", "speakers"),
-                MinimumSpeechMs = 500,
+                MinSpeechDuration = TimeSpan.FromMilliseconds(500),
             };
             {
                 using var calibrationStimulus = new TtsCalibrationStimulusPlayer(services.Audio, tts, ttsVoiceName, AudioDefaults.TtsSpeed);
@@ -109,9 +109,9 @@ namespace VoiceAssistantDemo
                 {
                     o.TtsVoice = ttsVoiceName;
                     o.TtsSpeed = AudioDefaults.TtsSpeed;
-                    o.ContinuousConversationEnabled = AudioDefaults.IsContinuousConversationEnabled;
-                    o.ContinuousConversationIdleTimeout = TimeSpan.FromMinutes(1);
-                    o.ListeningMinDurationMs = 200;
+                    o.Wakeup.EnableContinuousConversation = AudioDefaults.IsContinuousConversationEnabled;
+                    o.Wakeup.IdleTimeout = TimeSpan.FromMinutes(1);
+                    o.ListeningMinDuration = TimeSpan.FromMilliseconds(200);
                     o.ListeningMinRms = 0.02f;
                     o.BargeIn.EnableSpeculativeDucking = true;
                     o.Speaker = speakerOptions;
@@ -120,7 +120,7 @@ namespace VoiceAssistantDemo
                     // 回调插静音 → 听感上的"破音/咔哒"。实测 250/400ms 会欠载, 500ms 起稳定 (留约 200ms
                     // 余量), 与独立 Qwen3TtsDemo 使用的 0.5s 预缓冲一致。播放仍有并发 ASR/LLM/barge-in
                     // 抢 GPU, 故取 300ms 留足余量; 若仍偶发可再调大到 500。
-                    o.PlaybackPrerollMs = 300;
+                    o.PlaybackPreRoll = TimeSpan.FromMilliseconds(300);
                 })
                 .UseAudio(services.Audio)
                 .UseVad(services.Vad)
@@ -130,7 +130,7 @@ namespace VoiceAssistantDemo
                 .AddWakeup(services.Wakeup)
                 .AddSpeakerVerification(services.Speaker)
                 .AddBargeIn(new WebRtcAec3DelayEstimatorFactory())
-                .AddAcousticMetricsSource(services.AcousticDiagnostics);
+                .AddAcousticMetrics(services.AcousticDiagnostics);
             using var assistant = builder.Build();
 
             using var presenter = new AssistantConsolePresenter(assistant, display, AudioDefaults.WakeupWord);

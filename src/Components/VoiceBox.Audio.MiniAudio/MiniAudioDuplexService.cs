@@ -84,7 +84,7 @@ public sealed class MiniAudioDuplexService : MiniAudioServiceBase, IAudioDuplexS
 
     public bool IsPlaying => _playQueue.IsPlaying;
 
-    public int CurrentQueueSize => _playQueue.Count;
+    public int QueueSize => _playQueue.Count;
 
     private readonly IAcousticEchoCancellationService? _aecService;
 
@@ -104,30 +104,30 @@ public sealed class MiniAudioDuplexService : MiniAudioServiceBase, IAudioDuplexS
         set => _enableDnr = value;
     }
 
-    public bool EnableHighPassFilter
+    public bool EnableHpf
     {
         get => _enableHpf;
         set => _enableHpf = value;
     }
 
-    public event Action<ReadOnlySpan<float>>? OnDataAvailable;
+    public event Action<ReadOnlySpan<float>>? AudioCaptured;
 
-    public event EventHandler? OnPlaybackCompleted;
+    public event EventHandler? PlaybackCompleted;
 
-    public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow;
+    public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed;
 
-    public event EventHandler<AudioErrorEventArgs>? OnError;
+    public event EventHandler<AudioErrorEventArgs>? ErrorOccurred;
 
-    public event EventHandler<AudioXrunEventArgs>? OnXrun
+    public event EventHandler<AudioXrunEventArgs>? XrunOccurred
     {
         // MiniAudio does not expose backend xrun status flags.
         add { }
         remove { }
     }
 
-    public event DuplexAudioFrameHandler? OnDuplexAudioFrame;
+    public event DuplexAudioFrameHandler? DuplexFrameCaptured;
 
-    public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
+    public event ProcessedCaptureFrameHandler? ProcessedCaptureFrameReady;
 
     public int GetDefaultInputDevice() => GetDefaultDeviceIndex(AudioDeviceType.Input);
 
@@ -180,9 +180,9 @@ public sealed class MiniAudioDuplexService : MiniAudioServiceBase, IAudioDuplexS
         if (!enqueued)
         {
             MiniAudioServiceHelpers.InvokeEventHandlers(
-                OnQueueOverflow,
+                QueueOverflowed,
                 this,
-                new AudioQueueOverflowEventArgs(droppedSamples, CurrentQueueSize, (int)_options.Value.PlayMaxQueueSize));
+                new AudioQueueOverflowEventArgs(droppedSamples, QueueSize, (int)_options.Value.PlayMaxQueueSize));
         }
 
         return enqueued;
@@ -423,7 +423,7 @@ public sealed class MiniAudioDuplexService : MiniAudioServiceBase, IAudioDuplexS
             ApplyPlaybackGain(outputSamples);
             if (playbackCompleted)
             {
-                _ = Task.Run(() => MiniAudioServiceHelpers.InvokeEventHandlers(OnPlaybackCompleted, this));
+                _ = Task.Run(() => MiniAudioServiceHelpers.InvokeEventHandlers(PlaybackCompleted, this));
             }
 
             CaptureRange captureRange = CreateCaptureRange(frameCount);
@@ -431,8 +431,8 @@ public sealed class MiniAudioDuplexService : MiniAudioServiceBase, IAudioDuplexS
             RenderSignalTimeline renderTimeline = AdvanceRenderTimeline(frameCount, renderDiscontinuity);
             bool hasDiscontinuity = Interlocked.Exchange(ref _pendingCaptureDiscontinuity, 0) != 0;
             ReadOnlySpan<float> rawCapture = new((void*)input, sampleCount);
-            bool needsRecord = OnDataAvailable is not null || OnProcessedCaptureFrame is not null;
-            bool needsDuplexFrame = OnDuplexAudioFrame is not null;
+            bool needsRecord = AudioCaptured is not null || ProcessedCaptureFrameReady is not null;
+            bool needsDuplexFrame = DuplexFrameCaptured is not null;
             if (!needsRecord && !needsDuplexFrame)
             {
                 // Processing and its source mapper skip this callback together.
@@ -691,8 +691,8 @@ public sealed class MiniAudioDuplexService : MiniAudioServiceBase, IAudioDuplexS
                             delaySamples,
                             forceDiscontinuity || inputGap || pipelineChanged);
                         forceDiscontinuity = false;
-                        MiniAudioServiceHelpers.InvokeProcessedFrameHandlers(OnProcessedCaptureFrame, in processedFrame);
-                        MiniAudioServiceHelpers.InvokeDataHandlers(OnDataAvailable, outputAudio.Span);
+                        MiniAudioServiceHelpers.InvokeProcessedFrameHandlers(ProcessedCaptureFrameReady, in processedFrame);
+                        MiniAudioServiceHelpers.InvokeDataHandlers(AudioCaptured, outputAudio.Span);
                     }
                     catch (Exception exception)
                     {
@@ -747,7 +747,7 @@ public sealed class MiniAudioDuplexService : MiniAudioServiceBase, IAudioDuplexS
                         previousCapture = currentCapture;
                         previousRender = currentRender;
                         DuplexAudioFrame frame = buffer.ToFrame();
-                        MiniAudioServiceHelpers.InvokeDuplexFrameHandlers(OnDuplexAudioFrame, in frame);
+                        MiniAudioServiceHelpers.InvokeDuplexFrameHandlers(DuplexFrameCaptured, in frame);
                     }
                     finally
                     {
@@ -969,7 +969,7 @@ public sealed class MiniAudioDuplexService : MiniAudioServiceBase, IAudioDuplexS
     }
 
     private void RaiseError(Exception exception, string message)
-        => MiniAudioServiceHelpers.InvokeEventHandlers(OnError, this, new AudioErrorEventArgs(exception, message, _state));
+        => MiniAudioServiceHelpers.InvokeEventHandlers(ErrorOccurred, this, new AudioErrorEventArgs(exception, message, _state));
 
     private void RaiseErrorAsync(Exception exception, string message)
         => _ = Task.Run(() => RaiseError(exception, message));

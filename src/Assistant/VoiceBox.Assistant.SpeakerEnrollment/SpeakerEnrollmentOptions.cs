@@ -14,19 +14,19 @@ public sealed class SpeakerEnrollmentOptions
     public int WakeupPhraseSegmentCount { get; set; } = 3;
 
     /// <summary>Owner speech per wakeup-phrase segment. Default 0.55s.</summary>
-    public TimeSpan WakeupPhraseSpeech { get; set; } = TimeSpan.FromMilliseconds(550);
+    public TimeSpan WakeupPhraseDuration { get; set; } = TimeSpan.FromMilliseconds(550);
 
     /// <summary>Whether to record an extra independent double-talk confirmation segment in addition to the clean confirmation. Default false.</summary>
-    public bool ConfirmDoubleTalkBank { get; set; }
+    public bool EnableDoubleTalkConfirmation { get; set; }
 
     /// <summary>Owner speech per segment. Default 2.5s.</summary>
-    public TimeSpan SegmentSpeech { get; set; } = TimeSpan.FromSeconds(2.5);
+    public TimeSpan SegmentDuration { get; set; } = TimeSpan.FromSeconds(2.5);
 
     /// <summary>Wall-clock budget for one segment attempt. Default 12s.</summary>
     public TimeSpan SegmentTimeout { get; set; } = TimeSpan.FromSeconds(12);
 
     /// <summary>Owner speech per independent confirmation segment. Default 2.5s.</summary>
-    public TimeSpan ConfirmationSpeech { get; set; } = TimeSpan.FromSeconds(2.5);
+    public TimeSpan ConfirmationDuration { get; set; } = TimeSpan.FromSeconds(2.5);
 
     public int MaxAttemptsPerSegment { get; set; } = 3;
 
@@ -43,7 +43,7 @@ public sealed class SpeakerEnrollmentOptions
     /// <summary>Maximum representative prototypes; duplicate directions may leave slots unused. Default 4.</summary>
     public int MaxPrototypesPerBank { get; set; } = 4;
 
-    public float MinimumRms { get; set; } = 0.005f;
+    public float MinRms { get; set; } = 0.005f;
 
     public double MaxClippingRatio { get; set; } = 0.002;
 
@@ -91,13 +91,13 @@ public sealed class SpeakerEnrollmentOptions
     public bool EnableCrossUserCollisionCheck { get; set; } = true;
 
     /// <summary>
-    /// 跨用户碰撞拦截线相对单讲阈值的偏移量（拦截线 = max(1.5, SingleTalkThreshold - offset)）。
+    /// 跨用户碰撞拦截线相对单讲阈值的偏移量（拦截线 = max(1.5, Thresholds.SingleTalk - offset)）。
     /// 交叉 AS-Norm Z-score 大于等于拦截线时直接拒绝注册。默认 0.50。
     /// </summary>
-    public float CollisionBlockOffsetBelowThreshold { get; set; } = 0.50f;
+    public float CollisionRejectMargin { get; set; } = 0.50f;
 
     /// <summary>跨用户碰撞警戒带宽（警戒线 = 拦截线 - margin），落在警戒带内允许注册但在结果中输出碰撞警告。默认 0.75。</summary>
-    public float CollisionWarningMarginZ { get; set; } = 0.75f;
+    public float CollisionWarningMargin { get; set; } = 0.75f;
 
     internal void Validate(string paramName = "enrollmentOptions")
     {
@@ -107,10 +107,10 @@ public sealed class SpeakerEnrollmentOptions
             throw new ArgumentException("DoubleTalkSegmentCount must be >= 0.", paramName);
         if (WakeupPhraseSegmentCount != 0 && WakeupPhraseSegmentCount < SpeakerPrototypeBank.MinPrototypes)
             throw new ArgumentException($"WakeupPhraseSegmentCount must be 0 or >= {SpeakerPrototypeBank.MinPrototypes}.", paramName);
-        if (WakeupPhraseSpeech <= TimeSpan.Zero || SegmentSpeech <= TimeSpan.Zero || ConfirmationSpeech <= TimeSpan.Zero)
-            throw new ArgumentException("SegmentSpeech, WakeupPhraseSpeech, and ConfirmationSpeech must be > 0.", paramName);
-        if (SegmentTimeout < SegmentSpeech || SegmentTimeout < ConfirmationSpeech || SegmentTimeout < WakeupPhraseSpeech)
-            throw new ArgumentException("SegmentTimeout must be >= SegmentSpeech, WakeupPhraseSpeech, and ConfirmationSpeech.", paramName);
+        if (WakeupPhraseDuration <= TimeSpan.Zero || SegmentDuration <= TimeSpan.Zero || ConfirmationDuration <= TimeSpan.Zero)
+            throw new ArgumentException("SegmentDuration, WakeupPhraseDuration, and ConfirmationDuration must be > 0.", paramName);
+        if (SegmentTimeout < SegmentDuration || SegmentTimeout < ConfirmationDuration || SegmentTimeout < WakeupPhraseDuration)
+            throw new ArgumentException("SegmentTimeout must be >= SegmentDuration, WakeupPhraseDuration, and ConfirmationDuration.", paramName);
         if (MaxAttemptsPerSegment < 1)
             throw new ArgumentException("MaxAttemptsPerSegment must be >= 1.", paramName);
         if (MaxTargetedSupplementsPerStage < 0)
@@ -121,8 +121,8 @@ public sealed class SpeakerEnrollmentOptions
             throw new ArgumentException($"MinDoubleTalkSegmentsRetained must be within [{SpeakerPrototypeBank.MinPrototypes}, DoubleTalkSegmentCount].", paramName);
         if (MaxPrototypesPerBank < MinPrototypesPerBank || MinPrototypesPerBank < SpeakerPrototypeBank.MinPrototypes || MaxPrototypesPerBank > SpeakerPrototypeBank.MaxPrototypes)
             throw new ArgumentException("Prototype counts must satisfy 2 <= Min <= Max <= 8.", paramName);
-        if (!float.IsFinite(MinimumRms) || MinimumRms < 0f || !float.IsFinite(RenderActiveRms) || RenderActiveRms < 0f)
-            throw new ArgumentException("MinimumRms and RenderActiveRms must be finite and >= 0.", paramName);
+        if (!float.IsFinite(MinRms) || MinRms < 0f || !float.IsFinite(RenderActiveRms) || RenderActiveRms < 0f)
+            throw new ArgumentException("MinRms and RenderActiveRms must be finite and >= 0.", paramName);
         if (!double.IsFinite(MaxClippingRatio) || MaxClippingRatio is < 0 or > 1 || !double.IsFinite(MaxDcOffset) || MaxDcOffset < 0)
             throw new ArgumentException("MaxClippingRatio must be in [0, 1] and MaxDcOffset >= 0.", paramName);
         if (!double.IsFinite(MinSpeechRatio) || MinSpeechRatio is < 0 or > 1 || !double.IsFinite(MinRenderActiveRatio) || MinRenderActiveRatio is < 0 or > 1)
@@ -137,8 +137,8 @@ public sealed class SpeakerEnrollmentOptions
             throw new ArgumentException("Similarity thresholds must be finite and within [-1, 1].", paramName);
         if (!double.IsFinite(OutlierMadMultiplier) || OutlierMadMultiplier < 0 || !double.IsFinite(OutlierMadFloor) || OutlierMadFloor < 0)
             throw new ArgumentException("OutlierMadMultiplier and OutlierMadFloor must be finite and >= 0.", paramName);
-        if (!float.IsFinite(CollisionBlockOffsetBelowThreshold) || CollisionBlockOffsetBelowThreshold < 0f
-            || !float.IsFinite(CollisionWarningMarginZ) || CollisionWarningMarginZ < 0f)
+        if (!float.IsFinite(CollisionRejectMargin) || CollisionRejectMargin < 0f
+            || !float.IsFinite(CollisionWarningMargin) || CollisionWarningMargin < 0f)
         {
             throw new ArgumentException("Collision check margins must be finite and >= 0.", paramName);
         }

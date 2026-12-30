@@ -8,7 +8,7 @@ namespace VoiceBox.Core.Services.SpeakerService
     public interface ISpeakerFeatureService : ISpeakerService
     {
         /// <summary>每帧特征维度（如 80 维 Kaldi log-mel FBank）。</summary>
-        int FeatureDim { get; }
+        int FeatureDimension { get; }
 
         /// <summary>单帧分析窗样本数（如 16kHz 下 25ms = 400 样本）。</summary>
         int FrameLengthSamples { get; }
@@ -17,7 +17,7 @@ namespace VoiceBox.Core.Services.SpeakerService
         int FrameShiftSamples { get; }
 
         /// <summary>
-        /// 计算连续音频段对应的未做 CMN 的原始行优先 FBank 特征 [<paramref name="frameCount"/>, FeatureDim]。
+        /// 计算连续音频段对应的未做 CMN 的原始行优先 FBank 特征 [<paramref name="frameCount"/>, FeatureDimension]。
         /// </summary>
         void ComputeRawFrameFeatures(ReadOnlySpan<float> samples, Span<float> destination, out int frameCount);
 

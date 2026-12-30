@@ -1,4 +1,4 @@
-﻿using System.Buffers;
+using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
@@ -29,22 +29,22 @@ namespace VoiceBox.Audio.PortAudio
         /// <summary>
         /// 播放完成事件（队列为空且播放停止）
         /// </summary>
-        public event EventHandler? OnPlaybackCompleted;
+        public event EventHandler? PlaybackCompleted;
 
         /// <summary>
         /// 队列溢出事件（数据被丢弃）
         /// </summary>
-        public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow;
+        public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed;
 
         /// <summary>
         /// 错误事件
         /// </summary>
-        public event EventHandler<AudioErrorEventArgs>? OnError;
+        public event EventHandler<AudioErrorEventArgs>? ErrorOccurred;
 
         /// <summary>
         /// Xrun 事件（音频缓冲区下溢/上溢）
         /// </summary>
-        public event EventHandler<AudioXrunEventArgs>? OnXrun;
+        public event EventHandler<AudioXrunEventArgs>? XrunOccurred;
 
         public PortAudioPlayService(IOptions<PortAudioPlayOptions> options)
         {
@@ -66,7 +66,7 @@ namespace VoiceBox.Audio.PortAudio
 
         public override AudioOptionsBase Options => _options.Value;
 
-        public int CurrentQueueSize
+        public int QueueSize
         {
             get
             {
@@ -158,7 +158,7 @@ namespace VoiceBox.Audio.PortAudio
                 {
                     _state = AudioServiceState.Error;
                     CleanupStream();
-                    OnError?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to start playing", AudioServiceState.Error));
+                    ErrorOccurred?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to start playing", AudioServiceState.Error));
                     throw;
                 }
                 finally
@@ -217,7 +217,7 @@ namespace VoiceBox.Audio.PortAudio
                 catch (Exception ex)
                 {
                     _state = AudioServiceState.Error;
-                    OnError?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to stop playing", AudioServiceState.Error));
+                    ErrorOccurred?.Invoke(this, new AudioErrorEventArgs(ex, "Failed to stop playing", AudioServiceState.Error));
                     throw;
                 }
             // Add await to suppress async warning
@@ -260,7 +260,7 @@ namespace VoiceBox.Audio.PortAudio
                     droppedSamples = data.Length;
 
                     // Trigger overflow event
-                    OnQueueOverflow?.Invoke(this, new AudioQueueOverflowEventArgs(
+                    QueueOverflowed?.Invoke(this, new AudioQueueOverflowEventArgs(
                         droppedSamples,
                         _channel.Reader.Count,
                         (int)_options.Value.MaxQueueSize));
@@ -310,7 +310,7 @@ namespace VoiceBox.Audio.PortAudio
             }
             catch (Exception ex)
             {
-                OnError?.Invoke(this, new AudioErrorEventArgs(ex, $"Failed to switch device to {deviceIndex}", _state));
+                ErrorOccurred?.Invoke(this, new AudioErrorEventArgs(ex, $"Failed to switch device to {deviceIndex}", _state));
                 throw;
             }
             finally
@@ -364,7 +364,7 @@ namespace VoiceBox.Audio.PortAudio
             // 检测 xrun（输出下溢）
             if ((statusFlags & StreamCallbackFlags.OutputUnderflow) != 0)
             {
-                Task.Run(() => OnXrun?.Invoke(this, new AudioXrunEventArgs(AudioXrunType.OutputUnderflow, frameCount)));
+                Task.Run(() => XrunOccurred?.Invoke(this, new AudioXrunEventArgs(AudioXrunType.OutputUnderflow, frameCount)));
                 Debug.WriteLine("[Warning] Output underflow detected (xrun)");
             }
 
@@ -407,7 +407,7 @@ namespace VoiceBox.Audio.PortAudio
                             {
                                 _isPlaying = false;
                                 // Trigger playback completed event on transition from playing to not playing
-                                Task.Run(() => OnPlaybackCompleted?.Invoke(this, EventArgs.Empty));
+                                Task.Run(() => PlaybackCompleted?.Invoke(this, EventArgs.Empty));
                             }
                             break;
                         }

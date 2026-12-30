@@ -39,7 +39,7 @@ namespace VoiceBox.LLM.LLamaSharp
     /// <summary>
     /// 模型差异扩展点 (策略模式)。不同 GGUF 模型在 chat template、thinking 标记、
     /// 停止词上各有差异; 服务按 GGUF 元数据自动匹配内置 profile, 特殊模型可通过
-    /// <see cref="LLamaSharpLLMOptions.ModelProfile"/> 注入自定义实现 (或继承
+    /// <see cref="LLamaSharpLlmOptions.ModelProfile"/> 注入自定义实现 (或继承
     /// <see cref="DefaultLlamaModelProfile"/> 只覆盖差异部分), 无需修改库代码。
     /// </summary>
     public interface ILlamaModelProfile

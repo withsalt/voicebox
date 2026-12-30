@@ -18,12 +18,12 @@ namespace VoiceBox.Speaker.WeSpeaker
     /// 前端: 80 维 Hamming Kaldi fbank + 逐窗 CMN；模型输出 256 维 embedding，使用原始余弦打分。
     /// ResNet34/TSTP 是非因果段级模型，不存在可缓存的增量状态。流式检测采用应用层滑动窗口:
     /// 每 <see cref="WeSpeakerOptions.HopMs"/> 对最近 <see cref="WeSpeakerOptions.WindowMs"/> 音频做整窗推理，与注册说话人
-    /// 比对后经指数平滑产出 <see cref="OnResult"/>。注册与离线验证走同一动态长度模型。
+    /// 比对后经指数平滑产出 <see cref="SpeakerVerified"/>。注册与离线验证走同一动态长度模型。
     /// 可选 early-exit (<see cref="WeSpeakerOptions.EnableEarlyExit"/>): 首个完整窗就绪前对前缀音频
     /// 提前打分, 产出 IsEarlyExit=true 的临时结果, 不影响完整窗时间线。
     /// </para>
     /// 线程安全: 所有公共方法可被并发调用 (内部串行化); 事件在锁外触发。
-    /// 注意: 多线程并发调用 FeedAudio 时, OnResult 的送达顺序不做保证 (窗口计算串行, 但发布可交错);
+    /// 注意: 多线程并发调用 FeedAudio 时, SpeakerVerified 的送达顺序不做保证 (窗口计算串行, 但发布可交错);
     /// 实时音频链路请从单一线程喂入。
     /// </summary>
     public sealed class WeSpeakerService : ISpeakerFeatureService
@@ -54,10 +54,10 @@ namespace VoiceBox.Speaker.WeSpeaker
         private bool _disposed;
 
         /// <inheritdoc/>
-        public event EventHandler<SpeakerEventArgs>? OnResult;
+        public event EventHandler<SpeakerEventArgs>? SpeakerVerified;
 
         /// <inheritdoc/>
-        public int EmbeddingSize => _config.EmbeddingSize;
+        public int EmbeddingDimension => _config.EmbeddingDimension;
 
         /// <inheritdoc/>
         public int SampleRate => _config.SampleRate;
@@ -73,7 +73,7 @@ namespace VoiceBox.Speaker.WeSpeaker
         public int StreamingHopSamples => checked(_hopFrames * StreamingWeSpeakerFbank.FrameShift);
 
         /// <inheritdoc/>
-        public int FeatureDim => _config.FeatureDim;
+        public int FeatureDimension => _config.FeatureDimension;
 
         /// <inheritdoc/>
         public int FrameLengthSamples => StreamingWeSpeakerFbank.FrameLength;
@@ -155,14 +155,14 @@ namespace VoiceBox.Speaker.WeSpeaker
                         $"EarlyExitMinMs resolves to {_earlyExitMinFrames} frames; must be in [1, window frames {_windowFrames}).");
                 _nextEarlyExitEnd = _earlyExitMinFrames;
             }
-            _windowFeats = new float[_windowFrames * _config.FeatureDim];
+            _windowFeats = new float[_windowFrames * _config.FeatureDimension];
 
             _fbank = CreateFbank();
             _runner = new WeSpeakerOnnxRunner(modelPath, effectiveOptions, _config);
 
             _logger.LogInformation(
-                "WeSpeaker SV loaded: {ModelPath}, embedding={EmbeddingSize}, window={WindowFrames} frames, hop={HopFrames} frames, threshold={Threshold}",
-                modelPath, _config.EmbeddingSize, _windowFrames, _hopFrames, _threshold);
+                "WeSpeaker SV loaded: {ModelPath}, embedding={EmbeddingDimension}, window={WindowFrames} frames, hop={HopFrames} frames, threshold={Threshold}",
+                modelPath, _config.EmbeddingDimension, _windowFrames, _hopFrames, _threshold);
         }
 
         // ---------------- 离线 ----------------
@@ -173,7 +173,7 @@ namespace VoiceBox.Speaker.WeSpeaker
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
             frameCount = SamplesToFrames(samples.Length);
             if (frameCount == 0) return;
-            int required = checked(frameCount * _config.FeatureDim);
+            int required = checked(frameCount * _config.FeatureDimension);
             if (destination.Length < required)
                 throw new ArgumentException($"Destination length {destination.Length} is smaller than required {required}.", nameof(destination));
             _fbank.ComputeFeatures(samples, destination.Slice(0, required));
@@ -188,7 +188,7 @@ namespace VoiceBox.Speaker.WeSpeaker
         {
             if (frameCount <= 0)
                 throw new ArgumentOutOfRangeException(nameof(frameCount), frameCount, "frameCount must be positive.");
-            int dim = _config.FeatureDim;
+            int dim = _config.FeatureDimension;
             int featureCount = checked(frameCount * dim);
             if (rawFbankFrames.Length < featureCount)
                 throw new ArgumentException($"Feature buffer length {rawFbankFrames.Length} is smaller than required {featureCount}.", nameof(rawFbankFrames));
@@ -228,7 +228,7 @@ namespace VoiceBox.Speaker.WeSpeaker
                     ObjectDisposedException.ThrowIf(_disposed, this);
                     if (frames == _windowFrames)
                     {
-                        Array.Copy(feats, 0, _windowFeats, 0, frames * _config.FeatureDim);
+                        Array.Copy(feats, 0, _windowFeats, 0, frames * _config.FeatureDimension);
                         return RunReusableNormalized(_windowFeats, frames);
                     }
                     return RunNormalized(feats, frames);
@@ -276,7 +276,7 @@ namespace VoiceBox.Speaker.WeSpeaker
             float[] feats = ComputeOfflineFeatures(samples, out int frames);
             try
             {
-                int dim = _config.FeatureDim;
+                int dim = _config.FeatureDimension;
 
                 lock (_lock)
                 {
@@ -289,7 +289,7 @@ namespace VoiceBox.Speaker.WeSpeaker
                     else
                     {
                         // 与流式打分同窗长的滑窗平均 (窗长失配会拉低余弦得分); 半窗重叠, 强制覆盖末尾。
-                        var acc = new float[_config.EmbeddingSize];
+                        var acc = new float[_config.EmbeddingDimension];
                         int step = Math.Max(1, _windowFrames / 2);
                         int last = frames - _windowFrames;
                         var sub = new float[_windowFrames * dim];
@@ -376,10 +376,10 @@ namespace VoiceBox.Speaker.WeSpeaker
             }
             if (firstResult is not null)
             {
-                OnResult?.Invoke(this, firstResult);
+                SpeakerVerified?.Invoke(this, firstResult);
                 if (additionalResults is null) return;
                 foreach (var args in additionalResults)
-                    OnResult?.Invoke(this, args);
+                    SpeakerVerified?.Invoke(this, args);
             }
         }
 
@@ -405,7 +405,7 @@ namespace VoiceBox.Speaker.WeSpeaker
                 _runner.Dispose();
                 _profiles.Clear();
                 _smoothedScores.Clear();
-                OnResult = null;
+                SpeakerVerified = null;
             }
         }
 
@@ -413,11 +413,11 @@ namespace VoiceBox.Speaker.WeSpeaker
 
         private SpeakerEventArgs? ProcessWindow(long windowEnd)
         {
-            if (OnResult is null)
+            if (SpeakerVerified is null)
                 return null; // 无订阅者: 结果无人消费, 跳过整窗推理 (帧推进/丢弃由调用方照常进行)
 
             long start = windowEnd - _windowFrames;
-            int dim = _config.FeatureDim;
+            int dim = _config.FeatureDimension;
 
             if (_minWindowRms > 0f)
             {
@@ -466,11 +466,11 @@ namespace VoiceBox.Speaker.WeSpeaker
         /// </summary>
         private SpeakerEventArgs? ProcessPrefixWindow(long prefixEnd)
         {
-            if (OnResult is null)
+            if (SpeakerVerified is null)
                 return null; // 无订阅者: 结果无人消费, 跳过推理
 
             int frames = (int)prefixEnd;
-            int dim = _config.FeatureDim;
+            int dim = _config.FeatureDimension;
 
             if (_minWindowRms > 0f)
             {
@@ -518,7 +518,7 @@ namespace VoiceBox.Speaker.WeSpeaker
                     $"Audio too short: {samples.Length} samples < one frame ({StreamingWeSpeakerFbank.FrameLength}).", nameof(samples));
 
             frames = SamplesToFrames(samples.Length);
-            int dim = _config.FeatureDim;
+            int dim = _config.FeatureDimension;
             int featureCount = checked(frames * dim);
             float[] feats = ArrayPool<float>.Shared.Rent(featureCount);
             try
@@ -535,7 +535,7 @@ namespace VoiceBox.Speaker.WeSpeaker
         }
 
         private StreamingWeSpeakerFbank CreateFbank() => new(
-            _config.FeatureDim, _config.WindowType, _config.Preemphasis, _config.RemoveDcOffset, _config.WaveformScale,
+            _config.FeatureDimension, _config.WindowType, _config.Preemphasis, _config.RemoveDcOffset, _config.WaveformScale,
             _windowFrames);
 
         private static int SamplesToFrames(int samples) =>
@@ -632,17 +632,17 @@ namespace VoiceBox.Speaker.WeSpeaker
 
         private static string ResolveModelDir(WeSpeakerOptions options)
         {
-            if (!string.IsNullOrWhiteSpace(options.ModelDir))
+            if (!string.IsNullOrWhiteSpace(options.ModelDirectory))
             {
-                if (!Directory.Exists(options.ModelDir))
-                    throw new DirectoryNotFoundException($"WeSpeaker model directory not found: {options.ModelDir}");
-                return options.ModelDir;
+                if (!Directory.Exists(options.ModelDirectory))
+                    throw new DirectoryNotFoundException($"WeSpeaker model directory not found: {options.ModelDirectory}");
+                return options.ModelDirectory;
             }
             string dir = Path.Combine(AppContext.BaseDirectory, "runtimes", "models", "speaker", "wespeaker");
             if (!Directory.Exists(dir))
                 throw new DirectoryNotFoundException(
                     $"Built-in WeSpeaker model not found at '{dir}'. " +
-                    "Ensure the model files are copied to the output directory, or set WeSpeakerOptions.ModelDir.");
+                    "Ensure the model files are copied to the output directory, or set WeSpeakerOptions.ModelDirectory.");
             return dir;
         }
 

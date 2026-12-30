@@ -32,15 +32,15 @@ public sealed class MiniAudioPlayService : MiniAudioServiceBase, IAudioPlayServi
 
     public bool IsPlaying => _queue.IsPlaying;
 
-    public int CurrentQueueSize => _queue.Count;
+    public int QueueSize => _queue.Count;
 
-    public event EventHandler? OnPlaybackCompleted;
+    public event EventHandler? PlaybackCompleted;
 
-    public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow;
+    public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed;
 
-    public event EventHandler<AudioErrorEventArgs>? OnError;
+    public event EventHandler<AudioErrorEventArgs>? ErrorOccurred;
 
-    public event EventHandler<AudioXrunEventArgs>? OnXrun
+    public event EventHandler<AudioXrunEventArgs>? XrunOccurred
     {
         // MiniAudio does not expose backend xrun status flags.
         add { }
@@ -126,9 +126,9 @@ public sealed class MiniAudioPlayService : MiniAudioServiceBase, IAudioPlayServi
         if (!enqueued)
         {
             MiniAudioServiceHelpers.InvokeEventHandlers(
-                OnQueueOverflow,
+                QueueOverflowed,
                 this,
-                new AudioQueueOverflowEventArgs(droppedSamples, CurrentQueueSize, (int)_options.Value.MaxQueueSize));
+                new AudioQueueOverflowEventArgs(droppedSamples, QueueSize, (int)_options.Value.MaxQueueSize));
         }
 
         return enqueued;
@@ -276,7 +276,7 @@ public sealed class MiniAudioPlayService : MiniAudioServiceBase, IAudioPlayServi
             ApplyPlaybackGain(outputSamples);
             if (completed)
             {
-                _ = Task.Run(() => MiniAudioServiceHelpers.InvokeEventHandlers(OnPlaybackCompleted, this));
+                _ = Task.Run(() => MiniAudioServiceHelpers.InvokeEventHandlers(PlaybackCompleted, this));
             }
         }
         catch (Exception exception)
@@ -311,7 +311,7 @@ public sealed class MiniAudioPlayService : MiniAudioServiceBase, IAudioPlayServi
     }
 
     private void RaiseError(Exception exception, string message)
-        => MiniAudioServiceHelpers.InvokeEventHandlers(OnError, this, new AudioErrorEventArgs(exception, message, _state));
+        => MiniAudioServiceHelpers.InvokeEventHandlers(ErrorOccurred, this, new AudioErrorEventArgs(exception, message, _state));
 
     private void RaiseErrorAsync(Exception exception, string message)
         => _ = Task.Run(() => RaiseError(exception, message));

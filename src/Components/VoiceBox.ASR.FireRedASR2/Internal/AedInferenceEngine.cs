@@ -37,7 +37,7 @@ namespace VoiceBox.ASR.FireRedASR2.Internal
         public EncoderOutputEntity RunEncoder(IReadOnlyList<AsrInputEntity> modelInputs)
         {
             int batchSize = modelInputs.Count;
-            int featureDim = _metadata.FeatureDim;
+            int featureDim = _metadata.FeatureDimension;
             long[] inputLengths = new long[batchSize];
             for (int i = 0; i < batchSize; i++)
                 inputLengths[i] = modelInputs[i].SpeechLength / featureDim;

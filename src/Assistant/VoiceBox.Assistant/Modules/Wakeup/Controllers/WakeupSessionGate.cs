@@ -127,13 +127,14 @@ internal sealed class WakeupSessionGate : IDisposable
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(logger);
-        int preRollSamples = options.WakeupPreRollMs <= 0
+        int wakeupPreRollMs = checked((int)Math.Round(options.Wakeup.PreRoll.TotalMilliseconds));
+        int preRollSamples = wakeupPreRollMs <= 0
             ? 0
-            : audioFormat.SamplesFromMillisecondsToInt32(options.WakeupPreRollMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels);
+            : audioFormat.SamplesFromMillisecondsToInt32(wakeupPreRollMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels);
         return new WakeupSessionGate(
             wakeup,
             preRollSamples,
-            options.ContinuousConversationIdleTimeout,
+            options.Wakeup.IdleTimeout,
             audioFormat.WakeupSampleRate,
             audioFormat.WakeupChannels,
             DefaultSpeakerLeadInMs,

@@ -51,14 +51,14 @@ public sealed class NearEndCoordinatorConcurrencyTests
             frontend.Output,
             startupGuard,
             NullLogger.Instance,
-            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = 0 },
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBuffer = TimeSpan.Zero, PlaybackPreRoll = TimeSpan.Zero },
             16000,
             1);
         using var runCts = new CancellationTokenSource();
         _ = playback.Start(runCts.Token);
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        SpeechEnqueueResult turn1 = await playback.EnqueueAsync(ownerTurnId: 1, HoldOpenAsync(started), CancellationToken.None);
+        SpeechPlaybackHandle turn1 = await playback.EnqueueAsync(ownerTurnId: 1, HoldOpenAsync(started), CancellationToken.None);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var executor = new PlaybackDuckingExecutor(playback);
@@ -90,7 +90,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => turn1.Completion);
 
         var started2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        SpeechEnqueueResult turn2 = await playback.EnqueueAsync(ownerTurnId: 2, HoldOpenAsync(started2), CancellationToken.None);
+        SpeechPlaybackHandle turn2 = await playback.EnqueueAsync(ownerTurnId: 2, HoldOpenAsync(started2), CancellationToken.None);
         await started2.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(executor.ExecuteDuck(new PlaybackDuckingPolicy.Command(PlaybackDuckingPolicy.Kind.Duck, Sequence: 1, OwnerTurnId: 2, Gain: 0.3f, OriginalGain: 1.0f)));
@@ -127,7 +127,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             frontend.Output,
             new PlaybackStartupGuard(fakeClock),
             NullLogger.Instance,
-            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = 0 },
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBuffer = TimeSpan.Zero, PlaybackPreRoll = TimeSpan.Zero },
             16000,
             1);
         using var detector = new StubPlaybackBargeInDetector();
@@ -556,9 +556,9 @@ public sealed class NearEndCoordinatorConcurrencyTests
 
         // MinDurationMs: omitted (180), explicit 0 (-> 180), explicit positive (260).
         var omittedOptions = new VoiceAssistantBargeInOptions();
-        var explicitZeroOptions = new VoiceAssistantBargeInOptions { MinDurationMs = 0 };
+        var explicitZeroOptions = new VoiceAssistantBargeInOptions { MinDuration = TimeSpan.Zero };
         var explicitZeroTuning = new BargeInTuning { PlaybackMaxCandidateMs = 0 };
-        var explicitPositiveOptions = new VoiceAssistantBargeInOptions { MinDurationMs = 260 };
+        var explicitPositiveOptions = new VoiceAssistantBargeInOptions { MinDuration = TimeSpan.FromMilliseconds(260) };
         var explicitPositiveTuning = new BargeInTuning { PlaybackMaxCandidateMs = 500 };
         BargeInRuntimeOptions omitted = BargeInRuntimeOptions.From(omittedOptions, audioFormat, identityRequired: false);
         BargeInRuntimeOptions explicitZero = BargeInRuntimeOptions.From(
@@ -678,7 +678,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         // Validator allows PlaybackMaxCandidateMs=0 without speaker verification, and rejects it when both speaker verification & barge-in are enabled.
         var noSpeakerOptions = new VoiceAssistantOptions
         {
-            BargeIn = new VoiceAssistantBargeInOptions { MinDurationMs = 0 },
+            BargeIn = new VoiceAssistantBargeInOptions { MinDuration = TimeSpan.Zero },
         };
         var noSpeakerTuning = new AssistantTuning
         {
@@ -731,7 +731,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             frontend.Output,
             new PlaybackStartupGuard(fakeClock),
             NullLogger.Instance,
-            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = 0 },
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBuffer = TimeSpan.Zero, PlaybackPreRoll = TimeSpan.Zero },
             16000,
             1);
         using var detector = new StubPlaybackBargeInDetector();
@@ -893,7 +893,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             frontend.Output,
             new PlaybackStartupGuard(fakeClock),
             NullLogger.Instance,
-            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBufferMs = 0, PlaybackPrerollMs = 0 },
+            new VoiceAssistantOptions { MinSentenceChars = 1, PlaybackTailBuffer = TimeSpan.Zero, PlaybackPreRoll = TimeSpan.Zero },
             16000,
             1);
         using var detector = new StubPlaybackBargeInDetector();

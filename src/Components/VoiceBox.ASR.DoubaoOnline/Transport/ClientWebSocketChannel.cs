@@ -12,17 +12,17 @@ namespace VoiceBox.ASR.DoubaoOnline.Transport
 
         private readonly Uri _uri;
         private readonly IReadOnlyDictionary<string, string> _headers;
-        private readonly int _connectTimeoutSec;
+        private readonly TimeSpan _connectTimeout;
         private readonly ClientWebSocket _socket = new();
         private int _disposed;
 
         public string? LogId { get; private set; }
 
-        public ClientWebSocketChannel(Uri uri, IReadOnlyDictionary<string, string> headers, int connectTimeoutSec)
+        public ClientWebSocketChannel(Uri uri, IReadOnlyDictionary<string, string> headers, TimeSpan connectTimeout)
         {
             _uri = uri ?? throw new ArgumentNullException(nameof(uri));
             _headers = headers ?? throw new ArgumentNullException(nameof(headers));
-            _connectTimeoutSec = connectTimeoutSec;
+            _connectTimeout = connectTimeout;
         }
 
         public async Task ConnectAsync(CancellationToken ct)
@@ -32,8 +32,8 @@ namespace VoiceBox.ASR.DoubaoOnline.Transport
                 _socket.Options.SetRequestHeader(kv.Key, kv.Value);
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            if (_connectTimeoutSec > 0)
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(_connectTimeoutSec));
+            if (_connectTimeout > TimeSpan.Zero)
+                timeoutCts.CancelAfter(_connectTimeout);
 
             await _socket.ConnectAsync(_uri, timeoutCts.Token).ConfigureAwait(false);
 
@@ -96,7 +96,7 @@ namespace VoiceBox.ASR.DoubaoOnline.Transport
 
     internal sealed class ClientWebSocketChannelFactory : IWebSocketChannelFactory
     {
-        public IWebSocketChannel Create(Uri uri, IReadOnlyDictionary<string, string> headers, int connectTimeoutSec)
-            => new ClientWebSocketChannel(uri, headers, connectTimeoutSec);
+        public IWebSocketChannel Create(Uri uri, IReadOnlyDictionary<string, string> headers, TimeSpan connectTimeout)
+            => new ClientWebSocketChannel(uri, headers, connectTimeout);
     }
 }

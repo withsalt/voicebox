@@ -98,7 +98,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
     internal bool CommitStateAndPublish(TurnState next, bool notifyWakeupActivity = false)
     {
         TurnState previous = CurrentState;
-        if (notifyWakeupActivity && _deps.Options.ContinuousConversationEnabled)
+        if (notifyWakeupActivity && _deps.Options.Wakeup.EnableContinuousConversation)
             _deps.Wakeup?.MarkUserActivity();
 
         _deps.Lifecycle.RecordCommittedState(next.ConversationState);
@@ -114,7 +114,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
 
     internal void CommitStateOnly(TurnState next, bool notifyWakeupActivity = false)
     {
-        if (notifyWakeupActivity && _deps.Options.ContinuousConversationEnabled)
+        if (notifyWakeupActivity && _deps.Options.Wakeup.EnableContinuousConversation)
             _deps.Wakeup?.MarkUserActivity();
 
         _deps.Lifecycle.RecordCommittedState(next.ConversationState);
@@ -189,9 +189,9 @@ internal sealed class TurnEngine : IControlMailboxHandler
         WakeupTimeoutDecision wakeDecision = default;
         if (!suppressWakeWordReturn && _deps.Wakeup is not null && CurrentState.ConversationState == AssistantState.Idle)
         {
-            if (endConversationRequested && isCurrentTurn && _deps.Options.ContinuousConversationEnabled)
+            if (endConversationRequested && isCurrentTurn && _deps.Options.Wakeup.EnableContinuousConversation)
                 wakeDecision = _deps.Wakeup.ReturnToWakeWord();
-            else if (wasActiveTurn && !_deps.Options.ContinuousConversationEnabled)
+            else if (wasActiveTurn && !_deps.Options.Wakeup.EnableContinuousConversation)
                 wakeDecision = _deps.Wakeup.ReturnToWakeWord();
         }
 
@@ -354,7 +354,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
             _deps.Events.PublishWakeupDetected(new AssistantWakeupDetectedEventArgs
             {
                 Wakeup = new WakeupEventArgs(wakeup.Keyword, wakeup.Score, wakeup.Threshold, wakeup.DurationMs, wakeup.StartTimeMs),
-                Speaker = _deps.UserSlots.ResolveSpeakerInfo(wakeupUserId),
+                User = _deps.UserSlots.ResolveSpeakerInfo(wakeupUserId),
             });
         }
 

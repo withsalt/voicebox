@@ -17,10 +17,10 @@ public abstract class MiniAudioServiceBase : IAudioService
 
     public abstract AudioOptionsBase Options { get; }
 
-    public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false)
+    public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool includeAllBackends = false)
     {
         CheckDisposed();
-        _catalog = MiniAudioDeviceCatalog.Enumerate(enumAllDevices);
+        _catalog = MiniAudioDeviceCatalog.Enumerate(includeAllBackends);
         return _catalog.Devices
             .Select(selection => selection.AudioDevice)
             .Where(device => MatchesDeviceType(device.DeviceType, deviceType))

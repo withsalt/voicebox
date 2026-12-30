@@ -15,7 +15,7 @@ namespace VoiceBox.Core.Services.SpeakerService
     public interface ISpeakerService : IDisposable
     {
         /// <summary>说话人 embedding 维度。</summary>
-        int EmbeddingSize { get; }
+        int EmbeddingDimension { get; }
 
         /// <summary>服务要求的输入采样率 (Hz)。所有音频入口均须使用该采样率。</summary>
         int SampleRate { get; }
@@ -71,9 +71,9 @@ namespace VoiceBox.Core.Services.SpeakerService
         /// 实现可选支持前缀窗提前打分: 首个完整窗就绪前额外产出
         /// <see cref="Models.SpeakerEventArgs.IsEarlyExit"/> 为 true 的临时结果。
         /// </summary>
-        event EventHandler<SpeakerEventArgs>? OnResult;
+        event EventHandler<SpeakerEventArgs>? SpeakerVerified;
 
-        /// <summary>喂入实时音频 (单声道 float32 [-1, 1])。积累到完整窗口时触发 <see cref="OnResult"/>。</summary>
+        /// <summary>喂入实时音频 (单声道 float32 [-1, 1])。积累到完整窗口时触发 <see cref="SpeakerVerified"/>。</summary>
         void FeedAudio(ReadOnlySpan<float> samples);
 
         /// <summary>重置流式状态 (清空音频缓冲与平滑得分, 保留已注册说话人)。</summary>

@@ -10,8 +10,8 @@ namespace VoiceBox.Speaker.CampPlus.Internal
     {
         public string ModelFile { get; private set; } = "campplus.onnx";
         public int SampleRate { get; private set; } = 16000;
-        public int FeatureDim { get; private set; } = 80;
-        public int EmbeddingSize { get; private set; } = 192;
+        public int FeatureDimension { get; private set; } = 80;
+        public int EmbeddingDimension { get; private set; } = 192;
         public float Threshold { get; private set; } = 0.31f;
 
         public int FrameLengthMs { get; private set; } = 25;
@@ -37,8 +37,8 @@ namespace VoiceBox.Speaker.CampPlus.Internal
             {
                 ModelFile = map.TryGetValue("model_file", out var mf) && !string.IsNullOrWhiteSpace(mf) ? mf : "campplus.onnx",
                 SampleRate = GetInt(map, "sample_rate", 16000, configPath),
-                FeatureDim = GetInt(map, "feature_dim", 80, configPath),
-                EmbeddingSize = GetInt(map, "embedding_size", 192, configPath),
+                FeatureDimension = GetInt(map, "feature_dim", 80, configPath),
+                EmbeddingDimension = GetInt(map, "embedding_size", 192, configPath),
                 Threshold = GetFloat(map, "threshold", 0.31f, configPath),
                 FrameLengthMs = GetInt(map, "frame_length_ms", 25, configPath),
                 FrameShiftMs = GetInt(map, "frame_shift_ms", 10, configPath),
@@ -62,10 +62,10 @@ namespace VoiceBox.Speaker.CampPlus.Internal
         {
             if (SampleRate != 16000)
                 throw new InvalidOperationException($"Unsupported sample_rate {SampleRate} (expect 16000). [{configPath}]");
-            if (FeatureDim is < 8 or > 256)
-                throw new InvalidOperationException($"Invalid feature_dim {FeatureDim}. [{configPath}]");
-            if (EmbeddingSize is < 8 or > 4096)
-                throw new InvalidOperationException($"Invalid embedding_size {EmbeddingSize}. [{configPath}]");
+            if (FeatureDimension is < 8 or > 256)
+                throw new InvalidOperationException($"Invalid feature_dim {FeatureDimension}. [{configPath}]");
+            if (EmbeddingDimension is < 8 or > 4096)
+                throw new InvalidOperationException($"Invalid embedding_size {EmbeddingDimension}. [{configPath}]");
             if (FrameLengthMs != 25 || FrameShiftMs != 10)
                 throw new InvalidOperationException(
                     $"Unsupported frame config {FrameLengthMs}/{FrameShiftMs}ms (expect 25/10). [{configPath}]");
@@ -79,8 +79,8 @@ namespace VoiceBox.Speaker.CampPlus.Internal
             if (LowFreq != 20f || HighFreq != 0f)
                 throw new InvalidOperationException(
                     $"Unsupported mel range low_freq={LowFreq}/high_freq={HighFreq} (expect 20/0). [{configPath}]");
-            if (NumMelBins != FeatureDim)
-                throw new InvalidOperationException($"num_mel_bins {NumMelBins} != feature_dim {FeatureDim}. [{configPath}]");
+            if (NumMelBins != FeatureDimension)
+                throw new InvalidOperationException($"num_mel_bins {NumMelBins} != feature_dim {FeatureDimension}. [{configPath}]");
             if (!(Preemphasis >= 0f && Preemphasis <= 1f))
                 throw new InvalidOperationException($"Invalid preemphasis {Preemphasis}. [{configPath}]");
             if (!(WaveformScale > 0f) || !float.IsFinite(WaveformScale))

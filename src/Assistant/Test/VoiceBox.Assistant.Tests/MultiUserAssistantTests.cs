@@ -110,10 +110,10 @@ public sealed class MultiUserAssistantTests
             .Build();
 
         UserSpokeEventArgs? spokeEvent = null;
-        AssistantReplyEventArgs? replyEvent = null;
+        ResponsePlayedEventArgs? replyEvent = null;
         var idleAfterReply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         assistant.UserSpoke += (_, e) => spokeEvent = e;
-        assistant.AssistantReplied += (_, e) => replyEvent = e;
+        assistant.ResponsePlayed += (_, e) => replyEvent = e;
         assistant.StateChanged += (_, e) =>
         {
             if (replyEvent is not null && e.To == AssistantState.Idle)
@@ -139,10 +139,10 @@ public sealed class MultiUserAssistantTests
 
         // Assert
         Assert.NotNull(spokeEvent);
-        Assert.Equal("default", spokeEvent!.Speaker.UserId);
-        Assert.False(spokeEvent.Speaker.IsAuthenticated);
+        Assert.Equal("default", spokeEvent!.User.UserId);
+        Assert.False(spokeEvent.User.IsAuthenticated);
         Assert.NotNull(replyEvent);
-        Assert.Equal("default", replyEvent!.Speaker.UserId);
+        Assert.Equal("default", replyEvent!.User.UserId);
         Assert.Single(borrowedSession.ReceivedRequests);
         Assert.Equal("default", borrowedSession.ReceivedRequests[0].User.UserId);
         Assert.False(borrowedSession.ReceivedRequests[0].User.IsAuthenticated);
@@ -173,8 +173,8 @@ public sealed class MultiUserAssistantTests
             .UseTts(new FakeTtsService())
             .Build();
 
-        var replied = new TaskCompletionSource<AssistantReplyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-        assistant.AssistantReplied += (_, e) => replied.TrySetResult(e);
+        var replied = new TaskCompletionSource<ResponsePlayedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        assistant.ResponsePlayed += (_, e) => replied.TrySetResult(e);
 
         // Act
         await assistant.StartAsync();
@@ -184,12 +184,12 @@ public sealed class MultiUserAssistantTests
         vad.EmitSpeechStarted();
         vad.EmitSpeaking(speech);
         vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(300));
-        AssistantReplyEventArgs reply = await replied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        ResponsePlayedEventArgs reply = await replied.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await assistant.StopAsync();
         assistant.Dispose();
 
         // Assert
-        Assert.Equal(ConversationUser.DefaultUserId, reply.Speaker.UserId);
+        Assert.Equal(ConversationUser.DefaultUserId, reply.User.UserId);
         Assert.NotNull(createdSession);
         Assert.Single(createdSession!.ReceivedRequests);
         Assert.Equal(ConversationUser.DefaultUserId, createdSession.ReceivedRequests[0].User.UserId);
@@ -208,8 +208,8 @@ public sealed class MultiUserAssistantTests
         {
             Users = new VoiceAssistantUserOptions
             {
-                MaxWarmUserSlots = maxWarmSlots,
-                UserSlotIdleEvictTimeout = TimeSpan.FromMinutes(idleMinutes),
+                MaxCachedSlots = maxWarmSlots,
+                SlotIdleTimeout = TimeSpan.FromMinutes(idleMinutes),
                 PendingBackgroundInboxCapacity = inboxCapacity,
             },
         };
@@ -226,8 +226,8 @@ public sealed class MultiUserAssistantTests
         {
             Users = new VoiceAssistantUserOptions
             {
-                MaxWarmUserSlots = 0,
-                UserSlotIdleEvictTimeout = TimeSpan.Zero,
+                MaxCachedSlots = 0,
+                SlotIdleTimeout = TimeSpan.Zero,
                 PendingBackgroundInboxCapacity = 1,
             },
         };
@@ -246,7 +246,7 @@ public sealed class MultiUserAssistantTests
         // Arrange
         using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400, Threshold = new(1.60f), CompetitorMargin = 0.75f };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400), Thresholds = new(1.60f), CompetitorMargin = 0.75f };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, false, true));
         EnrolledSpeakerRecord[] enrolled =
         [
@@ -308,7 +308,7 @@ public sealed class MultiUserAssistantTests
         // so the Top-1/Top-2 CompetitorMargin gate must fail closed with AmbiguousSpeakerConflict.
         using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400, Threshold = new(1.20f), CompetitorMargin = 0.75f };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400), Thresholds = new(1.20f), CompetitorMargin = 0.75f };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, false, true));
         float[] closeBob = FakeSpeakerService.Normalize([0.90f, 0.4359f, 0f, 0f]);
         EnrolledSpeakerRecord[] enrolled =
@@ -352,7 +352,7 @@ public sealed class MultiUserAssistantTests
         service.StepEmbeddingSelector = _ => Interlocked.Increment(ref stepIndex) <= 28 ? AliceEmbedding : BobEmbedding;
 
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400, Threshold = new(1.20f), CompetitorMargin = 0.75f };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400), Thresholds = new(1.20f), CompetitorMargin = 0.75f };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, false, true));
         EnrolledSpeakerRecord[] enrolled =
         [
@@ -389,7 +389,7 @@ public sealed class MultiUserAssistantTests
         // Arrange: Alice speaks first (activating recent prior for Alice), then Bob immediately speaks.
         using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 500, Threshold = new(1.60f), RecentSpeakerPriorMs = 15_000 };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(500), Thresholds = new(1.60f), RecentSpeakerPriorWindow = TimeSpan.FromMilliseconds(15_000) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, false, true));
         EnrolledSpeakerRecord[] enrolled =
         [
@@ -467,7 +467,7 @@ public sealed class MultiUserAssistantTests
             using var audio = new FakeAudioDuplexService();
             using var vad = new SimpleEnergyVad(SampleRate);
             using var speaker = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
-            var speakerOptions = new VoiceAssistantSpeakerOptions { RegistryDirectory = registryDir, Threshold = new(1.60f), MinimumSpeechMs = 400 };
+            var speakerOptions = new VoiceAssistantSpeakerOptions { RegistryDirectory = registryDir, Thresholds = new(1.60f), MinSpeechDuration = TimeSpan.FromMilliseconds(400) };
             var enrollOptions = CreateFastEnrollmentOptions();
             var coordinator = new SpeakerEnrollmentCoordinator(audio, vad, speaker, speakerOptions, enrollOptions);
 
@@ -521,7 +521,7 @@ public sealed class MultiUserAssistantTests
             using var audio = new FakeAudioDuplexService();
             using var vad = new SimpleEnergyVad(SampleRate);
             using var speaker = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
-            var speakerOptions = new VoiceAssistantSpeakerOptions { RegistryDirectory = registryDir, Threshold = new(1.60f), MinimumSpeechMs = 400 };
+            var speakerOptions = new VoiceAssistantSpeakerOptions { RegistryDirectory = registryDir, Thresholds = new(1.60f), MinSpeechDuration = TimeSpan.FromMilliseconds(400) };
             var enrollOptions = CreateFastEnrollmentOptions();
             var coordinator = new SpeakerEnrollmentCoordinator(audio, vad, speaker, speakerOptions, enrollOptions);
 
@@ -554,13 +554,13 @@ public sealed class MultiUserAssistantTests
             using var audio = new FakeAudioDuplexService();
             using var vad = new SimpleEnergyVad(SampleRate);
             using var speaker = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
-            var speakerOptions = new VoiceAssistantSpeakerOptions { RegistryDirectory = registryDir, Threshold = new(2.60f), MinimumSpeechMs = 400 };
+            var speakerOptions = new VoiceAssistantSpeakerOptions { RegistryDirectory = registryDir, Thresholds = new(2.60f), MinSpeechDuration = TimeSpan.FromMilliseconds(400) };
             SpeakerPrototypeBank aliceBank = CreateBank(AliceEmbedding);
             float[] nearVector = FindVectorInCrossZRange(speaker, aliceBank, speakerOptions, minZ: 1.55f, maxZ: 2.15f);
 
             var enrollOptions = CreateFastEnrollmentOptions();
-            enrollOptions.CollisionBlockOffsetBelowThreshold = 0.30f; // block >= 2.30Z
-            enrollOptions.CollisionWarningMarginZ = 1.00f;            // warn >= 1.30Z
+            enrollOptions.CollisionRejectMargin = 0.30f; // block >= 2.30Z
+            enrollOptions.CollisionWarningMargin = 1.00f;            // warn >= 1.30Z
             var coordinator = new SpeakerEnrollmentCoordinator(audio, vad, speaker, speakerOptions, enrollOptions);
 
             await EnrollSyntheticUserAsync(coordinator, audio, speaker, new AssistantUserProfile("alice", "Alice"), AliceEmbedding);
@@ -618,8 +618,8 @@ public sealed class MultiUserAssistantTests
                 .AddSpeakerVerification(speaker, s =>
                 {
                     s.RegistryDirectory = registryDir;
-                    s.Threshold = new(1.60f);
-                    s.MinimumSpeechMs = 400;
+                    s.Thresholds = new(1.60f);
+                    s.MinSpeechDuration = TimeSpan.FromMilliseconds(400);
                 })
                 .Build();
 
@@ -636,17 +636,17 @@ public sealed class MultiUserAssistantTests
             assistant.UserSpoke += (_, e) =>
             {
                 lock (eventLock)
-                    orderedEvents.Add($"UserSpoke:{e.Speaker.UserId}:{e.Text}");
+                    orderedEvents.Add($"UserSpoke:{e.User.UserId}:{e.Text}");
             };
-            assistant.AssistantResponseGenerated += (_, e) =>
+            assistant.ResponseGenerated += (_, e) =>
             {
                 lock (eventLock)
-                    orderedEvents.Add($"ResponseGenerated:{e.Speaker.UserId}:{e.Text}");
+                    orderedEvents.Add($"ResponseGenerated:{e.User.UserId}:{e.Text}");
             };
-            assistant.AssistantReplied += (_, e) =>
+            assistant.ResponsePlayed += (_, e) =>
             {
                 lock (eventLock)
-                    orderedEvents.Add($"Replied:{e.Speaker.UserId}:{e.Text}");
+                    orderedEvents.Add($"Replied:{e.User.UserId}:{e.Text}");
             };
             assistant.SpeakerRejected += (_, e) =>
             {
@@ -733,7 +733,7 @@ public sealed class MultiUserAssistantTests
     [Fact]
     public async Task VoiceAssistant_AllowContinuousConversationUserSwitchFalse_RejectsOtherUserDuringContinuousConversation()
     {
-        // Arrange: Wakeup enabled, AllowContinuousConversationUserSwitch = false -> Bob is blocked during Alice's continuous session.
+        // Arrange: Wakeup enabled, AllowContinuousConversationSwitch = false -> Bob is blocked during Alice's continuous session.
         string registryDir = CreateTempDirectory("e2e-cc-lock");
         try
         {
@@ -769,19 +769,19 @@ public sealed class MultiUserAssistantTests
                 .AddSpeakerVerification(speaker, s =>
                 {
                     s.RegistryDirectory = registryDir;
-                    s.Threshold = new(1.60f);
-                    s.MinimumSpeechMs = 400;
+                    s.Thresholds = new(1.60f);
+                    s.MinSpeechDuration = TimeSpan.FromMilliseconds(400);
                 })
                 .UseOptions(o =>
                 {
-                    o.ContinuousConversationEnabled = true;
-                    o.ContinuousConversationIdleTimeout = TimeSpan.FromMinutes(2);
-                    o.Users.AllowContinuousConversationUserSwitch = false;
+                    o.Wakeup.EnableContinuousConversation = true;
+                    o.Wakeup.IdleTimeout = TimeSpan.FromMinutes(2);
+                    o.Users.AllowContinuousConversationSwitch = false;
                 })
                 .Build();
 
             var aliceWakeup = new TaskCompletionSource<AssistantWakeupDetectedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var aliceWakeupTurnReplied = new TaskCompletionSource<AssistantReplyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var aliceWakeupTurnReplied = new TaskCompletionSource<ResponsePlayedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             var aliceIdleAfterWakeup = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var bobRejected = new TaskCompletionSource<SpeakerRejectedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             var bobReturnedIdle = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -790,9 +790,9 @@ public sealed class MultiUserAssistantTests
             int rejectObserved = 0;
 
             assistant.WakeupDetected += (_, e) => aliceWakeup.TrySetResult(e);
-            assistant.AssistantReplied += (_, e) =>
+            assistant.ResponsePlayed += (_, e) =>
             {
-                if (e.Speaker.UserId == "alice")
+                if (e.User.UserId == "alice")
                     aliceWakeupTurnReplied.TrySetResult(e);
             };
             assistant.SpeakerRejected += (_, e) =>
@@ -824,7 +824,7 @@ public sealed class MultiUserAssistantTests
                 await Task.WhenAny(aliceWakeup.Task, Task.Delay(30));
             }
             AssistantWakeupDetectedEventArgs wakeEvent = await aliceWakeup.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal("alice", wakeEvent.Speaker.UserId);
+            Assert.Equal("alice", wakeEvent.User.UserId);
             Assert.Equal(AssistantWakeMode.ContinuousConversation, assistant.WakeMode);
             Assert.Equal("alice", assistant.ActiveUser?.UserId);
 
@@ -900,19 +900,19 @@ public sealed class MultiUserAssistantTests
                 .AddSpeakerVerification(speaker, s =>
                 {
                     s.RegistryDirectory = registryDir;
-                    s.Threshold = new(1.60f);
-                    s.MinimumSpeechMs = 400;
+                    s.Thresholds = new(1.60f);
+                    s.MinSpeechDuration = TimeSpan.FromMilliseconds(400);
                 })
                 .AddBargeIn(new FakeDelayEstimatorFactory(), b =>
                 {
-                    b.StartupGuardMs = 0;
-                    b.MinDurationMs = 0;
+                    b.StartupGuard = TimeSpan.Zero;
+                    b.MinDuration = TimeSpan.Zero;
                 })
                 .UseOptions(o =>
                 {
-                    o.PlaybackPrerollMs = 0;
-                    o.PlaybackTailBufferMs = 0;
-                    o.ListeningMinDurationMs = 0;
+                    o.PlaybackPreRoll = TimeSpan.Zero;
+                    o.PlaybackTailBuffer = TimeSpan.Zero;
+                    o.ListeningMinDuration = TimeSpan.Zero;
                     o.ListeningMinRms = 0f;
                 })
                 .BuildForBenchmark(TimeProvider.System, probe, playbackBargeInDetectorFactory: new FixedBargeInDetectorFactory(detector));
@@ -920,8 +920,8 @@ public sealed class MultiUserAssistantTests
             var orderedEvents = new List<string>();
             var eventLock = new object();
             var aliceSpeaking = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var bargeInAccepted = new TaskCompletionSource<BargeInValidationEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var bobReplied = new TaskCompletionSource<AssistantReplyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bargeInAccepted = new TaskCompletionSource<BargeInStateChangedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bobReplied = new TaskCompletionSource<ResponsePlayedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             assistant.StateChanged += (_, e) =>
             {
@@ -930,11 +930,11 @@ public sealed class MultiUserAssistantTests
                 if (e.To == AssistantState.Speaking && !aliceSpeaking.Task.IsCompleted)
                     aliceSpeaking.TrySetResult(true);
             };
-            assistant.BargeInValidation += (_, e) =>
+            assistant.BargeInStateChanged += (_, e) =>
             {
                 lock (eventLock)
-                    orderedEvents.Add($"BargeIn:{e.Kind}:{e.Speaker?.UserId ?? "none"}");
-                if (e.Kind == BargeInValidationKind.Accepted)
+                    orderedEvents.Add($"BargeIn:{e.Stage}:{e.User?.UserId ?? "none"}");
+                if (e.Stage == BargeInStage.Accepted)
                     bargeInAccepted.TrySetResult(e);
             };
             assistant.ActiveUserChanged += (_, e) =>
@@ -945,13 +945,13 @@ public sealed class MultiUserAssistantTests
             assistant.UserSpoke += (_, e) =>
             {
                 lock (eventLock)
-                    orderedEvents.Add($"UserSpoke:{e.Speaker.UserId}:{e.Text}");
+                    orderedEvents.Add($"UserSpoke:{e.User.UserId}:{e.Text}");
             };
-            assistant.AssistantReplied += (_, e) =>
+            assistant.ResponsePlayed += (_, e) =>
             {
                 lock (eventLock)
-                    orderedEvents.Add($"Replied:{e.Speaker.UserId}:{e.Text}");
-                if (e.Speaker.UserId == "bob")
+                    orderedEvents.Add($"Replied:{e.User.UserId}:{e.Text}");
+                if (e.User.UserId == "bob")
                     bobReplied.TrySetResult(e);
             };
 
@@ -988,20 +988,20 @@ public sealed class MultiUserAssistantTests
                 duplex.EmitDuplexAndIdentity(bobChunk, renderChunk);
                 await Task.WhenAny(bargeInAccepted.Task, Task.Delay(15));
             }
-            BargeInValidationEventArgs accepted = await bargeInAccepted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            BargeInStateChangedEventArgs accepted = await bargeInAccepted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             duplex.HoldPlaying = false;
 
             // Finish Bob's barge-in speech via VAD speech-ended so ASR completes and routes to Bob's session.
             long bobEnd = duplex.CurrentCapturePosition;
             vad.EmitSpeechEnded(new AudioSegment(1, bobStart, bobEnd), TimeSpan.FromMilliseconds((bobEnd - bobStart) * 1000.0 / SampleRate));
 
-            AssistantReplyEventArgs bobReply = await bobReplied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            ResponsePlayedEventArgs bobReply = await bobReplied.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await assistant.StopAsync();
 
             // Assert: Accepted speaker is Bob, Alice's playback was cleared, EO-24 ordering holds, and Bob's session got Bob's text.
-            Assert.Equal("bob", accepted.Speaker?.UserId);
+            Assert.Equal("bob", accepted.User?.UserId);
             Assert.True(duplex.ClearQueueCount >= 1);
-            Assert.Equal("bob", bobReply.Speaker.UserId);
+            Assert.Equal("bob", bobReply.User.UserId);
             Assert.Contains("鲍勃", bobReply.Text);
 
             Assert.True(sessions.TryGetValue("bob", out RecordingConversationSession? bobSession));
@@ -1067,26 +1067,26 @@ public sealed class MultiUserAssistantTests
                 .AddSpeakerVerification(speaker, s =>
                 {
                     s.RegistryDirectory = registryDir;
-                    s.Threshold = new(1.60f);
-                    s.MinimumSpeechMs = 400;
+                    s.Thresholds = new(1.60f);
+                    s.MinSpeechDuration = TimeSpan.FromMilliseconds(400);
                 })
                 .AddBargeIn(new FakeDelayEstimatorFactory(), b =>
                 {
-                    b.StartupGuardMs = 0;
-                    b.MinDurationMs = 0;
+                    b.StartupGuard = TimeSpan.Zero;
+                    b.MinDuration = TimeSpan.Zero;
                 })
                 .UseOptions(o =>
                 {
-                    o.PlaybackPrerollMs = 0;
-                    o.PlaybackTailBufferMs = 0;
-                    o.ListeningMinDurationMs = 0;
+                    o.PlaybackPreRoll = TimeSpan.Zero;
+                    o.PlaybackTailBuffer = TimeSpan.Zero;
+                    o.ListeningMinDuration = TimeSpan.Zero;
                     o.ListeningMinRms = 0f;
                 })
                 .BuildForBenchmark(TimeProvider.System, probe, playbackBargeInDetectorFactory: new FixedBargeInDetectorFactory(detector));
 
             var aliceSpeaking = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var bargeInAccepted = new TaskCompletionSource<BargeInValidationEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var aliceSecondReply = new TaskCompletionSource<AssistantReplyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bargeInAccepted = new TaskCompletionSource<BargeInStateChangedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var aliceSecondReply = new TaskCompletionSource<ResponsePlayedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             int activeUserChanges = 0;
             int aliceReplyCount = 0;
 
@@ -1096,14 +1096,14 @@ public sealed class MultiUserAssistantTests
                     aliceSpeaking.TrySetResult(true);
             };
             assistant.ActiveUserChanged += (_, _) => Interlocked.Increment(ref activeUserChanges);
-            assistant.BargeInValidation += (_, e) =>
+            assistant.BargeInStateChanged += (_, e) =>
             {
-                if (e.Kind == BargeInValidationKind.Accepted)
+                if (e.Stage == BargeInStage.Accepted)
                     bargeInAccepted.TrySetResult(e);
             };
-            assistant.AssistantReplied += (_, e) =>
+            assistant.ResponsePlayed += (_, e) =>
             {
-                if (e.Speaker.UserId == "alice" && Interlocked.Increment(ref aliceReplyCount) >= 1 && bargeInAccepted.Task.IsCompleted)
+                if (e.User.UserId == "alice" && Interlocked.Increment(ref aliceReplyCount) >= 1 && bargeInAccepted.Task.IsCompleted)
                     aliceSecondReply.TrySetResult(e);
             };
 
@@ -1133,18 +1133,18 @@ public sealed class MultiUserAssistantTests
                 duplex.EmitDuplexAndIdentity(aliceChunk, renderChunk);
                 await Task.WhenAny(bargeInAccepted.Task, Task.Delay(15));
             }
-            BargeInValidationEventArgs accepted = await bargeInAccepted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            BargeInStateChangedEventArgs accepted = await bargeInAccepted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             duplex.HoldPlaying = false;
 
             long end = duplex.CurrentCapturePosition;
             vad.EmitSpeechEnded(new AudioSegment(1, start, end), TimeSpan.FromMilliseconds((end - start) * 1000.0 / SampleRate));
-            AssistantReplyEventArgs reply = await aliceSecondReply.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            ResponsePlayedEventArgs reply = await aliceSecondReply.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await assistant.StopAsync();
 
             // Assert: FastConfirm stamped Alice, kept Alice focused (only initial none->alice switch), routed to Alice's session.
-            Assert.Equal("alice", accepted.Speaker?.UserId);
+            Assert.Equal("alice", accepted.User?.UserId);
             Assert.Equal(1, Volatile.Read(ref activeUserChanges));
-            Assert.Equal("alice", reply.Speaker.UserId);
+            Assert.Equal("alice", reply.User.UserId);
             Assert.False(sessions.ContainsKey("bob"));
             Assert.Equal(2, sessions["alice"].ReceivedRequests.Count);
             Assert.Equal("爱丽丝自己打断", sessions["alice"].ReceivedRequests[1].Text);
@@ -1195,19 +1195,19 @@ public sealed class MultiUserAssistantTests
                 .AddSpeakerVerification(speaker, s =>
                 {
                     s.RegistryDirectory = registryDir;
-                    s.Threshold = new(1.60f);
-                    s.MinimumSpeechMs = 400;
+                    s.Thresholds = new(1.60f);
+                    s.MinSpeechDuration = TimeSpan.FromMilliseconds(400);
                 })
-                .UseOptions(o => o.Users.HoldPrivateBackgroundMessagesWhenInactive = true)
+                .UseOptions(o => o.Users.DeferPrivateBackgroundMessages = true)
                 .Build();
 
             var replies = new ConcurrentQueue<(string UserId, string Text)>();
             TaskCompletionSource<bool> turnIdle = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            var secretReply = new TaskCompletionSource<AssistantReplyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secretReply = new TaskCompletionSource<ResponsePlayedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            assistant.AssistantReplied += (_, e) =>
+            assistant.ResponsePlayed += (_, e) =>
             {
-                replies.Enqueue((e.Speaker.UserId, e.Text));
+                replies.Enqueue((e.User.UserId, e.Text));
                 if (e.Text.Contains("爱丽丝私密账单", StringComparison.Ordinal))
                     secretReply.TrySetResult(e);
             };
@@ -1243,12 +1243,12 @@ public sealed class MultiUserAssistantTests
             speaker.SetCaptureEmbedding(AliceEmbedding);
             asr.ResultText = "我回来了";
             EmitCompleteSingleTalkTurn(duplex, vad);
-            AssistantReplyEventArgs drained = await secretReply.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            ResponsePlayedEventArgs drained = await secretReply.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             await assistant.StopAsync();
 
             // Assert
-            Assert.Equal("alice", drained.Speaker.UserId);
+            Assert.Equal("alice", drained.User.UserId);
             Assert.Equal("爱丽丝私密账单已完成", drained.Text);
         }
         finally
@@ -1260,13 +1260,13 @@ public sealed class MultiUserAssistantTests
     [Fact]
     public async Task UserSlotManager_MaxWarmUserSlotsExceeded_EvictsLeastRecentlyUsedInactiveSlotAndRecreatesOnDemand()
     {
-        // Arrange: MaxWarmUserSlots = 2 across 3 enrolled users (alice, bob, charlie).
+        // Arrange: MaxCachedSlots = 2 across 3 enrolled users (alice, bob, charlie).
         var options = new VoiceAssistantOptions
         {
             Users = new VoiceAssistantUserOptions
             {
-                MaxWarmUserSlots = 2,
-                UserSlotIdleEvictTimeout = TimeSpan.FromMinutes(15),
+                MaxCachedSlots = 2,
+                SlotIdleTimeout = TimeSpan.FromMinutes(15),
             },
         };
         var stateStore = new TurnStateStore();
@@ -1328,14 +1328,14 @@ public sealed class MultiUserAssistantTests
     [Fact]
     public async Task UserSlotManager_ActiveLeaseProtectsFromEviction_AndIdleTimerEvictsAutomatically()
     {
-        // Arrange (P0-3 + P2-5): Active lease protects Alice even over MaxWarmUserSlots=1;
+        // Arrange (P0-3 + P2-5): Active lease protects Alice even over MaxCachedSlots=1;
         // once released, idle timer evicts Alice automatically without another user activating.
         var options = new VoiceAssistantOptions
         {
             Users = new VoiceAssistantUserOptions
             {
-                MaxWarmUserSlots = 1,
-                UserSlotIdleEvictTimeout = TimeSpan.FromMilliseconds(200),
+                MaxCachedSlots = 1,
+                SlotIdleTimeout = TimeSpan.FromMilliseconds(200),
             },
         };
         var stateStore = new TurnStateStore();
@@ -1423,7 +1423,7 @@ public sealed class MultiUserAssistantTests
             using var audio = new FakeAudioDuplexService();
             using var vad = new SimpleEnergyVad(SampleRate);
             using var speaker = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
-            var speakerOptions = new VoiceAssistantSpeakerOptions { RegistryDirectory = registryDir, Threshold = new(1.60f), MinimumSpeechMs = 400 };
+            var speakerOptions = new VoiceAssistantSpeakerOptions { RegistryDirectory = registryDir, Thresholds = new(1.60f), MinSpeechDuration = TimeSpan.FromMilliseconds(400) };
             var enrollOptions = CreateFastEnrollmentOptions();
             var coordinator = new SpeakerEnrollmentCoordinator(audio, vad, speaker, speakerOptions, enrollOptions);
 
@@ -1520,28 +1520,28 @@ public sealed class MultiUserAssistantTests
                 .AddSpeakerVerification(speaker, s =>
                 {
                     s.RegistryDirectory = registryDir;
-                    s.Threshold = new(1.60f);
-                    s.MinimumSpeechMs = 400;
+                    s.Thresholds = new(1.60f);
+                    s.MinSpeechDuration = TimeSpan.FromMilliseconds(400);
                 })
                 .AddBargeIn(new FakeDelayEstimatorFactory(), b =>
                 {
-                    b.StartupGuardMs = 0;
-                    b.MinDurationMs = 0;
+                    b.StartupGuard = TimeSpan.Zero;
+                    b.MinDuration = TimeSpan.Zero;
                 })
                 .UseOptions(o =>
                 {
-                    o.PlaybackPrerollMs = 0;
-                    o.PlaybackTailBufferMs = 0;
-                    o.ListeningMinDurationMs = 0;
+                    o.PlaybackPreRoll = TimeSpan.Zero;
+                    o.PlaybackTailBuffer = TimeSpan.Zero;
+                    o.ListeningMinDuration = TimeSpan.Zero;
                     o.ListeningMinRms = 0f;
-                    o.Users.HoldPrivateBackgroundMessagesWhenInactive = true;
+                    o.Users.DeferPrivateBackgroundMessages = true;
                 })
                 .BuildForBenchmark(TimeProvider.System, probe, playbackBargeInDetectorFactory: new FixedBargeInDetectorFactory(detector));
 
             var aliceSpeaking = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var bargeInAccepted = new TaskCompletionSource<BargeInValidationEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bargeInAccepted = new TaskCompletionSource<BargeInStateChangedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             var bobDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var secretPlayed = new TaskCompletionSource<AssistantReplyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secretPlayed = new TaskCompletionSource<ResponsePlayedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             var activeUserMismatchDetected = false;
 
             assistant.ActiveUserChanged += (_, e) =>
@@ -1557,12 +1557,12 @@ public sealed class MultiUserAssistantTests
                 if (bargeInAccepted.Task.IsCompleted && e.From == AssistantState.Speaking && e.To == AssistantState.Idle)
                     bobDone.TrySetResult(true);
             };
-            assistant.BargeInValidation += (_, e) =>
+            assistant.BargeInStateChanged += (_, e) =>
             {
-                if (e.Kind == BargeInValidationKind.Accepted)
+                if (e.Stage == BargeInStage.Accepted)
                     bargeInAccepted.TrySetResult(e);
             };
-            assistant.AssistantReplied += (_, e) =>
+            assistant.ResponsePlayed += (_, e) =>
             {
                 if (e.Text.Contains("爱丽丝机密回执", StringComparison.Ordinal))
                     secretPlayed.TrySetResult(e);
@@ -1614,11 +1614,11 @@ public sealed class MultiUserAssistantTests
             speaker.SetCaptureEmbedding(AliceEmbedding);
             asr.ResultText = "爱丽丝回来查收";
             EmitCompleteSingleTalkTurn(duplex, vad);
-            AssistantReplyEventArgs drained = await secretPlayed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            ResponsePlayedEventArgs drained = await secretPlayed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await assistant.StopAsync();
 
             Assert.False(activeUserMismatchDetected);
-            Assert.Equal("alice", drained.Speaker.UserId);
+            Assert.Equal("alice", drained.User.UserId);
             Assert.Equal("爱丽丝机密回执", drained.Text);
         }
         finally
@@ -1665,19 +1665,19 @@ public sealed class MultiUserAssistantTests
                 .AddSpeakerVerification(speaker, s =>
                 {
                     s.RegistryDirectory = registryDir;
-                    s.Threshold = new(1.60f);
-                    s.MinimumSpeechMs = 400;
+                    s.Thresholds = new(1.60f);
+                    s.MinSpeechDuration = TimeSpan.FromMilliseconds(400);
                 })
-                .UseOptions(o => o.Users.HoldPrivateBackgroundMessagesWhenInactive = true)
+                .UseOptions(o => o.Users.DeferPrivateBackgroundMessages = true)
                 .Build();
 
             TaskCompletionSource<bool> turnIdle = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            var publicPlayed = new TaskCompletionSource<AssistantReplyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var privatePlayed = new TaskCompletionSource<AssistantReplyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var publicPlayed = new TaskCompletionSource<ResponsePlayedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var privatePlayed = new TaskCompletionSource<ResponsePlayedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             var focusReasons = new ConcurrentQueue<ActiveUserChangeReason>();
 
             assistant.ActiveUserChanged += (_, e) => focusReasons.Enqueue(e.Reason);
-            assistant.AssistantReplied += (_, e) =>
+            assistant.ResponsePlayed += (_, e) =>
             {
                 if (e.Text.Contains("公开天气广播", StringComparison.Ordinal))
                     publicPlayed.TrySetResult(e);
@@ -1710,11 +1710,11 @@ public sealed class MultiUserAssistantTests
             await Task.Delay(50);
             sessions["alice"].EmitBackground("公开天气广播", BackgroundMessageSensitivity.Public);
 
-            AssistantReplyEventArgs pubReply = await publicPlayed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            ResponsePlayedEventArgs pubReply = await publicPlayed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await Task.Delay(150);
 
             // Assert: Public played, focus stayed on Bob, NO BackgroundMessage focus switch, and Private stayed strictly held!
-            Assert.Equal("alice", pubReply.Speaker.UserId);
+            Assert.Equal("alice", pubReply.User.UserId);
             Assert.Equal("bob", assistant.ActiveUser?.UserId);
             Assert.DoesNotContain(ActiveUserChangeReason.BackgroundMessage, focusReasons);
             Assert.False(privatePlayed.Task.IsCompleted);
@@ -1757,15 +1757,15 @@ public sealed class MultiUserAssistantTests
                     playbackBargeInDetectorFactory: new FixedBargeInDetectorFactory(new DualTrackScriptedBargeInDetector(embeddingDim: 4)),
                     speakerPurposesOverride: new SpeakerPurposeSet(Wakeup: false, BargeInCommand: true, SingleTalk: false));
 
-            var replied = new TaskCompletionSource<AssistantReplyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-            assistant.AssistantReplied += (_, e) => replied.TrySetResult(e);
+            var replied = new TaskCompletionSource<ResponsePlayedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            assistant.ResponsePlayed += (_, e) => replied.TrySetResult(e);
 
             await assistant.StartAsync();
             EmitCompleteSingleTalkTurn(duplex, vad);
-            AssistantReplyEventArgs reply = await replied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            ResponsePlayedEventArgs reply = await replied.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await assistant.StopAsync();
 
-            Assert.Equal("alice", reply.Speaker.UserId);
+            Assert.Equal("alice", reply.User.UserId);
             Assert.Equal("引导回复", reply.Text);
         }
         finally
@@ -1782,7 +1782,7 @@ public sealed class MultiUserAssistantTests
         // CompetitorMargin if included. Bob MUST NOT pollute Alice's MarginZ!
         using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400, Threshold = new(2.00f), CompetitorMargin = 2.00f };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400), Thresholds = new(2.00f), CompetitorMargin = 2.00f };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, true, false));
         float[] ttsCompetitor = FakeSpeakerService.Normalize([0.65f, 0.7599f, 0f, 0f]);
         EnrolledSpeakerRecord[] enrolled =
@@ -1898,8 +1898,8 @@ public sealed class MultiUserAssistantTests
             MinCleanSegmentsRetained = 2,
             WakeupPhraseSegmentCount = 0,
             DoubleTalkSegmentCount = 0,
-            SegmentSpeech = TimeSpan.FromSeconds(1.0),
-            ConfirmationSpeech = TimeSpan.FromSeconds(1.0),
+            SegmentDuration = TimeSpan.FromSeconds(1.0),
+            ConfirmationDuration = TimeSpan.FromSeconds(1.0),
             SegmentTimeout = TimeSpan.FromSeconds(5),
         };
 
@@ -2067,7 +2067,7 @@ public sealed class MultiUserAssistantTests
         }
     }
 
-    private sealed class RecordingTtsService : IStreamTTSService
+    private sealed class RecordingTtsService : IStreamingTtsService
     {
         public int OutputSampleRate => SampleRate;
         public int OutputChannels => 1;
@@ -2076,13 +2076,13 @@ public sealed class MultiUserAssistantTests
         public IReadOnlyList<TtsVoice> ListVoices() => [new TtsVoice { Name = "test" }];
         public TtsVoice? GetDefaultVoice() => new TtsVoice { Name = "test" };
 
-        public Task<TtsResult> GetAudioAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
+        public Task<TtsResult> SynthesizeAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
         {
             Requests.Enqueue((text, options));
             return Task.FromResult(new TtsResult { Samples = new float[320], SampleRate = OutputSampleRate, Channels = 1, Voice = options?.Voice ?? "test" });
         }
 
-        public async IAsyncEnumerable<TtsAudioChunk> GetStreamAudioAsync(
+        public async IAsyncEnumerable<TtsAudioChunk> SynthesizeStreamAsync(
             string text,
             TtsSynthesisOptions? options = null,
             [EnumeratorCancellation] CancellationToken ct = default)
@@ -2096,7 +2096,7 @@ public sealed class MultiUserAssistantTests
         public void Dispose() { }
     }
 
-    private sealed class ControllablePlaybackTtsService : IStreamTTSService
+    private sealed class ControllablePlaybackTtsService : IStreamingTtsService
     {
         public int OutputSampleRate => SampleRate;
         public int OutputChannels => 1;
@@ -2106,10 +2106,10 @@ public sealed class MultiUserAssistantTests
         public IReadOnlyList<TtsVoice> ListVoices() => [new TtsVoice { Name = "test" }];
         public TtsVoice? GetDefaultVoice() => new TtsVoice { Name = "test" };
 
-        public Task<TtsResult> GetAudioAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
+        public Task<TtsResult> SynthesizeAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
             => Task.FromResult(new TtsResult { Samples = new float[320], SampleRate = OutputSampleRate, Channels = 1, Voice = "test" });
 
-        public async IAsyncEnumerable<TtsAudioChunk> GetStreamAudioAsync(
+        public async IAsyncEnumerable<TtsAudioChunk> SynthesizeStreamAsync(
             string text,
             TtsSynthesisOptions? options = null,
             [EnumeratorCancellation] CancellationToken ct = default)
@@ -2236,22 +2236,22 @@ public sealed class MultiUserAssistantTests
         public AudioOptionsBase Options { get; } = new TestAudioOptions();
         public bool IsRecording { get; private set; }
         public bool IsPlaying { get; private set; }
-        public int CurrentQueueSize => 0;
+        public int QueueSize => 0;
         public AudioServiceState State => IsRecording ? AudioServiceState.Active : AudioServiceState.Idle;
         public bool EnableAec { get; set; } = true;
         public bool EnableDnr { get; set; }
-        public bool EnableHighPassFilter { get; set; }
+        public bool EnableHpf { get; set; }
         public long CurrentCapturePosition { get { lock (_lock) return _capturePosition; } }
         public int ClearQueueCount => Volatile.Read(ref _clearQueueCount);
         public volatile bool HoldPlaying;
 
-        public event Action<ReadOnlySpan<float>>? OnDataAvailable { add { } remove { } }
-        public event EventHandler<AudioErrorEventArgs>? OnError { add { } remove { } }
-        public event EventHandler<AudioXrunEventArgs>? OnXrun { add { } remove { } }
-        public event EventHandler? OnPlaybackCompleted;
-        public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow { add { } remove { } }
-        public event DuplexAudioFrameHandler? OnDuplexAudioFrame;
-        public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
+        public event Action<ReadOnlySpan<float>>? AudioCaptured { add { } remove { } }
+        public event EventHandler<AudioErrorEventArgs>? ErrorOccurred { add { } remove { } }
+        public event EventHandler<AudioXrunEventArgs>? XrunOccurred { add { } remove { } }
+        public event EventHandler? PlaybackCompleted;
+        public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed { add { } remove { } }
+        public event DuplexAudioFrameHandler? DuplexFrameCaptured;
+        public event ProcessedCaptureFrameHandler? ProcessedCaptureFrameReady;
 
         public AudioSegment EmitIdentityAndProcessed(float[] samples)
         {
@@ -2275,10 +2275,10 @@ public sealed class MultiUserAssistantTests
                     samples,
                     StreamEpoch: 1,
                     StartSample: start);
-                OnDuplexAudioFrame?.Invoke(in duplexFrame);
+                DuplexFrameCaptured?.Invoke(in duplexFrame);
 
                 var processed = new ProcessedCaptureFrame(range, Options.SampleRate, Options.ChannelCount, samples, DelaySamples: 0, HasDiscontinuity: false);
-                OnProcessedCaptureFrame?.Invoke(in processed);
+                ProcessedCaptureFrameReady?.Invoke(in processed);
                 return AudioSegment.From(in range);
             }
         }
@@ -2305,15 +2305,15 @@ public sealed class MultiUserAssistantTests
                     nearEndSamples,
                     StreamEpoch: 1,
                     StartSample: start);
-                OnDuplexAudioFrame?.Invoke(in duplexFrame);
+                DuplexFrameCaptured?.Invoke(in duplexFrame);
 
                 var processed = new ProcessedCaptureFrame(range, Options.SampleRate, Options.ChannelCount, nearEndSamples, DelaySamples: 0, HasDiscontinuity: false);
-                OnProcessedCaptureFrame?.Invoke(in processed);
+                ProcessedCaptureFrameReady?.Invoke(in processed);
                 return AudioSegment.From(in range);
             }
         }
 
-        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false) => [];
+        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool includeAllBackends = false) => [];
         public int GetDefaultInputDevice() => 0;
         public int GetDefaultOutputDevice() => 0;
         public Task StartRecordingAsync(int deviceIndex = -1, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -2334,7 +2334,7 @@ public sealed class MultiUserAssistantTests
                     if (!HoldPlaying)
                     {
                         IsPlaying = false;
-                        OnPlaybackCompleted?.Invoke(this, EventArgs.Empty);
+                        PlaybackCompleted?.Invoke(this, EventArgs.Empty);
                     }
                 });
             }
@@ -2346,7 +2346,7 @@ public sealed class MultiUserAssistantTests
         public void Dispose() { }
     }
 
-    private sealed class SimpleEnergyVad(int sampleRate) : IVoiceActivityDetectService
+    private sealed class SimpleEnergyVad(int sampleRate) : IVoiceActivityDetectionService
     {
         private const int FrameLength = 400;
         private const int FrameShift = 160;
@@ -2356,10 +2356,10 @@ public sealed class MultiUserAssistantTests
         private long _frameIndex;
         private bool _hasTimeline;
 
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted { add { } remove { } }
-        public event EventHandler<VadSpeechEventArgs>? OnSpeaking { add { } remove { } }
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded { add { } remove { } }
-        public event EventHandler<VadProbabilityEventArgs>? OnProbability;
+        public event EventHandler<VadSpeechEventArgs>? SpeechStarted { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? Speaking { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? SpeechEnded { add { } remove { } }
+        public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated;
 
         public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
@@ -2393,7 +2393,7 @@ public sealed class MultiUserAssistantTests
                 TimeSpan timestamp = TimeSpan.FromSeconds((idx - 1) * FrameShift / (double)sampleRate);
                 long frameStart = _originSample + (idx - 1) * FrameShift;
                 var frameSegment = new AudioSegment(_streamEpoch, frameStart, frameStart + FrameShift);
-                OnProbability?.Invoke(
+                ProbabilityUpdated?.Invoke(
                     this,
                     new VadProbabilityEventArgs(isSpeech ? 0.95f : 0.05f, isSpeech ? 0.95f : 0.05f, isSpeech, idx, timestamp, frameDuration, frameSegment));
                 consumed += FrameShift;

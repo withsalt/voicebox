@@ -32,7 +32,7 @@ using var speaker = new WeSpeakerService(
 
 speaker.Enroll("alice", enrollmentAudio);
 float score = speaker.Verify(enrollmentAudio, trialAudio);
-speaker.OnResult += (_, result) =>
+speaker.SpeakerVerified += (_, result) =>
     Console.WriteLine($"{result.AudioTime}: {result.BestSpeaker} {result.BestScore:F3}");
 speaker.FeedAudio(streamingAudio);
 ```

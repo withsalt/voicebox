@@ -70,7 +70,7 @@ internal static class SpeakerRegistryStore
 
         RegistryDocument doc = ReadRegistryDocument(registryPath);
         IReadOnlyList<AssistantUserProfile> allUsers = DecodeUsers(doc, registryPath);
-        AssistantUserProfile[] enabledUsers = allUsers.Where(static u => u.Enabled).ToArray();
+        AssistantUserProfile[] enabledUsers = allUsers.Where(static u => u.IsEnabled).ToArray();
         if (enabledUsers.Length == 0)
         {
             throw new InvalidOperationException(
@@ -109,7 +109,7 @@ internal static class SpeakerRegistryStore
         var peers = new List<EnrolledSpeakerRecord>();
         foreach (AssistantUserProfile user in users)
         {
-            if (!user.Enabled || string.Equals(user.UserId, excludedUserId, StringComparison.OrdinalIgnoreCase))
+            if (!user.IsEnabled || string.Equals(user.UserId, excludedUserId, StringComparison.OrdinalIgnoreCase))
                 continue;
 
             string profilePath = ResolveUserProfilePath(registryDirectory, user.UserId);
@@ -293,7 +293,7 @@ internal static class SpeakerRegistryStore
             TtsVoice = user.TtsVoice,
             TtsSpeed = user.TtsSpeed,
             Attributes = user.Attributes.Count == 0 ? null : new Dictionary<string, string>(user.Attributes, StringComparer.Ordinal),
-            Enabled = user.Enabled,
+            Enabled = user.IsEnabled,
             EnrolledAtUtc = enrolledAt,
             UpdatedAtUtc = updatedAt,
         };

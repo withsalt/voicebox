@@ -66,15 +66,15 @@ internal static class Program
         };
         Console.CancelKeyPress += cancelHandler;
 
-        recorder.OnDataAvailable += writer.WriteSamples;
-        recorder.OnDataAvailable += levelMeter.Update;
-        recorder.OnError += (_, e) =>
+        recorder.AudioCaptured += writer.WriteSamples;
+        recorder.AudioCaptured += levelMeter.Update;
+        recorder.ErrorOccurred += (_, e) =>
         {
             levelMeter.EndLine();
             Console.Error.WriteLine($"录音错误: {e.Exception.Message}");
             stopped.TrySetException(e.Exception);
         };
-        recorder.OnXrun += (_, e) =>
+        recorder.XrunOccurred += (_, e) =>
         {
             levelMeter.EndLine();
             Console.Error.WriteLine($"录音缓冲溢出: {e}");

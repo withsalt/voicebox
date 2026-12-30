@@ -15,17 +15,26 @@ internal static class VoiceAssistantOptionsCloner
             MinSentenceChars = source.MinSentenceChars,
             TtsVoice = source.TtsVoice,
             TtsSpeed = source.TtsSpeed,
-            PlaybackTailBufferMs = source.PlaybackTailBufferMs,
-            PlaybackPrerollMs = source.PlaybackPrerollMs,
-            ContinuousConversationEnabled = source.ContinuousConversationEnabled,
-            ContinuousConversationIdleTimeout = source.ContinuousConversationIdleTimeout,
-            EndConversationKeywords = source.EndConversationKeywords is null ? null! : new List<string>(source.EndConversationKeywords),
-            ListeningMinDurationMs = source.ListeningMinDurationMs,
+            PlaybackTailBuffer = source.PlaybackTailBuffer,
+            PlaybackPreRoll = source.PlaybackPreRoll,
+            ListeningMinDuration = source.ListeningMinDuration,
             ListeningMinRms = source.ListeningMinRms,
-            WakeupPreRollMs = source.WakeupPreRollMs,
+            Wakeup = source.Wakeup is null ? null! : Clone(source.Wakeup),
             BargeIn = source.BargeIn is null ? null! : Clone(source.BargeIn),
             Speaker = source.Speaker is null ? null! : Clone(source.Speaker),
             Users = source.Users is null ? null! : Clone(source.Users),
+        };
+    }
+
+    public static VoiceAssistantWakeupOptions Clone(VoiceAssistantWakeupOptions source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return new VoiceAssistantWakeupOptions
+        {
+            PreRoll = source.PreRoll,
+            EnableContinuousConversation = source.EnableContinuousConversation,
+            IdleTimeout = source.IdleTimeout,
+            EndConversationKeywords = source.EndConversationKeywords is null ? null! : new List<string>(source.EndConversationKeywords),
         };
     }
 
@@ -34,9 +43,9 @@ internal static class VoiceAssistantOptionsCloner
         ArgumentNullException.ThrowIfNull(source);
         return new VoiceAssistantBargeInOptions
         {
-            MinDurationMs = source.MinDurationMs,
+            MinDuration = source.MinDuration,
             MinRms = source.MinRms,
-            StartupGuardMs = source.StartupGuardMs,
+            StartupGuard = source.StartupGuard,
             EnableSpeculativeDucking = source.EnableSpeculativeDucking,
             DtdModel = source.DtdModel is null ? null! : BargeInTuning.CloneModel(source.DtdModel),
         };
@@ -48,10 +57,10 @@ internal static class VoiceAssistantOptionsCloner
         return new VoiceAssistantSpeakerOptions
         {
             RegistryDirectory = source.RegistryDirectory,
-            Threshold = source.Threshold,
+            Thresholds = source.Thresholds,
             CompetitorMargin = source.CompetitorMargin,
-            MinimumSpeechMs = source.MinimumSpeechMs,
-            RecentSpeakerPriorMs = source.RecentSpeakerPriorMs,
+            MinSpeechDuration = source.MinSpeechDuration,
+            RecentSpeakerPriorWindow = source.RecentSpeakerPriorWindow,
             AsNormCohortPath = source.AsNormCohortPath,
         };
     }
@@ -70,11 +79,11 @@ internal static class VoiceAssistantOptionsCloner
                     source.DefaultUser.TtsVoice,
                     source.DefaultUser.TtsSpeed,
                     source.DefaultUser.Attributes,
-                    source.DefaultUser.Enabled),
-            AllowContinuousConversationUserSwitch = source.AllowContinuousConversationUserSwitch,
-            HoldPrivateBackgroundMessagesWhenInactive = source.HoldPrivateBackgroundMessagesWhenInactive,
-            MaxWarmUserSlots = source.MaxWarmUserSlots,
-            UserSlotIdleEvictTimeout = source.UserSlotIdleEvictTimeout,
+                    source.DefaultUser.IsEnabled),
+            AllowContinuousConversationSwitch = source.AllowContinuousConversationSwitch,
+            DeferPrivateBackgroundMessages = source.DeferPrivateBackgroundMessages,
+            MaxCachedSlots = source.MaxCachedSlots,
+            SlotIdleTimeout = source.SlotIdleTimeout,
             PendingBackgroundInboxCapacity = source.PendingBackgroundInboxCapacity,
         };
     }

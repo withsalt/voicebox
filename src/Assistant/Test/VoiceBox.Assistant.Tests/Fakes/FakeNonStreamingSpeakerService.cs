@@ -7,20 +7,20 @@ namespace VoiceBox.Assistant.Tests.Fakes;
 /// <summary>Legacy non-streaming <see cref="ISpeakerService"/> stub used to verify fail-closed composition rejection.</summary>
 internal sealed class FakeNonStreamingSpeakerService(int embeddingSize = 192) : ISpeakerService
 {
-    public int EmbeddingSize { get; } = embeddingSize;
+    public int EmbeddingDimension { get; } = embeddingSize;
     public int SampleRate => 16000;
     public float Threshold => 0.65f;
     public int StreamingWindowSamples => 8000;
     public int StreamingHopSamples => 3200;
     public string? ModelId => "legacy-non-streaming";
     public string? ModelDigest => "legacy-digest";
-    public string? CohortPath => TestSpeakerCohort.GetOrCreatePath(EmbeddingSize, ModelDigest);
+    public string? CohortPath => TestSpeakerCohort.GetOrCreatePath(EmbeddingDimension, ModelDigest);
     public IReadOnlyCollection<string> EnrolledSpeakers => Array.Empty<string>();
-    public event EventHandler<SpeakerEventArgs>? OnResult;
+    public event EventHandler<SpeakerEventArgs>? SpeakerVerified;
 
     public float[] ExtractEmbedding(ReadOnlySpan<float> samples)
     {
-        var v = new float[EmbeddingSize];
+        var v = new float[EmbeddingDimension];
         v[0] = 1f;
         return v;
     }
@@ -30,7 +30,7 @@ internal sealed class FakeNonStreamingSpeakerService(int embeddingSize = 192) : 
     public float Verify(ReadOnlySpan<float> samples1, ReadOnlySpan<float> samples2) => 1f;
     public void Enroll(string speakerName, ReadOnlySpan<float> samples) { }
     public bool Unenroll(string speakerName) => false;
-    public void FeedAudio(ReadOnlySpan<float> samples) => _ = OnResult;
+    public void FeedAudio(ReadOnlySpan<float> samples) => _ = SpeakerVerified;
     public void Reset() { }
     public void Dispose() { }
 }

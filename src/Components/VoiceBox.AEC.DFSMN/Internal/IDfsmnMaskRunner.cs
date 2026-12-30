@@ -2,7 +2,7 @@ namespace VoiceBox.AEC.DFSMN.Internal
 {
     internal interface IDfsmnMaskRunner : IDisposable
     {
-        int FeatureDim { get; }
+        int FeatureDimension { get; }
         int MaskBins { get; }
         bool HasVadProbabilities { get; }
         void Run(ReadOnlySpan<float> features, int frames, Span<float> masks);

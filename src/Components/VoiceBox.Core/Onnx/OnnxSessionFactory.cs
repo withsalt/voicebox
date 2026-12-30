@@ -29,18 +29,18 @@ namespace VoiceBox.Core.Onnx
 
             return options.ExecutionProvider switch
             {
-                OnnxExecutionProvider.Cuda => CreateCuda(options.GpuDeviceId, options.ThreadsNum, options.CudaTuning, purpose),
-                OnnxExecutionProvider.DirectML => CreateDirectMl(options.GpuDeviceId, options.ThreadsNum, purpose),
-                _ => CreateCpu(options.ThreadsNum),
+                OnnxExecutionProvider.Cuda => CreateCuda(options.GpuDeviceId, options.ThreadCount, options.CudaTuning, purpose),
+                OnnxExecutionProvider.DirectML => CreateDirectMl(options.GpuDeviceId, options.ThreadCount, purpose),
+                _ => CreateCpu(options.ThreadCount),
             };
         }
 
         /// <summary>
-        /// 创建 CPU 执行的 SessionOptions。<paramref name="threadsNum"/> ≤ 0 时取 CPU 核数的一半。
+        /// 创建 CPU 执行的 SessionOptions。<paramref name="threadCount"/> ≤ 0 时取 CPU 核数的一半。
         /// </summary>
-        public static SessionOptions CreateCpu(int threadsNum)
+        public static SessionOptions CreateCpu(int threadCount)
         {
-            int t = threadsNum > 0 ? threadsNum : Math.Max(1, Environment.ProcessorCount / 2);
+            int t = threadCount > 0 ? threadCount : Math.Max(1, Environment.ProcessorCount / 2);
             return new SessionOptions
             {
                 GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
@@ -56,8 +56,8 @@ namespace VoiceBox.Core.Onnx
         /// 创建 CUDA 执行的 SessionOptions。需引用 Microsoft.ML.OnnxRuntime.Gpu。
         /// 兼容旧调用 (无 tuning / purpose) — 等价于动态 shape + ORT 默认 provider 选项。
         /// </summary>
-        public static SessionOptions CreateCuda(int deviceId, int threadsNum)
-            => CreateCuda(deviceId, threadsNum, tuning: null, purpose: SessionPurpose.Dynamic);
+        public static SessionOptions CreateCuda(int deviceId, int threadCount)
+            => CreateCuda(deviceId, threadCount, tuning: null, purpose: SessionPurpose.Dynamic);
 
         /// <summary>
         /// 创建 CUDA 执行的 SessionOptions，可传入 <see cref="CudaExecutionTuning"/> 高级 provider
@@ -65,9 +65,9 @@ namespace VoiceBox.Core.Onnx
         /// 关闭 memory pattern 是 dynamic-shape 的默认选择 (避免 CUDA 上预分配过大);
         /// static-shape 用途则打开，让 ORT 复用中间张量。
         /// </summary>
-        public static SessionOptions CreateCuda(int deviceId, int threadsNum, CudaExecutionTuning? tuning, SessionPurpose purpose)
+        public static SessionOptions CreateCuda(int deviceId, int threadCount, CudaExecutionTuning? tuning, SessionPurpose purpose)
         {
-            int t = threadsNum > 0 ? threadsNum : Math.Max(1, Environment.ProcessorCount / 2);
+            int t = threadCount > 0 ? threadCount : Math.Max(1, Environment.ProcessorCount / 2);
             var so = new SessionOptions
             {
                 GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
@@ -103,13 +103,13 @@ namespace VoiceBox.Core.Onnx
         /// <summary>
         /// 创建 DirectML 执行的 SessionOptions (Windows GPU)。需引用 Microsoft.ML.OnnxRuntime.DirectML。
         /// </summary>
-        public static SessionOptions CreateDirectMl(int deviceId, int threadsNum)
-            => CreateDirectMl(deviceId, threadsNum, SessionPurpose.Dynamic);
+        public static SessionOptions CreateDirectMl(int deviceId, int threadCount)
+            => CreateDirectMl(deviceId, threadCount, SessionPurpose.Dynamic);
 
         /// <summary>同 <see cref="CreateDirectMl(int, int)"/>，但允许指定 <paramref name="purpose"/>。</summary>
-        public static SessionOptions CreateDirectMl(int deviceId, int threadsNum, SessionPurpose purpose)
+        public static SessionOptions CreateDirectMl(int deviceId, int threadCount, SessionPurpose purpose)
         {
-            int t = threadsNum > 0 ? threadsNum : Math.Max(1, Environment.ProcessorCount / 2);
+            int t = threadCount > 0 ? threadCount : Math.Max(1, Environment.ProcessorCount / 2);
             var so = new SessionOptions
             {
                 GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,

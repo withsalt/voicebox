@@ -289,7 +289,7 @@ public sealed class WakeupFollowUpAndReplayTests
 
         var orderedEvents = new ConcurrentQueue<string>();
         var spokeEvents = new ConcurrentQueue<UserSpokeEventArgs>();
-        var replied = new TaskCompletionSource<AssistantReplyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replied = new TaskCompletionSource<ResponsePlayedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
         var returnedIdle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         assistant.WakeupDetected += (_, e) => orderedEvents.Enqueue($"Wakeup:{e.Wakeup.Keyword}");
         assistant.UserSpoke += (_, e) =>
@@ -303,7 +303,7 @@ public sealed class WakeupFollowUpAndReplayTests
             if (replied.Task.IsCompleted && e.To == AssistantState.Idle)
                 returnedIdle.TrySetResult();
         };
-        assistant.AssistantReplied += (_, e) =>
+        assistant.ResponsePlayed += (_, e) =>
         {
             orderedEvents.Enqueue($"Replied:{e.Text}");
             replied.TrySetResult(e);
@@ -316,7 +316,7 @@ public sealed class WakeupFollowUpAndReplayTests
         _ = duplex.EmitProcessedCapture(ConcatRuns((0.15f, Ms(400)), (0f, Ms(250))));
         _ = duplex.EmitProcessedCapture(new float[Ms(550)]);
 
-        AssistantReplyEventArgs reply = await replied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        ResponsePlayedEventArgs reply = await replied.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (assistant.State != AssistantState.Idle)
             await returnedIdle.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -397,7 +397,7 @@ public sealed class WakeupFollowUpAndReplayTests
             .UseConversation(conversation)
             .UseTts(new FakeTtsService())
             .AddWakeup(wakeup)
-            .UseOptions(o => o.ContinuousConversationIdleTimeout = TimeSpan.FromMilliseconds(50))
+            .UseOptions(o => o.Wakeup.IdleTimeout = TimeSpan.FromMilliseconds(50))
             .Build();
 
         var spoke = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -433,7 +433,7 @@ public sealed class WakeupFollowUpAndReplayTests
             .UseConversation(conversation)
             .UseTts(new FakeTtsService())
             .AddWakeup(wakeup)
-            .UseOptions(o => o.ContinuousConversationEnabled = false)
+            .UseOptions(o => o.Wakeup.EnableContinuousConversation = false)
             .Build();
 
         var spoke = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -525,7 +525,7 @@ public sealed class WakeupFollowUpAndReplayTests
             spokeTexts.Enqueue(e.Text);
             firstSpoke.TrySetResult(e.Text);
         };
-        assistant.AssistantReplied += (_, _) => replied.TrySetResult();
+        assistant.ResponsePlayed += (_, _) => replied.TrySetResult();
         assistant.StateChanged += (_, e) =>
         {
             if (replied.Task.IsCompleted && e.To == AssistantState.Idle)
@@ -589,7 +589,7 @@ public sealed class WakeupFollowUpAndReplayTests
             spokeTexts.Enqueue(e.Text);
             firstSpoke.TrySetResult(e.Text);
         };
-        assistant.AssistantReplied += (_, _) => replied.TrySetResult();
+        assistant.ResponsePlayed += (_, _) => replied.TrySetResult();
         assistant.StateChanged += (_, e) =>
         {
             if (replied.Task.IsCompleted && e.To == AssistantState.Idle)
@@ -643,7 +643,7 @@ public sealed class WakeupFollowUpAndReplayTests
         var spoke = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var replied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         assistant.UserSpoke += (_, e) => spoke.TrySetResult(e.Text);
-        assistant.AssistantReplied += (_, _) => replied.TrySetResult();
+        assistant.ResponsePlayed += (_, _) => replied.TrySetResult();
 
         await assistant.StartAsync();
 
@@ -799,13 +799,13 @@ public sealed class WakeupFollowUpAndReplayTests
                 .AddSpeakerVerification(speaker, s =>
                 {
                     s.RegistryDirectory = registryDir;
-                    s.Threshold = new(1.60f);
-                    s.MinimumSpeechMs = 400;
+                    s.Thresholds = new(1.60f);
+                    s.MinSpeechDuration = TimeSpan.FromMilliseconds(400);
                 })
                 .UseOptions(o =>
                 {
-                    o.ContinuousConversationEnabled = true;
-                    o.Users.AllowContinuousConversationUserSwitch = true;
+                    o.Wakeup.EnableContinuousConversation = true;
+                    o.Users.AllowContinuousConversationSwitch = true;
                 })
                 .Build();
 
@@ -814,7 +814,7 @@ public sealed class WakeupFollowUpAndReplayTests
             var bobReplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             assistant.WakeupDetected += (_, e) => aliceWakeup.TrySetResult(e);
             assistant.UserSpoke += (_, e) => bobSpoke.TrySetResult(e);
-            assistant.AssistantReplied += (_, _) => bobReplied.TrySetResult();
+            assistant.ResponsePlayed += (_, _) => bobReplied.TrySetResult();
 
             await assistant.StartAsync();
 
@@ -828,7 +828,7 @@ public sealed class WakeupFollowUpAndReplayTests
                 await Task.WhenAny(aliceWakeup.Task, Task.Delay(30));
             }
             AssistantWakeupDetectedEventArgs wakeEvent = await aliceWakeup.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal("alice", wakeEvent.Speaker.UserId);
+            Assert.Equal("alice", wakeEvent.User.UserId);
 
             // 2. Advance past 500ms seamless auth window (still inside 700ms follow-up window), then Bob speaks 500ms for SingleTalk.
             speaker.SetCaptureEmbedding(bobEmb);
@@ -840,7 +840,7 @@ public sealed class WakeupFollowUpAndReplayTests
             await bobReplied.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             // Assert: Bob keeps raw "嗯" with TriggerKind.Normal (never rewritten to Alice's "小木小木").
-            Assert.Equal("bob", spoke.Speaker.UserId);
+            Assert.Equal("bob", spoke.User.UserId);
             Assert.Equal("嗯", spoke.Text);
             Assert.True(sessions.TryGetValue("bob", out RecordingConversationSession? bobSession));
             ConversationRequest bobRequest = Assert.Single(bobSession!.Requests);
@@ -925,7 +925,7 @@ public sealed class WakeupFollowUpAndReplayTests
 
         public bool IsListening { get; private set; }
         public int StartCount { get; private set; }
-        public event EventHandler<WakeupEventArgs>? OnWakeup;
+        public event EventHandler<WakeupEventArgs>? WakeupDetected;
 
         public void ArmOnNextFeed(string keyword, long startOffsetMs, long durationMs)
         {
@@ -955,7 +955,7 @@ public sealed class WakeupFollowUpAndReplayTests
                 _armed = false;
                 long fedMs = _fedSamples * 1000L / sampleRate;
                 long startMs = Math.Min(_startOffsetMs, Math.Max(0, fedMs - _durationMs));
-                OnWakeup?.Invoke(this, new WakeupEventArgs(_keyword, 95, 50, _durationMs, startMs));
+                WakeupDetected?.Invoke(this, new WakeupEventArgs(_keyword, 95, 50, _durationMs, startMs));
             }
         }
 
@@ -1021,7 +1021,7 @@ public sealed class WakeupFollowUpAndReplayTests
     /// Deterministic energy-based VAD that processes audio in 20ms sub-frames (320 samples),
     /// triggers SpeechStarted on active energy (>= 0.02), and triggers SpeechEnded after 500ms trailing silence.
     /// </summary>
-    private sealed class EnergyThresholdVadService : IVoiceActivityDetectService
+    private sealed class EnergyThresholdVadService : IVoiceActivityDetectionService
     {
         private const int FrameSamples = 320; // 20ms @ 16kHz
         private const int SilenceFramesToEnd = 25; // 500ms
@@ -1031,10 +1031,10 @@ public sealed class WakeupFollowUpAndReplayTests
         private long _speechStart;
         private int _silenceFrames;
 
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
-        public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
-        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
-        public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? SpeechStarted;
+        public event EventHandler<VadSpeechEventArgs>? Speaking;
+        public event EventHandler<VadSpeechEventArgs>? SpeechEnded;
+        public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated { add { } remove { } }
 
         public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
@@ -1091,11 +1091,11 @@ public sealed class WakeupFollowUpAndReplayTests
                 }
 
                 if (emitStart)
-                    OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, full, chunk, duration));
+                    SpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, full, chunk, duration));
                 if (emitSpeaking)
-                    OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, full, chunk, duration));
+                    Speaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, full, chunk, duration));
                 if (emitEnd)
-                    OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, full, AudioSegment.Empty, duration));
+                    SpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, full, AudioSegment.Empty, duration));
             }
         }
 

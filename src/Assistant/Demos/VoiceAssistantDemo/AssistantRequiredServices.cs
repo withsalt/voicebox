@@ -21,10 +21,10 @@ internal sealed class AssistantRequiredServices : IDisposable
     private AssistantRequiredServices(
         IDisposable lifetime,
         IAudioDuplexService audio,
-        IVoiceActivityDetectService vad,
-        IStreamASRService asr,
-        IStreamLLMService llm,
-        IStreamTTSService tts,
+        IVoiceActivityDetectionService vad,
+        IStreamingAsrService asr,
+        IStreamingLlmService llm,
+        IStreamingTtsService tts,
         IWakeupService wakeup,
         ISpeakerService speaker,
         IAcousticProcessingMetricsSource acousticDiagnostics)
@@ -42,13 +42,13 @@ internal sealed class AssistantRequiredServices : IDisposable
 
     public IAudioDuplexService Audio { get; }
 
-    public IVoiceActivityDetectService Vad { get; }
+    public IVoiceActivityDetectionService Vad { get; }
 
-    public IStreamASRService Asr { get; }
+    public IStreamingAsrService Asr { get; }
 
-    public IStreamLLMService Llm { get; }
+    public IStreamingLlmService Llm { get; }
 
-    public IStreamTTSService Tts { get; }
+    public IStreamingTtsService Tts { get; }
 
     public IWakeupService Wakeup { get; }
 
@@ -60,17 +60,17 @@ internal sealed class AssistantRequiredServices : IDisposable
     {
         ArgumentNullException.ThrowIfNull(manager);
 
-        IAcousticProcessingMetricsSource acousticDiagnostics = manager.GetAcousticProcessingMetricsSource();
+        IAcousticProcessingMetricsSource acousticDiagnostics = manager.GetAcousticMetricsSource();
 
         return new AssistantRequiredServices(
             manager,
-            manager.GetAudioDuplexInstance(),
-            manager.GetVoiceActivityDetectInstance(),
-            manager.GetStreamASRServiceInstance(),
-            manager.GetStreamLLMServiceInstance(),
-            manager.GetStreamTTSServiceInstance(),
-            manager.GetWakeupServiceInstance(),
-            manager.GetSpeakerServiceInstance(),
+            manager.GetAudioDuplexService(),
+            manager.GetVadService(),
+            manager.GetStreamingAsrService(),
+            manager.GetStreamingLlmService(),
+            manager.GetStreamingTtsService(),
+            manager.GetWakeupService(),
+            manager.GetSpeakerService(),
             acousticDiagnostics);
     }
 

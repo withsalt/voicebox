@@ -44,7 +44,7 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws.Internal
         private bool _inputFinished;
 
         public long NumFramesReady => _numFramesReady;
-        public int FeatureDim => NumBins;
+        public int FeatureDimension => NumBins;
 
         public OnlineKaldiFbank()
         {

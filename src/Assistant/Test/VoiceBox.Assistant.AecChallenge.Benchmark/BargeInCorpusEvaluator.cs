@@ -65,10 +65,10 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
                 services.AddSingleton<IAudioRecordService>(_audio);
                 services.AddSingleton<IAudioPlayService>(_audio);
                 services.AddSingleton<IAcousticEchoCancellationService>(_clockedMainAec);
-                services.AddSingleton<IVoiceActivityDetectService>(_vad);
-                services.AddSingleton<IStreamASRService>(_asr);
-                services.AddSingleton<IStreamLLMService>(_llm);
-                services.AddSingleton<IStreamTTSService>(_tts);
+                services.AddSingleton<IVoiceActivityDetectionService>(_vad);
+                services.AddSingleton<IStreamingAsrService>(_asr);
+                services.AddSingleton<IStreamingLlmService>(_llm);
+                services.AddSingleton<IStreamingTtsService>(_tts);
             })
             .Build();
     }
@@ -109,13 +109,13 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
                 .UseAsr(_asr)
                 .UseConversation(conversation)
                 .UseTts(_tts)
-                .AddAcousticMetricsSource(_clockedMainAec)
+                .AddAcousticMetrics(_clockedMainAec)
                 .AddBargeIn(new WebRtcAec3DelayEstimatorFactory());
             using var assistant = builder.BuildForBenchmark(_timeProvider, probe);
 
             bool detected = false;
-            BargeInValidationEventArgs? heard = null;
-            assistant.BargeInValidation += OnBargeInValidation;
+            BargeInStateChangedEventArgs? heard = null;
+            assistant.BargeInStateChanged += OnBargeInValidation;
             try
             {
                 await assistant.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -293,13 +293,13 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
             finally
             {
                 _tts.ReleaseCase();
-                assistant.BargeInValidation -= OnBargeInValidation;
+                assistant.BargeInStateChanged -= OnBargeInValidation;
                 await assistant.StopAsync().ConfigureAwait(false);
             }
 
-            void OnBargeInValidation(object? sender, BargeInValidationEventArgs args)
+            void OnBargeInValidation(object? sender, BargeInStateChangedEventArgs args)
             {
-                if (args.Kind != BargeInValidationKind.Heard)
+                if (args.Stage != BargeInStage.Heard)
                 {
                     return;
                 }
@@ -334,12 +334,12 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
     private void ConfigureAssistantOptions(VoiceAssistantOptions options)
     {
         options.MinSentenceChars = 1;
-        options.PlaybackTailBufferMs = 0;
-        options.PlaybackPrerollMs = 0;
-        options.BargeIn.StartupGuardMs = _options.PlaybackStartupGuardMs;
-        options.BargeIn.MinDurationMs = _options.MinDurationMs;
+        options.PlaybackTailBuffer = TimeSpan.Zero;
+        options.PlaybackPreRoll = TimeSpan.Zero;
+        options.BargeIn.StartupGuard = TimeSpan.FromMilliseconds(_options.PlaybackStartupGuardMs);
+        options.BargeIn.MinDuration = TimeSpan.FromMilliseconds(_options.MinDurationMs);
         options.BargeIn.MinRms = _options.MinRms;
-        options.ListeningMinDurationMs = 0;
+        options.ListeningMinDuration = TimeSpan.Zero;
         options.ListeningMinRms = 0;
     }
 

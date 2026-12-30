@@ -47,7 +47,7 @@ public sealed class BugFixRegressionTests
     {
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
         service.SetCaptureEmbedding([1f, 0f, 0f, 0f]);
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400 };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         SpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
@@ -135,7 +135,7 @@ public sealed class BugFixRegressionTests
         var output = new EventDrivenAudioOutput
         {
             IsPlaying = true,
-            CurrentQueueSize = 320,
+            QueueSize = 320,
         };
         var waiter = new PlaybackDrainWaiter(output, NullLogger.Instance, tailBufferMs: 0, clock);
 
@@ -169,16 +169,16 @@ public sealed class BugFixRegressionTests
             .UseOptions(o =>
             {
                 o.MinSentenceChars = 1;
-                o.PlaybackPrerollMs = 0;
-                o.PlaybackTailBufferMs = 0;
-                o.ListeningMinDurationMs = 0;
+                o.PlaybackPreRoll = TimeSpan.Zero;
+                o.PlaybackTailBuffer = TimeSpan.Zero;
+                o.ListeningMinDuration = TimeSpan.Zero;
                 o.ListeningMinRms = 0;
             })
             .Build();
 
         assistant.StateChanged += (_, e) => timeline.Enqueue($"state:{e.From}->{e.To}");
-        assistant.AssistantText += (_, e) => timeline.Enqueue($"text:{e.Delta}");
-        assistant.AssistantReplied += (_, e) =>
+        assistant.ResponseTextDelta += (_, e) => timeline.Enqueue($"text:{e.Text}");
+        assistant.ResponsePlayed += (_, e) =>
         {
             timeline.Enqueue($"replied:{e.Text}");
             if (e.Text == "后台完成通知")
@@ -322,7 +322,7 @@ public sealed class BugFixRegressionTests
     {
         var clock = new SteppingClock();
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 500 };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(500) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         SpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
@@ -392,13 +392,13 @@ public sealed class BugFixRegressionTests
             EmptyTextAsync(),
             CancellationToken.None,
             CancellationToken.None,
-            SpeechPlaybackQueuePosition.Tail);
+            SpeechQueuePosition.Tail);
         SpeechPlaybackRequest r2 = await queue.EnqueueAsync(
             2,
             EmptyTextAsync(),
             CancellationToken.None,
             CancellationToken.None,
-            SpeechPlaybackQueuePosition.Tail);
+            SpeechQueuePosition.Tail);
         queue.CancelPendingRequests();
         Assert.True(r1.CompletionSource.Task.IsCanceled);
         Assert.True(r2.CompletionSource.Task.IsCanceled);
@@ -409,7 +409,7 @@ public sealed class BugFixRegressionTests
             EmptyTextAsync(),
             CancellationToken.None,
             CancellationToken.None,
-            SpeechPlaybackQueuePosition.Tail);
+            SpeechQueuePosition.Tail);
         SpeechPlaybackRequest? dequeued = await queue.DequeueAsync(CancellationToken.None);
         Assert.Same(r3, dequeued);
         r3.Dispose();
@@ -420,7 +420,7 @@ public sealed class BugFixRegressionTests
             EmptyTextAsync(),
             CancellationToken.None,
             CancellationToken.None,
-            SpeechPlaybackQueuePosition.Tail);
+            SpeechQueuePosition.Tail);
         queue.Dispose();
         Assert.True(r4.CompletionSource.Task.IsCanceled);
         Assert.Throws<ObjectDisposedException>(() => _ = r4.Cancellation.Token);
@@ -438,7 +438,7 @@ public sealed class BugFixRegressionTests
     {
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
         service.SetCaptureEmbedding([1f, 0f, 0f, 0f]);
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 500 };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(500) };
         var speakerTuning = new SpeakerTuning { EarlyExitMinSpeechMs = 280 };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(
             service,
@@ -588,12 +588,12 @@ public sealed class BugFixRegressionTests
     public async Task ReviewP2_PlaybackDrainWaiter_BriefHardwareGapBeforeIsPlayingTrue_DoesNotDrainPrematurely()
     {
         var clock = new SteppingClock();
-        // Simulate MiniAudio/PortAudio brief gap: buffer already dequeued (CurrentQueueSize == 0)
+        // Simulate MiniAudio/PortAudio brief gap: buffer already dequeued (QueueSize == 0)
         // before hardware callback sets IsPlaying = true, and OnPlaybackCompleted has not fired.
         var output = new EventDrivenAudioOutput
         {
             IsPlaying = false,
-            CurrentQueueSize = 0,
+            QueueSize = 0,
         };
         var waiter = new PlaybackDrainWaiter(output, NullLogger.Instance, tailBufferMs: 0, clock);
 
@@ -658,7 +658,7 @@ public sealed class BugFixRegressionTests
         public uint ChannelCount => 1;
         public SampleFormat SampleFormat => SampleFormat.Float32;
         public bool IsPlaying { get; set; }
-        public int CurrentQueueSize { get; set; }
+        public int QueueSize { get; set; }
         public AudioServiceState State => IsPlaying ? AudioServiceState.Active : AudioServiceState.Idle;
         public event EventHandler? OnPlaybackCompleted;
 
@@ -668,12 +668,12 @@ public sealed class BugFixRegressionTests
             return true;
         }
 
-        public void ClearQueue() => CurrentQueueSize = 0;
+        public void ClearQueue() => QueueSize = 0;
         public void SetGain(float gain) { }
 
         public void CompletePlayback()
         {
-            CurrentQueueSize = 0;
+            QueueSize = 0;
             IsPlaying = false;
             OnPlaybackCompleted?.Invoke(this, EventArgs.Empty);
         }
@@ -807,7 +807,7 @@ public sealed class BugFixRegressionTests
         }
     }
 
-    private sealed class SequentialGatedTtsService : IStreamTTSService
+    private sealed class SequentialGatedTtsService : IStreamingTtsService
     {
         private readonly object _lock = new();
         private readonly Queue<TaskCompletionSource> _gates = [];
@@ -840,7 +840,7 @@ public sealed class BugFixRegressionTests
             gate?.TrySetResult();
         }
 
-        public async IAsyncEnumerable<TtsAudioChunk> GetStreamAudioAsync(
+        public async IAsyncEnumerable<TtsAudioChunk> SynthesizeStreamAsync(
             string text,
             TtsSynthesisOptions? options = null,
             [EnumeratorCancellation] CancellationToken ct = default)
@@ -879,7 +879,7 @@ public sealed class BugFixRegressionTests
             };
         }
 
-        public Task<TtsResult> GetAudioAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
+        public Task<TtsResult> SynthesizeAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
             => Task.FromResult(new TtsResult
             {
                 Samples = new float[320],
@@ -896,11 +896,11 @@ public sealed class BugFixRegressionTests
         private bool _armed;
 
         public bool IsListening { get; private set; }
-        public event EventHandler<WakeupEventArgs>? OnWakeup;
+        public event EventHandler<WakeupEventArgs>? WakeupDetected;
         public void Start() => IsListening = true;
         public void Stop() => IsListening = false;
         public void ArmCallbackOnNextFeed() => _armed = true;
-        public void RaiseWakeup(WakeupEventArgs args) => OnWakeup?.Invoke(this, args);
+        public void RaiseWakeup(WakeupEventArgs args) => WakeupDetected?.Invoke(this, args);
 
         public void FeedAudio(ReadOnlySpan<float> audioData)
         {
@@ -938,20 +938,20 @@ public sealed class BugFixRegressionTests
         public AudioOptionsBase Options { get; } = new TestAudioOptions();
         public bool IsRecording { get; private set; }
         public bool IsPlaying { get; private set; }
-        public int CurrentQueueSize => 0;
+        public int QueueSize => 0;
         public AudioServiceState State => AudioServiceState.Idle;
         public bool EnableAec { get; set; } = true;
         public bool EnableDnr { get; set; }
-        public bool EnableHighPassFilter { get; set; }
-        public event Action<ReadOnlySpan<float>>? OnDataAvailable { add { } remove { } }
-        public event EventHandler<AudioErrorEventArgs>? OnError { add { } remove { } }
-        public event EventHandler<AudioXrunEventArgs>? OnXrun { add { } remove { } }
-        public event EventHandler? OnPlaybackCompleted { add { } remove { } }
-        public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow { add { } remove { } }
-        public event DuplexAudioFrameHandler? OnDuplexAudioFrame { add { } remove { } }
-        public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame { add { } remove { } }
+        public bool EnableHpf { get; set; }
+        public event Action<ReadOnlySpan<float>>? AudioCaptured { add { } remove { } }
+        public event EventHandler<AudioErrorEventArgs>? ErrorOccurred { add { } remove { } }
+        public event EventHandler<AudioXrunEventArgs>? XrunOccurred { add { } remove { } }
+        public event EventHandler? PlaybackCompleted { add { } remove { } }
+        public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed { add { } remove { } }
+        public event DuplexAudioFrameHandler? DuplexFrameCaptured { add { } remove { } }
+        public event ProcessedCaptureFrameHandler? ProcessedCaptureFrameReady { add { } remove { } }
 
-        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false)
+        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool includeAllBackends = false)
         {
             ListDevicesCalls++;
             return [new AudioDevice(0, "TestMic", true, 1, 0, 16000, AudioDeviceType.Input, default)];
@@ -990,7 +990,7 @@ public sealed class BugFixRegressionTests
             get { lock (_lock) return _currentGenFirstSamples.ToArray(); }
         }
 
-        public event EventHandler<WakeupEventArgs>? OnWakeup;
+        public event EventHandler<WakeupEventArgs>? WakeupDetected;
 
         public void Start()
         {
@@ -1008,7 +1008,7 @@ public sealed class BugFixRegressionTests
                 IsListening = false;
         }
 
-        public void RaiseWakeup(WakeupEventArgs args) => OnWakeup?.Invoke(this, args);
+        public void RaiseWakeup(WakeupEventArgs args) => WakeupDetected?.Invoke(this, args);
 
         public void FeedAudio(ReadOnlySpan<float> audioData)
         {

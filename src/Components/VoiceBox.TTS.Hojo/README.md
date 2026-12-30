@@ -1,6 +1,6 @@
 # VoiceBox.TTS.Hojo
 
-Hojo-TTS-Light（80M）和 Hojo-TTS-Light-40M-V2 的原生 C# / ONNX Runtime CPU 实现，同时支持原始权重和各自的 LM INT8 量化版。提供 `ITTSService`、`IStreamTTSService` 和 `IAsyncDisposable`，输出 24kHz 单声道 float32 PCM，不依赖 Python 进程进行推理。根据部署包的 `hojo.json` 自动选择架构；应用只需切换 `ModelPath`，可通过命名服务注册多个模型实例。
+Hojo-TTS-Light（80M）和 Hojo-TTS-Light-40M-V2 的原生 C# / ONNX Runtime CPU 实现，同时支持原始权重和各自的 LM INT8 量化版。提供 `ITtsService`、`IStreamingTtsService` 和 `IAsyncDisposable`，输出 24kHz 单声道 float32 PCM，不依赖 Python 进程进行推理。根据部署包的 `hojo.json` 自动选择架构；应用只需切换 `ModelPath`，可通过命名服务注册多个模型实例。
 
 | 源模型 | LM 层数 / 词表 | 固定音色输入 | 本次生成的部署目录 |
 |---|---|---|---|
@@ -50,15 +50,15 @@ LICENSE.txt
 using Microsoft.Extensions.Options;
 using VoiceBox.TTS.Hojo;
 
-await using var tts = new HojoTTSService(Options.Create(new HojoTTSOptions
+await using var tts = new HojoTtsService(Options.Create(new HojoTtsOptions
 {
     ModelPath = @"E:\Temp\tts\Hojo-TTS-Light-40M-V2-int8-dotnet",
     DefaultVoice = "hojo_zh_f_01",
-    ThreadsNum = 2,
+    ThreadCount = 2,
     ChunkFrames = 40,
 }));
 
-await foreach (var chunk in tts.GetStreamAudioAsync("今天下午可能会下雨，出门记得带伞。", ct: cancellationToken))
+await foreach (var chunk in tts.SynthesizeStreamAsync("今天下午可能会下雨，出门记得带伞。", ct: cancellationToken))
 {
     // PCM 数组归消费方所有，后续推理不会修改它。
     // 播放器应使用 24000Hz / mono / float32，并实施自己的有界缓冲和背压。
@@ -66,7 +66,7 @@ await foreach (var chunk in tts.GetStreamAudioAsync("今天下午可能会下雨
         await PlayPcmAsync(chunk.Samples, cancellationToken);
 }
 
-var whole = await tts.GetAudioAsync("你好。", ct: cancellationToken);
+var whole = await tts.SynthesizeAsync("你好。", ct: cancellationToken);
 ```
 
 `PlayPcmAsync` 表示应用自己的播放操作。文本输入和 PortAudio 流式播放示例见 [HojoTtsDemo](../Demos/HojoTtsDemo/README.md)。
@@ -74,10 +74,10 @@ var whole = await tts.GetAudioAsync("你好。", ct: cancellationToken);
 DI 注册与 VoxCPM 保持一致：
 
 ```csharp
-services.AddHojoTTSService(options => options.ModelPath = modelDirectory);
+services.AddHojoTtsService(options => options.ModelPath = modelDirectory);
 
-// AudioServiceManager 支持默认和命名实例，ITTSService 与 IStreamTTSService 指向同一个实例。
-manager.AddHojoTTSService(options => options.ModelPath = modelDirectory, "hojo");
+// AudioServiceManager 支持默认和命名实例，ITtsService 与 IStreamingTtsService 指向同一个实例。
+manager.AddHojoTtsService(options => options.ModelPath = modelDirectory, "hojo");
 ```
 
 第一次合成或 `ListVoices()` 时加载模型并检查包完整性；加载失败可重试。为了避免首次对话承担初始化开销，启动时先调用 `ListVoices()`，再预热一句所需语言的文本。中文默认音色 `hojo_zh_f_01`；可通过 `ListVoices()` 查询，四种中文音色为 `hojo_zh_f_01`、`hojo_zh_f_02`、`hojo_zh_m_01`、`hojo_zh_m_02`。
@@ -108,7 +108,7 @@ manager.AddHojoTTSService(options => options.ModelPath = modelDirectory, "hojo")
 
 | 选项 | 默认 | 说明 |
 |---|---:|---|
-| ThreadsNum | 2 | ORT intra-op 线程，1–128 |
+| ThreadCount | 2 | ORT intra-op 线程，1–128 |
 | ChunkFrames | 40 | 5–100 帧，每帧 20ms |
 | MaxNewFrames | 1500 | 生成 token 护栏；调用参数只能收紧，不能放宽 |
 | MaxTextLength | 2048 | 输入 UTF-16 字符数上限；还需满足模型上下文限制 |

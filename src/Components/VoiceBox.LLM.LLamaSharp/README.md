@@ -1,6 +1,6 @@
 # VoiceBox.LLM.LLamaSharp 工具调用
 
-普通文本接口保持原有行为。调用 `IToolCallingStreamLLMService.StreamTurnAsync` 可完成一次带工具的模型推理。需要自动执行、审批、结果回传和多轮续推时，使用 [Conversation 的工具会话](../../Assistant/VoiceBox.Assistant.Conversation/README.md#工具会话)。
+普通文本接口保持原有行为。调用 `IToolCallingLlmService.StreamTurnAsync` 可完成一次带工具的模型推理。需要自动执行、审批、结果回传和多轮续推时，使用 [Conversation 的工具会话](../../Assistant/VoiceBox.Assistant.Conversation/README.md#工具会话)。
 
 ## 直接调用
 
@@ -38,7 +38,7 @@ await foreach (var item in llm.StreamTurnAsync(request, cancellationToken))
 ## 约束与协议
 
 - `strict: true` 为每个工具生成单独的 GBNF 规则，覆盖必填项、已声明字段的类型、枚举、常量、嵌套对象和数组。生成时优先按声明顺序输出必填字段，然后输出可选字段。范围、正则及组合约束等由 JsonSchema.Net 在整批发布前校验。校验失败抛出异常，不发布本批调用。建议给需要固定字段的对象显式声明 `properties` 和 `additionalProperties: false`。
-- 模型 profile 默认选择协议。Qwen3 使用 `<tool_call>` 内的 JSON，Qwen3.5 使用 function 和 parameter 标签，Gemma 4 使用 declaration、call 和 response 标记，Llama 3 使用 name 和 parameters 及 ipython 结果角色。Qwen3.5 和 Gemma 4 的原生参数路径支持具名标量，含嵌套参数等不适配的工具时整批回退到通用 JSON。其他 profile 默认使用通用 JSON。可设置 `LLamaSharpLLMOptions.ToolProtocol = LlamaToolProtocol.Json` 强制兼容模式。
+- 模型 profile 默认选择协议。Qwen3 使用 `<tool_call>` 内的 JSON，Qwen3.5 使用 function 和 parameter 标签，Gemma 4 使用 declaration、call 和 response 标记，Llama 3 使用 name 和 parameters 及 ipython 结果角色。Qwen3.5 和 Gemma 4 的原生参数路径支持具名标量，含嵌套参数等不适配的工具时整批回退到通用 JSON。其他 profile 默认使用通用 JSON。可设置 `LLamaSharpLlmOptions.ToolProtocol = LlamaToolProtocol.Json` 强制兼容模式。
 - 工具请求和最终回答互斥。通用 JSON 的 text 字段会增量解码，原生文本按片段转发。协议标记、参数和调用 ID 不进入文本事件。收到不完整的工具请求时会抛出异常。结构化推理关闭 Thinking，每次重新预填上下文。
 - 每次推理最多注册 64 个工具、请求 16 次调用。调用使用独立 ID，业务侧需自行处理幂等性。
 

@@ -24,7 +24,7 @@ public abstract class McpToolServerOptions
     /// <summary>Use the MCP Tasks extension and poll task-backed tool calls to completion.</summary>
     public bool UseMcpTasks { get; set; }
 
-    public int TaskPollingIntervalMs { get; set; } = 1000;
+    public TimeSpan TaskPollingInterval { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Trusted host-controlled prefix used for acknowledgement speech.</summary>
     public string DisplayName { get; set; } = string.Empty;
@@ -48,8 +48,8 @@ public abstract class McpToolServerOptions
             throw new ArgumentOutOfRangeException(nameof(DefaultRisk));
         if (!Enum.IsDefined(ExecutionPolicy))
             throw new ArgumentOutOfRangeException(nameof(ExecutionPolicy));
-        if (TaskPollingIntervalMs < 100)
-            throw new ArgumentOutOfRangeException(nameof(TaskPollingIntervalMs));
+        if (TaskPollingInterval < TimeSpan.FromMilliseconds(100))
+            throw new ArgumentOutOfRangeException(nameof(TaskPollingInterval));
     }
 
     private static void ValidateAlias(string alias)

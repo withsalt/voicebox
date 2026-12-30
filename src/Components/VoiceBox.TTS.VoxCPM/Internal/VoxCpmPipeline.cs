@@ -69,7 +69,7 @@ namespace VoiceBox.TTS.VoxCPM.Internal
     /// </summary>
     internal sealed class VoxCpmPipeline : IDisposable
     {
-        private readonly VoxCPMTTSOptions _options;
+        private readonly VoxCPMTtsOptions _options;
         private readonly ILogger? _logger;
         private readonly VoxCpmModelConfig _cfg;
         private readonly VoxCpmTokenizer _tokenizer;
@@ -93,7 +93,7 @@ namespace VoiceBox.TTS.VoxCPM.Internal
         public int Channels => 1;
         public string DefaultVoiceName { get; }
 
-        public VoxCpmPipeline(VoxCPMTTSOptions options, ILogger? logger, bool enableGqaLm = true)
+        public VoxCpmPipeline(VoxCPMTtsOptions options, ILogger? logger, bool enableGqaLm = true)
         {
             _options = options;
             _logger = logger;
@@ -140,7 +140,7 @@ namespace VoiceBox.TTS.VoxCPM.Internal
                 // CPU 时给 VAE 独立的 (更小的) 线程池: 流式下它与 AR 循环并行在另一条线程上,
                 // 与主 session 分开配置, 避免两个自旋线程池争抢同一批核。
                 bool vaeOnCuda = options.ExecutionProvider == OnnxExecutionProvider.Cuda;
-                int vaeThreads = Math.Max(2, (options.ThreadsNum > 0 ? options.ThreadsNum : Environment.ProcessorCount / 2) / 2);
+                int vaeThreads = Math.Max(2, (options.ThreadCount > 0 ? options.ThreadCount : Environment.ProcessorCount / 2) / 2);
                 if (vaeOnCuda)
                 {
                     vaeSo = OnnxSessionFactory.Create(options);
@@ -429,9 +429,9 @@ namespace VoiceBox.TTS.VoxCPM.Internal
             var voice = _voices.Resolve(voiceName);
 
             float cfg = _options.CfgValue ?? _cfg.Generation.CfgValue;
-            int minLen = _options.MinLen ?? _cfg.Generation.MinLen;
-            // 服务级 MaxLen 是护栏: 单次调用的 MaxNewFrames 只能收紧, 不能放宽
-            int maxLen = Math.Min(opts?.MaxNewFrames ?? int.MaxValue, _options.MaxLen ?? _cfg.MaxLength);
+            int minLen = _options.MinTokenLength ?? _cfg.Generation.MinLen;
+            // 服务级 MaxTokenLength 是护栏: 单次调用的 MaxNewFrames 只能收紧, 不能放宽
+            int maxLen = Math.Min(opts?.MaxNewFrames ?? int.MaxValue, _options.MaxTokenLength ?? _cfg.MaxLength);
             int? seed = opts?.Seed ?? _options.DefaultSeed;
             actualSeed = seed ?? Interlocked.Increment(ref _seedCounter) * 7919L + Environment.TickCount64;
 

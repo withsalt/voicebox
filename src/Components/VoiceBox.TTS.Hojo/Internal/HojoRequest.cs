@@ -5,7 +5,7 @@ namespace VoiceBox.TTS.Hojo.Internal;
 internal sealed record HojoRequest(string Voice, int MaxFrames, int? Seed, bool Sample,
     float Temperature, float TopP, float Penalty, int TopK, string Language)
 {
-    public static HojoRequest Create(HojoTTSOptions defaults, TtsSynthesisOptions? options)
+    public static HojoRequest Create(HojoTtsOptions defaults, TtsSynthesisOptions? options)
     {
         float temperature = options?.AudioTemperature ?? defaults.Temperature;
         float topP = options?.AudioTopP ?? defaults.TopP;

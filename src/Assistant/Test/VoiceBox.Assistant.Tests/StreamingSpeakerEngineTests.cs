@@ -151,17 +151,17 @@ public sealed class StreamingSpeakerEngineTests
         var triple = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, 3.00f);
 
         // Assert
-        Assert.Null(empty.WakeupThreshold);
-        Assert.Null(empty.BargeInThreshold);
-        Assert.Null(empty.SingleTalkThreshold);
+        Assert.Null(empty.Wakeup);
+        Assert.Null(empty.BargeIn);
+        Assert.Null(empty.SingleTalk);
 
-        Assert.Equal(2.50f, single.WakeupThreshold);
-        Assert.Equal(2.50f, single.BargeInThreshold);
-        Assert.Equal(2.50f, single.SingleTalkThreshold);
+        Assert.Equal(2.50f, single.Wakeup);
+        Assert.Equal(2.50f, single.BargeIn);
+        Assert.Equal(2.50f, single.SingleTalk);
 
-        Assert.Equal(2.80f, triple.WakeupThreshold);
-        Assert.Equal(3.40f, triple.BargeInThreshold);
-        Assert.Equal(3.00f, triple.SingleTalkThreshold);
+        Assert.Equal(2.80f, triple.Wakeup);
+        Assert.Equal(3.40f, triple.BargeIn);
+        Assert.Equal(3.00f, triple.SingleTalk);
     }
 
     [Fact]
@@ -170,7 +170,7 @@ public sealed class StreamingSpeakerEngineTests
         using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
         var options = new VoiceAssistantSpeakerOptions
         {
-            Threshold = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, null),
+            Thresholds = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, null),
         };
 
         // Default HighConfidenceThreshold (null): each purpose uses its own threshold + DefaultHighConfidenceMargin, null falls back to DefaultThreshold.
@@ -209,7 +209,7 @@ public sealed class StreamingSpeakerEngineTests
             new SpeakerPurposeSet(true, true, true),
             tuning: belowMaxTuning));
 
-        options.Threshold = options.Threshold with { BargeInThreshold = 25.0f };
+        options.Thresholds = options.Thresholds with { BargeIn = 25.0f };
         Assert.Throws<InvalidOperationException>(() => SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(true, true, true)));
     }
 
@@ -378,7 +378,7 @@ public sealed class StreamingSpeakerEngineTests
         using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
         service.SetCaptureEmbedding(OwnerEmb);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400 };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, true, false));
         SpeakerProfileVariant variant = CreateVariant(descriptor);
 
@@ -432,7 +432,7 @@ public sealed class StreamingSpeakerEngineTests
         service.SetLinearAecEmbedding(OwnerEmb);
 
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400 };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, true, false));
         SpeakerProfileVariant variant = CreateVariant(descriptor);
 
@@ -563,7 +563,7 @@ public sealed class StreamingSpeakerEngineTests
         service.SetLinearAecEmbedding(ImpostorEmb);
 
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400 };
+        var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, true, false));
         SpeakerProfileVariant variant = CreateVariant(descriptor);
 
@@ -669,9 +669,9 @@ public sealed class StreamingSpeakerEngineTests
 
         using var service = new StreamingSpeakerService(Options.Create(new StreamingSpeakerOptions
         {
-            ModelDir = modelDir,
+            ModelDirectory = modelDir,
             ExecutionProvider = OnnxExecutionProvider.Cpu,
-            ThreadsNum = 2,
+            ThreadCount = 2,
         }));
 
         // 1. Fail-fast validation must NOT mutate caller state or accept aliased state0 == state1.
@@ -679,21 +679,23 @@ public sealed class StreamingSpeakerEngineTests
         {
             float[] shortChunk = CreateSine(1280, 0.2f);
             Assert.Throws<ArgumentException>(() =>
-                service.ProcessChunk(shortChunk, s, Span<float>.Empty, Span<float>.Empty, Span<float>.Empty, Span<float>.Empty));
+                service.ProcessChunk(shortChunk, s, new StreamingSpeakerChunkOutput(Span<float>.Empty, Span<float>.Empty, Span<float>.Empty, Span<float>.Empty)));
             Assert.Equal(0, s.BufferedSampleCount);
-            Assert.Throws<ArgumentException>(() => service.ProcessDualChunkBatch2(
+            Assert.Throws<ArgumentException>(() => service.ProcessDualChunk(
                 shortChunk,
                 s,
                 shortChunk,
                 s,
-                new float[4 * service.FrameEmbeddingDim],
-                new float[4 * service.FrameEmbeddingDim],
-                new float[4],
-                new float[4],
-                new float[4 * service.FrameEmbeddingDim],
-                new float[4 * service.FrameEmbeddingDim],
-                new float[4],
-                new float[4]));
+                new StreamingSpeakerChunkOutput(
+                    new float[4 * service.FrameEmbeddingDimension],
+                    new float[4 * service.FrameEmbeddingDimension],
+                    new float[4],
+                    new float[4]),
+                new StreamingSpeakerChunkOutput(
+                    new float[4 * service.FrameEmbeddingDimension],
+                    new float[4 * service.FrameEmbeddingDimension],
+                    new float[4],
+                    new float[4])));
             Assert.Equal(0, s.BufferedSampleCount);
             Assert.Throws<ArgumentException>(() => service.ExtractUtteranceEmbedding(shortChunk, activeStepMask: new float[1]));
             Assert.Throws<ArgumentException>(() => service.ExtractUtteranceEmbedding(shortChunk, deviceResidualPrior: new float[10]));
@@ -710,8 +712,8 @@ public sealed class StreamingSpeakerEngineTests
 
         float[] offlineEmb = service.ExtractUtteranceEmbedding(pcm);
         int maxSteps = totalSamples / service.StepSamples + 4;
-        var allH = new float[maxSteps * service.FrameEmbeddingDim];
-        var allW = new float[maxSteps * service.FrameEmbeddingDim];
+        var allH = new float[maxSteps * service.FrameEmbeddingDimension];
+        var allW = new float[maxSteps * service.FrameEmbeddingDimension];
         var qBuf = new float[64];
         var rmsBuf = new float[64];
         int totalSteps = 0;
@@ -723,16 +725,17 @@ public sealed class StreamingSpeakerEngineTests
                 int emitted = service.ProcessChunk(
                     pcm.AsSpan(off, len),
                     state,
-                    allH.AsSpan(totalSteps * service.FrameEmbeddingDim),
-                    allW.AsSpan(totalSteps * service.FrameEmbeddingDim),
-                    qBuf,
-                    rmsBuf);
+                    new StreamingSpeakerChunkOutput(
+                        allH.AsSpan(totalSteps * service.FrameEmbeddingDimension),
+                        allW.AsSpan(totalSteps * service.FrameEmbeddingDimension),
+                        qBuf,
+                        rmsBuf));
                 totalSteps += emitted;
             }
         }
 
-        var streamedEmb = new float[service.EmbeddingSize];
-        int hwTotal = totalSteps * service.FrameEmbeddingDim;
+        var streamedEmb = new float[service.EmbeddingDimension];
+        int hwTotal = totalSteps * service.FrameEmbeddingDimension;
         Assert.True(SpeakerIntervalPooler.PoolAndProject(service, allH.AsSpan(0, hwTotal), allW.AsSpan(0, hwTotal), totalSteps, streamedEmb));
 
         float cos30s = service.CompareEmbeddings(offlineEmb, streamedEmb);
@@ -747,10 +750,10 @@ public sealed class StreamingSpeakerEngineTests
         float[] refA = service.ExtractUtteranceEmbedding(pcm.AsSpan(0, dualLen));
         float[] refB = service.ExtractUtteranceEmbedding(pcmB);
 
-        var hA = new float[128 * service.FrameEmbeddingDim];
-        var wA = new float[128 * service.FrameEmbeddingDim];
-        var hB = new float[128 * service.FrameEmbeddingDim];
-        var wB = new float[128 * service.FrameEmbeddingDim];
+        var hA = new float[128 * service.FrameEmbeddingDimension];
+        var wA = new float[128 * service.FrameEmbeddingDimension];
+        var hB = new float[128 * service.FrameEmbeddingDimension];
+        var wB = new float[128 * service.FrameEmbeddingDimension];
         var qBufA = new float[64];
         var rmsBufA = new float[64];
         var qBufB = new float[64];
@@ -762,26 +765,28 @@ public sealed class StreamingSpeakerEngineTests
             for (int off = 0; off < dualLen; off += service.PlaybackChunkSamples)
             {
                 int len = Math.Min(service.PlaybackChunkSamples, dualLen - off);
-                int emitted = service.ProcessDualChunkBatch2(
+                int emitted = service.ProcessDualChunk(
                     pcm.AsSpan(off, len),
                     sA,
                     pcmB.AsSpan(off, len),
                     sB,
-                    hA.AsSpan(dualSteps * service.FrameEmbeddingDim),
-                    wA.AsSpan(dualSteps * service.FrameEmbeddingDim),
-                    qBufA,
-                    rmsBufA,
-                    hB.AsSpan(dualSteps * service.FrameEmbeddingDim),
-                    wB.AsSpan(dualSteps * service.FrameEmbeddingDim),
-                    qBufB,
-                    rmsBufB);
+                    new StreamingSpeakerChunkOutput(
+                        hA.AsSpan(dualSteps * service.FrameEmbeddingDimension),
+                        wA.AsSpan(dualSteps * service.FrameEmbeddingDimension),
+                        qBufA,
+                        rmsBufA),
+                    new StreamingSpeakerChunkOutput(
+                        hB.AsSpan(dualSteps * service.FrameEmbeddingDimension),
+                        wB.AsSpan(dualSteps * service.FrameEmbeddingDimension),
+                        qBufB,
+                        rmsBufB));
                 dualSteps += emitted;
             }
         }
 
-        var dualEmbA = new float[service.EmbeddingSize];
-        var dualEmbB = new float[service.EmbeddingSize];
-        int hwDual = dualSteps * service.FrameEmbeddingDim;
+        var dualEmbA = new float[service.EmbeddingDimension];
+        var dualEmbB = new float[service.EmbeddingDimension];
+        int hwDual = dualSteps * service.FrameEmbeddingDimension;
         Assert.True(SpeakerIntervalPooler.PoolAndProject(service, hA.AsSpan(0, hwDual), wA.AsSpan(0, hwDual), dualSteps, dualEmbA));
         Assert.True(SpeakerIntervalPooler.PoolAndProject(service, hB.AsSpan(0, hwDual), wB.AsSpan(0, hwDual), dualSteps, dualEmbB));
 
@@ -881,16 +886,16 @@ public sealed class StreamingSpeakerEngineTests
             => Interlocked.Add(ref _ticks, (long)(delta.TotalSeconds * Stopwatch.Frequency));
     }
 
-    private sealed class HeadProjectorTestEncoder(StreamingSpeakerHeadProjector head, float uniformFloor) : IStreamSpeakerService
+    private sealed class HeadProjectorTestEncoder(StreamingSpeakerHeadProjector head, float uniformFloor) : IStreamingSpeakerService
     {
-        public int EmbeddingSize => head.OutDim;
+        public int EmbeddingDimension => head.OutDim;
         public int SampleRate => 16000;
         public float Threshold => 0.5f;
         public int StreamingWindowSamples => 1280;
         public int StreamingHopSamples => 320;
-        public int FeatureDim => head.FbankDim;
-        public int FrameEmbeddingDim => head.FrameDim;
-        public int CacheFloats => 16;
+        public int FeatureDimension => head.FbankDim;
+        public int FrameEmbeddingDimension => head.FrameDim;
+        public int CacheFloatCount => 16;
         public int FrameLengthSamples => 400;
         public int FrameShiftSamples => 160;
         public int StepSamples => 320;
@@ -898,29 +903,20 @@ public sealed class StreamingSpeakerEngineTests
         public int PlaybackChunkSamples => 1280;
         public float AttentionUniformFloor => uniformFloor;
         public IReadOnlyCollection<string> EnrolledSpeakers => Array.Empty<string>();
-        public event EventHandler<SpeakerEventArgs>? OnResult;
+        public event EventHandler<SpeakerEventArgs>? SpeakerVerified;
         public IStreamingSpeakerState CreateState() => throw new NotSupportedException();
         public int ProcessChunk(
             ReadOnlySpan<float> pcmSamples,
             IStreamingSpeakerState state,
-            Span<float> dstH,
-            Span<float> dstW,
-            Span<float> dstQ,
-            Span<float> dstStepRms,
+            StreamingSpeakerChunkOutput output,
             ReadOnlySpan<float> deviceResidualPrior = default) => throw new NotSupportedException();
-        public int ProcessDualChunkBatch2(
+        public int ProcessDualChunk(
             ReadOnlySpan<float> pcmStream0,
             IStreamingSpeakerState state0,
             ReadOnlySpan<float> pcmStream1,
             IStreamingSpeakerState state1,
-            Span<float> dstH0,
-            Span<float> dstW0,
-            Span<float> dstQ0,
-            Span<float> dstStepRms0,
-            Span<float> dstH1,
-            Span<float> dstW1,
-            Span<float> dstQ1,
-            Span<float> dstStepRms1,
+            StreamingSpeakerChunkOutput output0,
+            StreamingSpeakerChunkOutput output1,
             ReadOnlySpan<float> deviceResidualPrior = default) => throw new NotSupportedException();
         public bool ProjectPooledStats(ReadOnlySpan<double> mean, ReadOnlySpan<double> std, Span<float> dstEmbedding)
             => head.ProjectPooledStats(mean, std, dstEmbedding);
@@ -936,7 +932,7 @@ public sealed class StreamingSpeakerEngineTests
         public float Verify(ReadOnlySpan<float> samples1, ReadOnlySpan<float> samples2) => throw new NotSupportedException();
         public void Enroll(string speakerName, ReadOnlySpan<float> samples) { }
         public bool Unenroll(string speakerName) => false;
-        public void FeedAudio(ReadOnlySpan<float> samples) => _ = OnResult;
+        public void FeedAudio(ReadOnlySpan<float> samples) => _ = SpeakerVerified;
         public void Reset() { }
         public void Dispose() { }
     }

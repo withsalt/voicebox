@@ -33,8 +33,9 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.BargeInDataPlane.ResetDecisionState();
         deps.CapturePipeline.ResetVad();
         deps.NearEnd?.ClearAudioReservoirs(turnId);
-        if (deps.Options.BargeIn.StartupGuardMs > 0 && deps.Playback.IsPlaybackActive && !deps.StartupGuard.IsActive)
-            deps.StartupGuard.Start(deps.Options.BargeIn.StartupGuardMs);
+        int startupGuardMs = checked((int)Math.Round(deps.Options.BargeIn.StartupGuard.TotalMilliseconds));
+        if (startupGuardMs > 0 && deps.Playback.IsPlaybackActive && !deps.StartupGuard.IsActive)
+            deps.StartupGuard.Start(startupGuardMs);
         return new ControlVerdict(Accepted: true, StateChanged: false);
     }
 
@@ -81,7 +82,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         }
 
         long ownerTurnId = lease.OwnerTurnId;
-        AssistantSpeakerInfo newSpeaker = deps.UserSlots.ResolveSpeakerInfo(newUserId);
+        AssistantUserIdentity newSpeaker = deps.UserSlots.ResolveSpeakerInfo(newUserId);
         BargeInDecisionDiagnostics diagnostics = DiagnosticsFromNearEndWindow(lease.Decision);
 
         deps.BenchmarkProbe?.ObserveControlTrace("near-end.confirmation.reduced", newTurnId, operationId);
@@ -89,7 +90,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.Journal.RecordConfirmed(newTurnId, in diagnostics);
 
         // Step 2 (EO-15): Publish Heard while TurnState is still Speaking (no StateChanged yet).
-        PublishBargeInValidation(BargeInValidationKind.Heard, reason: null, speaker: null);
+        PublishBargeInStateChanged(BargeInStage.Heard, reason: null, user: null);
 
         // Step 3 (EO-24): Unique physical stop — StopOwnedPlayback BEFORE CancelResponse.
         deps.BenchmarkProbe?.ObserveControlTrace("effect.stop-playback", ownerTurnId, operationId);
@@ -99,7 +100,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
 
         // Step 4 (EO-12 / EO-13 / EO-24): Publish Accepted strictly BEFORE ActiveUserChanged and StateChanged(Speaking -> Listening).
         string reason = lease.IdentityRequired ? SpeakerMatchReason : AudioConfirmedReason;
-        PublishBargeInValidation(BargeInValidationKind.Accepted, reason, newSpeaker);
+        PublishBargeInStateChanged(BargeInStage.Accepted, reason, newSpeaker);
 
         // Step 5 (EO-13 / EO-23 / EO-24): Commit new TurnState(Listening, newUserId) FIRST so ActiveUserChanged
         // subscribers always observe the updated ActiveUser snapshot, then publish ActiveUserChanged -> StateChanged.
@@ -273,13 +274,13 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
             decision.WakeupGeneration);
     }
 
-    private void PublishBargeInValidation(BargeInValidationKind kind, string? reason, AssistantSpeakerInfo? speaker)
+    private void PublishBargeInStateChanged(BargeInStage stage, string? reason, AssistantUserIdentity? user)
     {
-        deps.Events.PublishBargeInValidation(new BargeInValidationEventArgs
+        deps.Events.PublishBargeInStateChanged(new BargeInStateChangedEventArgs
         {
-            Kind = kind,
+            Stage = stage,
             Reason = reason,
-            Speaker = speaker,
+            User = user,
         });
     }
 

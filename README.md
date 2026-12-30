@@ -29,7 +29,7 @@ VoiceBox 是基于 **.NET** 开发的模块化语音交互框架，**基本覆�
 
 项目所需全部模型下载地址：**[ModelScope · withsalt/voicebox_models](https://www.modelscope.cn/models/withsalt/voicebox_models)**。  
 
-整个模型仓库较大，建议按所选模块按需下载对应模型。当前仓库已包含部分小型模型（比如说VAD、DNR等）与原生库；ASR、TTS、LLM 等模型需按 Demo 配置准备。模型路径一般由各模块的 `ModelPath`、`ModelDir` 等选项指定。
+整个模型仓库较大，建议按所选模块按需下载对应模型。当前仓库已包含部分小型模型（比如说VAD、DNR等）与原生库；ASR、TTS、LLM 等模型需按 Demo 配置准备。模型路径一般由各模块的 `ModelPath`、`ModelDirectory` 等选项指定。
 
 需要自行导出模型时，参考 [scripts](scripts) 中对应目录的说明。
 
@@ -64,7 +64,7 @@ VoiceBox 是基于 **.NET** 开发的模块化语音交互框架，**基本覆�
 | ASR（语音识别） | `VoiceBox.ASR.Confucius4` | Confucius4-R2T2 本地流式识别 |
 | ASR（语音识别） | `VoiceBox.ASR.FireRedASR2` | FireRedASR2 本地识别，不支持流式识别 |
 | ASR（语音识别） | `VoiceBox.ASR.DoubaoOnline` | 在线流式识别，使用火山引擎豆包语音服务 |
-| 说话人验证 | [VoiceBox.Speaker.Streaming](src/Components/VoiceBox.Speaker.Streaming/README.md) | 真因果流式 256 维声纹认证（`IStreamSpeakerService`），内置 AS-Norm 背景库与双流推理，`VoiceBox.Assistant` 在线本人确认默认推荐 |
+| 说话人验证 | [VoiceBox.Speaker.Streaming](src/Components/VoiceBox.Speaker.Streaming/README.md) | 真因果流式 256 维声纹认证（`IStreamingSpeakerService`），内置 AS-Norm 背景库与双流推理，`VoiceBox.Assistant` 在线本人确认默认推荐 |
 | 说话人验证 | `VoiceBox.Speaker.CampPlus` | CAM++ 声纹提取、注册、比对与滑动窗口检测 |
 | 说话人验证 | [VoiceBox.Speaker.WeSpeaker](src/Components/VoiceBox.Speaker.WeSpeaker/README.md) | WeSpeaker CN-Celeb ResNet34 声纹提取与验证 |
 | LLM（语言模型） | `VoiceBox.LLM.OpenAI` | OpenAI 兼容接口，支持流式文本与结构化工具调用 |
@@ -105,7 +105,7 @@ VoiceBox 是基于 **.NET** 开发的模块化语音交互框架，**基本覆�
 | 能力 | 注册方式 | 行为与要求 |
 | --- | --- | --- |
 | 唤醒与连续对话 | `AddWakeup(wakeup)` | 唤醒后开始对话；可连续多轮交流，通过空闲超时或结束词回到待唤醒状态 |
-| 说话人验证 | `AddSpeakerVerification(speaker)` | 配合 `Speaker.Confirmation.Enable = true` 启用本人确认（需 `IStreamSpeakerService`，推荐 `VoiceBox.Speaker.Streaming`）；首次使用需注册声纹；同时启用打断时自动开启说话人条件 DTD |
+| 说话人验证 | `AddSpeakerVerification(speaker)` | 启用多用户在线声纹认证（需 `IStreamingSpeakerService`，推荐 `VoiceBox.Speaker.Streaming`）；首次使用需注册声纹；同时启用打断时自动开启说话人条件 DTD |
 | 播放期间打断 | `AddBargeIn(delayEstimatorFactory)` | 用户开口时可停止当前回复；要求同时采播、播放参考与处理后采集时间线 |
 | 业务会话 | `UseConversation(session)` | Assistant 只消费统一输出流；会话可以完全自定义，也可以使用默认 LLM 会话并逐步加入上下文、本地工具或 MCP |
 
@@ -123,10 +123,10 @@ using VoiceBox.Core.Services.VadService;
 
 static async Task RunAssistantAsync(
     IAudioDuplexService audio,
-    IVoiceActivityDetectService vad,
-    IStreamASRService asr,
-    IStreamLLMService llm,
-    IStreamTTSService tts)
+    IVoiceActivityDetectionService vad,
+    IStreamingAsrService asr,
+    IStreamingLlmService llm,
+    IStreamingTtsService tts)
 {
     await using IConversationSession conversation = new ConversationBuilder(llm)
         .UseOptions(options => options.SystemPrompt = "请用简洁的中文回答。")
@@ -141,9 +141,9 @@ static async Task RunAssistantAsync(
         .Build();
 
     assistant.UserSpoke += (_, e) => Console.WriteLine($"用户：{e.Text}");
-    assistant.AssistantText += (_, e) =>
+    assistant.ResponseTextDelta += (_, e) =>
     {
-        if (!e.IsThinking) Console.Write(e.Delta);
+        if (!e.IsThinking) Console.Write(e.Text);
     };
 
     await assistant.StartAsync();

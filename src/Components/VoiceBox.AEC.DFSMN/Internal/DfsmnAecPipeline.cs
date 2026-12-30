@@ -111,8 +111,8 @@ internal sealed class DfsmnAecPipeline : IDisposable
         MvnTransform effectiveMvn = mvn ?? MvnTransform.Load(DfsmnModelFiles.ResolveMvnPath(_options), _featureDim);
         _featureBuilder = new FeatureFrameBuilder(_frameLength, DfsmnAecOptions.DefaultFeatureBins, effectiveMvn);
         _maskRunner = maskRunner ?? new OnnxDfsmnMaskRunner(DfsmnModelFiles.ResolveModelPath(_options), _options);
-        if (_maskRunner.FeatureDim != _featureDim)
-            throw new ArgumentException($"DFSMN runner feature dim {_maskRunner.FeatureDim} does not match {_featureDim}.", nameof(maskRunner));
+        if (_maskRunner.FeatureDimension != _featureDim)
+            throw new ArgumentException($"DFSMN runner feature dim {_maskRunner.FeatureDimension} does not match {_featureDim}.", nameof(maskRunner));
         if (_maskRunner.MaskBins != _maskBins)
             throw new ArgumentException($"DFSMN runner mask bins {_maskRunner.MaskBins} does not match {_maskBins}.", nameof(maskRunner));
         if (requireVadOutput && !_maskRunner.HasVadProbabilities)

@@ -9,6 +9,7 @@ using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.Speaker.State;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.SpeakerService;
+using VoiceBox.Core.Services.SpeakerService.Models;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Streaming;
 
@@ -23,7 +24,7 @@ internal sealed class StreamingSpeakerLane : IDisposable
 {
     private const int QualityFrameMs = 10;
 
-    private readonly IStreamSpeakerService _encoder;
+    private readonly IStreamingSpeakerService _encoder;
     private readonly SpeakerDecisionPolicy _policy;
     private readonly SpeakerCompetitorBank _competitors;
     private readonly SpeakerVerificationDiagnostics _diagnostics;
@@ -78,7 +79,7 @@ internal sealed class StreamingSpeakerLane : IDisposable
     private long _workerLinearNextStepSample;
 
     public StreamingSpeakerLane(
-        IStreamSpeakerService encoder,
+        IStreamingSpeakerService encoder,
         SpeakerDecisionPolicy policy,
         SpeakerCompetitorBank competitors,
         SpeakerVerificationDiagnostics diagnostics,
@@ -97,8 +98,8 @@ internal sealed class StreamingSpeakerLane : IDisposable
         _primaryPcm = new PcmStreamRing(pcmCapacity);
         _linearPcm = new PcmStreamRing(pcmCapacity);
         _qualityRing = new NearEndQualityRing(pcmCapacity, frameSamples);
-        _primaryFrameRing = new StreamingFrameRing(stepCapacity, encoder.FrameEmbeddingDim, policy.StepSamples, policy.StepSupportSamples);
-        _linearFrameRing = new StreamingFrameRing(stepCapacity, encoder.FrameEmbeddingDim, policy.StepSamples, policy.StepSupportSamples);
+        _primaryFrameRing = new StreamingFrameRing(stepCapacity, encoder.FrameEmbeddingDimension, policy.StepSamples, policy.StepSupportSamples);
+        _linearFrameRing = new StreamingFrameRing(stepCapacity, encoder.FrameEmbeddingDimension, policy.StepSamples, policy.StepSupportSamples);
         _primaryState = encoder.CreateState();
         _linearState = encoder.CreateState();
     }
@@ -624,7 +625,7 @@ internal sealed class StreamingSpeakerLane : IDisposable
     {
         int maxWorkSamples = Math.Max(_policy.SampleRate, Math.Max(_policy.ChunkSamples, _policy.PlaybackChunkSamples) * 4);
         int maxWorkSteps = maxWorkSamples / _policy.StepSamples + 4;
-        int dim = _encoder.FrameEmbeddingDim;
+        int dim = _encoder.FrameEmbeddingDimension;
 
         var pcm0 = new float[maxWorkSamples];
         var pcm1 = new float[maxWorkSamples];
@@ -636,7 +637,7 @@ internal sealed class StreamingSpeakerLane : IDisposable
         var w1 = new float[checked(maxWorkSteps * dim)];
         var q1 = new float[maxWorkSteps];
         var rms1 = new float[maxWorkSteps];
-        var echoEmb = new float[_encoder.EmbeddingSize];
+        var echoEmb = new float[_encoder.EmbeddingDimension];
 
         try
         {
@@ -801,19 +802,13 @@ internal sealed class StreamingSpeakerLane : IDisposable
             if (len0 > 0 && len1 > 0)
             {
                 long t0 = Stopwatch.GetTimestamp();
-                int emitted = _encoder.ProcessDualChunkBatch2(
+                int emitted = _encoder.ProcessDualChunk(
                     pcm0.AsSpan(0, len0),
                     _primaryState,
                     pcm1.AsSpan(0, len1),
                     _linearState,
-                    h0,
-                    w0,
-                    q0,
-                    rms0,
-                    h1,
-                    w1,
-                    q1,
-                    rms1);
+                    new StreamingSpeakerChunkOutput(h0, w0, q0, rms0),
+                    new StreamingSpeakerChunkOutput(h1, w1, q1, rms1));
                 _diagnostics.RecordInferenceCompleted(Stopwatch.GetTimestamp() - t0);
 
                 long stepStart0 = _workerPrimaryNextStepSample;
@@ -847,7 +842,7 @@ internal sealed class StreamingSpeakerLane : IDisposable
             if (len0 > 0)
             {
                 long t0 = Stopwatch.GetTimestamp();
-                int emitted = _encoder.ProcessChunk(pcm0.AsSpan(0, len0), _primaryState, h0, w0, q0, rms0);
+                int emitted = _encoder.ProcessChunk(pcm0.AsSpan(0, len0), _primaryState, new StreamingSpeakerChunkOutput(h0, w0, q0, rms0));
                 if (emitted > 0)
                     _diagnostics.RecordInferenceCompleted(Stopwatch.GetTimestamp() - t0);
 
@@ -880,7 +875,7 @@ internal sealed class StreamingSpeakerLane : IDisposable
             if (len1 > 0)
             {
                 long t0 = Stopwatch.GetTimestamp();
-                int emitted = _encoder.ProcessChunk(pcm1.AsSpan(0, len1), _linearState, h1, w1, q1, rms1);
+                int emitted = _encoder.ProcessChunk(pcm1.AsSpan(0, len1), _linearState, new StreamingSpeakerChunkOutput(h1, w1, q1, rms1));
                 if (emitted > 0)
                     _diagnostics.RecordInferenceCompleted(Stopwatch.GetTimestamp() - t0);
 

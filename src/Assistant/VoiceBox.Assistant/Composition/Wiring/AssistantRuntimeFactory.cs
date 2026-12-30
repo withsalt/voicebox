@@ -67,7 +67,7 @@ internal static class AssistantRuntimeFactory
                 SpeakerCaptureDescriptor identityTap = context.Audio.SpeakerCapture
                     ?? throw new InvalidOperationException("Online speaker verification is planned but the audio frontend exposes no identity tap.");
                 speaker = SpeakerVerifier.Create(
-                    (IStreamSpeakerService)context.Speaker!,
+                    (IStreamingSpeakerService)context.Speaker!,
                     options.Speaker,
                     effectivePurposes,
                     identityTap,
@@ -75,7 +75,7 @@ internal static class AssistantRuntimeFactory
                     audioFormat.AudioChannels,
                     logger,
                     timeProvider,
-                    options.WakeupPreRollMs,
+                    checked((int)Math.Round(options.Wakeup.PreRoll.TotalMilliseconds)),
                     tuning.Speaker);
                 ConfigureSpeakerConditionedDtd(detector, speaker, logger);
             }
@@ -262,15 +262,18 @@ internal static class AssistantRuntimeFactory
         // --- Shared value objects and playback/diagnostics collaborators. --------------------------
         PlaybackStartupGuard startupGuard = new(timeProvider);
         PlaybackTextEchoGuard echoGuard = new();
-        BargeInDecisionJournal journal = new(options.ListeningMinDurationMs, options.ListeningMinRms, audioFormat, logger);
-        AecMetricsSampler aecMetrics = new(context.AcousticDiagnostics, logger, timeProvider);
+        int listeningMinDurationMs = checked((int)Math.Round(options.ListeningMinDuration.TotalMilliseconds));
+        int speakerMinSpeechMs = checked((int)Math.Round(options.Speaker.MinSpeechDuration.TotalMilliseconds));
+        int rawBargeInMinDurationMs = checked((int)Math.Round(bargeInOptions.MinDuration.TotalMilliseconds));
+        BargeInDecisionJournal journal = new(listeningMinDurationMs, options.ListeningMinRms, audioFormat, logger);
+        AecMetricsSampler aecMetrics = new(context.AcousticMetrics, logger, timeProvider);
         string? initialConditionedUserId = speaker is not null && detector is { SupportsSpeakerConditioning: true } && speaker.EnrolledUsers.Count > 0
             ? speaker.EnrolledUsers[0].UserId
             : null;
         BargeInDataPlaneController bargeInDataPlane = new(detector, mailbox, lifecycle, speaker, initialConditionedUserId);
 
         // --- Shared audio buffer (single-writer processed capture track). --------------------------
-        int minIdentityCandidateMs = speaker is not null ? Math.Max(options.Speaker.MinimumSpeechMs, SpeakerDecisionPolicy.HalfSplitMinSpeechMs) : 0;
+        int minIdentityCandidateMs = speaker is not null ? Math.Max(speakerMinSpeechMs, SpeakerDecisionPolicy.HalfSplitMinSpeechMs) : 0;
         BargeInRuntimeOptions? bargeInRuntimeOptions = detector is null
             ? null
             : BargeInRuntimeOptions.From(bargeInOptions, audioFormat, identityRequired: speaker is not null, minIdentityCandidateMs, bargeInTuning);
@@ -283,7 +286,7 @@ internal static class AssistantRuntimeFactory
         AudioBuffer audioBuffer = new(processedCapacitySamples);
 
         // --- Turn observation owners & capability modules. -----------------------------------------
-        int bargeInMinDurationMs = BargeInTuning.NormalizeMinDurationMs(bargeInOptions.MinDurationMs);
+        int bargeInMinDurationMs = BargeInTuning.NormalizeMinDurationMs(rawBargeInMinDurationMs);
         BargeInDetector candidateDetector = new(
             audioBuffer.Processed,
             bargeInMinDurationMs,
@@ -292,8 +295,8 @@ internal static class AssistantRuntimeFactory
             audioFormat.AudioChannels);
         BargeInConfirmationSettings thinkingGate = new(bargeInMinDurationMs, bargeInOptions.MinRms);
         BargeInConfirmationSettings? listeningGate =
-            options.ListeningMinDurationMs > 0 || options.ListeningMinRms > 0
-                ? new BargeInConfirmationSettings(options.ListeningMinDurationMs, options.ListeningMinRms)
+            listeningMinDurationMs > 0 || options.ListeningMinRms > 0
+                ? new BargeInConfirmationSettings(listeningMinDurationMs, options.ListeningMinRms)
                 : null;
 
         SpeechCandidateOwner candidates = new(candidateDetector, thinkingGate, listeningGate, snapshots);
@@ -361,7 +364,7 @@ internal static class AssistantRuntimeFactory
         SpeechBoundaryIngress speechIngress = new(
             mailbox,
             snapshots,
-            options.ListeningMinDurationMs,
+            listeningMinDurationMs,
             options.ListeningMinRms,
             nearEnd,
             speakerGate,

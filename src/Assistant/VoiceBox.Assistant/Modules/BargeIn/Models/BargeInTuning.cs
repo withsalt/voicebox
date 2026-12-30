@@ -53,7 +53,7 @@ internal sealed record BargeInTuning
         EnableSpeakerConditioning = source.EnableSpeakerConditioning,
         Threshold = source.Threshold,
         TargetThreshold = source.TargetThreshold,
-        ThreadsNum = source.ThreadsNum,
+        ThreadCount = source.ThreadCount,
         ExecutionProvider = source.ExecutionProvider,
         GpuDeviceId = source.GpuDeviceId,
         CudaTuning = source.CudaTuning is { } tuning ? CloneCudaTuning(tuning) : null,

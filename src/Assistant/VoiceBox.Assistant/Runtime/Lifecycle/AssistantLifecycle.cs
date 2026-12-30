@@ -571,9 +571,9 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
             runtime.AudioFrontend.OnProcessedCaptureFrame += runtime.OnProcessedCapture;
             if (runtime.SubscribeDuplexFrames)
                 runtime.AudioFrontend.OnDuplexAudioFrame += runtime.OnDuplexFrame;
-            runtime.TurnBoundary.OnSpeechStarted += runtime.OnSpeechStarted;
-            runtime.TurnBoundary.OnSpeaking += runtime.OnSpeaking;
-            runtime.TurnBoundary.OnSpeechEnded += runtime.OnSpeechEnded;
+            runtime.TurnBoundary.SpeechStarted += runtime.OnSpeechStarted;
+            runtime.TurnBoundary.Speaking += runtime.OnSpeaking;
+            runtime.TurnBoundary.SpeechEnded += runtime.OnSpeechEnded;
         }
         catch
         {
@@ -594,9 +594,9 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
         runtime.AudioFrontend.OnProcessedCaptureFrame -= runtime.OnProcessedCapture;
         if (runtime.SubscribeDuplexFrames)
             runtime.AudioFrontend.OnDuplexAudioFrame -= runtime.OnDuplexFrame;
-        runtime.TurnBoundary.OnSpeechStarted -= runtime.OnSpeechStarted;
-        runtime.TurnBoundary.OnSpeaking -= runtime.OnSpeaking;
-        runtime.TurnBoundary.OnSpeechEnded -= runtime.OnSpeechEnded;
+        runtime.TurnBoundary.SpeechStarted -= runtime.OnSpeechStarted;
+        runtime.TurnBoundary.Speaking -= runtime.OnSpeaking;
+        runtime.TurnBoundary.SpeechEnded -= runtime.OnSpeechEnded;
     }
 
     private async Task StartModulesAsync(RuntimeBindings runtime, CancellationToken ct)
@@ -755,7 +755,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
         public required IAssistantAudioFrontend AudioFrontend { get; init; }
         public required bool OwnsAudioFrontend { get; init; }
         public required bool SubscribeDuplexFrames { get; init; }
-        public required IVoiceActivityDetectService TurnBoundary { get; init; }
+        public required IVoiceActivityDetectionService TurnBoundary { get; init; }
         public required ProcessedCaptureFrameHandler OnProcessedCapture { get; init; }
         public required DuplexAudioFrameHandler OnDuplexFrame { get; init; }
         public required EventHandler<VadSpeechEventArgs> OnSpeechStarted { get; init; }

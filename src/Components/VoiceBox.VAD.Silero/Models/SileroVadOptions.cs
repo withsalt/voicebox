@@ -35,8 +35,8 @@ namespace VoiceBox.VAD.Silero.Models
         /// <summary>
         /// 单段语音的最长时长 (毫秒)。当 VAD 持续把输入判为语音 (例如电视/音乐/嘈杂环境/常开麦克风)
         /// 时, 若没有上限, 内部语音缓冲会随帧无限增长直至 OutOfMemoryException。到达此上限会强制结束
-        /// 当前语音段 (触发 <c>OnSpeechEnded</c>), 下一帧语音重新开始新段 —— 与 FireRedVAD 的
-        /// MaxSpeechFrame 行为一致。设为 0 可关闭该保护 (不推荐: 长时间运行可能 OOM)。
+        /// 当前语音段 (触发 <c>SpeechEnded</c>), 下一帧语音重新开始新段 —— 与 FireRedVAD 的
+        /// MaxSpeechFrames 行为一致。设为 0 可关闭该保护 (不推荐: 长时间运行可能 OOM)。
         /// 默认值: 30000 (30 秒)。正常时长的语音 (远小于该值) 行为完全不受影响。
         /// </summary>
         public int MaxSpeechDurationMs { get; set; } = 30000;
@@ -49,11 +49,11 @@ namespace VoiceBox.VAD.Silero.Models
         /// <summary>
         /// VAD model path.
         /// </summary>
-        public string VADModelPath { get; set; } = Path.Combine(AppContext.BaseDirectory, "runtimes", "models", "vad", "silero", "silero_vad.onnx");
+        public string ModelPath { get; set; } = Path.Combine(AppContext.BaseDirectory, "runtimes", "models", "vad", "silero", "silero_vad.onnx");
 
         /// <summary>
         /// Number of threads for ONNX Runtime. Silero VAD is a small model and runs on short streaming frames, so a small ORT thread pool can help avoid oversubscribing CPU cores when combined with AEC/VAD in live pipelines.
         /// </summary>
-        public override int ThreadsNum { get; set; } = 1;
+        public override int ThreadCount { get; set; } = 1;
     }
 }

@@ -4,34 +4,34 @@ using VoiceBox.Core.Services.VadService.Models;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 
-internal sealed class BootstrapVadWrapper : IVoiceActivityDetectService
+internal sealed class BootstrapVadWrapper : IVoiceActivityDetectionService
 {
-    private readonly IVoiceActivityDetectService _inner;
+    private readonly IVoiceActivityDetectionService _inner;
     private int _realSpeechEvents;
     private int _bootstrapArmed;
     private AudioSegment _expectedBootstrapSegment;
     private TimeSpan _bootstrapDuration = TimeSpan.FromMilliseconds(400);
 
-    public BootstrapVadWrapper(IVoiceActivityDetectService inner)
+    public BootstrapVadWrapper(IVoiceActivityDetectionService inner)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
-        _inner.OnSpeechStarted += (_, args) =>
+        _inner.SpeechStarted += (_, args) =>
         {
             Interlocked.Increment(ref _realSpeechEvents);
-            OnSpeechStarted?.Invoke(this, args);
+            SpeechStarted?.Invoke(this, args);
         };
-        _inner.OnSpeaking += (_, args) => OnSpeaking?.Invoke(this, args);
-        _inner.OnSpeechEnded += (_, args) => OnSpeechEnded?.Invoke(this, args);
-        _inner.OnProbability += (_, args) => OnProbability?.Invoke(this, args);
+        _inner.Speaking += (_, args) => Speaking?.Invoke(this, args);
+        _inner.SpeechEnded += (_, args) => SpeechEnded?.Invoke(this, args);
+        _inner.ProbabilityUpdated += (_, args) => ProbabilityUpdated?.Invoke(this, args);
     }
 
     public bool SawRealSpeechStart => Volatile.Read(ref _realSpeechEvents) > 0;
     public bool IsBootstrapConsumed => Volatile.Read(ref _bootstrapArmed) == 0;
 
-    public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
-    public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
-    public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
-    public event EventHandler<VadProbabilityEventArgs>? OnProbability;
+    public event EventHandler<VadSpeechEventArgs>? SpeechStarted;
+    public event EventHandler<VadSpeechEventArgs>? Speaking;
+    public event EventHandler<VadSpeechEventArgs>? SpeechEnded;
+    public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated;
 
     public void ArmBootstrapUtterance(AudioSegment expectedSegment, TimeSpan? duration = null)
     {
@@ -50,9 +50,9 @@ internal sealed class BootstrapVadWrapper : IVoiceActivityDetectService
             segment == _expectedBootstrapSegment &&
             Interlocked.CompareExchange(ref _bootstrapArmed, 0, 1) == 1)
         {
-            OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, segment, segment, TimeSpan.Zero));
-            OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, segment, segment, TimeSpan.Zero));
-            OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, segment, AudioSegment.Empty, _bootstrapDuration));
+            SpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, segment, segment, TimeSpan.Zero));
+            Speaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, segment, segment, TimeSpan.Zero));
+            SpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, segment, AudioSegment.Empty, _bootstrapDuration));
             return;
         }
 

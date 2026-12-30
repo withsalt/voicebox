@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
@@ -31,6 +31,6 @@ namespace VoiceBox.Assistant.Conversation.Internal.Tools
         }
 
         public static ToolOutcome Failure(ConversationToolResultKind kind, string errorCode, bool isTransient = false)
-            => From(ConversationToolResult.Failure(kind, errorCode, isTransient: isTransient));
+            => From(ConversationToolResult.FromKind(kind, errorCode, isTransient: isTransient));
     }
 }

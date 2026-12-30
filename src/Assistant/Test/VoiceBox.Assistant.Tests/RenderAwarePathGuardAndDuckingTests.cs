@@ -404,12 +404,12 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         var options = new VoiceAssistantOptions
         {
             MinSentenceChars = 1,
-            PlaybackPrerollMs = 0,
-            PlaybackTailBufferMs = 0,
+            PlaybackPreRoll = TimeSpan.Zero,
+            PlaybackTailBuffer = TimeSpan.Zero,
             BargeIn = new VoiceAssistantBargeInOptions
             {
-                MinDurationMs = 0,
-                StartupGuardMs = 0,
+                MinDuration = TimeSpan.Zero,
+                StartupGuard = TimeSpan.Zero,
             },
         };
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
@@ -464,7 +464,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             TurnId = 1,
         });
         var playbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        SpeechEnqueueResult playbackResult = await playback.EnqueueAsync(ownerTurnId: 1, EmitOneSentenceThenHoldAsync(playbackStarted), CancellationToken.None);
+        SpeechPlaybackHandle playbackResult = await playback.EnqueueAsync(ownerTurnId: 1, EmitOneSentenceThenHoldAsync(playbackStarted), CancellationToken.None);
         await playbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(SpinWait.SpinUntil(() => playback.IsPlaybackActive, TimeSpan.FromSeconds(5)));
 
@@ -585,7 +585,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             detector.Push(in frame, new RenderDelayHint(0, frame.TimestampTicks, IsStable: true), decisionEnabled: true);
         }
 
-        Assert.Equal(180, new VoiceAssistantBargeInOptions().MinDurationMs);
+        Assert.Equal(TimeSpan.FromMilliseconds(180), new VoiceAssistantBargeInOptions().MinDuration);
         Assert.Equal(180, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 0, minRms: 0f).RequiredDurationMs);
         Assert.Equal(240, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 240, minRms: 0f).RequiredDurationMs);
     }
@@ -685,11 +685,11 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             var options = new VoiceAssistantOptions
             {
                 MinSentenceChars = 1,
-                PlaybackPrerollMs = 0,
-                PlaybackTailBufferMs = 0,
+                PlaybackPreRoll = TimeSpan.Zero,
+                PlaybackTailBuffer = TimeSpan.Zero,
                 BargeIn = new VoiceAssistantBargeInOptions
                 {
-                    StartupGuardMs = 0,
+                    StartupGuard = TimeSpan.Zero,
                     EnableSpeculativeDucking = enableSpeculativeDucking,
                 },
             };
@@ -732,7 +732,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
                 TurnId = 1,
             });
             var playbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            SpeechEnqueueResult playbackResult = await playback.EnqueueAsync(
+            SpeechPlaybackHandle playbackResult = await playback.EnqueueAsync(
                 ownerTurnId: 1,
                 EmitOneSentenceThenHoldAsync(playbackStarted),
                 CancellationToken.None);
@@ -872,11 +872,11 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         var options = new VoiceAssistantOptions
         {
             MinSentenceChars = 1,
-            PlaybackPrerollMs = 0,
-            PlaybackTailBufferMs = 0,
+            PlaybackPreRoll = TimeSpan.Zero,
+            PlaybackTailBuffer = TimeSpan.Zero,
             BargeIn = new VoiceAssistantBargeInOptions
             {
-                StartupGuardMs = 0,
+                StartupGuard = TimeSpan.Zero,
                 EnableSpeculativeDucking = true,
             },
         };
@@ -919,7 +919,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             TurnId = 1,
         });
         var playbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        SpeechEnqueueResult playbackResult = await playback.EnqueueAsync(
+        SpeechPlaybackHandle playbackResult = await playback.EnqueueAsync(
             ownerTurnId: 1,
             EmitOneSentenceThenHoldAsync(playbackStarted),
             CancellationToken.None);

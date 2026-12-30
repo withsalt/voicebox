@@ -13,7 +13,7 @@ namespace VoiceBox.Assistant.Conversation;
 /// </remarks>
 public sealed class ConversationBuilder
 {
-    private readonly IStreamLLMService _llm;
+    private readonly IStreamingLlmService _llm;
     private readonly List<IConversationContextProvider> _contextProviders = [];
     private readonly List<IConversationTurnObserver> _turnObservers = [];
     private LlmConversationOptions _options = new();
@@ -29,7 +29,7 @@ public sealed class ConversationBuilder
     private string? _conversationId;
     private int _built;
 
-    public ConversationBuilder(IStreamLLMService llm)
+    public ConversationBuilder(IStreamingLlmService llm)
         => _llm = llm ?? throw new ArgumentNullException(nameof(llm));
 
     /// <summary>
@@ -111,7 +111,7 @@ public sealed class ConversationBuilder
     /// <summary>
     /// 启用滚动摘要压缩器。在上下文逼近预算或轮次水位线时，于后台将较早轮次合并压缩为前情摘要。
     /// </summary>
-    public ConversationBuilder UseContextCompaction(IConversationCompactor compactor)
+    public ConversationBuilder UseCompaction(IConversationCompactor compactor)
     {
         ArgumentNullException.ThrowIfNull(compactor);
         if (_compactor is not null)
@@ -124,8 +124,8 @@ public sealed class ConversationBuilder
     /// 使用内置的 <see cref="LlmConversationCompactor"/> 启用后台滚动摘要压缩。
     /// 省略 <paramref name="compactorLlm"/> 时复用当前会话借用的 LLM 服务；可传入独立轻量模型以避免与主对话争抢并发。
     /// </summary>
-    public ConversationBuilder UseLlmContextCompaction(ILLMService? compactorLlm = null, string? compactionPrompt = null)
-        => UseContextCompaction(new LlmConversationCompactor(compactorLlm ?? _llm, compactionPrompt));
+    public ConversationBuilder UseLlmCompaction(ILlmService? compactorLlm = null, string? compactionPrompt = null)
+        => UseCompaction(new LlmConversationCompactor(compactorLlm ?? _llm, compactionPrompt));
 
     /// <summary>
     /// 从此前导出的 <see cref="ConversationSessionSnapshot"/> 恢复滚动摘要与活动历史。
@@ -143,7 +143,7 @@ public sealed class ConversationBuilder
     /// 将该会话强绑定到单一用户 ID。绑定后若收到其他 <see cref="ConversationUser.UserId"/> 的请求将立即抛出异常，
     /// 从代码层强制隔离不同用户的上下文，杜绝跨用户串话。
     /// </summary>
-    public ConversationBuilder UseBoundUser(string userId)
+    public ConversationBuilder BindUser(string userId)
     {
         if (!ConversationUser.IsValidUserId(userId))
             throw new ArgumentException("UserId must be a valid user identifier.", nameof(userId));
@@ -156,7 +156,7 @@ public sealed class ConversationBuilder
     /// <summary>
     /// 注册内置的 <see cref="UserIdentityContextProvider"/>，将受信任说话人身份注入系统稳定背景位以保持前缀缓存命中。
     /// </summary>
-    public ConversationBuilder UseUserIdentityContext(bool includeWhenUnauthenticated = true)
+    public ConversationBuilder AddUserIdentityContext(bool includeWhenUnauthenticated = true)
         => AddContextProvider(new UserIdentityContextProvider(includeWhenUnauthenticated));
 
     /// <summary>
@@ -239,10 +239,10 @@ public sealed class ConversationBuilder
         }
 
         ToolConfiguration tools = _toolsBuilder.Build();
-        if (_llm is not IToolCallingStreamLLMService toolCallingService)
+        if (_llm is not IToolCallingLlmService toolCallingService)
         {
             throw new InvalidOperationException(
-                "The configured LLM service does not implement IToolCallingStreamLLMService, " +
+                "The configured LLM service does not implement IToolCallingLlmService, " +
                 "so a tool-enabled conversation cannot be built.");
         }
 

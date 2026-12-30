@@ -22,7 +22,7 @@ internal sealed class FireRedSession : AsrSession
     private readonly OfflineRecognizer _recognizer;
     private readonly SemaphoreSlim _recognitionGate;
     private readonly FireRedFeaturePump _pump;
-    private readonly double _finishDrainTimeoutSec;
+    private readonly TimeSpan _finishDrainTimeout;
     private long _droppedFrames;
     private long _lastDropLogTicks;
     private int _resultReaderClaimed;
@@ -41,7 +41,7 @@ internal sealed class FireRedSession : AsrSession
         int maxBufferChunks,
         OfflineRecognizer recognizer,
         SemaphoreSlim recognitionGate,
-        double finishDrainTimeoutSec,
+        TimeSpan finishDrainTimeout,
         ILogger? logger = null)
         : base(sessionId)
     {
@@ -51,7 +51,7 @@ internal sealed class FireRedSession : AsrSession
         _stream = stream;
         _recognizer = recognizer;
         _recognitionGate = recognitionGate;
-        _finishDrainTimeoutSec = finishDrainTimeoutSec;
+        _finishDrainTimeout = finishDrainTimeout;
         _logger = logger ?? NullLogger.Instance;
 
         _audioChannel = Channel.CreateBounded<PooledAudio>(
@@ -108,8 +108,8 @@ internal sealed class FireRedSession : AsrSession
     protected override async Task<AsrResult?> FinishSessionAsync()
     {
         using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-        if (_finishDrainTimeoutSec > 0)
-            drainCts.CancelAfter(TimeSpan.FromSeconds(_finishDrainTimeoutSec));
+        if (_finishDrainTimeout > TimeSpan.Zero)
+            drainCts.CancelAfter(_finishDrainTimeout);
         await _pump.StopAsync(drainCts.Token).ConfigureAwait(false);
         CancellationToken.ThrowIfCancellationRequested();
 

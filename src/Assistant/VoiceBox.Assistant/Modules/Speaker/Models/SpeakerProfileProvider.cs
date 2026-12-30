@@ -6,6 +6,6 @@ internal sealed record SpeakerProfileProvider(
     string ServiceType,
     string ModelDigest,
     int SampleRate,
-    int EmbeddingSize,
+    int EmbeddingDimension,
     int ChunkSamples,
     int StepSamples);

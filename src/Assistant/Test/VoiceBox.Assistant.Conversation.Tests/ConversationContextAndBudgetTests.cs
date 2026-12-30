@@ -135,9 +135,9 @@ public sealed class ConversationContextAndBudgetTests
                 t.AddTool(new FixedPayloadTool("fetch", payload));
                 t.UseOptions(to =>
                 {
-                    to.ToolTranscriptRetentionTurns = 5;
-                    to.MaxInTurnToolResultBytes = 4096;
-                    to.MaxPersistedToolResultBytes = 4096;
+                    to.TranscriptRetentionTurns = 5;
+                    to.MaxInTurnResultBytes = 4096;
+                    to.MaxPersistedResultBytes = 4096;
                 });
             })
             .Build();
@@ -260,9 +260,9 @@ public sealed class ConversationContextAndBudgetTests
                 t.AddTool(new FixedPayloadTool("dump", rawJson));
                 t.UseOptions(to =>
                 {
-                    to.ToolTranscriptRetentionTurns = 3;
-                    to.MaxInTurnToolResultBytes = 1024;
-                    to.MaxPersistedToolResultBytes = 512;
+                    to.TranscriptRetentionTurns = 3;
+                    to.MaxInTurnResultBytes = 1024;
+                    to.MaxPersistedResultBytes = 512;
                 });
             })
             .Build();
@@ -301,8 +301,8 @@ public sealed class ConversationContextAndBudgetTests
     public async Task ToolTurn_MultiRoundLargeToolResultsWithMaxContextTokens_FoldsOlderAndBoundsFollowUpTranscript()
     {
         // Arrange: M-2 与防双重嵌套二次折叠回归测试。
-        // payload1/payload2 各约 1200 字节，MaxInTurnToolResultBytes=800，MaxContextTokens=1400：
-        // Round 0 仅在 MaxInTurnToolResultBytes 截断到 (512, 800] 并能装入 1400；Round 1 超窗后将 step1 二次折叠到 <=512 且不产生双重嵌套。
+        // payload1/payload2 各约 1200 字节，MaxInTurnResultBytes=800，MaxContextTokens=1400：
+        // Round 0 仅在 MaxInTurnResultBytes 截断到 (512, 800] 并能装入 1400；Round 1 超窗后将 step1 二次折叠到 <=512 且不产生双重嵌套。
         string payload1 = JsonSerializer.Serialize(new { batch = 1, content = new string('A', 1200) }, Internal.ModelJson.SerializerOptions);
         string payload2 = JsonSerializer.Serialize(new { batch = 2, content = new string('B', 1200) }, Internal.ModelJson.SerializerOptions);
         int payload1Bytes = Encoding.UTF8.GetByteCount(payload1);
@@ -321,7 +321,7 @@ public sealed class ConversationContextAndBudgetTests
             {
                 t.AddTool(new FixedPayloadTool("step1", payload1));
                 t.AddTool(new FixedPayloadTool("step2", payload2));
-                t.UseOptions(to => to.MaxInTurnToolResultBytes = 800);
+                t.UseOptions(to => to.MaxInTurnResultBytes = 800);
             })
             .Build();
         await ((IConversationLifecycle)session).StartAsync();
@@ -333,7 +333,7 @@ public sealed class ConversationContextAndBudgetTests
         Assert.Equal("两步完成", Assert.IsType<ConversationCompleted>(events[^1]).Text);
         Assert.Equal(3, llm.Requests.Count);
 
-        // 1. Round 1 请求中 step1 已经由 MaxInTurnToolResultBytes=800 完成首次截断且仍 > 512 字节。
+        // 1. Round 1 请求中 step1 已经由 MaxInTurnResultBytes=800 完成首次截断且仍 > 512 字节。
         ChatMessage round1Step1Msg = llm.Requests[1].Messages.Single(m => m.Role == ChatRole.Tool);
         string round1Step1Json = Assert.IsType<ToolResultContent>(Assert.Single(round1Step1Msg.Content)).ResultJson;
         int round1Step1Bytes = Encoding.UTF8.GetByteCount(round1Step1Json);
@@ -412,7 +412,7 @@ public sealed class ConversationContextAndBudgetTests
     [Fact]
     public async Task ToolTurn_MaxInTurnToolResultBytesBelow256UnderTightBudget_DoesNotThrowClampException()
     {
-        // Arrange: High #2 回归测试。MaxInTurnToolResultBytes=128（合法值 >= 1 且 < 256）配合紧 MaxContextTokens 不得在 Math.Clamp 抛异常。
+        // Arrange: High #2 回归测试。MaxInTurnResultBytes=128（合法值 >= 1 且 < 256）配合紧 MaxContextTokens 不得在 Math.Clamp 抛异常。
         string payload = JsonSerializer.Serialize(new { text = new string('x', 500) });
         using var llm = new SingleToolRoundLlmService("local__small_cap", "{}", "完成");
 
@@ -427,7 +427,7 @@ public sealed class ConversationContextAndBudgetTests
             .UseTools(t =>
             {
                 t.AddTool(new FixedPayloadTool("small_cap", payload));
-                t.UseOptions(to => to.MaxInTurnToolResultBytes = 128);
+                t.UseOptions(to => to.MaxInTurnResultBytes = 128);
             })
             .Build();
         await ((IConversationLifecycle)session).StartAsync();
@@ -604,7 +604,7 @@ public sealed class ConversationContextAndBudgetTests
                 o.MaxHistoryTurns = 4;
                 o.Context.MinRecentVerbatimTurns = 4;
             })
-            .UseLlmContextCompaction()
+            .UseLlmCompaction()
             .Build());
     }
 
@@ -621,8 +621,8 @@ public sealed class ConversationContextAndBudgetTests
             .UseTokenEstimator(new CharCountTokenEstimator()));
 
         Assert.Throws<InvalidOperationException>(() => new ConversationBuilder(llm)
-            .UseLlmContextCompaction()
-            .UseLlmContextCompaction());
+            .UseLlmCompaction()
+            .UseLlmCompaction());
 
         Assert.Throws<InvalidOperationException>(() => new ConversationBuilder(llm)
             .RestoreSnapshot(snapshot)
@@ -704,7 +704,7 @@ public sealed class ConversationContextAndBudgetTests
         public void Dispose() { }
     }
 
-    private sealed class RecordingStreamLlmService(IReadOnlyList<string> replies) : IStreamLLMService
+    private sealed class RecordingStreamLlmService(IReadOnlyList<string> replies) : IStreamingLlmService
     {
         private int _index;
 
@@ -728,7 +728,7 @@ public sealed class ConversationContextAndBudgetTests
         public void Dispose() { }
     }
 
-    private sealed class CancelOnTurnLlmService(int cancelAtCall, CancellationTokenSource cts) : IStreamLLMService
+    private sealed class CancelOnTurnLlmService(int cancelAtCall, CancellationTokenSource cts) : IStreamingLlmService
     {
         private int _calls;
 
@@ -756,7 +756,7 @@ public sealed class ConversationContextAndBudgetTests
         public void Dispose() { }
     }
 
-    private sealed class SingleToolRoundLlmService(string toolName, string argsJson, string finalAnswer) : IToolCallingStreamLLMService
+    private sealed class SingleToolRoundLlmService(string toolName, string argsJson, string finalAnswer) : IToolCallingLlmService
     {
         public List<LlmToolTurnRequest> Requests { get; } = [];
 
@@ -783,7 +783,7 @@ public sealed class ConversationContextAndBudgetTests
         public void Dispose() { }
     }
 
-    private sealed class MultiTurnToolLlmService(string toolName, string argsJson, IReadOnlyList<string> answers) : IToolCallingStreamLLMService
+    private sealed class MultiTurnToolLlmService(string toolName, string argsJson, IReadOnlyList<string> answers) : IToolCallingLlmService
     {
         private int _turnIndex;
         private bool _expectingToolResult;
@@ -819,7 +819,7 @@ public sealed class ConversationContextAndBudgetTests
         public void Dispose() { }
     }
 
-    private sealed class TwoTurnToolVerifyLlmService(string toolName, string argsJson) : IToolCallingStreamLLMService
+    private sealed class TwoTurnToolVerifyLlmService(string toolName, string argsJson) : IToolCallingLlmService
     {
         public List<LlmToolTurnRequest> Requests { get; } = [];
 
@@ -848,7 +848,7 @@ public sealed class ConversationContextAndBudgetTests
         public void Dispose() { }
     }
 
-    private sealed class TwoRoundToolLoopLlmService(string tool1, string tool2) : IToolCallingStreamLLMService
+    private sealed class TwoRoundToolLoopLlmService(string tool1, string tool2) : IToolCallingLlmService
     {
         public List<LlmToolTurnRequest> Requests { get; } = [];
 
@@ -877,7 +877,7 @@ public sealed class ConversationContextAndBudgetTests
         public void Dispose() { }
     }
 
-    private sealed class UsageReportingToolLlmService(int promptTokens) : IToolCallingStreamLLMService
+    private sealed class UsageReportingToolLlmService(int promptTokens) : IToolCallingLlmService
     {
         public List<LlmToolTurnRequest> Requests { get; } = [];
 

@@ -46,7 +46,7 @@ internal sealed class StreamingFrameRing
     }
 
     public int CapacitySteps => _capacitySteps;
-    public int FrameEmbeddingDim => _frameEmbeddingDim;
+    public int FrameEmbeddingDimension => _frameEmbeddingDim;
     public int StepSamples => _stepSamples;
     public int StepSupportSamples => _stepSupportSamples;
     public long TotalWritten => _totalWritten;

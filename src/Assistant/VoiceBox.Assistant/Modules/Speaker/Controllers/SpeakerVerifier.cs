@@ -23,7 +23,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
 {
     private const int FocusLeadingPadMs = 100;
 
-    private readonly IStreamSpeakerService _encoder;
+    private readonly IStreamingSpeakerService _encoder;
     private readonly SpeakerCaptureDescriptor _descriptor;
     private readonly SpeakerDecisionPolicy _policy;
     private readonly ILogger _logger;
@@ -44,7 +44,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     private int _disposed;
 
     public SpeakerVerifier(
-        IStreamSpeakerService encoder,
+        IStreamingSpeakerService encoder,
         SpeakerDecisionPolicy policy,
         IReadOnlyList<EnrolledSpeakerRecord> enrolledSpeakers,
         SpeakerCaptureDescriptor descriptor,
@@ -102,7 +102,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             _enrolledSlots.Length,
             _asNormCohort.CohortId,
             _asNormCohort.Count,
-            _asNormCohort.EmbeddingSize,
+            _asNormCohort.EmbeddingDimension,
             policy.Scoring.AsNormTopK > 0 ? policy.Scoring.AsNormTopK : _asNormCohort.DefaultTopK,
             policy.SingleTalkConfirmation.CompetitorMargin,
             policy.WakeupConfirmation.Threshold,
@@ -124,7 +124,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     }
 
     public static SpeakerVerifier Create(
-        IStreamSpeakerService encoder,
+        IStreamingSpeakerService encoder,
         VoiceAssistantSpeakerOptions options,
         SpeakerPurposeSet effectivePurposes,
         SpeakerCaptureDescriptor descriptor,
@@ -393,7 +393,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         bool preferLinearAec = useNearEndMask && bounds.HasLinearStream;
         int minPooledSteps = Math.Max(1, _policy.Scoring.MinPooledSpeechSamples / _policy.StepSamples);
         int halfSplitMinSteps = Math.Max(2, confirmation.HalfSplitMinSpeechSamples / _policy.StepSamples);
-        int embDim = _encoder.EmbeddingSize;
+        int embDim = _encoder.EmbeddingDimension;
 
         float[] fullEmb = ArrayPool<float>.Shared.Rent(embDim);
         float[] half1Emb = ArrayPool<float>.Shared.Rent(embDim);

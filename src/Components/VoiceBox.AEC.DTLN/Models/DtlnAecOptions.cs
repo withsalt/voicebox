@@ -21,7 +21,7 @@ namespace VoiceBox.AEC.DTLN.Models
         /// ONNX Runtime intra-op threads. DTLN-aec runs every 8 ms, so a small fixed thread count
         /// avoids real-time callback scheduling noise.
         /// </summary>
-        public override int ThreadsNum { get; set; } = 1;
+        public override int ThreadCount { get; set; } = 1;
 
         /// <summary>Input sample rate. Only 16 kHz is supported.</summary>
         public uint SampleRate { get; set; } = SupportedSampleRate;

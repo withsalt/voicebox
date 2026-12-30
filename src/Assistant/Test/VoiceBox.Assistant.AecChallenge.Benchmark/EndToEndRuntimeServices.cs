@@ -12,28 +12,28 @@ using VoiceBox.Core.Services.VadService.Models;
 
 namespace VoiceBox.Assistant.AecChallenge.Benchmark;
 
-internal sealed class BootstrapThenRealVadService : IVoiceActivityDetectService
+internal sealed class BootstrapThenRealVadService : IVoiceActivityDetectionService
 {
-    private readonly IVoiceActivityDetectService _inner;
+    private readonly IVoiceActivityDetectionService _inner;
     private int _bootstrapArmed;
     private AudioSegment _expectedBootstrapSegment;
     private TimeSpan _bootstrapDuration = TimeSpan.FromMilliseconds(400);
 
-    public BootstrapThenRealVadService(IVoiceActivityDetectService inner)
+    public BootstrapThenRealVadService(IVoiceActivityDetectionService inner)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
-        _inner.OnSpeechStarted += (_, args) => OnSpeechStarted?.Invoke(this, args);
-        _inner.OnSpeaking += (_, args) => OnSpeaking?.Invoke(this, args);
-        _inner.OnSpeechEnded += (_, args) => OnSpeechEnded?.Invoke(this, args);
-        _inner.OnProbability += (_, args) => OnProbability?.Invoke(this, args);
+        _inner.SpeechStarted += (_, args) => SpeechStarted?.Invoke(this, args);
+        _inner.Speaking += (_, args) => Speaking?.Invoke(this, args);
+        _inner.SpeechEnded += (_, args) => SpeechEnded?.Invoke(this, args);
+        _inner.ProbabilityUpdated += (_, args) => ProbabilityUpdated?.Invoke(this, args);
     }
 
     public bool IsBootstrapConsumed => Volatile.Read(ref _bootstrapArmed) == 0;
 
-    public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
-    public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
-    public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
-    public event EventHandler<VadProbabilityEventArgs>? OnProbability;
+    public event EventHandler<VadSpeechEventArgs>? SpeechEnded;
+    public event EventHandler<VadSpeechEventArgs>? SpeechStarted;
+    public event EventHandler<VadSpeechEventArgs>? Speaking;
+    public event EventHandler<VadProbabilityEventArgs>? ProbabilityUpdated;
 
     public void ArmBootstrapUtterance(AudioSegment expectedSegment, TimeSpan? duration = null)
     {
@@ -52,9 +52,9 @@ internal sealed class BootstrapThenRealVadService : IVoiceActivityDetectService
             segment == _expectedBootstrapSegment &&
             Interlocked.CompareExchange(ref _bootstrapArmed, 0, 1) == 1)
         {
-            OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, segment, segment, TimeSpan.Zero));
-            OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, segment, segment, TimeSpan.Zero));
-            OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, segment, AudioSegment.Empty, _bootstrapDuration));
+            SpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, segment, segment, TimeSpan.Zero));
+            Speaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, segment, segment, TimeSpan.Zero));
+            SpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, segment, AudioSegment.Empty, _bootstrapDuration));
             return;
         }
 
@@ -71,14 +71,14 @@ internal sealed class BootstrapThenRealVadService : IVoiceActivityDetectService
     public void Dispose() => _inner.Dispose();
 }
 
-internal sealed class BootstrapThenRealAsrService : IStreamASRService
+internal sealed class BootstrapThenRealAsrService : IStreamingAsrService
 {
-    private readonly IStreamASRService _inner;
+    private readonly IStreamingAsrService _inner;
     private readonly ConcurrentDictionary<string, byte> _bootstrapSessions = new(StringComparer.Ordinal);
     private int _nextSessionIsBootstrap;
     private long _bootstrapSession;
 
-    public BootstrapThenRealAsrService(IStreamASRService inner)
+    public BootstrapThenRealAsrService(IStreamingAsrService inner)
         => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
 
     public void BeginCase()
@@ -102,8 +102,8 @@ internal sealed class BootstrapThenRealAsrService : IStreamASRService
             _inner.FeedAudio(samples, sessionId);
     }
 
-    public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default)
-        => _bootstrapSessions.ContainsKey(sessionId) ? AsyncEnumerable.Empty<AsrResult>() : _inner.GetStreamResultAsync(sessionId, ct);
+    public IAsyncEnumerable<AsrResult> StreamResultsAsync(string sessionId, CancellationToken ct = default)
+        => _bootstrapSessions.ContainsKey(sessionId) ? AsyncEnumerable.Empty<AsrResult>() : _inner.StreamResultsAsync(sessionId, ct);
 
     public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
     {
@@ -128,7 +128,7 @@ internal sealed class BootstrapThenRealAsrService : IStreamASRService
     public void Dispose() => _inner.Dispose();
 }
 
-internal sealed class PreparedTtsService : IStreamTTSService
+internal sealed class PreparedTtsService : IStreamingTtsService
 {
     private readonly int _outputSampleRate;
     private readonly int _outputChannels;
@@ -165,13 +165,13 @@ internal sealed class PreparedTtsService : IStreamTTSService
     public TtsVoice? GetDefaultVoice()
         => new() { Name = _prepared?.Voice ?? "prepared-voxcpm" };
 
-    public Task<TtsResult> GetAudioAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
+    public Task<TtsResult> SynthesizeAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         return Task.FromResult(_prepared ?? throw new InvalidOperationException("No VoxCPM TTS result was prepared for this case."));
     }
 
-    public async IAsyncEnumerable<TtsAudioChunk> GetStreamAudioAsync(
+    public async IAsyncEnumerable<TtsAudioChunk> SynthesizeStreamAsync(
         string text,
         TtsSynthesisOptions? options = null,
         [EnumeratorCancellation] CancellationToken ct = default)
@@ -209,7 +209,7 @@ internal sealed class PreparedTtsService : IStreamTTSService
     }
 }
 
-internal sealed class EndToEndLlmService : IStreamLLMService
+internal sealed class EndToEndLlmService : IStreamingLlmService
 {
     private string _response = "正在播放端到端测试提示。";
     private int _generation;

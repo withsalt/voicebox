@@ -16,7 +16,7 @@ namespace VoiceBox.DNR.DeepFilterNet.Models
         /// DeepFilterNet 每次只跑一个 10 ms 流式帧。小线程池可避免在与 AEC/VAD 同时运行的
         /// 实时管线中过度占用 CPU 核。
         /// </summary>
-        public override int ThreadsNum { get; set; } = 2;
+        public override int ThreadCount { get; set; } = 2;
 
         /// <summary>
         /// 输入音频采样率 (Hz)。默认 48000。内部会与 DeepFilterNet 原生工作率 48000 进行重采样转换。
@@ -39,7 +39,7 @@ namespace VoiceBox.DNR.DeepFilterNet.Models
         /// 自定义模型目录。为空时按 <see cref="Model"/> 从内置 runtimes 目录加载。
         /// 该目录须包含 <c>combined_streaming.onnx</c> 与 <c>config.ini</c>。
         /// </summary>
-        public string? ModelDir { get; set; }
+        public string? ModelDirectory { get; set; }
 
         /// <summary>
         /// 编码器卷积上下文帧数 T（每帧喂给 ONNX 的时间帧数）。为 null 时取模型 config 的

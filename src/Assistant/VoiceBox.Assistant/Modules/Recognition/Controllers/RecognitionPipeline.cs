@@ -26,7 +26,7 @@ internal sealed class RecognitionPipeline
 
     private const int TerminalOperationRetentionCapacity = 256;
 
-    private readonly IStreamASRService _provider;
+    private readonly IStreamingAsrService _provider;
     private readonly IRecognitionSignalPublisher _control;
     private readonly AudioTrack _processedTrack;
     private readonly ILogger _logger;
@@ -40,7 +40,7 @@ internal sealed class RecognitionPipeline
     private readonly Queue<TerminalOperationKey> _completedTerminalOperations = [];
 
     public RecognitionPipeline(
-        IStreamASRService provider,
+        IStreamingAsrService provider,
         IRecognitionSignalPublisher control,
         AudioTrack processedTrack,
         ILogger logger,
@@ -315,7 +315,7 @@ internal sealed class RecognitionPipeline
             if (streamToken.IsCancellationRequested || session.IsClosing)
                 return;
 
-            await foreach (AsrResult item in _provider.GetStreamResultAsync(sessionId, streamToken).ConfigureAwait(false))
+            await foreach (AsrResult item in _provider.StreamResultsAsync(sessionId, streamToken).ConfigureAwait(false))
             {
                 if (streamToken.IsCancellationRequested || session.IsClosing)
                     break;

@@ -44,11 +44,11 @@ public sealed class ConversationToolResult
         => new(ConversationToolResultKind.Success, content, structuredContentJson, null, false);
 
     /// <summary>工具自身报告的失败, 分类为 <see cref="ConversationToolResultKind.ToolError"/>。</summary>
-    public static ConversationToolResult Error(string errorCode, string content, bool isTransient = false)
-        => Failure(ConversationToolResultKind.ToolError, errorCode, content, isTransient: isTransient);
+    public static ConversationToolResult ToolError(string errorCode, string content, bool isTransient = false)
+        => FromKind(ConversationToolResultKind.ToolError, errorCode, content, isTransient: isTransient);
 
-    /// <summary>指定分类的非成功结果, 例如超时、协议错误或结果未知。</summary>
-    public static ConversationToolResult Failure(
+    /// <summary>指定分类的非成功结果, 例如超时、协议错误、需要补充输入或结果未知。</summary>
+    public static ConversationToolResult FromKind(
         ConversationToolResultKind kind,
         string errorCode,
         string? content = null,

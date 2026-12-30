@@ -17,19 +17,19 @@ internal static class SpeakerIntervalPooler
     private const double WeightFloor = 1e-6;
 
     /// <summary>
-    /// Pools <paramref name="stepCount"/> packed 20ms steps (<c>[stepCount * FrameEmbeddingDim]</c>)
+    /// Pools <paramref name="stepCount"/> packed 20ms steps (<c>[stepCount * FrameEmbeddingDimension]</c>)
     /// into a unit-norm speaker embedding using the exact training-time masked ASTP formula.
     /// </summary>
     public static bool PoolAndProject(
-        IStreamSpeakerService encoder,
+        IStreamingSpeakerService encoder,
         ReadOnlySpan<float> packedH,
         ReadOnlySpan<float> packedW,
         int stepCount,
         Span<float> dstEmbedding)
     {
         ArgumentNullException.ThrowIfNull(encoder);
-        int dim = encoder.FrameEmbeddingDim;
-        if (stepCount <= 0 || dim <= 0 || packedH.Length < stepCount * dim || packedW.Length < stepCount * dim || dstEmbedding.Length < encoder.EmbeddingSize)
+        int dim = encoder.FrameEmbeddingDimension;
+        if (stepCount <= 0 || dim <= 0 || packedH.Length < stepCount * dim || packedW.Length < stepCount * dim || dstEmbedding.Length < encoder.EmbeddingDimension)
             return false;
 
         double uniformFloor = Math.Clamp(encoder.AttentionUniformFloor, 0f, 1f);
@@ -109,7 +109,7 @@ internal static class SpeakerIntervalPooler
     /// buffers so <see cref="ProjectSnapshot"/> can run ASTP + head projection completely lock-free.
     /// </summary>
     public static IntervalSnapshot CaptureSnapshotLocked(
-        IStreamSpeakerService encoder,
+        IStreamingSpeakerService encoder,
         SpeakerDecisionPolicy policy,
         StreamingFrameRing primaryRing,
         StreamingFrameRing linearRing,
@@ -208,7 +208,7 @@ internal static class SpeakerIntervalPooler
                 chosenRing = primaryRing;
             }
 
-            int dim = encoder.FrameEmbeddingDim;
+            int dim = encoder.FrameEmbeddingDimension;
             float[]? keptH = null;
             float[]? keptW = null;
             int h1Count = 0, h2Start = 0, h2Count = 0;
@@ -257,7 +257,7 @@ internal static class SpeakerIntervalPooler
     }
 
     public static PoolResult ProjectSnapshot(
-        IStreamSpeakerService encoder,
+        IStreamingSpeakerService encoder,
         IntervalSnapshot snapshot,
         Span<float> dstFullEmbedding,
         Span<float> dstHalf1Embedding,
@@ -265,7 +265,7 @@ internal static class SpeakerIntervalPooler
     {
         try
         {
-            int dim = encoder.FrameEmbeddingDim;
+            int dim = encoder.FrameEmbeddingDimension;
             if (snapshot.PackedH is null || snapshot.PackedW is null || snapshot.KeptCount <= 0)
             {
                 return new PoolResult(
@@ -316,7 +316,7 @@ internal static class SpeakerIntervalPooler
     /// </summary>
     public static bool TryPoolEchoEmbedding(
         object stateLock,
-        IStreamSpeakerService encoder,
+        IStreamingSpeakerService encoder,
         SpeakerDecisionPolicy policy,
         StreamingFrameRing primaryRing,
         long streamEpoch,
@@ -326,7 +326,7 @@ internal static class SpeakerIntervalPooler
         Span<float> dstEmbedding)
     {
         int maxSteps = primaryRing.CapacitySteps;
-        int dim = encoder.FrameEmbeddingDim;
+        int dim = encoder.FrameEmbeddingDimension;
         int[] slots = ArrayPool<int>.Shared.Rent(maxSteps);
         float[]? packedH = null;
         float[]? packedW = null;
