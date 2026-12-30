@@ -52,7 +52,8 @@ internal sealed class StructuredLlmTurnClient(IToolCallingStreamLLMService servi
                     }
                     yield return new ModelTurnToolCall(resolved);
                     break;
-                case LlmTurnCompletedEvent:
+                case LlmTurnCompletedEvent completed:
+                    yield return new ModelTurnCompleted(completed.PromptTokens, completed.CompletionTokens, completed.TotalTokens);
                     break;
                 default:
                     throw new InvalidOperationException($"Unsupported provider turn event '{turnEvent.GetType().Name}'.");

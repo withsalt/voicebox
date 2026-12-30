@@ -4,7 +4,7 @@ using System.Text;
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
-using VoiceBox.Assistant.Conversation.Internal.History;
+using VoiceBox.Assistant.Conversation.Internal.Context;
 using VoiceBox.Assistant.Conversation.Internal.Tools;
 using VoiceBox.Core.Services.LLMService.Models;
 
@@ -30,9 +30,10 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
     private readonly IConversationToolChoicePolicy? _choicePolicy;
     private readonly ConversationToolRuntime _runtime;
     private readonly ToolBatchExecutor _batches;
-    private readonly ConversationHistoryStore _history;
+    private readonly ConversationContextManager _context;
     private readonly IBackgroundResultPublisher _backgroundOutput;
     private readonly ConversationToolAnnouncements _announcements;
+    private readonly int _maxInTurnToolResultBytes;
     private readonly ILogger _logger;
     private readonly object _taskGate = new();
     private readonly HashSet<Task> _backgroundTasks = [];
@@ -44,7 +45,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
     public ToolTurnExecutor(
         StructuredLlmTurnClient client,
         ConversationToolRuntime runtime,
-        ConversationHistoryStore history,
+        ConversationContextManager context,
         IBackgroundResultPublisher backgroundOutput,
         ConversationToolOptions options,
         ILogger logger)
@@ -52,13 +53,14 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
         ArgumentNullException.ThrowIfNull(options);
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
-        _history = history ?? throw new ArgumentNullException(nameof(history));
+        _context = context ?? throw new ArgumentNullException(nameof(context));
         _backgroundOutput = backgroundOutput ?? throw new ArgumentNullException(nameof(backgroundOutput));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _announcements = options.Announcements;
+        _maxInTurnToolResultBytes = options.MaxInTurnToolResultBytes;
         _toolChoice = options.ToolChoice;
         _choicePolicy = options.ToolChoicePolicy;
-        _batches = new ToolBatchExecutor(runtime, history, options, logger);
+        _batches = new ToolBatchExecutor(runtime, context, options, logger);
     }
 
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -68,7 +70,18 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
             throw new InvalidOperationException("The tool conversation session is already started.");
 
         _catalog = await _runtime.StartAsync(cancellationToken).ConfigureAwait(false);
+        _context.SetToolDefinitions(_catalog.ModelDefinitions);
         _runCancellation = new CancellationTokenSource();
+    }
+
+    /// <summary>提前发出后台工具取消信号，避免停机等待前台或压缩收尾期间后台工具继续发起新调用。</summary>
+    public async Task CancelBackgroundWorkAsync()
+    {
+        CancellationTokenSource? run = Volatile.Read(ref _runCancellation);
+        if (run is null)
+            return;
+
+        try { await run.CancelAsync().ConfigureAwait(false); } catch { }
     }
 
     public async Task StopAsync()
@@ -85,8 +98,13 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
         // Background tasks report their own failures.
         try { await Task.WhenAll(tasks).ConfigureAwait(false); } catch { }
         await _batches.WaitForLeftBehindCallsAsync(LeftBehindCallGracePeriod).ConfigureAwait(false);
-        try { await _runtime.StopAsync().ConfigureAwait(false); } finally { run?.Dispose(); }
-        _catalog = null;
+        try { await _runtime.StopAsync().ConfigureAwait(false); }
+        finally
+        {
+            _context.ClearToolDefinitions();
+            _catalog = null;
+            run?.Dispose();
+        }
     }
 
     public async IAsyncEnumerable<TurnEvent> ExecuteAsync(
@@ -99,12 +117,14 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
 
         TurnCommitGate? pendingGate = null;
         var transcript = context.Prompt.ToList();
+        var inTurnToolResults = new List<(int TranscriptIndex, ToolCall Call, ToolOutcome Outcome)>();
         LlmToolChoice firstChoice = _choicePolicy?.Select(context.UserText, catalog.ModelDefinitions) ?? _toolChoice;
         var blocklist = new UnknownOutcomeBlocklist();
         // Provider transcript slice this turn produced, reported so a later turn can still observe
         // structured tool results instead of only the spoken answer.
         var toolTranscript = new List<ChatMessage>();
         int totalToolCalls = 0;
+        TurnTokenUsage? latestUsage = null;
         // Text already sent to the user stopped right before a tool batch, so whatever is said next starts on a
         // new line instead of running into it. The separator is only emitted together with that next text.
         bool separatorPending = false;
@@ -120,6 +140,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                 // Whitespace before the first visible character is held: a round that only emits blank lines
                 // ahead of its tool calls has said nothing.
                 StringBuilder? leadingWhitespace = null;
+                int roundRawEstimatedPromptTokens = _context.ToolDefinitionsRawTokens + _context.Budget.EstimateRawMessages(transcript);
                 await foreach (ModelTurnEvent modelEvent in _client
                     .RunAsync(transcript, catalog, context.Options, cancellationToken, round == 0 ? firstChoice : LlmToolChoice.Auto)
                     .ConfigureAwait(false))
@@ -143,6 +164,16 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                             break;
                         case VisibleTextDelta:
                             break;
+                        case ModelTurnCompleted completed:
+                            if (completed.PromptTokens > 0)
+                            {
+                                latestUsage = new TurnTokenUsage(
+                                    completed.PromptTokens,
+                                    completed.CompletionTokens,
+                                    completed.TotalTokens,
+                                    roundRawEstimatedPromptTokens);
+                            }
+                            break;
                         default:
                             throw new InvalidOperationException($"Unsupported model turn event '{modelEvent.GetType().Name}'.");
                     }
@@ -153,7 +184,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                     if (leadingWhitespace is not null)
                         yield return new TurnTextDelta(leadingWhitespace.ToString());
                     PublishToolTranscript(context.TurnId, toolTranscript);
-                    yield return new TurnFinished();
+                    yield return new TurnFinished(Usage: latestUsage);
                     yield break;
                 }
 
@@ -176,9 +207,11 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
 
                 if (runInBackground)
                 {
+                    // 若本轮此前已有前台工具轮次，先落入前台 ToolMessages，避免与后续后台工具结果混淆顺序。
+                    PublishToolTranscript(context.TurnId, toolTranscript);
                     var commitGate = new TurnCommitGate();
                     pendingGate = commitGate;
-                    ScheduleBackground(context, calls, transcript.ToArray(), catalog, blocklist, commitGate, toolTranscript);
+                    ScheduleBackground(context, calls, transcript.ToArray(), catalog, blocklist, commitGate);
                     try
                     {
                         // The turn ends here, so only a custom prompt needs its own speech boundary.
@@ -187,8 +220,8 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                             EndsTextSegment: executionPrompt is not null);
 
                         foreach (ToolCall call in calls)
-                            _history.RecordToolActivity(context.TurnId, call.CallId, call.Tool.Id, ConversationToolResultKind.Accepted);
-                        yield return new TurnFinished(commitGate);
+                            _context.RecordToolActivity(context.TurnId, call.CallId, call.Tool.Id, ConversationToolResultKind.Accepted);
+                        yield return new TurnFinished(commitGate, latestUsage);
                     }
                     finally
                     {
@@ -215,12 +248,10 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                     .ExecuteAsync(context.TurnId, calls, blocklist, cancellationToken)
                     .ConfigureAwait(false);
                 toolTranscript.Add(callMessage ?? CreateToolCallMessage(calls));
+                // 当轮续推受 MaxInTurnToolResultBytes 与 MaxContextTokens 双重约束；持久副本保留原始结果交历史层独立截断，避免双层嵌套。
+                AppendBoundedInTurnToolResults(transcript, inTurnToolResults, calls, outcomes);
                 for (int index = 0; index < calls.Count; index++)
-                {
-                    ChatMessage resultMessage = CreateToolResultMessage(calls[index], outcomes[index]);
-                    transcript.Add(resultMessage);
-                    toolTranscript.Add(resultMessage);
-                }
+                    toolTranscript.Add(CreateRawToolResultMessage(calls[index], outcomes[index]));
             }
 
             throw new InvalidOperationException("The model exceeded the structured tool round limit.");
@@ -237,8 +268,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
         ChatMessage[] transcript,
         ToolCatalogSnapshot catalog,
         UnknownOutcomeBlocklist blocklist,
-        TurnCommitGate commitGate,
-        List<ChatMessage> toolTranscript)
+        TurnCommitGate commitGate)
     {
         CancellationToken token = _runCancellation?.Token
             ?? throw new InvalidOperationException("The tool conversation session is not started.");
@@ -260,7 +290,6 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                             blocklist,
                             commitGate,
                             precedingPublication,
-                            toolTranscript,
                             token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -298,7 +327,6 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
         UnknownOutcomeBlocklist blocklist,
         TurnCommitGate commitGate,
         Task precedingPublication,
-        List<ChatMessage> toolTranscript,
         CancellationToken cancellationToken)
     {
         if (!await commitGate.WaitAsync().WaitAsync(cancellationToken).ConfigureAwait(false))
@@ -306,6 +334,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
 
         var allCalls = new List<ToolCall>(calls);
         var outcomes = new Dictionary<string, ToolOutcome>(StringComparer.Ordinal);
+        var backgroundToolTranscript = new List<ChatMessage>();
         string text = string.Empty;
         try
         {
@@ -317,7 +346,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                 blocklist,
                 allCalls,
                 outcomes,
-                toolTranscript,
+                backgroundToolTranscript,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -338,7 +367,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
             text = CreateBackgroundOutcomeAnnouncement(allCalls, outcomes);
 
         // Commit the structured exchange and summary together before publishing the result.
-        _history.RecordBackgroundResult(context.TurnId, text, toolTranscript);
+        _context.RecordBackgroundResult(context.TurnId, text, backgroundToolTranscript);
         if (cancellationToken.IsCancellationRequested)
             return;
 
@@ -367,6 +396,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
         CancellationToken cancellationToken)
     {
         IReadOnlyList<ToolCall> batch = accepted;
+        var inTurnToolResults = new List<(int TranscriptIndex, ToolCall Call, ToolOutcome Outcome)>();
         int requestedCalls = 0;
         for (int round = 0; round < MaxModelRounds; round++)
         {
@@ -376,12 +406,11 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
             // Persist a batch only once every call has a result. An approval failure must not
             // leave an unmatched call in the history used by later model requests.
             toolTranscript.Add(CreateToolCallMessage(batch));
+            AppendBoundedInTurnToolResults(transcript, inTurnToolResults, batch, results);
             for (int index = 0; index < batch.Count; index++)
             {
                 outcomes[batch[index].CallId] = results[index];
-                ChatMessage resultMessage = CreateToolResultMessage(batch[index], results[index]);
-                transcript.Add(resultMessage);
-                toolTranscript.Add(resultMessage);
+                toolTranscript.Add(CreateRawToolResultMessage(batch[index], results[index]));
             }
 
             var requested = new List<ToolCall>();
@@ -469,7 +498,83 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
         return new ChatMessage(ChatRole.Assistant, content);
     }
 
-    private static ChatMessage CreateToolResultMessage(ToolCall call, ToolOutcome outcome)
+    private void AppendBoundedInTurnToolResults(
+        List<ChatMessage> transcript,
+        List<(int TranscriptIndex, ToolCall Call, ToolOutcome Outcome)> trackedResults,
+        IReadOnlyList<ToolCall> calls,
+        ToolOutcome[] outcomes)
+    {
+        var defaultMessages = new ChatMessage[calls.Count];
+        for (int i = 0; i < calls.Count; i++)
+            defaultMessages[i] = CreateInTurnToolResultMessage(calls[i], outcomes[i], _maxInTurnToolResultBytes);
+
+        if (_context.MaxContextTokens is not int maxContextTokens)
+        {
+            AddTrackedResults(transcript, trackedResults, calls, outcomes, defaultMessages);
+            return;
+        }
+
+        int currentRaw = _context.ToolDefinitionsRawTokens + _context.Budget.EstimateRawMessages(transcript);
+        int batchRaw = _context.Budget.EstimateRawMessages(defaultMessages);
+        if (_context.Budget.Scale(currentRaw + batchRaw) <= maxContextTokens)
+        {
+            AddTrackedResults(transcript, trackedResults, calls, outcomes, defaultMessages);
+            return;
+        }
+
+        // 先基于原始结果折叠本轮更早工具轮次的冗长输出（避免双重嵌套截断信封），尽量为最新一批腾出空间。
+        int foldedOlderBytes = Math.Min(512, _maxInTurnToolResultBytes);
+        for (int i = 0; i < trackedResults.Count && _context.Budget.Scale(currentRaw + batchRaw) > maxContextTokens; i++)
+        {
+            (int transcriptIndex, ToolCall priorCall, ToolOutcome priorOutcome) = trackedResults[i];
+            ChatMessage existing = transcript[transcriptIndex];
+            ChatMessage folded = CreateInTurnToolResultMessage(priorCall, priorOutcome, foldedOlderBytes);
+            int existingRaw = _context.Budget.EstimateRawMessage(existing);
+            int foldedRaw = _context.Budget.EstimateRawMessage(folded);
+            if (foldedRaw >= existingRaw)
+                continue;
+
+            transcript[transcriptIndex] = folded;
+            currentRaw = currentRaw - existingRaw + foldedRaw;
+        }
+
+        if (_context.Budget.Scale(currentRaw + batchRaw) <= maxContextTokens)
+        {
+            AddTrackedResults(transcript, trackedResults, calls, outcomes, defaultMessages);
+            return;
+        }
+
+        // 仍超出预算时，按剩余 token 预算均分本批各结果的紧凑字节上限（兼容 MaxInTurnToolResultBytes < 256 且防乘法溢出）。
+        int usedScaled = _context.Budget.Scale(currentRaw);
+        int remainingScaled = Math.Max(0, maxContextTokens - usedScaled);
+        int perCallTokens = Math.Max(0, (remainingScaled / Math.Max(1, calls.Count)) - 16);
+        int minBytes = Math.Min(256, _maxInTurnToolResultBytes);
+        int perCallBytes = (int)Math.Clamp((long)perCallTokens * 2, minBytes, _maxInTurnToolResultBytes);
+
+        var boundedMessages = new ChatMessage[calls.Count];
+        for (int i = 0; i < calls.Count; i++)
+            boundedMessages[i] = CreateInTurnToolResultMessage(calls[i], outcomes[i], perCallBytes);
+        AddTrackedResults(transcript, trackedResults, calls, outcomes, boundedMessages);
+    }
+
+    private static void AddTrackedResults(
+        List<ChatMessage> transcript,
+        List<(int TranscriptIndex, ToolCall Call, ToolOutcome Outcome)> trackedResults,
+        IReadOnlyList<ToolCall> calls,
+        ToolOutcome[] outcomes,
+        ChatMessage[] messages)
+    {
+        for (int i = 0; i < messages.Length; i++)
+        {
+            trackedResults.Add((transcript.Count, calls[i], outcomes[i]));
+            transcript.Add(messages[i]);
+        }
+    }
+
+    private static ChatMessage CreateInTurnToolResultMessage(ToolCall call, ToolOutcome outcome, int maxBytes)
+        => ToolResultTruncator.CreateBoundedMessage(call.CallId, outcome.ModelResultJson, !outcome.Result.IsSuccess, maxBytes, forPersistence: false);
+
+    private static ChatMessage CreateRawToolResultMessage(ToolCall call, ToolOutcome outcome)
         => ChatMessage.ToolResult(call.CallId, outcome.ModelResultJson, !outcome.Result.IsSuccess);
 
     private void PublishToolTranscript(long turnId, List<ChatMessage> toolTranscript)
@@ -479,7 +584,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
 
         ChatMessage[] messages = toolTranscript.ToArray();
         toolTranscript.Clear();
-        _history.RecordToolExchange(turnId, messages);
+        _context.RecordToolExchange(turnId, messages);
     }
 
     public async ValueTask DisposeAsync()

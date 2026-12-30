@@ -2,8 +2,8 @@ using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Conversation.Internal;
+using VoiceBox.Assistant.Conversation.Internal.Context;
 using VoiceBox.Assistant.Conversation.Internal.Execution;
-using VoiceBox.Assistant.Conversation.Internal.History;
 using Xunit;
 
 namespace VoiceBox.Assistant.Conversation.Tests;
@@ -13,11 +13,12 @@ public sealed class ConversationSessionCoreTests
     [Fact]
     public async Task StreamAsync_WhenCanceledBeforeCommit_AbortsCommitGateAndRollsBackHistory()
     {
-        var history = new ConversationHistoryStore("system", maxHistoryTurns: 4);
+        var options = new LlmConversationOptions { SystemPrompt = "system", MaxHistoryTurns = 4 };
+        var contextManager = new ConversationContextManager("conv-1", options, null, [], null, null, NullLogger.Instance);
         var commitGate = new TurnCommitGate();
         using var cts = new CancellationTokenSource();
         var executor = new CancelBeforeCommitExecutor(commitGate, cts);
-        await using var core = new ConversationSessionCore("conv-1", history, new LlmConversationOptions(), [], executor, NullLogger.Instance);
+        await using var core = new ConversationSessionCore("conv-1", contextManager, options, [], executor, NullLogger.Instance);
 
         var request = new ConversationRequest(Guid.NewGuid(), "hello");
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
@@ -29,16 +30,17 @@ public sealed class ConversationSessionCoreTests
 
         bool committed = await commitGate.WaitAsync().WaitAsync(TimeSpan.FromSeconds(2));
         Assert.False(committed);
-        Assert.Empty(history.GetCommittedTranscriptCopy());
-        Assert.Equal(0, history.CommittedResponseTurnCount);
+        Assert.Empty(contextManager.GetCommittedTranscriptCopy());
+        Assert.Equal(0, contextManager.CommittedResponseTurnCount);
     }
 
     [Fact]
     public async Task StreamAsync_WhenDisposedBeforeEnumeration_DoesNotThrowCancellationTokenSourceDisposed()
     {
-        var history = new ConversationHistoryStore("system", maxHistoryTurns: 4);
+        var options = new LlmConversationOptions { SystemPrompt = "system", MaxHistoryTurns = 4 };
+        var contextManager = new ConversationContextManager("conv-2", options, null, [], null, null, NullLogger.Instance);
         var executor = new SimpleExecutor("ok");
-        var core = new ConversationSessionCore("conv-2", history, new LlmConversationOptions(), [], executor, NullLogger.Instance);
+        var core = new ConversationSessionCore("conv-2", contextManager, options, [], executor, NullLogger.Instance);
 
         IAsyncEnumerable<ConversationEvent> stream = core.StreamAsync(new ConversationRequest(Guid.NewGuid(), "hello"));
         await core.DisposeAsync();
@@ -55,9 +57,10 @@ public sealed class ConversationSessionCoreTests
     [Fact]
     public async Task StreamAsync_SecondEnumeration_ThrowsInvalidOperationException()
     {
-        var history = new ConversationHistoryStore("system", maxHistoryTurns: 4);
+        var options = new LlmConversationOptions { SystemPrompt = "system", MaxHistoryTurns = 4 };
+        var contextManager = new ConversationContextManager("conv-3", options, null, [], null, null, NullLogger.Instance);
         var executor = new SimpleExecutor("hello back");
-        await using var core = new ConversationSessionCore("conv-3", history, new LlmConversationOptions(), [], executor, NullLogger.Instance);
+        await using var core = new ConversationSessionCore("conv-3", contextManager, options, [], executor, NullLogger.Instance);
 
         IAsyncEnumerable<ConversationEvent> stream = core.StreamAsync(new ConversationRequest(Guid.NewGuid(), "hi"));
         var events = new List<ConversationEvent>();

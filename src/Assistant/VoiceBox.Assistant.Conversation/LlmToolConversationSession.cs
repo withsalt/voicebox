@@ -3,8 +3,8 @@ using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Conversation.Internal;
+using VoiceBox.Assistant.Conversation.Internal.Context;
 using VoiceBox.Assistant.Conversation.Internal.Execution;
-using VoiceBox.Assistant.Conversation.Internal.History;
 using VoiceBox.Assistant.Conversation.Internal.Tools;
 using VoiceBox.Core.Services.LLMService;
 
@@ -19,7 +19,7 @@ namespace VoiceBox.Assistant.Conversation;
 /// 等待启动清理和运行任务退出后断开连接。停止保留业务历史, 完成后允许再次启动。
 /// DisposeAsync 释放本会话拥有的工具与来源, 不释放借用的 LLM 服务。
 /// </remarks>
-public sealed class LlmToolConversationSession : IConversationSession, IConversationBackgroundOutput, IBackgroundResultPublisher
+public sealed class LlmToolConversationSession : IConversationSession, IConversationBackgroundOutput, IConversationSnapshotProvider, IBackgroundResultPublisher
 {
     private const int BackgroundChannelCapacity = 64;
 
@@ -33,13 +33,22 @@ public sealed class LlmToolConversationSession : IConversationSession, IConversa
         string conversationId,
         LlmConversationOptions options,
         IReadOnlyList<IConversationContextProvider> contextProviders,
+        IReadOnlyList<IConversationTurnObserver> turnObservers,
+        ITokenEstimator? tokenEstimator,
+        IConversationCompactor? compactor,
+        ConversationSessionSnapshot? initialSnapshot,
         IToolCallingStreamLLMService service,
         ToolConfiguration tools,
         ILogger logger)
     {
-        var history = new ConversationHistoryStore(
-            options.SystemPrompt,
-            options.MaxHistoryTurns,
+        var contextManager = new ConversationContextManager(
+            conversationId,
+            options,
+            tokenEstimator,
+            turnObservers,
+            compactor,
+            initialSnapshot,
+            logger,
             tools.Options.ToolTranscriptRetentionTurns,
             tools.Options.MaxPersistedToolResultBytes);
         var runtime = new ConversationToolRuntime(
@@ -49,11 +58,13 @@ public sealed class LlmToolConversationSession : IConversationSession, IConversa
             tools.Options.ValidateToolArguments,
             logger,
             tools.Options.StrictToolArguments);
-        _executor = new ToolTurnExecutor(new StructuredLlmTurnClient(service), runtime, history, this, tools.Options, logger);
-        _core = new ConversationSessionCore(conversationId, history, options, contextProviders, _executor, logger);
+        _executor = new ToolTurnExecutor(new StructuredLlmTurnClient(service), runtime, contextManager, this, tools.Options, logger);
+        _core = new ConversationSessionCore(conversationId, contextManager, options, contextProviders, _executor, logger);
     }
 
     public string ConversationId => _core.ConversationId;
+
+    public ConversationSessionSnapshot ExportSnapshot() => _core.ExportSnapshot();
 
     public IAsyncEnumerable<ConversationEvent> StreamAsync(ConversationRequest request, CancellationToken cancellationToken = default)
     {
@@ -137,6 +148,8 @@ public sealed class LlmToolConversationSession : IConversationSession, IConversa
             await run.StartupFinished.Task.ConfigureAwait(false);
             try
             {
+                // 提前向后台工具发取消信号并放进受 finally 保护的区域，避免任何取消回调异常绕过工具来源停机清理。
+                await _executor.CancelBackgroundWorkAsync().ConfigureAwait(false);
                 // No new requests are admitted once stopping starts. Drain the active turn
                 // before closing providers, after startup can no longer open another connection.
                 await _core.EndRunAsync().ConfigureAwait(false);

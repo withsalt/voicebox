@@ -14,20 +14,20 @@ public sealed class ConversationHistoryStoreTests
     {
         var store = new ConversationHistoryStore("sys", maxHistoryTurns: 4, toolTranscriptRetentionTurns: 3);
 
-        store.AddUserMessage(1, "user-1", additionalContext: null, out _);
+        store.AddUserMessage(1, Guid.NewGuid(), "user-1", systemStableContext: null, turnEphemeralContext: null, out _);
         store.RecordToolActivity(1, "call-1", SampleTool, ConversationToolResultKind.Accepted);
-        Assert.True(store.CommitGeneratedResponse(1, "bg-ack-1"));
+        Assert.True(store.CommitGeneratedResponse(1, "bg-ack-1", out _, out _));
 
         // Foreground turn 2 starts before turn 1's background tool finishes.
-        store.AddUserMessage(2, "user-2", additionalContext: null, out _);
+        store.AddUserMessage(2, Guid.NewGuid(), "user-2", systemStableContext: null, turnEphemeralContext: null, out _);
 
         ChatMessage[] bgTools =
         [
             new ChatMessage(ChatRole.Assistant, [new ToolCallContent("call-1", "local__search", "{}")]),
             ChatMessage.ToolResult("call-1", "{\"ok\":true}", isError: false),
         ];
-        Assert.True(store.RecordBackgroundResult(1, "bg-result-1", bgTools));
-        Assert.True(store.CommitGeneratedResponse(2, "assistant-2"));
+        Assert.True(store.RecordBackgroundResult(1, "bg-result-1", bgTools, out _, out _));
+        Assert.True(store.CommitGeneratedResponse(2, "assistant-2", out _, out _));
 
         ChatMessage[] snapshot = store.GetModelTranscriptSnapshot();
         Assert.Equal(8, snapshot.Length);
@@ -47,13 +47,13 @@ public sealed class ConversationHistoryStoreTests
     {
         var store = new ConversationHistoryStore("sys", maxHistoryTurns: 1, toolTranscriptRetentionTurns: 2);
 
-        store.AddUserMessage(1, "user-1", additionalContext: null, out _);
+        store.AddUserMessage(1, Guid.NewGuid(), "user-1", systemStableContext: null, turnEphemeralContext: null, out _);
         store.RecordToolActivity(1, "call-1", SampleTool, ConversationToolResultKind.Accepted);
-        Assert.True(store.CommitGeneratedResponse(1, "bg-ack-1"));
+        Assert.True(store.CommitGeneratedResponse(1, "bg-ack-1", out _, out _));
 
         // Turn 2 is pending; committed turn count is still 1 (within MaxHistoryTurns = 1).
-        store.AddUserMessage(2, "user-2", additionalContext: null, out _);
-        Assert.True(store.RecordBackgroundResult(1, "bg-result-1", []));
+        store.AddUserMessage(2, Guid.NewGuid(), "user-2", systemStableContext: null, turnEphemeralContext: null, out _);
+        Assert.True(store.RecordBackgroundResult(1, "bg-result-1", [], out _, out _));
 
         // Cancel turn 2: turn 1 and its background reply must remain intact.
         store.RemoveUnansweredUserMessage(2);
@@ -70,20 +70,20 @@ public sealed class ConversationHistoryStoreTests
     {
         var store = new ConversationHistoryStore("sys", maxHistoryTurns: 2, toolTranscriptRetentionTurns: 2);
 
-        store.AddUserMessage(1, "user-1", additionalContext: null, out _);
-        Assert.True(store.CommitGeneratedResponse(1, "assistant-1"));
+        store.AddUserMessage(1, Guid.NewGuid(), "user-1", systemStableContext: null, turnEphemeralContext: null, out _);
+        Assert.True(store.CommitGeneratedResponse(1, "assistant-1", out _, out _));
 
-        store.AddUserMessage(2, "user-2", additionalContext: null, out _);
-        Assert.True(store.CommitGeneratedResponse(2, "assistant-2"));
+        store.AddUserMessage(2, Guid.NewGuid(), "user-2", systemStableContext: null, turnEphemeralContext: null, out _);
+        Assert.True(store.CommitGeneratedResponse(2, "assistant-2", out _, out _));
 
         // Turn 3 executes a tool then cancels before committing; its audit entry is preserved.
-        store.AddUserMessage(3, "user-3-cancelled", additionalContext: null, out _);
+        store.AddUserMessage(3, Guid.NewGuid(), "user-3-cancelled", systemStableContext: null, turnEphemeralContext: null, out _);
         store.RecordToolActivity(3, "call-3", SampleTool, ConversationToolResultKind.Success);
         store.RemoveUnansweredUserMessage(3);
 
         // Turn 4 commits; MaxHistoryTurns = 2 should keep turns 2 and 4 (not evict turn 2 because of turn 3's audit entry).
-        store.AddUserMessage(4, "user-4", additionalContext: null, out _);
-        Assert.True(store.CommitGeneratedResponse(4, "assistant-4"));
+        store.AddUserMessage(4, Guid.NewGuid(), "user-4", systemStableContext: null, turnEphemeralContext: null, out _);
+        Assert.True(store.CommitGeneratedResponse(4, "assistant-4", out _, out _));
 
         ChatMessage[] visible = store.GetUserConversationHistorySnapshot();
         Assert.Equal(4, visible.Length);
@@ -99,9 +99,9 @@ public sealed class ConversationHistoryStoreTests
     {
         var store = new ConversationHistoryStore("sys", maxHistoryTurns: 1, toolTranscriptRetentionTurns: 0);
 
-        store.AddUserMessage(1, "user-1", additionalContext: null, out _);
-        Assert.True(store.CommitGeneratedResponse(1, "ack-1"));
-        Assert.True(store.RecordBackgroundResult(1, "bg-1", []));
+        store.AddUserMessage(1, Guid.NewGuid(), "user-1", systemStableContext: null, turnEphemeralContext: null, out _);
+        Assert.True(store.CommitGeneratedResponse(1, "ack-1", out _, out _));
+        Assert.True(store.RecordBackgroundResult(1, "bg-1", [], out _, out _));
 
         // Turn 1 now has 3 messages (user-1, ack-1, bg-1) and must still be preserved as 1 turn.
         ChatMessage[] visible = store.GetUserConversationHistorySnapshot();
@@ -118,15 +118,15 @@ public sealed class ConversationHistoryStoreTests
 
         for (int turnId = 1; turnId <= 100; turnId++)
         {
-            store.AddUserMessage(turnId, $"cancelled-{turnId}", additionalContext: null, out _);
+            store.AddUserMessage(turnId, Guid.NewGuid(), $"cancelled-{turnId}", systemStableContext: null, turnEphemeralContext: null, out _);
             store.RecordToolActivity(turnId, $"call-{turnId}", SampleTool, ConversationToolResultKind.Success);
             store.RemoveUnansweredUserMessage(turnId);
         }
 
-        store.AddUserMessage(101, "user-101", additionalContext: null, out _);
-        Assert.True(store.CommitGeneratedResponse(101, "assistant-101"));
-        store.AddUserMessage(102, "user-102", additionalContext: null, out _);
-        Assert.True(store.CommitGeneratedResponse(102, "assistant-102"));
+        store.AddUserMessage(101, Guid.NewGuid(), "user-101", systemStableContext: null, turnEphemeralContext: null, out _);
+        Assert.True(store.CommitGeneratedResponse(101, "assistant-101", out _, out _));
+        store.AddUserMessage(102, Guid.NewGuid(), "user-102", systemStableContext: null, turnEphemeralContext: null, out _);
+        Assert.True(store.CommitGeneratedResponse(102, "assistant-102", out _, out _));
 
         ChatMessage[] visible = store.GetUserConversationHistorySnapshot();
         Assert.Equal(4, visible.Length);
@@ -145,18 +145,18 @@ public sealed class ConversationHistoryStoreTests
     {
         var store = new ConversationHistoryStore("sys", maxHistoryTurns: 2, toolTranscriptRetentionTurns: 2);
 
-        store.AddUserMessage(1, "user-1", additionalContext: null, out _);
-        Assert.True(store.CommitGeneratedResponse(1, "assistant-1"));
+        store.AddUserMessage(1, Guid.NewGuid(), "user-1", systemStableContext: null, turnEphemeralContext: null, out _);
+        Assert.True(store.CommitGeneratedResponse(1, "assistant-1", out _, out _));
 
-        store.AddUserMessage(2, "user-2-cancelled", additionalContext: null, out _);
+        store.AddUserMessage(2, Guid.NewGuid(), "user-2-cancelled", systemStableContext: null, turnEphemeralContext: null, out _);
         store.RecordToolActivity(2, "call-2", SampleTool, ConversationToolResultKind.Success);
         store.RemoveUnansweredUserMessage(2);
 
-        store.AddUserMessage(3, "user-3", additionalContext: null, out _);
-        Assert.True(store.CommitGeneratedResponse(3, "assistant-3"));
+        store.AddUserMessage(3, Guid.NewGuid(), "user-3", systemStableContext: null, turnEphemeralContext: null, out _);
+        Assert.True(store.CommitGeneratedResponse(3, "assistant-3", out _, out _));
 
-        store.AddUserMessage(4, "user-4", additionalContext: null, out _);
-        Assert.True(store.CommitGeneratedResponse(4, "assistant-4"));
+        store.AddUserMessage(4, Guid.NewGuid(), "user-4", systemStableContext: null, turnEphemeralContext: null, out _);
+        Assert.True(store.CommitGeneratedResponse(4, "assistant-4", out _, out _));
 
         ChatMessage[] visible = store.GetUserConversationHistorySnapshot();
         Assert.Equal(4, visible.Length);
@@ -174,7 +174,7 @@ public sealed class ConversationHistoryStoreTests
     {
         // Arrange
         var store = new ConversationHistoryStore("sys", maxHistoryTurns: 2, toolTranscriptRetentionTurns: 2);
-        store.AddUserMessage(1, "cancelled-with-async-tool", additionalContext: null, out _);
+        store.AddUserMessage(1, Guid.NewGuid(), "cancelled-with-async-tool", systemStableContext: null, turnEphemeralContext: null, out _);
         store.RecordToolActivity(1, "call-async", SampleTool, ConversationToolResultKind.Accepted);
         store.RemoveUnansweredUserMessage(1);
 

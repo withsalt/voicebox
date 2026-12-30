@@ -2,8 +2,8 @@
 using System.Text;
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Conversation.Abstractions;
+using VoiceBox.Assistant.Conversation.Internal.Context;
 using VoiceBox.Assistant.Conversation.Internal.Execution;
-using VoiceBox.Assistant.Conversation.Internal.History;
 using VoiceBox.Core.Services.LLMService.Models;
 
 namespace VoiceBox.Assistant.Conversation.Internal;
@@ -17,7 +17,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
     private readonly SemaphoreSlim _turnGate = new(1, 1);
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private readonly CancellationToken _lifetimeToken;
-    private readonly ConversationHistoryStore _history;
+    private readonly ConversationContextManager _contextManager;
     private readonly LlmConversationOptions _options;
     private readonly IConversationContextProvider[] _contextProviders;
     private readonly ITurnExecutor _executor;
@@ -29,7 +29,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
 
     public ConversationSessionCore(
         string conversationId,
-        ConversationHistoryStore history,
+        ConversationContextManager contextManager,
         LlmConversationOptions options,
         IReadOnlyList<IConversationContextProvider> contextProviders,
         ITurnExecutor executor,
@@ -38,15 +38,18 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(conversationId))
             throw new ArgumentException("Conversation id cannot be empty.", nameof(conversationId));
         ConversationId = conversationId;
-        _history = history ?? throw new ArgumentNullException(nameof(history));
+        _contextManager = contextManager ?? throw new ArgumentNullException(nameof(contextManager));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _contextProviders = contextProviders.ToArray();
         _executor = executor ?? throw new ArgumentNullException(nameof(executor));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _lifetimeToken = _lifetimeCancellation.Token;
+        _turnOrdinal = contextManager.InitialTurnOrdinal;
     }
 
     public string ConversationId { get; }
+
+    public ConversationSessionSnapshot ExportSnapshot() => _contextManager.ExportSnapshot(Volatile.Read(ref _turnOrdinal));
 
     /// <summary>Starts a lifecycle run for sessions that expose Start/Stop.</summary>
     internal void BeginRun()
@@ -57,12 +60,13 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
             if (_activeRun is not null)
                 throw new InvalidOperationException("The conversation session is already running.");
             _activeRun = new CancellationTokenSource();
+            _contextManager.ResumeBackgroundWork();
         }
     }
 
     /// <summary>
-    /// Ends the lifecycle run: cancels an in-flight turn, waits for its rollback, and releases
-    /// the run token. This must complete before the owning session stops its providers.
+    /// Ends the lifecycle run: cancels an in-flight turn, waits for its rollback, pauses background
+    /// compaction, and releases the run token before the owning session stops its providers.
     /// </summary>
     internal async Task EndRunAsync()
     {
@@ -78,6 +82,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
 
         try { await run.CancelAsync().ConfigureAwait(false); } catch { }
         await WaitForTurnToFinishAsync().ConfigureAwait(false);
+        await _contextManager.PauseBackgroundWorkAsync().ConfigureAwait(false);
         run.Dispose();
     }
 
@@ -116,11 +121,14 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
             token.ThrowIfCancellationRequested();
             turnId = Interlocked.Increment(ref _turnOrdinal);
 
-            string? additionalContext = _contextProviders.Length == 0
-                ? null
-                : await CollectContextAsync(request, _history.GetCommittedTranscriptCopy(), token).ConfigureAwait(false);
+            (string? systemStableContext, string? turnEphemeralContext) = _contextProviders.Length == 0
+                ? (null, null)
+                : await CollectContextAsync(request, token).ConfigureAwait(false);
 
-            _history.AddUserMessage(turnId, request.Text, additionalContext, out ChatMessage[] prompt);
+            ChatMessage[] prompt = await _contextManager
+                .PrepareTurnAsync(turnId, request.RequestId, request.Text, systemStableContext, turnEphemeralContext, token)
+                .ConfigureAwait(false);
+
             var executionContext = new TurnExecutionContext(
                 turnId,
                 request.RequestId,
@@ -151,20 +159,15 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
                         break;
                     case TurnFinished finishedUpdate:
                         if (finished)
-                        {
                             throw new InvalidOperationException("The conversation executor completed the turn more than once.");
-                        }
                         finished = true;
                         commitGate = finishedUpdate.CommitGate;
 
-                        // Final cancellation check: once history commits, a later cancel must not
-                        // roll the turn back.
+                        // Final cancellation check: once history commits, a later cancel must not roll the turn back.
                         token.ThrowIfCancellationRequested();
                         string answer = visible.ToString();
-                        if (!_history.CommitGeneratedResponse(turnId, answer))
-                        {
+                        if (!_contextManager.CommitTurn(turnId, answer, finishedUpdate.Usage))
                             throw new InvalidOperationException("The conversation turn was not pending when it completed.");
-                        }
                         committed = true;
                         // Background work is released only after the foreground history commit and
                         // before ConversationCompleted becomes observable.
@@ -186,7 +189,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
                 commitGate?.Abort();
                 if (turnId > 0)
                 {
-                    _history.RemoveUnansweredUserMessage(turnId);
+                    _contextManager.RollbackTurn(turnId);
                     _logger.LogDebug(
                         "Conversation {ConversationId} turn {TurnId} did not complete (canceled: {Canceled}); pending history rolled back.",
                         ConversationId, turnId, token.IsCancellationRequested);
@@ -197,33 +200,45 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
         }
     }
 
-    private async ValueTask<string?> CollectContextAsync(
-        ConversationRequest request,
-        IReadOnlyList<ChatMessage> committedHistory,
-        CancellationToken cancellationToken)
+    private async ValueTask<(string? SystemStable, string? TurnEphemeral)> CollectContextAsync(ConversationRequest request, CancellationToken cancellationToken)
     {
         if (_contextProviders.Length == 0)
-            return null;
+            return (null, null);
+
+        (IReadOnlyList<ChatMessage> committedHistory, string? rollingSummary) = _contextManager.GetContextSnapshot();
+        var context = new ConversationContext(ConversationId, request, committedHistory, rollingSummary);
 
         if (_contextProviders.Length == 1)
         {
-            string value = await _contextProviders[0]
-                .GetContextAsync(new ConversationContext(ConversationId, request, committedHistory), cancellationToken)
+            ConversationContextFragment fragment = await _contextProviders[0]
+                .GetContextAsync(context, cancellationToken)
                 .ConfigureAwait(false);
-            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+            if (fragment is null || fragment.IsEmpty)
+                return (null, null);
+            string trimmed = fragment.Content.Trim();
+            return fragment.Placement == ConversationContextPlacement.SystemStable ? (trimmed, null) : (null, trimmed);
         }
 
-        var segments = new List<string>(_contextProviders.Length);
-        foreach (IConversationContextProvider provider in _contextProviders)
+        List<string>? stableSegments = null;
+        List<string>? ephemeralSegments = null;
+        for (int i = 0; i < _contextProviders.Length; i++)
         {
-            string value = await provider.GetContextAsync(
-                new ConversationContext(ConversationId, request, committedHistory),
-                cancellationToken).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(value))
-                segments.Add(value.Trim());
+            ConversationContextFragment fragment = await _contextProviders[i]
+                .GetContextAsync(context, cancellationToken)
+                .ConfigureAwait(false);
+            if (fragment is null || fragment.IsEmpty)
+                continue;
+
+            string trimmed = fragment.Content.Trim();
+            if (fragment.Placement == ConversationContextPlacement.SystemStable)
+                (stableSegments ??= []).Add(trimmed);
+            else
+                (ephemeralSegments ??= []).Add(trimmed);
         }
 
-        return segments.Count == 0 ? null : string.Join("\n\n", segments);
+        string? stable = stableSegments is null ? null : string.Join("\n\n", stableSegments);
+        string? ephemeral = ephemeralSegments is null ? null : string.Join("\n\n", ephemeralSegments);
+        return (stable, ephemeral);
     }
 
     private static CancellationTokenSource CreateLinkedCancellation(
@@ -313,6 +328,16 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
         {
             _logger.LogWarning(exception, "Releasing conversation {ConversationId} resources failed.", ConversationId);
         }
+
+        try
+        {
+            await _contextManager.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Releasing conversation {ConversationId} context resources failed.", ConversationId);
+        }
+
         // The semaphore is deliberately not disposed: a queued request may still be unwinding
         // from its cancellation and could otherwise observe ObjectDisposedException from Release.
         _lifetimeCancellation.Dispose();

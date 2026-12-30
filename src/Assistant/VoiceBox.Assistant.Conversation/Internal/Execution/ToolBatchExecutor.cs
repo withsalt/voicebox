@@ -4,7 +4,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
-using VoiceBox.Assistant.Conversation.Internal.History;
+using VoiceBox.Assistant.Conversation.Internal.Context;
 using VoiceBox.Assistant.Conversation.Internal.Tools;
 
 namespace VoiceBox.Assistant.Conversation.Internal.Execution;
@@ -21,19 +21,19 @@ internal sealed class ToolBatchExecutor
     private static readonly TimeSpan LateToolWarningThreshold = TimeSpan.FromSeconds(1);
 
     private readonly ConversationToolRuntime _runtime;
-    private readonly ConversationHistoryStore _history;
+    private readonly ConversationContextManager _context;
     private readonly ConversationToolOptions _options;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<Task, byte> _leftBehind = new();
 
     public ToolBatchExecutor(
         ConversationToolRuntime runtime,
-        ConversationHistoryStore history,
+        ConversationContextManager context,
         ConversationToolOptions options,
         ILogger logger)
     {
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
-        _history = history ?? throw new ArgumentNullException(nameof(history));
+        _context = context ?? throw new ArgumentNullException(nameof(context));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -287,7 +287,7 @@ internal sealed class ToolBatchExecutor
 
     private ToolOutcome Record(long turnId, ToolCall call, ToolOutcome outcome)
     {
-        _history.RecordToolActivity(turnId, call.CallId, call.Tool.Id, outcome.Result.Kind);
+        _context.RecordToolActivity(turnId, call.CallId, call.Tool.Id, outcome.Result.Kind);
         return outcome;
     }
 

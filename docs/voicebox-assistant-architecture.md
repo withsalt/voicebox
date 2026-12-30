@@ -591,8 +591,9 @@ public interface IConversationSession : IAsyncDisposable
 
 - `ConversationBuilder(IStreamLLMService)` 组合默认文本会话；`UseTools(...)` 组合工具会话。`UseLoggerFactory(...)` 是可选的诊断出口，未配置时不输出日志。
 - `ConversationToolsBuilder.AddTool(IConversationTool)` 注册进程内工具；`AddToolProvider` 注册外部来源。默认工具运行时把本地工具接入与外部来源相同的执行路径。
-- `LlmConversationOptions` 保存 system prompt、历史轮数、响应 token 上限和 thinking 开关。提示词属于调用方，Assistant 不注入语音助手提示。
-- `IConversationContextProvider` 每轮在构建模型请求前调用一次；返回的背景只进入本轮 system 消息，不写入正式历史。工具续推复用本轮背景。
+- `LlmConversationOptions` 保存 system prompt、历史轮数、响应 token 上限、thinking 开关以及 `Context`（token 预算与滚动摘要压缩配置）。提示词属于调用方，Assistant 不注入语音助手提示。
+- `IConversationContextProvider` 每轮在构建模型请求前调用一次，返回带注入位置的 `ConversationContextFragment`：默认 `TurnEphemeral` 附加在本轮用户消息内以保护前缀缓存，`SystemStable` 附加在 system 消息末尾；两者均不写入正式历史，工具续推复用本轮背景。
+- `IConversationTurnObserver` 与 `IConversationCompactor` 提供可选的冷路径异步扩展：回合提交、后台结果回填及轮次移出窗口通过有界后台队列按因果顺序派发，后台单飞滚动压缩在达到水位线时将较早轮次合并为前情摘要，并可通过 `IConversationSnapshotProvider` / `ConversationBuilder.RestoreSnapshot` 导出与恢复会话上下文快照。
 - 单会话串行门覆盖“构建 prompt → 生成 → 提交/清理”。生成完成时先检查取消，再原子提交内存历史，然后才产出 `Completed`；任何未提交退出路径都清理本轮暂存消息。
 - 工具会话要求 `IToolCallingStreamLLMService`，在 Build 阶段校验。工具运行时负责聚合、稳定命名、审批、参数校验、并发/重试预算与结果关联；本地工具和外部来源行走同一条执行路径。
 - 工具会话与文本会话一样逐段转发模型的可见文字，不等整轮生成结束。模型在发起工具调用之前说出的文字照常输出并计入本轮回答，同时随该调用回传给模型；工具之后的文字另起一行。

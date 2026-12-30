@@ -4,16 +4,18 @@ namespace VoiceBox.Assistant.Conversation.Internal.History;
 
 internal sealed record ConversationTurnRecord(
     long TurnId,
+    Guid RequestId,
     ChatMessage UserMessage,
     ChatMessage? AssistantMessage,
     IReadOnlyList<ToolAuditRecord> ToolActivity,
-    IReadOnlyList<ChatMessage> BackgroundAssistantMessages)
+    IReadOnlyList<ChatMessage> BackgroundAssistantMessages,
+    DateTimeOffset CommittedAtUtc = default,
+    int RawBaseTokens = 0,
+    int RawToolTokens = 0)
 {
-    /// <summary>
-    /// Provider transcript slice this turn's tool rounds produced, in append order: assistant
-    /// tool-call messages alternating with their correlated tool-result messages. Retained so a
-    /// later turn's prompt can carry structured tool data, and dropped as a unit when the turn is
-    /// trimmed or falls outside the retention window.
-    /// </summary>
+    /// <summary>前台工具交互消息（位于 UserMessage 与 AssistantMessage 之间）。</summary>
     public IReadOnlyList<ChatMessage> ToolMessages { get; init; } = Array.Empty<ChatMessage>();
+
+    /// <summary>后台工具交互消息（位于 AssistantMessage 之后、BackgroundAssistantMessages 之前）。</summary>
+    public IReadOnlyList<ChatMessage> BackgroundToolMessages { get; init; } = Array.Empty<ChatMessage>();
 }

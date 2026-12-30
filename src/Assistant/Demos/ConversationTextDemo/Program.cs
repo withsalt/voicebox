@@ -36,6 +36,7 @@ internal static class Program
                 options.MaxHistoryTurns = 20;
             })
             .AddContextProvider(memory)
+            .AddTurnObserver(memory)
             .Build();
 
         Console.WriteLine($"会话: {conversation.ConversationId}");
@@ -148,25 +149,31 @@ internal static class Program
     }
 
     /// <summary>
-    /// 从已提交历史中提取“我叫 X”并作为背景注入下一轮。背景不会变成永久用户消息。
+    /// 在回合提交后异步提取“我叫 X”，并在后续轮次以 SystemStable 稳定背景注入（不破坏前缀缓存，也不写入永久用户历史）。
     /// </summary>
-    private sealed class NameMemoryContextProvider : IConversationContextProvider
+    private sealed class NameMemoryContextProvider : IConversationContextProvider, IConversationTurnObserver
     {
-        private string? _name;
+        private volatile string? _name;
 
-        public ValueTask<string> GetContextAsync(ConversationContext context, CancellationToken cancellationToken = default)
+        public ValueTask<ConversationContextFragment> GetContextAsync(ConversationContext context, CancellationToken cancellationToken = default)
         {
-            foreach (ChatMessage message in context.CommittedHistory)
-            {
-                if (message.Role != ChatRole.User)
-                    continue;
-                string text = string.Concat(message.Content.OfType<TextContent>().Select(c => c.Text));
-                int marker = text.IndexOf("我叫", StringComparison.Ordinal);
-                if (marker >= 0 && text.Length > marker + 2)
-                    _name = text[(marker + 2)..].Trim().TrimEnd('。', '！', '!', '.', '，', ',');
-            }
+            string? name = _name;
+            return ValueTask.FromResult(
+                name is null
+                    ? ConversationContextFragment.Empty
+                    : new ConversationContextFragment($"用户的名字是 {name}。请在合适时自然地称呼对方。", ConversationContextPlacement.SystemStable));
+        }
 
-            return ValueTask.FromResult(_name is null ? string.Empty : $"用户的名字是 {_name}。请在合适时自然地称呼对方。");
+        public ValueTask OnTurnCommittedAsync(CommittedTurnSnapshot turn, CancellationToken cancellationToken = default)
+        {
+            int marker = turn.UserText.IndexOf("我叫", StringComparison.Ordinal);
+            if (marker >= 0 && turn.UserText.Length > marker + 2)
+            {
+                string extracted = turn.UserText[(marker + 2)..].Trim().TrimEnd('。', '！', '!', '.', '，', ',');
+                if (extracted.Length > 0)
+                    _name = extracted;
+            }
+            return ValueTask.CompletedTask;
         }
     }
 

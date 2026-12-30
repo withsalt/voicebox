@@ -11,7 +11,7 @@ internal sealed record TurnTextDelta(string Text, bool EndsTextSegment = false) 
 /// The executor has produced its final answer. The session commits exactly once, releases the
 /// optional background acceptance gate, then publishes the public completed update.
 /// </summary>
-internal sealed record TurnFinished(TurnCommitGate? CommitGate = null) : TurnEvent;
+internal sealed record TurnFinished(TurnCommitGate? CommitGate = null, TurnTokenUsage? Usage = null) : TurnEvent;
 
 /// <summary>Per-turn input passed from the session to its executor.</summary>
 internal sealed record TurnExecutionContext(

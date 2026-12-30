@@ -30,16 +30,34 @@ await foreach (ConversationEvent conversationEvent in conversation.StreamAsync(
 - 构造完成即可使用，不需要启动步骤。
 - `ConversationRequest.Audio` 可携带本轮语音快照；默认实现使用 `Text`，不会自动把音频发送给 LLM 或存入历史。
 
-## 上下文扩展
+## 上下文扩展、预算控制与滚动摘要
 
 ```csharp
 await using IConversationSession conversation = new ConversationBuilder(llm)
+    .UseOptions(options =>
+    {
+        options.SystemPrompt = "请用简洁的中文回答。";
+        options.MaxHistoryTurns = 20;
+        options.Context.MaxContextTokens = 8_000;
+        options.Context.CompactionTriggerRatio = 0.70;
+        options.Context.MinRecentVerbatimTurns = 4;
+        options.Context.MaxSummaryTokens = 600;
+    })
     .AddContextProvider(memoryContextProvider)
+    .AddTurnObserver(memoryTurnObserver)
+    .UseLlmContextCompaction()
     .Build();
 ```
 
-`IConversationContextProvider.GetContextAsync` 每轮在构建模型请求前调用一次，按注册顺序合并返回的背景段。
-背景只附加到本轮 system 消息，不会变成永久用户消息；工具续推复用本轮背景。默认检索失败使本轮失败且不提交。
+- `IConversationContextProvider.GetContextAsync` 每轮在构建模型请求前调用一次，返回 `ConversationContextFragment`：
+  - 默认 `ConversationContextPlacement.TurnEphemeral` 仅附加在本轮用户消息内，不改动 System 与历史前缀，保护本地 KV Cache 与云端 Prefix Cache，且不写入永久历史；
+  - `ConversationContextPlacement.SystemStable` 附加在 System 消息末尾，适合整场会话保持稳定的背景（例如用户画像）。
+  - 工具续推复用本轮背景；默认检索失败使本轮失败且不提交。
+- `LlmConversationOptions.Context` 提供 token 预算与后台滚动摘要控制：
+  - 设置 `MaxContextTokens` 后，发给模型前会基于内置启发式估算器（可经 `UseTokenEstimator` 替换，在提供真实 `PromptTokens` 的结构化工具会话中会连同工具定义开销一起自适应校准）构造无副作用的预算视图：优先等待或触发压缩，仍超限时先约束单轮超长临时背景，再依次视图级跳过最老工具轨迹与最老已提交轮次，不破坏取消回滚语义，且绝不丢弃 SystemPrompt 与当前用户输入；多轮工具循环内同样受 `MaxContextTokens` 约束。
+  - 通过 `UseContextCompaction` / `UseLlmContextCompaction` 启用异步滚动摘要：回合提交后达到水位线时在后台单飞合并较早轮次为前情摘要，保留最近 `MinRecentVerbatimTurns` 轮原话，避免阻塞开口首字延迟。启用压缩时要求 `MaxHistoryTurns > MinRecentVerbatimTurns`。
+- `AddTurnObserver(IConversationTurnObserver)` 在回合提交、后台结果回填以及轮次被压缩/裁剪移出活动窗口时，通过有界后台队列按顺序异步通知，不阻塞对话热路径。
+- 会话实现 `IConversationSnapshotProvider.ExportSnapshot()`，配合 `ConversationBuilder.RestoreSnapshot(...)` 可在进程重启后恢复滚动摘要与活动历史。
 
 ## 工具会话
 
@@ -159,7 +177,7 @@ tools.UseOptions(o =>
 ### 发给模型的 JSON
 
 工具 Schema、调用参数和工具结果中的非 ASCII 文字（例如中文）按原文发送，不转成 `\uXXXX` 转义；`<`、`>`、`&` 等字符仍然转义。
-`MaxPersistedToolResultBytes` 按实际 UTF-8 字节数计算。
+`MaxInTurnToolResultBytes`（默认 32 KB）和 `MaxPersistedToolResultBytes`（默认 8 KB）均按实际 UTF-8 字节数计算，超限时保留头部安全预览并标注原始字节数。
 
 工具默认值见 `ConversationToolOptions`。不依赖默认会话的实现路径见
 [Abstractions](../VoiceBox.Assistant.Conversation.Abstractions/README.md) 与

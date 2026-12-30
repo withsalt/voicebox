@@ -6,17 +6,21 @@ using VoiceBox.Core.Services.LLMService;
 namespace VoiceBox.Assistant.Conversation;
 
 /// <summary>
-/// 组装一个默认会话实例。它只做静态配置、校验和对象组合, 不建立网络连接。
+/// 组装一个默认会话实例。它只做静态配置、校验和对象组合，不建立网络连接。
 /// </summary>
 /// <remarks>
-/// Build 成功后 builder 视为已使用; 拥有型工具与外部来源由返回的会话管理并释放。
+/// Build 成功后 builder 视为已使用；拥有型工具与外部来源由返回的会话管理并释放。
 /// </remarks>
 public sealed class ConversationBuilder
 {
     private readonly IStreamLLMService _llm;
     private readonly List<IConversationContextProvider> _contextProviders = [];
+    private readonly List<IConversationTurnObserver> _turnObservers = [];
     private LlmConversationOptions _options = new();
     private bool _optionsSpecified;
+    private ITokenEstimator? _tokenEstimator;
+    private IConversationCompactor? _compactor;
+    private ConversationSessionSnapshot? _initialSnapshot;
     private ConversationToolsBuilder? _toolsBuilder;
     private ILoggerFactory? _loggerFactory;
     private string? _conversationId;
@@ -57,8 +61,8 @@ public sealed class ConversationBuilder
     }
 
     /// <summary>
-    /// 指定会话使用的日志工厂。未调用时不输出日志。工具调用的结果与失败、后台任务故障和资源释放故障
-    /// 都写入这里。日志包含工具身份、调用 ID、结果分类、耗时和异常; 会话自身不写入对话文字、工具参数或工具返回内容。
+    /// 指定会话使用的日志工厂。未调用时不输出日志。工具调用的结果与失败、后台任务故障、压缩与观察者异常和资源释放故障
+    /// 都写入这里。日志包含工具身份、调用 ID、结果分类、耗时和异常；会话自身不写入对话文字、工具参数或工具返回内容。
     /// </summary>
     public ConversationBuilder UseLoggerFactory(ILoggerFactory loggerFactory)
     {
@@ -80,7 +84,60 @@ public sealed class ConversationBuilder
     }
 
     /// <summary>
-    /// 启用结构化工具。注册的工具和来源由返回的会话拥有, 并在会话释放时处置。
+    /// 注册一个异步回合观察者。每轮提交、后台回填或旧轮次被移出活动窗口时在后台队列按序回调。
+    /// </summary>
+    public ConversationBuilder AddTurnObserver(IConversationTurnObserver observer)
+    {
+        ArgumentNullException.ThrowIfNull(observer);
+        _turnObservers.Add(observer);
+        return this;
+    }
+
+    /// <summary>
+    /// 指定自定义 token 估算器。未调用时使用内置启发式估算器，并在提供真实 PromptTokens 的结构化工具会话中自适应校准。
+    /// </summary>
+    public ConversationBuilder UseTokenEstimator(ITokenEstimator tokenEstimator)
+    {
+        ArgumentNullException.ThrowIfNull(tokenEstimator);
+        if (_tokenEstimator is not null)
+            throw new InvalidOperationException("A token estimator is already registered.");
+        _tokenEstimator = tokenEstimator;
+        return this;
+    }
+
+    /// <summary>
+    /// 启用滚动摘要压缩器。在上下文逼近预算或轮次水位线时，于后台将较早轮次合并压缩为前情摘要。
+    /// </summary>
+    public ConversationBuilder UseContextCompaction(IConversationCompactor compactor)
+    {
+        ArgumentNullException.ThrowIfNull(compactor);
+        if (_compactor is not null)
+            throw new InvalidOperationException("A context compactor is already registered.");
+        _compactor = compactor;
+        return this;
+    }
+
+    /// <summary>
+    /// 使用内置的 <see cref="LlmConversationCompactor"/> 启用后台滚动摘要压缩。
+    /// 省略 <paramref name="compactorLlm"/> 时复用当前会话借用的 LLM 服务；可传入独立轻量模型以避免与主对话争抢并发。
+    /// </summary>
+    public ConversationBuilder UseLlmContextCompaction(ILLMService? compactorLlm = null, string? compactionPrompt = null)
+        => UseContextCompaction(new LlmConversationCompactor(compactorLlm ?? _llm, compactionPrompt));
+
+    /// <summary>
+    /// 从此前导出的 <see cref="ConversationSessionSnapshot"/> 恢复滚动摘要与活动历史。
+    /// </summary>
+    public ConversationBuilder RestoreSnapshot(ConversationSessionSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (_initialSnapshot is not null)
+            throw new InvalidOperationException("A session snapshot is already registered.");
+        _initialSnapshot = snapshot;
+        return this;
+    }
+
+    /// <summary>
+    /// 启用结构化工具。注册的工具和来源由返回的会话拥有，并在会话释放时处置。
     /// </summary>
     public ConversationBuilder UseTools(Action<ConversationToolsBuilder> configure)
     {
@@ -97,7 +154,7 @@ public sealed class ConversationBuilder
     }
 
     /// <summary>
-    /// 构建会话。返回的实例由调用方负责释放; 借用的 LLM 服务不会随会话释放。
+    /// 构建会话。返回的实例由调用方负责释放；借用的 LLM 服务不会随会话释放。
     /// </summary>
     public IConversationSession Build()
     {
@@ -105,14 +162,31 @@ public sealed class ConversationBuilder
             throw new InvalidOperationException("This conversation builder has already been used.");
 
         LlmConversationOptions options = _options;
+        if (_compactor is not null && options.MaxHistoryTurns <= options.Context.MinRecentVerbatimTurns)
+        {
+            throw new InvalidOperationException(
+                $"MaxHistoryTurns ({options.MaxHistoryTurns}) must be greater than Context.MinRecentVerbatimTurns " +
+                $"({options.Context.MinRecentVerbatimTurns}) when context compaction is enabled.");
+        }
         IConversationContextProvider[] contextProviders = _contextProviders.ToArray();
-        string conversationId = _conversationId ?? Guid.NewGuid().ToString("N");
+        IConversationTurnObserver[] turnObservers = _turnObservers.ToArray();
+        string conversationId = _conversationId
+            ?? (!string.IsNullOrWhiteSpace(_initialSnapshot?.ConversationId) ? _initialSnapshot.ConversationId : Guid.NewGuid().ToString("N"));
         ILoggerFactory loggerFactory = _loggerFactory ?? NullLoggerFactory.Instance;
 
         if (_toolsBuilder is null)
         {
             ILogger logger = loggerFactory.CreateLogger<LlmConversationSession>();
-            return new LlmConversationSession(conversationId, options, contextProviders, _llm, logger);
+            return new LlmConversationSession(
+                conversationId,
+                options,
+                contextProviders,
+                turnObservers,
+                _tokenEstimator,
+                _compactor,
+                _initialSnapshot,
+                _llm,
+                logger);
         }
 
         ToolConfiguration tools = _toolsBuilder.Build();
@@ -124,6 +198,16 @@ public sealed class ConversationBuilder
         }
 
         ILogger toolLogger = loggerFactory.CreateLogger<LlmToolConversationSession>();
-        return new LlmToolConversationSession(conversationId, options, contextProviders, toolCallingService, tools, toolLogger);
+        return new LlmToolConversationSession(
+            conversationId,
+            options,
+            contextProviders,
+            turnObservers,
+            _tokenEstimator,
+            _compactor,
+            _initialSnapshot,
+            toolCallingService,
+            tools,
+            toolLogger);
     }
 }

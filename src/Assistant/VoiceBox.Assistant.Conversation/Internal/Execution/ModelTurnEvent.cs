@@ -10,3 +10,5 @@ internal sealed record ThinkingDelta(string Text) : ModelTurnEvent;
 internal sealed record VisibleTextDelta(string Text) : ModelTurnEvent;
 
 internal sealed record ModelTurnToolCall(ToolCall Call) : ModelTurnEvent;
+
+internal sealed record ModelTurnCompleted(int PromptTokens, int CompletionTokens, int TotalTokens) : ModelTurnEvent;
