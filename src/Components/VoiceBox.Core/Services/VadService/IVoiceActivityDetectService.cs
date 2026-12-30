@@ -13,7 +13,7 @@ public interface IVoiceActivityDetectService : IDisposable
 
     event EventHandler<VadProbabilityEventArgs>? OnProbability;
 
-    void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment);
+    void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment);
 
     void Reset();
 }

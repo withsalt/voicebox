@@ -170,7 +170,10 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
         long ts = _timeProvider.GetTimestamp();
         var range = new CaptureRange(_streamEpoch, seq, seq, start, _capturePosition, ts);
         if (EnableAec)
-            _aecService.Process(afterAec, renderCopy, Options.ChannelCount, Options.SampleRate, in range);
+        {
+            AudioSegment segment = AudioSegment.From(in range);
+            _aecService.Process(afterAec, renderCopy, in segment);
+        }
         BufferedCaptureOutput captureOutput = _captureTimelineMapper.Map(in range, afterAec.Length, buffered: EnableAec && delay > 0, delay, hasDiscontinuity: false);
         CaptureSignalTimeline callbackTl = CaptureSignalTimeline.FromWholeBuffer(in range, afterAec.Length);
         var timeline = new DuplexCaptureTimeline(callbackTl, callbackTl, captureOutput.Timeline);

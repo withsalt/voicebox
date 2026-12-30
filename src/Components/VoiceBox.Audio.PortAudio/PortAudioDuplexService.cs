@@ -8,6 +8,7 @@ using VoiceBox.Audio.PortAudio.Backend;
 using VoiceBox.Audio.PortAudio.Backend.Enums;
 using VoiceBox.Audio.PortAudio.Backend.Models;
 using VoiceBox.Audio.PortAudio.Models;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AECService;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -527,7 +528,7 @@ namespace VoiceBox.Audio.PortAudio
             try
             {
                 var capture = new Span<float>(input.ToPointer(), totalSamples);
-                proc.Process(capture, _options.Value.ChannelCount, _options.Value.SampleRate);
+                proc.Process(capture);
                 return true;
             }
             catch (Exception ex)
@@ -565,7 +566,8 @@ namespace VoiceBox.Audio.PortAudio
             {
                 var capture = new Span<float>(input.ToPointer(), totalSamples);
                 var render = new ReadOnlySpan<float>(output.ToPointer(), totalSamples);
-                proc.Process(capture, render, _options.Value.ChannelCount, _options.Value.SampleRate, in captureRange);
+                AudioSegment captureSegment = AudioSegment.From(in captureRange);
+                proc.Process(capture, render, in captureSegment);
                 algorithmicDelaySamples = Math.Max(0, proc.DelaySamples);
                 return true;
             }

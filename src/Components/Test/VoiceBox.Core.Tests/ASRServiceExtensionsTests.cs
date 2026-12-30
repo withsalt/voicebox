@@ -18,7 +18,7 @@ public sealed class ASRServiceExtensionsTests
         var asr = new RecordingAsrService();
 
         // Act
-        bool ok = asr.TryFeedAudio("s-1", track, in segment, out AudioReadStatus status, out long skipped, chunkSize: 300);
+        bool ok = asr.TryFeedAudio(track, in segment, "s-1", out AudioReadStatus status, out long skipped, chunkSize: 300);
 
         // Assert
         Assert.True(ok);
@@ -38,8 +38,8 @@ public sealed class ASRServiceExtensionsTests
         AudioSegment anchor = AudioSegment.AnchorAt(1, 100);
 
         // Act
-        bool okEmpty = asr.TryFeedAudio("s-1", track, in empty, out AudioReadStatus statusEmpty, out long skippedEmpty);
-        bool okAnchor = asr.TryFeedAudio("s-1", track, in anchor, out AudioReadStatus statusAnchor, out long skippedAnchor);
+        bool okEmpty = asr.TryFeedAudio(track, in empty, "s-1", out AudioReadStatus statusEmpty, out long skippedEmpty);
+        bool okAnchor = asr.TryFeedAudio(track, in anchor, "s-1", out AudioReadStatus statusAnchor, out long skippedAnchor);
 
         // Assert
         Assert.True(okEmpty);
@@ -64,11 +64,11 @@ public sealed class ASRServiceExtensionsTests
         var skipAsr = new RecordingAsrService();
 
         // Act
-        bool strictOk = strictAsr.TryFeedAudio("s-strict", track, in full, out AudioReadStatus strictStatus, out long strictSkipped, skipPartialOverrun: false);
+        bool strictOk = strictAsr.TryFeedAudio(track, in full, "s-strict", out AudioReadStatus strictStatus, out long strictSkipped, skipPartialOverrun: false);
         bool skipOk = skipAsr.TryFeedAudio(
-            "s-skip",
             track,
             in full,
+            "s-skip",
             out AudioReadStatus skipStatus,
             out long skipSkipped,
             skipPartialOverrun: true,
@@ -79,7 +79,7 @@ public sealed class ASRServiceExtensionsTests
         Assert.Equal(AudioReadStatus.Overrun, strictStatus);
         Assert.Equal(0, strictSkipped);
         Assert.Empty(strictAsr.FedSamples);
-        Assert.Throws<InvalidOperationException>(() => strictAsr.FeedAudio("s-strict", track, in full));
+        Assert.Throws<InvalidOperationException>(() => strictAsr.FeedAudio(track, in full, "s-strict"));
 
         Assert.True(skipOk);
         Assert.Equal(AudioReadStatus.Ok, skipStatus);
@@ -98,7 +98,7 @@ public sealed class ASRServiceExtensionsTests
         var asr = new RecordingAsrService();
 
         // Act
-        bool ok = asr.TryFeedAudio("s-1", track, in evicted, out AudioReadStatus status, out long skipped, skipPartialOverrun: true);
+        bool ok = asr.TryFeedAudio(track, in evicted, "s-1", out AudioReadStatus status, out long skipped, skipPartialOverrun: true);
 
         // Assert
         Assert.False(ok);
@@ -128,7 +128,7 @@ public sealed class ASRServiceExtensionsTests
         };
 
         // Act
-        bool ok = asr.TryFeedAudio("s-1", track, in seg, out AudioReadStatus status, chunkSize: 300);
+        bool ok = asr.TryFeedAudio(track, in seg, "s-1", out AudioReadStatus status, chunkSize: 300);
 
         // Assert
         Assert.False(ok);
@@ -146,7 +146,7 @@ public sealed class ASRServiceExtensionsTests
         var asr = new RecordingAsrService { OnFeed = static () => throw new InvalidOperationException("provider-boom") };
 
         // Act & Assert
-        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => asr.TryFeedAudio("s-1", track, in seg, out _));
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => asr.TryFeedAudio(track, in seg, "s-1", out _));
         Assert.Equal("provider-boom", ex.Message);
     }
 
@@ -160,12 +160,12 @@ public sealed class ASRServiceExtensionsTests
         var invalid = new AudioSegment(0, 0, 10);
 
         // Act & Assert
-        Assert.Throws<ArgumentNullException>(() => ASRServiceExtensions.TryFeedAudio(null!, "s-1", track, in valid, out _));
-        Assert.Throws<ArgumentException>(() => asr.TryFeedAudio(" ", track, in valid, out _));
-        Assert.Throws<ArgumentNullException>(() => asr.TryFeedAudio("s-1", null!, in valid, out _));
-        Assert.Throws<ArgumentOutOfRangeException>(() => asr.TryFeedAudio("s-1", track, in valid, out _, expectedGeneration: -1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => asr.TryFeedAudio("s-1", track, in valid, out _, chunkSize: 0));
-        Assert.Throws<ArgumentException>(() => asr.TryFeedAudio("s-1", track, in invalid, out _));
+        Assert.Throws<ArgumentNullException>(() => ASRServiceExtensions.TryFeedAudio(null!, track, in valid, "s-1", out _));
+        Assert.Throws<ArgumentNullException>(() => asr.TryFeedAudio(null!, in valid, "s-1", out _));
+        Assert.Throws<ArgumentException>(() => asr.TryFeedAudio(track, in valid, " ", out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => asr.TryFeedAudio(track, in valid, "s-1", out _, expectedGeneration: -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => asr.TryFeedAudio(track, in valid, "s-1", out _, chunkSize: 0));
+        Assert.Throws<ArgumentException>(() => asr.TryFeedAudio(track, in invalid, "s-1", out _));
     }
 
     private sealed class RecordingAsrService : IASRService
@@ -179,12 +179,12 @@ public sealed class ASRServiceExtensionsTests
 
         public Task<SessionInfo> StartSessionAsync(CancellationToken ct = default) => Task.FromResult(new SessionInfo("s-1"));
 
-        public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
+        public void FeedAudio(ReadOnlySpan<float> samples, string sessionId)
         {
             OnFeed?.Invoke();
-            _chunkSizes.Add(audioData.Length);
-            for (int i = 0; i < audioData.Length; i++)
-                _samples.Add(audioData[i]);
+            _chunkSizes.Add(samples.Length);
+            for (int i = 0; i < samples.Length; i++)
+                _samples.Add(samples[i]);
         }
 
         public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default) => Task.FromResult<AsrResult?>(new AsrResult());

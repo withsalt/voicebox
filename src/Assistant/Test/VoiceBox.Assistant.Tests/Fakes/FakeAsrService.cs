@@ -41,13 +41,13 @@ internal sealed class FakeAsrService : IStreamASRService
         return new SessionInfo($"asr-{Interlocked.Increment(ref _sessionSequence)}");
     }
 
-    public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
+    public void FeedAudio(ReadOnlySpan<float> samples, string sessionId)
     {
-        if (audioData.IsEmpty)
+        if (samples.IsEmpty)
             return;
 
         lock (_audioLock)
-            _fedChunks.Add(audioData.ToArray());
+            _fedChunks.Add(samples.ToArray());
     }
 
     public async IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, [EnumeratorCancellation] CancellationToken ct = default)

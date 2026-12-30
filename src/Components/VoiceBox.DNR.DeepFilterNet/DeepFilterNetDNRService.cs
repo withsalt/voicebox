@@ -152,7 +152,7 @@ namespace VoiceBox.DNR.DeepFilterNet
             return dir;
         }
 
-        public int Process(Span<float> buffer)
+        public int Process(Span<float> samples)
         {
             lock (_lock)
             {
@@ -160,20 +160,20 @@ namespace VoiceBox.DNR.DeepFilterNet
                 if (_processor is null)
                     throw new InvalidOperationException("DeepFilterNet processor is not initialized.");
 
-                int inputLen = buffer.Length;
+                int inputLen = samples.Length;
 
                 // 1) 输入 → 48k 工作区。
                 int work48kLen;
                 ReadOnlySpan<float> samples48k;
                 if (_needsResample)
                 {
-                    work48kLen = inputLen == 0 ? 0 : _upsampler!.Process(buffer, ref _work48k);
+                    work48kLen = inputLen == 0 ? 0 : _upsampler!.Process(samples, ref _work48k);
                     samples48k = _work48k.AsSpan(0, work48kLen);
                 }
                 else
                 {
                     work48kLen = inputLen;
-                    samples48k = buffer;
+                    samples48k = samples;
                 }
 
                 // 2) 48k 流式分帧降噪 → _denoised48k。
@@ -205,7 +205,7 @@ namespace VoiceBox.DNR.DeepFilterNet
 
                 // 4) 回写 (最多 inputLen)。
                 int toCopy = Math.Min(_pendingCount, inputLen);
-                if (toCopy > 0) DrainPending(buffer, toCopy);
+                if (toCopy > 0) DrainPending(samples, toCopy);
 
                 return toCopy;
             }

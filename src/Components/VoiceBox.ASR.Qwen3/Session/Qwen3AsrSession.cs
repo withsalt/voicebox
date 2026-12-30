@@ -109,12 +109,12 @@ internal sealed class Qwen3AsrSession : AsrSession
         return result;
     }
 
-    public override void FeedAudio(ReadOnlySpan<float> audio)
+    public override void FeedAudio(ReadOnlySpan<float> samples)
     {
-        if (State != Qwen3SessionState.Active || FailureException is not null || audio.IsEmpty) return;
-        var rented = ArrayPool<float>.Shared.Rent(audio.Length);
-        audio.CopyTo(rented);
-        var pooled = new PooledAudio(rented, audio.Length);
+        if (State != Qwen3SessionState.Active || FailureException is not null || samples.IsEmpty) return;
+        var rented = ArrayPool<float>.Shared.Rent(samples.Length);
+        samples.CopyTo(rented);
+        var pooled = new PooledAudio(rented, samples.Length);
         if (_audioChannel.Writer.TryWrite(pooled)) return;
         pooled.Dispose();
         OnFrameDropped();

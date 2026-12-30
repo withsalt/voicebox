@@ -127,7 +127,7 @@ namespace VoiceBox.DNR.DPDFNet
             return path;
         }
 
-        public int Process(Span<float> buffer)
+        public int Process(Span<float> samples)
         {
             lock (_lock)
             {
@@ -135,10 +135,10 @@ namespace VoiceBox.DNR.DPDFNet
                 if (_runner is null)
                     throw new InvalidOperationException("DPDFNet runner is not initialized.");
 
-                int inputLen = buffer.Length;
+                int inputLen = samples.Length;
 
                 // 1) 16k 流式分帧降噪 → _denoised16k。
-                int produced16k = ProcessFrames(buffer);
+                int produced16k = ProcessFrames(samples);
 
                 int outputOffset = 0;
                 if (_delaySkipRemaining > 0 && produced16k > 0)
@@ -155,7 +155,7 @@ namespace VoiceBox.DNR.DPDFNet
 
                 // 3) 回写 (最多 inputLen)。
                 int toCopy = Math.Min(_pendingCount, inputLen);
-                if (toCopy > 0) DrainPending(buffer, toCopy);
+                if (toCopy > 0) DrainPending(samples, toCopy);
 
                 return toCopy;
             }

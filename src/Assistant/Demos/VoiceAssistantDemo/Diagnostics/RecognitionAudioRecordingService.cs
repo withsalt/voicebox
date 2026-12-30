@@ -46,26 +46,26 @@ internal sealed class RecognitionAudioRecordingService : IStreamASRService
         return session;
     }
 
-    public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
+    public void FeedAudio(ReadOnlySpan<float> samples, string sessionId)
     {
         if (!_recordings.TryGetValue(sessionId, out Recording? recording))
         {
-            _provider.FeedAudio(sessionId, audioData);
+            _provider.FeedAudio(samples, sessionId);
             return;
         }
 
         lock (recording)
         {
-            _provider.FeedAudio(sessionId, audioData);
-            if (recording.Closed || audioData.IsEmpty)
+            _provider.FeedAudio(samples, sessionId);
+            if (recording.Closed || samples.IsEmpty)
                 return;
 
-            recording.ForwardedSamples += audioData.Length;
+            recording.ForwardedSamples += samples.Length;
             recording.FeedCalls++;
-            int take = Math.Min(audioData.Length, _maxSamples - recording.SavedSamples);
+            int take = Math.Min(samples.Length, _maxSamples - recording.SavedSamples);
             if (take > 0)
             {
-                recording.Chunks.Add(audioData[..take].ToArray());
+                recording.Chunks.Add(samples[..take].ToArray());
                 recording.SavedSamples += take;
             }
         }

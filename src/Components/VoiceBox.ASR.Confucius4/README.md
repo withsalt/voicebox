@@ -18,7 +18,7 @@ var consumer = Task.Run(async () =>
     await foreach (var result in results)
         Console.WriteLine(result.CommittedText);
 });
-asr.FeedAudio(session.SessionId, mono16kFloatSamples);
+asr.FeedAudio(mono16kFloatSamples, session.SessionId);
 var final = await asr.FinishSessionAsync(session.SessionId);
 await consumer;
 ```

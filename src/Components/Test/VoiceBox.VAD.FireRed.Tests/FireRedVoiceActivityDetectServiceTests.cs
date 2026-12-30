@@ -42,7 +42,7 @@ public sealed class FireRedVoiceActivityDetectServiceTests
     }
 
     [Fact]
-    public void Predict_400SampleWindowWith160Shift_EmitsStrictlyFrameShiftProbabilitySegments()
+    public void FeedAudio_400SampleWindowWith160Shift_EmitsStrictlyFrameShiftProbabilitySegments()
     {
         var runner = new SequenceFireRedRunner([0.1f, 0.2f, 0.9f, 0.9f]);
         using var vad = CreateVad(new FireRedVadOptions { SmoothWindowSize = 1, PadStartFrame = 1 }, runner);
@@ -53,25 +53,25 @@ public sealed class FireRedVoiceActivityDetectServiceTests
         const long origin = 1000;
         float[] chunk160 = new float[160];
 
-        vad.Predict(chunk160, new AudioSegment(1, origin, origin + 160));
+        vad.FeedAudio(chunk160, new AudioSegment(1, origin, origin + 160));
         Assert.Empty(probs);
 
-        vad.Predict(chunk160, new AudioSegment(1, origin + 160, origin + 320));
+        vad.FeedAudio(chunk160, new AudioSegment(1, origin + 160, origin + 320));
         Assert.Empty(probs);
 
-        vad.Predict(chunk160, new AudioSegment(1, origin + 320, origin + 480));
+        vad.FeedAudio(chunk160, new AudioSegment(1, origin + 320, origin + 480));
         Assert.Single(probs);
         Assert.Equal(1, probs[0].FrameIndex);
         Assert.Equal(new AudioSegment(1, origin, origin + FrameShift), probs[0].Segment);
         Assert.Equal(TimeSpan.FromMilliseconds(10), probs[0].FrameDuration);
 
-        vad.Predict(chunk160, new AudioSegment(1, origin + 480, origin + 640));
+        vad.FeedAudio(chunk160, new AudioSegment(1, origin + 480, origin + 640));
         Assert.Equal(2, probs.Count);
         Assert.Equal(new AudioSegment(1, origin + FrameShift, origin + 2 * FrameShift), probs[1].Segment);
     }
 
     [Fact]
-    public void Predict_PreSpeechPadding_DoesNotDoublePadWithPadStartFrameAndClampsAtPreviousEnd()
+    public void FeedAudio_PreSpeechPadding_DoesNotDoublePadWithPadStartFrameAndClampsAtPreviousEnd()
     {
         // Utterance 1: frames 51..58 speech, frames 59..60 silence -> ends at frame 60 (9600).
         // Utterance 2: frames 63..70 speech (gap of 2 silence frames = 320 samples), frames 71..72 silence -> ends at frame 72 (11520).
@@ -102,7 +102,7 @@ public sealed class FireRedVoiceActivityDetectServiceTests
         vadA.OnSpeechEnded += (_, e) => endedA.Add(e);
 
         int totalSamplesA = FrameLength + (probsA.Length - 1) * FrameShift;
-        vadA.Predict(new float[totalSamplesA], new AudioSegment(1, 0, totalSamplesA));
+        vadA.FeedAudio(new float[totalSamplesA], new AudioSegment(1, 0, totalSamplesA));
 
         Assert.Equal(2, startedA.Count);
         Assert.Equal(new AudioSegment(1, 4480, 9280), startedA[0].SpeechSegment);
@@ -137,14 +137,14 @@ public sealed class FireRedVoiceActivityDetectServiceTests
 
         var startedB = new List<AudioSegment>();
         vadB.OnSpeechStarted += (_, e) => startedB.Add(e.SpeechSegment);
-        vadB.Predict(new float[totalSamplesA], new AudioSegment(1, 0, totalSamplesA));
+        vadB.FeedAudio(new float[totalSamplesA], new AudioSegment(1, 0, totalSamplesA));
 
         Assert.Equal(2, startedB.Count);
         Assert.Equal(new AudioSegment(1, 7200, 9280), startedB[0]);
     }
 
     [Fact]
-    public void Predict_MaxSpeechFrameFollowedBySilence_DoesNotEmitGhostUtterance()
+    public void FeedAudio_MaxSpeechFrameFollowedBySilence_DoesNotEmitGhostUtterance()
     {
         // 4 speech frames hit MaxSpeechFrame=4 at frame 4 ([0, 640)); frames 5..8 are silence -> must NOT start a ghost utterance!
         float[] probs = [1f, 1f, 1f, 1f, 0f, 0f, 0f, 0f];
@@ -167,7 +167,7 @@ public sealed class FireRedVoiceActivityDetectServiceTests
         vad.OnSpeechEnded += (_, e) => ended.Add(e.SpeechSegment);
 
         int totalSamples = FrameLength + (probs.Length - 1) * FrameShift;
-        vad.Predict(new float[totalSamples], new AudioSegment(1, 0, totalSamples));
+        vad.FeedAudio(new float[totalSamples], new AudioSegment(1, 0, totalSamples));
 
         Assert.Single(started);
         Assert.Equal(new AudioSegment(1, 0, 160), started[0]);
@@ -176,7 +176,7 @@ public sealed class FireRedVoiceActivityDetectServiceTests
     }
 
     [Fact]
-    public void Predict_MaxSpeechFrameContinuousSpeechAndSingleFrameLimit_SplitsCleanlyWithoutLockup()
+    public void FeedAudio_MaxSpeechFrameContinuousSpeechAndSingleFrameLimit_SplitsCleanlyWithoutLockup()
     {
         // Continuous speech with MaxSpeechFrame = 1: frames 1..6 must emit 3 clean non-overlapping utterances instead of locking up.
         float[] probs = [1f, 1f, 1f, 1f, 1f, 1f];
@@ -199,7 +199,7 @@ public sealed class FireRedVoiceActivityDetectServiceTests
         vad.OnSpeechEnded += (_, e) => ended.Add(e.SpeechSegment);
 
         int totalSamples = FrameLength + (probs.Length - 1) * FrameShift;
-        vad.Predict(new float[totalSamples], new AudioSegment(1, 0, totalSamples));
+        vad.FeedAudio(new float[totalSamples], new AudioSegment(1, 0, totalSamples));
 
         Assert.Equal(3, started.Count);
         Assert.Equal(3, ended.Count);
@@ -209,7 +209,7 @@ public sealed class FireRedVoiceActivityDetectServiceTests
     }
 
     [Fact]
-    public void Predict_ProbabilityOnlyToSpeechTransition_PreservesUnifiedSmootherAndResetsSpeechStateOnDetach()
+    public void FeedAudio_ProbabilityOnlyToSpeechTransition_PreservesUnifiedSmootherAndResetsSpeechStateOnDetach()
     {
         // SmoothWindowSize = 5: first 5 frames = 1.0 (probability-only), frame 6 = 0.0 (speech attached).
         // Unified smoother must report 4/5 = 0.8f (IsSpeech = true), not 0.0f!
@@ -234,13 +234,13 @@ public sealed class FireRedVoiceActivityDetectServiceTests
 
         // First 5 frames: probability-only.
         int firstLen = FrameLength + 4 * FrameShift;
-        vad.Predict(new float[firstLen], new AudioSegment(1, 0, firstLen));
+        vad.FeedAudio(new float[firstLen], new AudioSegment(1, 0, firstLen));
         Assert.Equal(5, observedProbs.Count);
         Assert.Equal(1.0f, observedProbs[^1].SmoothedProbability, precision: 4);
 
         // Attach speech subscriber for frame 6 (raw prob = 0.0 -> smoothed = 0.8 >= 0.55 -> triggers speech!).
         vad.OnSpeechStarted += startHandler;
-        vad.Predict(new float[FrameShift], new AudioSegment(1, firstLen, firstLen + FrameShift));
+        vad.FeedAudio(new float[FrameShift], new AudioSegment(1, firstLen, firstLen + FrameShift));
         Assert.Equal(6, observedProbs.Count);
         Assert.Equal(0.8f, observedProbs[^1].SmoothedProbability, precision: 4);
         Assert.True(observedProbs[^1].IsSpeech);
@@ -248,15 +248,15 @@ public sealed class FireRedVoiceActivityDetectServiceTests
 
         // Detach speech while probability stays active (frame 7), then re-attach (frame 8) -> clean new SpeechStarted!
         vad.OnSpeechStarted -= startHandler;
-        vad.Predict(new float[FrameShift], new AudioSegment(1, firstLen + FrameShift, firstLen + 2 * FrameShift));
+        vad.FeedAudio(new float[FrameShift], new AudioSegment(1, firstLen + FrameShift, firstLen + 2 * FrameShift));
         vad.OnSpeechStarted += startHandler;
-        vad.Predict(new float[FrameShift], new AudioSegment(1, firstLen + 2 * FrameShift, firstLen + 3 * FrameShift));
+        vad.FeedAudio(new float[FrameShift], new AudioSegment(1, firstLen + 2 * FrameShift, firstLen + 3 * FrameShift));
         Assert.Equal(2, started.Count);
         Assert.Equal(new AudioSegment(1, 7 * FrameShift, 8 * FrameShift), started[1]);
     }
 
     [Fact]
-    public void Predict_ZeroSubscribersAfterUnsubscribeAndRunnerFailureAndReentrantControls_BehaveCorrectly()
+    public void FeedAudio_ZeroSubscribersAfterUnsubscribeAndRunnerFailureAndReentrantControls_BehaveCorrectly()
     {
         float[] probs = Enumerable.Repeat(1f, 20).ToArray();
         var runner = new SequenceFireRedRunner(probs);
@@ -277,18 +277,18 @@ public sealed class FireRedVoiceActivityDetectServiceTests
         EventHandler<VadProbabilityEventArgs> probHandler = (_, e) => probsSeen.Add(e.Segment);
         vad.OnProbability += probHandler;
 
-        Assert.Throws<InvalidOperationException>(() => vad.Predict(new float[FrameLength], new AudioSegment(1, 0, FrameLength)));
+        Assert.Throws<InvalidOperationException>(() => vad.FeedAudio(new float[FrameLength], new AudioSegment(1, 0, FrameLength)));
         Assert.Empty(probsSeen);
 
         // Retrying the exact same segment succeeds with exact origin=0.
         runner.ThrowNext = false;
-        vad.Predict(new float[FrameLength], new AudioSegment(1, 0, FrameLength));
+        vad.FeedAudio(new float[FrameLength], new AudioSegment(1, 0, FrameLength));
         Assert.Single(probsSeen);
         Assert.Equal(new AudioSegment(1, 0, FrameShift), probsSeen[0]);
 
         // Detaching all subscribers then feeding a gap resets cleanly instead of throwing.
         vad.OnProbability -= probHandler;
-        vad.Predict(new float[FrameShift], new AudioSegment(2, 5000, 5000 + FrameShift));
+        vad.FeedAudio(new float[FrameShift], new AudioSegment(2, 5000, 5000 + FrameShift));
         Assert.Equal(1, runner.ResetCount);
 
         // Reentrant Reset inside callback stops tail.
@@ -300,14 +300,14 @@ public sealed class FireRedVoiceActivityDetectServiceTests
         };
         vad.OnSpeaking += resetHandler;
         int len = FrameLength + 10 * FrameShift;
-        vad.Predict(new float[len], new AudioSegment(3, 0, len));
+        vad.FeedAudio(new float[len], new AudioSegment(3, 0, len));
         Assert.Equal(1, speakingCount);
         Assert.Equal(2, runner.ResetCount);
         vad.OnSpeaking -= resetHandler;
 
-        // Reentrant Predict throws Fail-Fast.
-        vad.OnSpeaking += (_, _) => vad.Predict(new float[FrameShift], new AudioSegment(4, FrameLength, FrameLength + FrameShift));
-        Assert.Throws<InvalidOperationException>(() => vad.Predict(new float[FrameLength], new AudioSegment(4, 0, FrameLength)));
+        // Reentrant FeedAudio throws Fail-Fast.
+        vad.OnSpeaking += (_, _) => vad.FeedAudio(new float[FrameShift], new AudioSegment(4, FrameLength, FrameLength + FrameShift));
+        Assert.Throws<InvalidOperationException>(() => vad.FeedAudio(new float[FrameLength], new AudioSegment(4, 0, FrameLength)));
     }
 
     private static FireRedVoiceActivityDetectService CreateVad(FireRedVadOptions options, IFireRedVadRunner runner)

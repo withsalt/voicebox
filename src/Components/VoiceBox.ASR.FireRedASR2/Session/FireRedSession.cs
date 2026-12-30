@@ -80,12 +80,12 @@ internal sealed class FireRedSession : AsrSession
         return Task.CompletedTask;
     }
 
-    public override void FeedAudio(ReadOnlySpan<float> audioData)
+    public override void FeedAudio(ReadOnlySpan<float> samples)
     {
-        if (State != FireRedSessionState.Active || FailureException is not null || audioData.IsEmpty) return;
-        var rented = ArrayPool<float>.Shared.Rent(audioData.Length);
-        audioData.CopyTo(rented);
-        var pooled = new PooledAudio(rented, audioData.Length);
+        if (State != FireRedSessionState.Active || FailureException is not null || samples.IsEmpty) return;
+        var rented = ArrayPool<float>.Shared.Rent(samples.Length);
+        samples.CopyTo(rented);
+        var pooled = new PooledAudio(rented, samples.Length);
         if (_audioChannel.Writer.TryWrite(pooled)) return;
         pooled.Dispose();
     }

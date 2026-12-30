@@ -317,7 +317,7 @@ public abstract class AsrSession : IDisposable, IAsyncDisposable
 
     protected abstract Task StartSessionAsync(CancellationToken ct);
 
-    public abstract void FeedAudio(ReadOnlySpan<float> audioData);
+    public abstract void FeedAudio(ReadOnlySpan<float> samples);
 
     protected abstract Task<AsrResult?> FinishSessionAsync();
 

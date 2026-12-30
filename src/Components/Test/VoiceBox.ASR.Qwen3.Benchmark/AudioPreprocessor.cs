@@ -3,8 +3,8 @@ using VoiceBox.AEC.DFSMN;
 using VoiceBox.AEC.DFSMN.Models;
 using VoiceBox.APM.WebRtc;
 using VoiceBox.APM.WebRtc.Models;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Onnx;
-using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.DNRService;
 using VoiceBox.DNR.DeepFilterNet;
 using VoiceBox.DNR.DeepFilterNet.Models;
@@ -177,14 +177,14 @@ namespace VoiceBox.ASR.Qwen3.Benchmark
             long nLong = n;
             float[] capture = (float[])input.Clone();
             float[] render = new float[n]; // 全零远端参考
-            var captureRange = new CaptureRange(epoch, 1, 1, 0, nLong, 0);
-            _aec.Process(capture, render, 1, SampleRate, in captureRange);
+            var captureSegment = new AudioSegment(epoch, 0, nLong);
+            _aec.Process(capture, render, in captureSegment);
 
             // 用零继续驱动, 把流水线里滞后的真实尾部排空。
             float[] flush = new float[AecFlushSamples];
             float[] flushRender = new float[AecFlushSamples];
-            var flushRange = new CaptureRange(epoch, 2, 2, nLong, checked(nLong + AecFlushSamples), 0);
-            _aec.Process(flush, flushRender, 1, SampleRate, in flushRange);
+            var flushSegment = new AudioSegment(epoch, nLong, checked(nLong + AecFlushSamples));
+            _aec.Process(flush, flushRender, in flushSegment);
 
             float[] acc = new float[checked(n + AecFlushSamples)];
             Array.Copy(capture, 0, acc, 0, n);
@@ -210,13 +210,13 @@ namespace VoiceBox.ASR.Qwen3.Benchmark
             long nLong = n;
             float[] capture = (float[])input.Clone();
             float[] render = new float[n]; // 全零远端参考
-            var captureRange = new CaptureRange(epoch, 1, 1, 0, nLong, 0);
-            _apm.Process(capture, render, 1, SampleRate, in captureRange);
+            var captureSegment = new AudioSegment(epoch, 0, nLong);
+            _apm.Process(capture, render, in captureSegment);
 
             float[] flush = new float[ApmFlushSamples];
             float[] flushRender = new float[ApmFlushSamples];
-            var flushRange = new CaptureRange(epoch, 2, 2, nLong, checked(nLong + ApmFlushSamples), 0);
-            _apm.Process(flush, flushRender, 1, SampleRate, in flushRange);
+            var flushSegment = new AudioSegment(epoch, nLong, checked(nLong + ApmFlushSamples));
+            _apm.Process(flush, flushRender, in flushSegment);
 
             float[] acc = new float[checked(n + ApmFlushSamples)];
             Array.Copy(capture, 0, acc, 0, n);

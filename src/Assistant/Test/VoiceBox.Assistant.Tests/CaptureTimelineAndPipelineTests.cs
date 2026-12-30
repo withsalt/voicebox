@@ -502,12 +502,12 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
         public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
 
-        public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+        public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
-            if (audioData.IsEmpty || MathF.Abs(audioData[0]) < 0.01f)
+            if (samples.IsEmpty || MathF.Abs(samples[0]) < 0.01f)
                 return;
 
-            float marker = audioData[0];
+            float marker = samples[0];
             if (MathF.Abs(marker - PauseOnSample) < 1e-4f)
             {
                 PausedInPredict.Set();
@@ -631,11 +631,11 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded { add { } remove { } }
         public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
 
-        public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+        public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
             lock (_gate)
-                RecordedChunks.Enqueue(audioData.ToArray());
-            Interlocked.Add(ref _recordedSamples, audioData.Length);
+                RecordedChunks.Enqueue(samples.ToArray());
+            Interlocked.Add(ref _recordedSamples, samples.Length);
         }
 
         public void Reset()
@@ -668,14 +668,14 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
         public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
 
-        public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+        public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
             const int window = 512;
             lock (_gate)
             {
-                for (int offset = 0; offset + window <= audioData.Length; offset += window)
+                for (int offset = 0; offset + window <= samples.Length; offset += window)
                 {
-                    ReadOnlySpan<float> slice = audioData.Slice(offset, window);
+                    ReadOnlySpan<float> slice = samples.Slice(offset, window);
                     bool voiced = MathF.Abs(slice[0]) > 0.01f;
                     if (!voiced)
                         continue;

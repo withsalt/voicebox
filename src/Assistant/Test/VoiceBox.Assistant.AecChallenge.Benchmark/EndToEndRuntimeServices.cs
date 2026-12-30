@@ -45,7 +45,7 @@ internal sealed class BootstrapThenRealVadService : IVoiceActivityDetectService
         Volatile.Write(ref _bootstrapArmed, 1);
     }
 
-    public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+    public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
     {
         if (segment.IsNonEmpty &&
             Volatile.Read(ref _bootstrapArmed) == 1 &&
@@ -58,7 +58,7 @@ internal sealed class BootstrapThenRealVadService : IVoiceActivityDetectService
             return;
         }
 
-        _inner.Predict(audioData, in segment);
+        _inner.FeedAudio(samples, in segment);
     }
 
     public void Reset()
@@ -96,10 +96,10 @@ internal sealed class BootstrapThenRealAsrService : IStreamASRService
         return _inner.StartSessionAsync(ct);
     }
 
-    public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
+    public void FeedAudio(ReadOnlySpan<float> samples, string sessionId)
     {
         if (!_bootstrapSessions.ContainsKey(sessionId))
-            _inner.FeedAudio(sessionId, audioData);
+            _inner.FeedAudio(samples, sessionId);
     }
 
     public IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, CancellationToken ct = default)

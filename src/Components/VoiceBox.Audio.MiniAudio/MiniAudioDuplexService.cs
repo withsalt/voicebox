@@ -5,6 +5,7 @@ using MiniAudioEx.Native;
 using Microsoft.Extensions.Options;
 using VoiceBox.Audio.MiniAudio.Backend;
 using VoiceBox.Audio.MiniAudio.Models;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AECService;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -497,7 +498,7 @@ public sealed class MiniAudioDuplexService : MiniAudioServiceBase, IAudioDuplexS
             {
                 try
                 {
-                    highPassFilter.Process(captureSamples, _options.Value.ChannelCount, _options.Value.SampleRate);
+                    highPassFilter.Process(captureSamples);
                 }
                 catch (Exception exception)
                 {
@@ -517,7 +518,8 @@ public sealed class MiniAudioDuplexService : MiniAudioServiceBase, IAudioDuplexS
             {
                 try
                 {
-                    captureProcessor.Process(captureSamples, outputSamples, _options.Value.ChannelCount, _options.Value.SampleRate, in captureRange);
+                    AudioSegment captureSegment = AudioSegment.From(in captureRange);
+                    captureProcessor.Process(captureSamples, outputSamples, in captureSegment);
                     captureProcessed = true;
                     processorDelaySamples = Math.Max(0, captureProcessor.DelaySamples);
                 }

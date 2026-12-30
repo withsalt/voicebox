@@ -18,12 +18,12 @@ public abstract class BaseASRService : IASRService, IAsyncDisposable
         return _sessions.StartAsync(CreateSession, ct);
     }
 
-    public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
+    public void FeedAudio(ReadOnlySpan<float> samples, string sessionId)
     {
-        if (string.IsNullOrWhiteSpace(sessionId) || audioData.IsEmpty)
+        if (string.IsNullOrWhiteSpace(sessionId) || samples.IsEmpty)
             return;
         if (_sessions.TryGet(sessionId, out var session))
-            session.FeedAudio(audioData);
+            session.FeedAudio(samples);
     }
 
     public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)

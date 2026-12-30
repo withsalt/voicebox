@@ -25,7 +25,7 @@ public sealed class FireRedVoiceActivityDetectService : IVoiceActivityDetectServ
     private readonly object _lock = new();
     private bool _disposed;
     private long _resetVersion;
-    private bool _inPredict;
+    private bool _inFeedAudio;
 
     // Timeline coordinates anchored at the first frame after construction or Reset().
     private bool _hasTimeline;
@@ -137,23 +137,23 @@ public sealed class FireRedVoiceActivityDetectService : IVoiceActivityDetectServ
         _preSpeechPaddingSamples = _options.PreSpeechPaddingMs > 0 ? (long)_options.SampleRate * _options.PreSpeechPaddingMs / 1000 : 0;
     }
 
-    public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+    public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
     {
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, nameof(FireRedVoiceActivityDetectService));
-            if (_inPredict)
-                throw new InvalidOperationException("Reentrant Predict() from inside a FireRed VAD callback is not supported.");
+            if (_inFeedAudio)
+                throw new InvalidOperationException("Reentrant FeedAudio() from inside a FireRed VAD callback is not supported.");
 
-            if (audioData.IsEmpty)
+            if (samples.IsEmpty)
             {
                 if (segment != default && (!segment.IsValid || segment.Length != 0))
-                    throw new ArgumentException($"Segment ({segment}) must be empty when audioData is empty.", nameof(segment));
+                    throw new ArgumentException($"Segment ({segment}) must be empty when samples is empty.", nameof(segment));
                 return;
             }
 
-            if (!segment.IsNonEmpty || segment.Length != audioData.Length)
-                throw new ArgumentException($"Segment ({segment}) must be valid and match audioData length ({audioData.Length}).", nameof(segment));
+            if (!segment.IsNonEmpty || segment.Length != samples.Length)
+                throw new ArgumentException($"Segment ({segment}) must be valid and match samples length ({samples.Length}).", nameof(segment));
 
             bool hasSpeechSubscribers = OnSpeaking is not null || OnSpeechStarted is not null || OnSpeechEnded is not null;
             bool hasProbabilitySubscribers = OnProbability is not null;
@@ -171,7 +171,7 @@ public sealed class FireRedVoiceActivityDetectService : IVoiceActivityDetectServ
             }
 
             // 1) Extract FBank features into temporary scratch without mutating remainder/timeline before inference succeeds.
-            int totalLen = _fbankRemainderLen + audioData.Length;
+            int totalLen = _fbankRemainderLen + samples.Length;
             float[] rented = ArrayPool<float>.Shared.Rent(totalLen);
             float[][] fbankFrames;
             int consumedSamples;
@@ -180,8 +180,8 @@ public sealed class FireRedVoiceActivityDetectService : IVoiceActivityDetectServ
             {
                 Span<float> combined = rented.AsSpan(0, totalLen);
                 _fbankRemainder.AsSpan(0, _fbankRemainderLen).CopyTo(combined);
-                for (int i = 0; i < audioData.Length; i++)
-                    combined[_fbankRemainderLen + i] = audioData[i] * 32768f;
+                for (int i = 0; i < samples.Length; i++)
+                    combined[_fbankRemainderLen + i] = samples[i] * 32768f;
 
                 fbankFrames = _fbank.Extract(combined, out consumedSamples);
                 remainderLen = totalLen - consumedSamples;
@@ -226,7 +226,7 @@ public sealed class FireRedVoiceActivityDetectService : IVoiceActivityDetectServ
 
                 // 4) Drive unified smoother and speech state machine frame by frame.
                 long resetVersion = _resetVersion;
-                _inPredict = true;
+                _inFeedAudio = true;
                 try
                 {
                     for (int i = 0; i < numFrames; i++)
@@ -260,7 +260,7 @@ public sealed class FireRedVoiceActivityDetectService : IVoiceActivityDetectServ
                         }
                     }
 
-                    // 5) Flush any remaining active speech frames produced in this Predict call.
+                    // 5) Flush any remaining active speech frames produced in this FeedAudio call.
                     bool speechStillSubscribed = OnSpeaking is not null || OnSpeechStarted is not null || OnSpeechEnded is not null;
                     if (!_disposed && _resetVersion == resetVersion && speechStillSubscribed && _isEmittingSpeech && _lastEmittedFrame < _extractedFrameCount)
                     {
@@ -275,7 +275,7 @@ public sealed class FireRedVoiceActivityDetectService : IVoiceActivityDetectServ
                 }
                 finally
                 {
-                    _inPredict = false;
+                    _inFeedAudio = false;
                 }
             }
             finally

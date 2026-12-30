@@ -336,7 +336,7 @@ public sealed class SpeakerEnrollmentTests
             Assert.True(collector.TryAcceptIdentityFrame(attemptId, in identity, renderActive: false, out _));
             CaptureRange sourceRange = identity.SourceRange;
             var segment = AudioSegment.From(in sourceRange);
-            vad.Predict(identity.Audio.Span, in segment);
+            vad.FeedAudio(identity.Audio.Span, in segment);
         }
 
         Assert.True(task.IsCompletedSuccessfully);
@@ -650,7 +650,7 @@ public sealed class SpeakerEnrollmentTests
             Assert.True(collector.TryAcceptIdentityFrame(idEarly, in identity, renderActive, out _));
             CaptureRange sourceRange = identity.SourceRange;
             var segment = AudioSegment.From(in sourceRange);
-            vad.Predict(identity.Audio.Span, in segment);
+            vad.FeedAudio(identity.Audio.Span, in segment);
         }
 
         SpeakerEnrollmentSegmentCollector.Capture captured = await earlyTask;
@@ -1182,9 +1182,9 @@ public sealed class SpeakerEnrollmentTests
         public event EventHandler<VadSpeechEventArgs>? OnSpeaking { add { } remove { } }
         public event EventHandler<VadProbabilityEventArgs>? OnProbability;
 
-        public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+        public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
-            if (audioData.IsEmpty)
+            if (samples.IsEmpty)
                 return;
 
             if (!_hasTimeline)
@@ -1199,13 +1199,13 @@ public sealed class SpeakerEnrollmentTests
                 if (segment.StreamEpoch != _streamEpoch || segment.StartSample != _expectedNextSample)
                 {
                     throw new InvalidOperationException(
-                        $"Non-contiguous Predict segment {segment}; expected epoch={_streamEpoch}, start={_expectedNextSample}.");
+                        $"Non-contiguous FeedAudio segment {segment}; expected epoch={_streamEpoch}, start={_expectedNextSample}.");
                 }
                 _expectedNextSample = segment.EndSampleExclusive;
             }
 
-            for (int i = 0; i < audioData.Length; i++)
-                _remainder.Add(audioData[i]);
+            for (int i = 0; i < samples.Length; i++)
+                _remainder.Add(samples[i]);
 
             int consumed = 0;
             while (_remainder.Count - consumed >= _frameLength)

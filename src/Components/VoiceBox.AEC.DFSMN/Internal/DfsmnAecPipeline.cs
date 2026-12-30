@@ -1,7 +1,7 @@
+using System.Diagnostics;
 using VoiceBox.AEC.DFSMN.Models;
-using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Models.Buffering;
-using VoiceBox.Core.Services.AudioService.Models;
+using VoiceBox.Core.Services.AcousticProcessing;
 
 namespace VoiceBox.AEC.DFSMN.Internal;
 
@@ -48,10 +48,10 @@ internal sealed class DfsmnAecPipeline : IDisposable
     private bool _unsupportedLogged;
     private bool _disposed;
     private bool _modelFreezeNextHop;
-    private CaptureRange _captureTimeline;
+    private AudioSegment _captureTimeline;
     private bool _hasCaptureTimeline;
-    private CaptureRange _lastInputRange;
-    private bool _hasLastInputRange;
+    private AudioSegment _lastInputSegment;
+    private bool _hasLastInputSegment;
     private long _windowStartSample;
     private bool _hasWindowStart;
     private AcousticProcessingMetrics _metrics;
@@ -133,59 +133,46 @@ internal sealed class DfsmnAecPipeline : IDisposable
     public int DelaySamples => _frameLength;
     public AcousticProcessingMetrics Metrics => _metrics;
 
-    public void Process(
-        Span<float> capture,
-        ReadOnlySpan<float> render,
-        uint channels,
-        uint sampleRate,
-        in CaptureRange captureRange,
-        IDfsmnPipelineObserver? observer = null)
+    public void Process(Span<float> capture, ReadOnlySpan<float> render, in AudioSegment segment, IDfsmnPipelineObserver? observer = null)
     {
         if (_disposed || capture.IsEmpty)
             return;
 
-        if (!captureRange.IsValid || captureRange.Length != capture.Length)
+        if (!segment.IsValid || segment.Length != capture.Length)
         {
-            throw new ArgumentException(
-                $"CaptureRange ({captureRange}) must be valid and match capture length ({capture.Length}).",
-                nameof(captureRange));
+            throw new ArgumentException($"AudioSegment ({segment}) must be valid and match capture length ({capture.Length}).", nameof(segment));
         }
 
-        if (channels != 1 || sampleRate != NativeSampleRate || render.Length < capture.Length)
+        if (render.Length < capture.Length)
         {
             if (!_unsupportedLogged)
             {
-                string msg = $"[DfsmnAecPipeline] Unsupported format: channels={channels}, sampleRate={sampleRate}, " +
-                    $"capture={capture.Length}, render={render.Length}. Passing through.";
-                System.Diagnostics.Debug.WriteLine(msg);
+                string msg = $"[DfsmnAecPipeline] Render span too short: capture={capture.Length}, render={render.Length}. Passing through.";
+                Debug.WriteLine(msg);
                 _unsupportedLogged = true;
             }
             return;
         }
 
-        // Check contiguity against _lastInputRange even when _captureFifo.Count == 0 so
+        // Check contiguity against _lastInputSegment even when _captureFifo.Count == 0 so
         // hop-aligned gaps/epoch switches always reset AEC, OLA windows, and downstream VAD.
-        if (_hasLastInputRange && !_lastInputRange.IsContiguousWith(in captureRange))
+        if (_hasLastInputSegment && !_lastInputSegment.IsContiguousWith(in segment))
         {
             Reset();
             observer?.OnTimelineReset();
         }
 
-        _lastInputRange = captureRange;
-        _hasLastInputRange = true;
+        _lastInputSegment = segment;
+        _hasLastInputSegment = true;
 
         if (!_hasCaptureTimeline)
         {
-            _captureTimeline = captureRange;
+            _captureTimeline = segment;
             _hasCaptureTimeline = true;
         }
         else
         {
-            _captureTimeline = _captureTimeline with
-            {
-                EndSequenceNumber = captureRange.EndSequenceNumber,
-                EndSampleExclusive = captureRange.EndSampleExclusive,
-            };
+            _captureTimeline = _captureTimeline with { EndSampleExclusive = segment.EndSampleExclusive };
         }
 
         _captureFifo.Write(capture);
@@ -197,14 +184,10 @@ internal sealed class DfsmnAecPipeline : IDisposable
             _renderFifo.Read(_renderHop);
             SanitizeInPlace(_captureHop);
             SanitizeInPlace(_renderHop);
-            CaptureRange hopRange = SliceRange(in _captureTimeline, 0, _hopLength);
-            ProcessHop(observer, in hopRange);
+            var hopSegment = new AudioSegment(_captureTimeline.StreamEpoch, _captureTimeline.StartSample, checked(_captureTimeline.StartSample + _hopLength));
+            ProcessHop(observer, in hopSegment);
 
-            _captureTimeline = _captureTimeline with
-            {
-                StartSample = checked(_captureTimeline.StartSample + _hopLength),
-                StartSequenceNumber = _captureTimeline.EndSequenceNumber,
-            };
+            _captureTimeline = _captureTimeline with { StartSample = checked(_captureTimeline.StartSample + _hopLength) };
             if (_captureTimeline.StartSample >= _captureTimeline.EndSampleExclusive)
             {
                 _captureTimeline = default;
@@ -226,8 +209,8 @@ internal sealed class DfsmnAecPipeline : IDisposable
         _renderFifo.Clear();
         _captureTimeline = default;
         _hasCaptureTimeline = false;
-        _lastInputRange = default;
-        _hasLastInputRange = false;
+        _lastInputSegment = default;
+        _hasLastInputSegment = false;
         _windowStartSample = 0;
         _hasWindowStart = false;
         _outputFifo.Clear();
@@ -254,7 +237,7 @@ internal sealed class DfsmnAecPipeline : IDisposable
         _maskRunner.Dispose();
     }
 
-    private void ProcessHop(IDfsmnPipelineObserver? observer, in CaptureRange captureRange)
+    private void ProcessHop(IDfsmnPipelineObserver? observer, in AudioSegment hopSegment)
     {
         _referenceDelay.Process(_renderHop, _delayedRenderHop);
 
@@ -264,7 +247,7 @@ internal sealed class DfsmnAecPipeline : IDisposable
 
         if (!_hasWindowStart)
         {
-            _windowStartSample = captureRange.StartSample;
+            _windowStartSample = hopSegment.StartSample;
             _hasWindowStart = true;
         }
 
@@ -276,7 +259,7 @@ internal sealed class DfsmnAecPipeline : IDisposable
 
         // MaskedStftProcessor emits the leading _hopLength samples of the current _frameLength window,
         // matching BufferedCaptureTimelineMapper's output coordinates after DelaySamples priming.
-        var outputHopSegment = new AudioSegment(captureRange.StreamEpoch, _windowStartSample, checked(_windowStartSample + _hopLength));
+        var outputHopSegment = new AudioSegment(hopSegment.StreamEpoch, _windowStartSample, checked(_windowStartSample + _hopLength));
         _windowStartSample = outputHopSegment.EndSampleExclusive;
 
         bool observeHops = observer?.ShouldObserveHops == true;
@@ -300,26 +283,13 @@ internal sealed class DfsmnAecPipeline : IDisposable
         _residualSuppressor?.Process(_echoHop, _processedHop, _protectionGate.ResidualGainFloor(envelope));
         ClipInPlace(_processedHop, _options.ClipLimit);
         _outputFifo.Write(_processedHop);
-        UpdateMetrics(captureRange.TimestampTicks);
+        UpdateMetrics();
 
         if (observeHops)
             observer!.OnHopProcessed(_vadProbability[0], in outputHopSegment);
     }
 
-    private static CaptureRange SliceRange(in CaptureRange sourceRange, int offset, int length)
-    {
-        long start = checked(sourceRange.StartSample + offset);
-        long end = checked(start + length);
-        return new CaptureRange(
-            sourceRange.StreamEpoch,
-            sourceRange.StartSequenceNumber,
-            sourceRange.EndSequenceNumber,
-            start,
-            end,
-            sourceRange.TimestampTicks);
-    }
-
-    private void UpdateMetrics(long observationTimestampTicks)
+    private void UpdateMetrics()
     {
         _metrics = new AcousticProcessingMetrics(
             HasEchoReturnLoss: false,
@@ -332,7 +302,7 @@ internal sealed class DfsmnAecPipeline : IDisposable
             DelayMedianMs: 0,
             HasResidualEchoLikelihood: true,
             ResidualEchoLikelihood: EstimateResidualEchoLikelihood(),
-            TimestampTicks: observationTimestampTicks > 0 ? observationTimestampTicks : System.Diagnostics.Stopwatch.GetTimestamp(),
+            TimestampTicks: Stopwatch.GetTimestamp(),
             HasProcessedCaptureRms: true,
             ProcessedCaptureRms: Rms(_processedHop),
             HasInputCaptureRms: true,

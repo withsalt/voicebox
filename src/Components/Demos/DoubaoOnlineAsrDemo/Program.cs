@@ -303,9 +303,9 @@ namespace DoubaoOnlineAsrDemo
             try
             {
                 bool ok = asrService.TryFeedAudio(
-                    sessionId,
                     _audioTrack,
                     in segment,
+                    sessionId,
                     out AudioReadStatus status,
                     out long skippedSamples,
                     skipPartialOverrun: true);
@@ -355,7 +355,7 @@ namespace DoubaoOnlineAsrDemo
                         var segment = new AudioSegment(1, _captureSampleOffset, _captureSampleOffset + produced);
                         _captureSampleOffset += produced;
                         _audioTrack.Write(processed, in segment);
-                        vadService.Predict(processed, in segment);
+                        vadService.FeedAudio(processed, in segment);
                     }
                 }
                 catch (Exception ex)

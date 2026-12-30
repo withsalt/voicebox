@@ -85,8 +85,8 @@ internal sealed class SeedAsrSession : AsrSession
             await _worker.StartAsync(ct).ConfigureAwait(false);
     }
 
-    public override void FeedAudio(ReadOnlySpan<float> audio)
-        => TryFeedAudio(audio);
+    public override void FeedAudio(ReadOnlySpan<float> samples)
+        => TryFeedAudio(samples);
 
     protected override async Task<AsrResult?> FinishSessionAsync()
     {

@@ -14,6 +14,7 @@ using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Speaker.Benchmark.Audio;
 using VoiceBox.Assistant.Speaker.Benchmark.Models;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.SpeakerService;
@@ -227,7 +228,8 @@ internal static class VoiceBoxSpeakerVerifierRunner
                 capturePos += len;
                 long ts = clock.GetTimestamp();
                 var range = new CaptureRange(streamEpoch, seq, seq, start, capturePos, ts);
-                apm.Process(afterAecBuf.AsSpan(0, len), renderBuf.AsSpan(0, len), channels: 1, sampleRate: SampleRate, in range);
+                AudioSegment segment = AudioSegment.From(in range);
+                apm.Process(afterAecBuf.AsSpan(0, len), renderBuf.AsSpan(0, len), in segment);
                 BufferedCaptureOutput mapped = timelineMapper.Map(in range, len, buffered: apmDelay > 0, apmDelay, hasDiscontinuity: false);
                 CaptureSignalTimeline rawTl = CaptureSignalTimeline.FromWholeBuffer(in range, len);
                 var duplexTl = new DuplexCaptureTimeline(rawTl, rawTl, mapped.Timeline);

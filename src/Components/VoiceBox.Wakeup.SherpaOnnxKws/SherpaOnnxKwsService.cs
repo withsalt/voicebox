@@ -155,18 +155,18 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws
             _logger.LogInformation("SherpaOnnxKws threshold updated to {Threshold}", threshold);
         }
 
-        public void FeedAudio(ReadOnlySpan<float> audioData)
+        public void FeedAudio(ReadOnlySpan<float> samples)
         {
-            if (audioData.IsEmpty) return;
+            if (samples.IsEmpty) return;
             if (!_isListening) return; // 快速路径
 
             // 拷贝出来, 避免在锁内长期持有外部的 Span
-            float[] rented = _arrayPool.Rent(audioData.Length);
+            float[] rented = _arrayPool.Rent(samples.Length);
             List<WakeupEventArgs>? pending = null;
             try
             {
-                audioData.CopyTo(rented.AsSpan(0, audioData.Length));
-                pending = ProcessAudio(rented.AsSpan(0, audioData.Length));
+                samples.CopyTo(rented.AsSpan(0, samples.Length));
+                pending = ProcessAudio(rented.AsSpan(0, samples.Length));
             }
             finally
             {

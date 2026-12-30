@@ -506,7 +506,8 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
                 _aecService.Reset();
             if (EnableAec)
             {
-                _aecService.Process(afterAec, renderCopy, Options.ChannelCount, Options.SampleRate, in range);
+                AudioSegment segment = AudioSegment.From(in range);
+                _aecService.Process(afterAec, renderCopy, in segment);
             }
             BufferedCaptureOutput captureOutput = _captureTimelineMapper.Map(
                 in range,

@@ -476,7 +476,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
     private sealed class FailingStartAsrService : IStreamASRService
     {
         public Task<SessionInfo> StartSessionAsync(CancellationToken ct = default) => throw new InvalidOperationException("Simulated ASR startup failure.");
-        public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData) { }
+        public void FeedAudio(ReadOnlySpan<float> samples, string sessionId) { }
         public async IAsyncEnumerable<AsrResult> GetStreamResultAsync(string sessionId, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default) { await Task.CompletedTask; yield break; }
         public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default) => Task.FromResult<AsrResult?>(null);
         public Task CancelSessionAsync(string sessionId, CancellationToken ct = default) => Task.CompletedTask;

@@ -850,7 +850,7 @@ public sealed class RecognitionPipelineConcurrencyTests
             return Task.FromResult(new SessionInfo(id));
         }
 
-        public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
+        public void FeedAudio(ReadOnlySpan<float> samples, string sessionId)
         {
             if (StringComparer.Ordinal.Equals(sessionId, ThrowOnFeedForSession))
                 throw new InvalidOperationException("Simulated audio feed failure.");
@@ -865,7 +865,7 @@ public sealed class RecognitionPipelineConcurrencyTests
                     _fedBySession.Add(sessionId, list);
                 }
 
-                list.Add(audioData.ToArray());
+                list.Add(samples.ToArray());
             }
         }
 

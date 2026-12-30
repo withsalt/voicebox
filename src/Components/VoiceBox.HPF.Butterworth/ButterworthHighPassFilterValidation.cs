@@ -18,19 +18,6 @@ internal static class ButterworthHighPassFilterValidation
         }
     }
 
-    public static void ValidateRuntimeFormat(uint sampleRate, uint channelCount, double cutoffFrequency)
-    {
-        ValidateSampleRate(sampleRate, nameof(sampleRate));
-        ValidateChannelCount(channelCount, nameof(channelCount));
-
-        if (cutoffFrequency >= sampleRate / 2.0)
-        {
-            throw new InvalidOperationException(
-                $"The configured cutoff frequency ({cutoffFrequency} Hz) must be below the " +
-                $"Nyquist frequency for the runtime sample rate ({sampleRate} Hz).");
-        }
-    }
-
     private static void ValidateSampleRate(uint sampleRate, string parameterName)
     {
         if (sampleRate is < MinimumSampleRate or > MaximumSampleRate)

@@ -16,13 +16,13 @@ public static class ASRServiceExtensions
     /// </summary>
     public static void FeedAudio(
         this IASRService service,
-        string sessionId,
         AudioTrack track,
         in AudioSegment segment,
+        string sessionId,
         long expectedGeneration = 0,
         int chunkSize = DefaultFeedChunkSize)
     {
-        if (!TryFeedAudio(service, sessionId, track, in segment, out AudioReadStatus status, out _, expectedGeneration, skipPartialOverrun: false, chunkSize))
+        if (!TryFeedAudio(service, track, in segment, sessionId, out AudioReadStatus status, out _, expectedGeneration, skipPartialOverrun: false, chunkSize))
             throw new InvalidOperationException($"AudioTrack 读取失败 ({segment}): {status}");
     }
 
@@ -33,14 +33,14 @@ public static class ASRServiceExtensions
     /// </summary>
     public static bool TryFeedAudio(
         this IASRService service,
-        string sessionId,
         AudioTrack track,
         in AudioSegment segment,
+        string sessionId,
         out AudioReadStatus status,
         long expectedGeneration = 0,
         bool skipPartialOverrun = false,
         int chunkSize = DefaultFeedChunkSize)
-        => TryFeedAudio(service, sessionId, track, in segment, out status, out _, expectedGeneration, skipPartialOverrun, chunkSize);
+        => TryFeedAudio(service, track, in segment, sessionId, out status, out _, expectedGeneration, skipPartialOverrun, chunkSize);
 
     /// <summary>
     /// Attempts to read <paramref name="segment"/> from <paramref name="track"/> in pooled chunks and feed it into
@@ -48,9 +48,9 @@ public static class ASRServiceExtensions
     /// </summary>
     public static bool TryFeedAudio(
         this IASRService service,
-        string sessionId,
         AudioTrack track,
         in AudioSegment segment,
+        string sessionId,
         out AudioReadStatus status,
         out long skippedSamples,
         long expectedGeneration = 0,
@@ -58,8 +58,8 @@ public static class ASRServiceExtensions
         int chunkSize = DefaultFeedChunkSize)
     {
         ArgumentNullException.ThrowIfNull(service);
-        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentNullException.ThrowIfNull(track);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentOutOfRangeException.ThrowIfNegative(expectedGeneration);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chunkSize);
 
@@ -109,7 +109,7 @@ public static class ASRServiceExtensions
                 if (boundGeneration == 0)
                     boundGeneration = observedGeneration;
 
-                service.FeedAudio(sessionId, scratch.AsSpan(0, read));
+                service.FeedAudio(scratch.AsSpan(0, read), sessionId);
                 cursor += read;
             }
 

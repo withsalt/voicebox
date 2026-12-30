@@ -68,13 +68,13 @@ public sealed class GRENetDNRService : IDigitalNoiseReductionService
         _delaySkipRemaining = DelaySamples;
     }
 
-    public int Process(Span<float> buffer)
+    public int Process(Span<float> samples)
     {
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            int inputLength = buffer.Length;
-            int produced = ProcessFrames(buffer);
+            int inputLength = samples.Length;
+            int produced = ProcessFrames(samples);
             int producedOffset = 0;
             if (_delaySkipRemaining > 0 && produced > 0)
             {
@@ -92,7 +92,7 @@ public sealed class GRENetDNRService : IDigitalNoiseReductionService
             int copied = Math.Min(inputLength, _pendingCount);
             if (copied > 0)
             {
-                DrainPending(buffer, copied);
+                DrainPending(samples, copied);
             }
 
             return copied;

@@ -31,7 +31,7 @@ public sealed class SileroVoiceActivityDetectServiceTests
     [InlineData(2001)]
     [InlineData(2500)]
     [InlineData(10000)]
-    public void Predict_LongAudioAcrossTwoSecondBoundary_EmitsExactContiguousSegments(int durationMs)
+    public void FeedAudio_LongAudioAcrossTwoSecondBoundary_EmitsExactContiguousSegments(int durationMs)
     {
         int totalSamples = durationMs * SampleRate / 1000;
         float[] input = Enumerable.Range(1, totalSamples).Select(static i => (float)i).ToArray();
@@ -42,7 +42,7 @@ public sealed class SileroVoiceActivityDetectServiceTests
         vad.OnSpeaking += (_, e) => chunks.Add(e.ChunkSegment);
         vad.OnProbability += (_, e) => probs.Add(e.Segment);
 
-        vad.Predict(input, new AudioSegment(1, 0, totalSamples));
+        vad.FeedAudio(input, new AudioSegment(1, 0, totalSamples));
 
         int expectedWindows = totalSamples / WindowSamples;
         Assert.Equal(expectedWindows, runner.Windows.Count);
@@ -62,7 +62,7 @@ public sealed class SileroVoiceActivityDetectServiceTests
     }
 
     [Fact]
-    public void Predict_LongAudioWithPreExistingRemainder_PreservesRemainderAndExactCoordinates()
+    public void FeedAudio_LongAudioWithPreExistingRemainder_PreservesRemainderAndExactCoordinates()
     {
         const int remainderLen = 300;
         const int burstLen = SampleRate * 2;
@@ -74,11 +74,11 @@ public sealed class SileroVoiceActivityDetectServiceTests
         var chunks = new List<AudioSegment>();
         vad.OnSpeaking += (_, e) => chunks.Add(e.ChunkSegment);
 
-        vad.Predict(remainder, new AudioSegment(2, 1000, 1000 + remainderLen));
+        vad.FeedAudio(remainder, new AudioSegment(2, 1000, 1000 + remainderLen));
         Assert.Empty(runner.Windows);
         Assert.Empty(chunks);
 
-        vad.Predict(burst, new AudioSegment(2, 1000 + remainderLen, 1000 + remainderLen + burstLen));
+        vad.FeedAudio(burst, new AudioSegment(2, 1000 + remainderLen, 1000 + remainderLen + burstLen));
 
         int expectedWindows = (remainderLen + burstLen) / WindowSamples;
         Assert.Equal(expectedWindows, runner.Windows.Count);
@@ -88,7 +88,7 @@ public sealed class SileroVoiceActivityDetectServiceTests
     }
 
     [Fact]
-    public void Predict_PreSpeechPaddingAndMaxSpeech_RespectsOriginAndPreviousUtteranceEnd()
+    public void FeedAudio_PreSpeechPaddingAndMaxSpeech_RespectsOriginAndPreviousUtteranceEnd()
     {
         // PreSpeechPaddingMs = 64ms -> 1024 samples (2 windows); MaxSpeechDurationMs = 96ms -> 1536 samples (3 windows).
         var runner = new SequenceSileroRunner([0f, 0f, 0f, 1f, 1f, 1f, 1f, 0f, 0f]);
@@ -103,7 +103,7 @@ public sealed class SileroVoiceActivityDetectServiceTests
 
         const long origin = 500;
         float[] input = new float[9 * WindowSamples];
-        vad.Predict(input, new AudioSegment(1, origin, origin + input.Length));
+        vad.FeedAudio(input, new AudioSegment(1, origin, origin + input.Length));
 
         // Window 3 (index 3, [origin+1536, origin+2048)) triggers speech with 1024-sample pre-pad -> [origin+512, origin+2048).
         // Length = 1536 == maxSpeechSamples, so it immediately emits SpeechEnded at origin+2048!
@@ -123,34 +123,34 @@ public sealed class SileroVoiceActivityDetectServiceTests
     }
 
     [Fact]
-    public void Predict_ZeroSubscribersThenSubscribe_AnchorsCleanlyAndEnforcesContiguity()
+    public void FeedAudio_ZeroSubscribersThenSubscribe_AnchorsCleanlyAndEnforcesContiguity()
     {
         var runner = new RecordingSileroRunner();
         using var vad = CreateVad(runner);
 
-        // Without subscribers, Predict returns early without anchoring timeline.
-        vad.Predict(new float[512], new AudioSegment(1, 0, 512));
+        // Without subscribers, FeedAudio returns early without anchoring timeline.
+        vad.FeedAudio(new float[512], new AudioSegment(1, 0, 512));
         Assert.Empty(runner.Windows);
 
         var chunks = new List<AudioSegment>();
         vad.OnSpeaking += (_, e) => chunks.Add(e.ChunkSegment);
 
         // Attaching later at non-contiguous offset 2000 anchors cleanly.
-        vad.Predict(new float[512], new AudioSegment(1, 2000, 2512));
+        vad.FeedAudio(new float[512], new AudioSegment(1, 2000, 2512));
         Assert.Single(chunks);
         Assert.Equal(new AudioSegment(1, 2000, 2512), chunks[0]);
 
         // Once anchored, a non-contiguous gap must fail fast until Reset().
-        Assert.Throws<InvalidOperationException>(() => vad.Predict(new float[512], new AudioSegment(1, 3000, 3512)));
+        Assert.Throws<InvalidOperationException>(() => vad.FeedAudio(new float[512], new AudioSegment(1, 3000, 3512)));
 
         vad.Reset();
-        vad.Predict(new float[512], new AudioSegment(1, 3000, 3512));
+        vad.FeedAudio(new float[512], new AudioSegment(1, 3000, 3512));
         Assert.Equal(2, chunks.Count);
         Assert.Equal(new AudioSegment(1, 3000, 3512), chunks[1]);
     }
 
     [Fact]
-    public void Predict_ReentrantResetInsideCallback_StopsProcessingRemainingTail()
+    public void FeedAudio_ReentrantResetInsideCallback_StopsProcessingRemainingTail()
     {
         float[] input = Enumerable.Repeat(0.5f, 40_000).ToArray();
         var runner = new RecordingSileroRunner();
@@ -162,7 +162,7 @@ public sealed class SileroVoiceActivityDetectServiceTests
                 vad.Reset();
         };
 
-        vad.Predict(input, new AudioSegment(1, 0, input.Length));
+        vad.FeedAudio(input, new AudioSegment(1, 0, input.Length));
 
         Assert.Equal(1, speakingCallbacks);
         Assert.Single(runner.Windows);
@@ -170,7 +170,7 @@ public sealed class SileroVoiceActivityDetectServiceTests
     }
 
     [Fact]
-    public void Predict_ReentrantDisposeInsideCallback_ExitsCleanlyWithoutProcessingTail()
+    public void FeedAudio_ReentrantDisposeInsideCallback_ExitsCleanlyWithoutProcessingTail()
     {
         float[] input = Enumerable.Repeat(0.5f, 40_000).ToArray();
         var runner = new RecordingSileroRunner();
@@ -182,14 +182,14 @@ public sealed class SileroVoiceActivityDetectServiceTests
                 vad.Dispose();
         };
 
-        vad.Predict(input, new AudioSegment(1, 0, input.Length));
+        vad.FeedAudio(input, new AudioSegment(1, 0, input.Length));
 
         Assert.Equal(1, speakingCallbacks);
         Assert.Single(runner.Windows);
     }
 
     [Fact]
-    public void Predict_8kHzAndSilenceTriggeredSpeechEnd_Uses256SampleWindows()
+    public void FeedAudio_8kHzAndSilenceTriggeredSpeechEnd_Uses256SampleWindows()
     {
         var runner = new SequenceSileroRunner([1f, 0f, 0f]);
         var options = Options.Create(new SileroVadOptions
@@ -207,7 +207,7 @@ public sealed class SileroVoiceActivityDetectServiceTests
         vad.OnSpeechStarted += (_, e) => started.Add(e.SpeechSegment);
         vad.OnSpeechEnded += (_, e) => ended.Add(e.SpeechSegment);
 
-        vad.Predict(new float[768], new AudioSegment(1, 0, 768));
+        vad.FeedAudio(new float[768], new AudioSegment(1, 0, 768));
 
         Assert.Single(started);
         Assert.Equal(new AudioSegment(1, 0, 256), started[0]);
@@ -216,30 +216,30 @@ public sealed class SileroVoiceActivityDetectServiceTests
     }
 
     [Fact]
-    public void Predict_UnsubscribeAllThenGap_ResetsCleanlyWithoutThrowing()
+    public void FeedAudio_UnsubscribeAllThenGap_ResetsCleanlyWithoutThrowing()
     {
         var runner = new RecordingSileroRunner();
         using var vad = CreateVad(runner);
         EventHandler<VadSpeechEventArgs> handler = (_, _) => { };
         vad.OnSpeaking += handler;
 
-        vad.Predict(new float[512], new AudioSegment(1, 0, 512));
+        vad.FeedAudio(new float[512], new AudioSegment(1, 0, 512));
         vad.OnSpeaking -= handler;
 
         // Zero subscribers with non-contiguous epoch/start must reset cleanly rather than throwing.
-        vad.Predict(new float[512], new AudioSegment(2, 1024, 1536));
+        vad.FeedAudio(new float[512], new AudioSegment(2, 1024, 1536));
         Assert.Single(runner.Windows);
         Assert.Equal(1, runner.ResetCount);
 
         var chunks = new List<AudioSegment>();
         vad.OnSpeaking += (_, e) => chunks.Add(e.ChunkSegment);
-        vad.Predict(new float[512], new AudioSegment(2, 2048, 2560));
+        vad.FeedAudio(new float[512], new AudioSegment(2, 2048, 2560));
         Assert.Single(chunks);
         Assert.Equal(new AudioSegment(2, 2048, 2560), chunks[0]);
     }
 
     [Fact]
-    public void Predict_SpeechDetachAndReattachWhileProbabilitySubscribed_ResetsOpenUtteranceCleanly()
+    public void FeedAudio_SpeechDetachAndReattachWhileProbabilitySubscribed_ResetsOpenUtteranceCleanly()
     {
         var runner = new RecordingSileroRunner();
         using var vad = CreateVad(runner, preSpeechPaddingMs: 0, maxSpeechDurationMs: 0);
@@ -249,30 +249,30 @@ public sealed class SileroVoiceActivityDetectServiceTests
         vad.OnProbability += (_, _) => { };
         vad.OnSpeechStarted += startHandler;
 
-        vad.Predict(new float[512], new AudioSegment(1, 0, 512));
+        vad.FeedAudio(new float[512], new AudioSegment(1, 0, 512));
         Assert.Single(started);
 
         // Detach speech while probability remains active; advance 2 windows.
         vad.OnSpeechStarted -= startHandler;
-        vad.Predict(new float[1024], new AudioSegment(1, 512, 1536));
+        vad.FeedAudio(new float[1024], new AudioSegment(1, 512, 1536));
 
         // Re-attach speech: must fire OnSpeechStarted for a clean new utterance starting at 1536.
         vad.OnSpeechStarted += startHandler;
-        vad.Predict(new float[512], new AudioSegment(1, 1536, 2048));
+        vad.FeedAudio(new float[512], new AudioSegment(1, 1536, 2048));
         Assert.Equal(2, started.Count);
         Assert.Equal(new AudioSegment(1, 1536, 2048), started[1]);
     }
 
     [Fact]
-    public void Predict_ReentrantPredictAndInvalidEmptySegment_ThrowFailFast()
+    public void FeedAudio_ReentrantFeedAudioAndInvalidEmptySegment_ThrowFailFast()
     {
         var runner = new RecordingSileroRunner();
         using var vad = CreateVad(runner);
 
-        Assert.Throws<ArgumentException>(() => vad.Predict(ReadOnlySpan<float>.Empty, new AudioSegment(-1, 500, 100)));
+        Assert.Throws<ArgumentException>(() => vad.FeedAudio(ReadOnlySpan<float>.Empty, new AudioSegment(-1, 500, 100)));
 
-        vad.OnSpeaking += (_, _) => vad.Predict(new float[512], new AudioSegment(1, 512, 1024));
-        Assert.Throws<InvalidOperationException>(() => vad.Predict(new float[512], new AudioSegment(1, 0, 512)));
+        vad.OnSpeaking += (_, _) => vad.FeedAudio(new float[512], new AudioSegment(1, 512, 1024));
+        Assert.Throws<InvalidOperationException>(() => vad.FeedAudio(new float[512], new AudioSegment(1, 0, 512)));
     }
 
     private static SileroVoiceActivityDetectService CreateVad(

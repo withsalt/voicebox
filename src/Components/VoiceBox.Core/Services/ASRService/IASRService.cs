@@ -6,7 +6,7 @@ namespace VoiceBox.Core.Services.ASRService
     {
         Task<SessionInfo> StartSessionAsync(CancellationToken ct = default);
 
-        void FeedAudio(string sessionId, ReadOnlySpan<float> audioData);
+        void FeedAudio(ReadOnlySpan<float> samples, string sessionId);
 
         /// <summary>
         /// Finishes recognition and releases the session. Fatal provider failures also

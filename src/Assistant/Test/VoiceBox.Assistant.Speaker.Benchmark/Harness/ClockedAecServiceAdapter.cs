@@ -1,6 +1,6 @@
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AECService;
-using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 
@@ -19,8 +19,8 @@ internal sealed class ClockedAecServiceAdapter : IAcousticEchoCancellationServic
 
     public int DelaySamples => _inner.DelaySamples;
 
-    public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate, in CaptureRange captureRange)
-        => _inner.Process(capture, render, channels, sampleRate, in captureRange);
+    public void Process(Span<float> capture, ReadOnlySpan<float> render, in AudioSegment segment)
+        => _inner.Process(capture, render, in segment);
 
     public void Reset() => _inner.Reset();
 

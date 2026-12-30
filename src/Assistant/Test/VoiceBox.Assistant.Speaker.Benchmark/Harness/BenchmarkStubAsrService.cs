@@ -13,7 +13,7 @@ internal sealed class BenchmarkStubAsrService : IStreamASRService
         return Task.FromResult(new SessionInfo($"e2e-asr-{Interlocked.Increment(ref _session)}"));
     }
 
-    public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
+    public void FeedAudio(ReadOnlySpan<float> samples, string sessionId)
     {
     }
 

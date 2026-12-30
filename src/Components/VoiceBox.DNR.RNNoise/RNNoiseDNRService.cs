@@ -92,7 +92,7 @@ namespace VoiceBox.DNR.RNNoise
             _delaySkipRemaining = _bypass ? 0 : RNNoiseAlgorithmicDelaySamples;
         }
 
-        public int Process(Span<float> buffer)
+        public int Process(Span<float> samples)
         {
             lock (_lock)
             {
@@ -101,20 +101,20 @@ namespace VoiceBox.DNR.RNNoise
                     throw new InvalidOperationException("Denoiser is not initialized.");
 
                 if (_bypass)
-                    return buffer.Length;
+                    return samples.Length;
 
-                int inputLen = buffer.Length;
+                int inputLen = samples.Length;
 
                 int work48kLen;
                 if (_needsResample)
                 {
-                    work48kLen = inputLen == 0 ? 0 : _upsampler!.Process(buffer, ref _work48k);
+                    work48kLen = inputLen == 0 ? 0 : _upsampler!.Process(samples, ref _work48k);
                 }
                 else
                 {
                     EnsureWorkCapacity(inputLen);
                     if (inputLen > 0)
-                        buffer.CopyTo(_work48k.AsSpan(0, inputLen));
+                        samples.CopyTo(_work48k.AsSpan(0, inputLen));
                     work48kLen = inputLen;
                 }
 
@@ -143,7 +143,7 @@ namespace VoiceBox.DNR.RNNoise
 
                 int toCopy = Math.Min(_pendingCount, inputLen);
                 if (toCopy > 0)
-                    DrainPending(buffer, toCopy);
+                    DrainPending(samples, toCopy);
 
                 return toCopy;
             }

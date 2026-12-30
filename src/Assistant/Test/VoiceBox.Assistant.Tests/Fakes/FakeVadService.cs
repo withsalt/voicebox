@@ -28,7 +28,7 @@ internal sealed class FakeVadService : IVoiceActivityDetectService
     public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
     public event EventHandler<VadProbabilityEventArgs>? OnProbability;
 
-    public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+    public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
     {
         Interlocked.Increment(ref _predictCount);
         if (!segment.IsNonEmpty)

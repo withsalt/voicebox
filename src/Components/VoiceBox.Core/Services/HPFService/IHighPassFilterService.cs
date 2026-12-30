@@ -9,12 +9,10 @@ namespace VoiceBox.Core.Services.HPFService
     public interface IHighPassFilterService : IDisposable
     {
         /// <summary>
-        /// 处理一帧音频。
+        /// 处理一帧音频（音频格式由服务构造配置决定）。
         /// </summary>
-        /// <param name="capture">近端(麦克风)采集信号；实现应<b>原地改写</b>为高通滤波后的结果。</param>
-        /// <param name="channels">声道数（交织排列）。</param>
-        /// <param name="sampleRate">采样率 (Hz)。</param>
-        void Process(Span<float> capture, uint channels, uint sampleRate);
+        /// <param name="samples">近端(麦克风)采集信号；实现应<b>原地改写</b>为高通滤波后的结果。</param>
+        void Process(Span<float> samples);
 
         /// <summary>
         /// 重置内部状态（滤波器延迟线）。应在音频流停止/重启时调用，不应与 <see cref="Process"/> 并发。

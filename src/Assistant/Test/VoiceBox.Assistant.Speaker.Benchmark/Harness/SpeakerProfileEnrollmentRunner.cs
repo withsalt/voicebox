@@ -7,6 +7,7 @@ using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.Speaker.Profiles;
 using VoiceBox.Assistant.Speaker.Benchmark.Audio;
 using VoiceBox.Assistant.Speaker.Benchmark.Models;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.SpeakerService;
 
@@ -277,17 +278,15 @@ internal static class SpeakerProfileEnrollmentRunner
         var renBuf = new float[FrameChunkSamples];
         int written = 0;
         long captureOffset = 0;
-        long sequence = 0;
 
         void ProcessChunk(ReadOnlySpan<float> micChunk, ReadOnlySpan<float> renChunk, ref int skippedDelay)
         {
             int len = micChunk.Length;
             micChunk.CopyTo(capBuf.AsSpan(0, len));
             renChunk.CopyTo(renBuf.AsSpan(0, len));
-            long seq = ++sequence;
-            var captureRange = new CaptureRange(1, seq, seq, captureOffset, captureOffset + len, 0);
+            var segment = new AudioSegment(1, captureOffset, captureOffset + len);
             captureOffset += len;
-            apm.Process(capBuf.AsSpan(0, len), renBuf.AsSpan(0, len), channels: 1, sampleRate: SampleRate, in captureRange);
+            apm.Process(capBuf.AsSpan(0, len), renBuf.AsSpan(0, len), in segment);
 
             int start = 0;
             if (skippedDelay < delay)

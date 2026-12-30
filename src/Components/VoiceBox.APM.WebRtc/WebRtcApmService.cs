@@ -2,9 +2,9 @@ using System.Diagnostics;
 using Microsoft.Extensions.Options;
 using VoiceBox.APM.WebRtc.Internal;
 using VoiceBox.APM.WebRtc.Models;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AECService;
-using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.APM.WebRtc
 {
@@ -39,7 +39,6 @@ namespace VoiceBox.APM.WebRtc
         private readonly float[] _renderBlock;
         private readonly float[] _captureBlock;
 
-        private bool _unsupportedLogged;
         private bool _errorLogged;
         private bool _disposed;
 
@@ -119,20 +118,9 @@ namespace VoiceBox.APM.WebRtc
         }
 
         /// <inheritdoc />
-        public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate, in CaptureRange captureRange)
+        public void Process(Span<float> capture, ReadOnlySpan<float> render, in AudioSegment segment)
         {
             if (_disposed || _handle == nint.Zero) return;
-
-            // 当前仅支持单声道；其它情况原样返回(直通)。
-            if (channels != 1 || _channels != 1)
-            {
-                if (!_unsupportedLogged)
-                {
-                    Debug.WriteLine("[WebRtcApmService] 仅支持单声道，已直通。");
-                    _unsupportedLogged = true;
-                }
-                return;
-            }
 
             // PortAudio Float32 已是 [-1,1]，与 APM 一致，直接送入。
             _renderFifo.Write(render);
@@ -284,7 +272,6 @@ namespace VoiceBox.APM.WebRtc
                 nint previous = _handle;
                 _handle = replacement;
                 ApmInterop.Destroy(previous);
-                _unsupportedLogged = false;
                 _errorLogged = false;
             }
         }

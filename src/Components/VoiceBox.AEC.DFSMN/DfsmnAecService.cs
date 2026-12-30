@@ -1,9 +1,9 @@
 using Microsoft.Extensions.Options;
 using VoiceBox.AEC.DFSMN.Internal;
 using VoiceBox.AEC.DFSMN.Models;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AECService;
-using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.AEC.DFSMN;
 
@@ -37,13 +37,13 @@ public sealed class DfsmnAecService : IAcousticEchoCancellationService, IAcousti
         _pipeline = new DfsmnAecPipeline(value, runner, mvn);
     }
 
-    public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate, in CaptureRange captureRange)
+    public void Process(Span<float> capture, ReadOnlySpan<float> render, in AudioSegment segment)
     {
         lock (_lock)
         {
             if (_disposed)
                 return;
-            _pipeline.Process(capture, render, channels, sampleRate, in captureRange);
+            _pipeline.Process(capture, render, in segment);
         }
     }
 

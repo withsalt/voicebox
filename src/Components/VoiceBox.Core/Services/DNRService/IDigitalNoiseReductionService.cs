@@ -17,10 +17,10 @@ namespace VoiceBox.Core.Services.DNRService
         int DelaySamples { get; }
 
         /// <summary>
-        /// Consumes all samples in <paramref name="buffer"/> and writes zero or more oldest
+        /// Consumes all samples in <paramref name="samples"/> and writes zero or more oldest
         /// source-backed output samples to its prefix.
         /// </summary>
-        int Process(Span<float> buffer);
+        int Process(Span<float> samples);
 
         /// <summary>
         /// Discards every buffered sample and all model/resampler state without producing output.

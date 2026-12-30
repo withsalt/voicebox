@@ -180,7 +180,7 @@ namespace VoiceBox.ASR.Qwen3.Benchmark
                 for (int offset = 0; offset < audio.Length; offset += feedChunk)
                 {
                     int len = Math.Min(feedChunk, audio.Length - offset);
-                    asr.FeedAudio(sessionId, audio.AsSpan(offset, len));
+                    asr.FeedAudio(audio.AsSpan(offset, len), sessionId);
                 }
 
                 var result = await asr.FinishSessionAsync(sessionId, ct).ConfigureAwait(false);

@@ -635,7 +635,7 @@ internal sealed class RecognitionSession
                 lockedGeneration = feedReader.TimelineGeneration;
 
             ReadOnlySpan<float> span = scratch.AsSpan(0, read);
-            provider.FeedAudio(sessionId, span);
+            provider.FeedAudio(span, sessionId);
 
             // Capture snapshot from L1-hot span right after feeding ASR so slow FinishSessionAsync
             // or multi-minute utterances are immune to ring wraparound without extra reader threads.

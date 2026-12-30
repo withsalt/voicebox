@@ -6,12 +6,12 @@ namespace VoiceBox.HPF.Butterworth;
 public sealed class ButterworthHighPassFilterOptions
 {
     /// <summary>
-    /// Gets or sets the initial sample rate in Hz. The default is 16000.
+    /// Gets or sets the sample rate in Hz. The default is 16000.
     /// </summary>
     public uint SampleRate { get; set; } = 16000;
 
     /// <summary>
-    /// Gets or sets the initial number of interleaved channels. The default is one.
+    /// Gets or sets the number of interleaved channels. The default is one.
     /// </summary>
     public uint ChannelCount { get; set; } = 1;
 

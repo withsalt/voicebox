@@ -34,7 +34,7 @@ public sealed class SileroVoiceActivityDetectService : IVoiceActivityDetectServi
     private int _silenceFrameCount;
     private long _frameCount;
     private long _resetVersion;
-    private bool _inPredict;
+    private bool _inFeedAudio;
 
     private ISileroVadRunner? _vadOnnxRunner;
     private bool _disposed;
@@ -101,23 +101,23 @@ public sealed class SileroVoiceActivityDetectService : IVoiceActivityDetectServi
         }
     }
 
-    public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+    public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
     {
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, nameof(SileroVoiceActivityDetectService));
-            if (_inPredict)
-                throw new InvalidOperationException("Reentrant Predict() from inside a Silero VAD callback is not supported.");
+            if (_inFeedAudio)
+                throw new InvalidOperationException("Reentrant FeedAudio() from inside a Silero VAD callback is not supported.");
 
-            if (audioData.IsEmpty)
+            if (samples.IsEmpty)
             {
                 if (segment != default && (!segment.IsValid || segment.Length != 0))
-                    throw new ArgumentException($"Segment ({segment}) must be empty when audioData is empty.", nameof(segment));
+                    throw new ArgumentException($"Segment ({segment}) must be empty when samples is empty.", nameof(segment));
                 return;
             }
 
-            if (!segment.IsNonEmpty || segment.Length != audioData.Length)
-                throw new ArgumentException($"Segment ({segment}) must be valid and match audioData length ({audioData.Length}).", nameof(segment));
+            if (!segment.IsNonEmpty || segment.Length != samples.Length)
+                throw new ArgumentException($"Segment ({segment}) must be valid and match samples length ({samples.Length}).", nameof(segment));
 
             bool hasSpeechSubscribers = OnSpeaking is not null || OnSpeechStarted is not null || OnSpeechEnded is not null;
             bool hasProbabilitySubscribers = OnProbability is not null;
@@ -144,17 +144,17 @@ public sealed class SileroVoiceActivityDetectService : IVoiceActivityDetectServi
 
             _expectedNextSample = segment.EndSampleExclusive;
             long resetVersion = _resetVersion;
-            _inPredict = true;
+            _inFeedAudio = true;
             try
             {
                 int offset = 0;
-                while (offset < audioData.Length)
+                while (offset < samples.Length)
                 {
                     if (_disposed || _resetVersion != resetVersion)
                         return;
 
-                    int toCopy = Math.Min(_windowSizeSample - _windowFill, audioData.Length - offset);
-                    audioData.Slice(offset, toCopy).CopyTo(_windowBuffer.AsSpan(_windowFill, toCopy));
+                    int toCopy = Math.Min(_windowSizeSample - _windowFill, samples.Length - offset);
+                    samples.Slice(offset, toCopy).CopyTo(_windowBuffer.AsSpan(_windowFill, toCopy));
                     _windowFill += toCopy;
                     offset += toCopy;
 
@@ -169,7 +169,7 @@ public sealed class SileroVoiceActivityDetectService : IVoiceActivityDetectServi
             }
             finally
             {
-                _inPredict = false;
+                _inFeedAudio = false;
             }
         }
     }

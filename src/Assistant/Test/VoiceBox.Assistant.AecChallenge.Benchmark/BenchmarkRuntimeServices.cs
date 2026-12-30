@@ -192,8 +192,8 @@ internal sealed class BenchmarkClockedAecService : IAcousticEchoCancellationServ
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
 
-    public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate, in CaptureRange captureRange)
-        => _inner.Process(capture, render, channels, sampleRate, in captureRange);
+    public void Process(Span<float> capture, ReadOnlySpan<float> render, in AudioSegment segment)
+        => _inner.Process(capture, render, in segment);
 
     public void Reset() => _inner.Reset();
 
@@ -239,7 +239,7 @@ internal sealed class BenchmarkVadService : IVoiceActivityDetectService
         Volatile.Write(ref _bootstrapArmed, 1);
     }
 
-    public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+    public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
     {
         if (segment.IsNonEmpty &&
             Volatile.Read(ref _bootstrapArmed) == 1 &&
@@ -274,7 +274,7 @@ internal sealed class BenchmarkAsrService : IStreamASRService
         return Task.FromResult(new SessionInfo(id));
     }
 
-    public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
+    public void FeedAudio(ReadOnlySpan<float> samples, string sessionId)
     {
     }
 

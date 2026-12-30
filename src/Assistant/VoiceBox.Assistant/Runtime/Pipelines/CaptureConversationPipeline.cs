@@ -18,7 +18,7 @@ using VoiceBox.Core.Services.VadService;
 namespace VoiceBox.Assistant.Runtime.Pipelines;
 
 /// <summary>
-/// Wakeup-gated capture conversation path and exclusive serialized owner of VAD Reset/Replay/Predict.
+/// Wakeup-gated capture conversation path and exclusive serialized owner of VAD Reset/Replay/FeedAudio.
 /// Queues zero-copy <see cref="AudioSegment"/> work descriptors referencing <see cref="AudioBuffer.Processed"/>
 /// so admission boundaries (WakeDetectorOnly, pending in-session wakeup, back-to-back wakeup, closed gate,
 /// playback suppression) stay strictly intact while eliminating all cross-thread PCM copies.
@@ -578,7 +578,7 @@ internal sealed class CaptureConversationPipeline
                         if (status != AudioReadStatus.Ok || read <= 0)
                             break;
 
-                        _vad.Predict(_readScratch.AsSpan(0, read), in chunk);
+                        _vad.FeedAudio(_readScratch.AsSpan(0, read), in chunk);
                     }
 
                     replayCompleted = _vadReader.NextSample == effectiveReplay.EndSampleExclusive;
@@ -677,10 +677,10 @@ internal sealed class CaptureConversationPipeline
         if (discontinuity)
             ResetVadForDiscontinuity();
 
-        bool predicted;
+        bool fed;
         if (_nearEnd is null)
         {
-            predicted = TryPredictSegment(in item, directAudio);
+            fed = TryFeedSegment(in item, directAudio);
         }
         else
         {
@@ -694,7 +694,7 @@ internal sealed class CaptureConversationPipeline
                 try
                 {
                     // DTD still owns authorization; VAD contributes onset/endpoint timing.
-                    predicted = TryPredictSegment(in item, directAudio);
+                    fed = TryFeedSegment(in item, directAudio);
                 }
                 finally
                 {
@@ -707,7 +707,7 @@ internal sealed class CaptureConversationPipeline
             }
         }
 
-        if (predicted)
+        if (fed)
         {
             _hasVadTimeline = true;
             _lastVadStreamEpoch = segment.StreamEpoch;
@@ -715,14 +715,14 @@ internal sealed class CaptureConversationPipeline
         }
     }
 
-    private bool TryPredictSegment(in DeferredLiveSegment item, ReadOnlySpan<float> directAudio)
+    private bool TryFeedSegment(in DeferredLiveSegment item, ReadOnlySpan<float> directAudio)
     {
         AudioSegment segment = item.Segment;
         try
         {
             if (!directAudio.IsEmpty)
             {
-                _vad.Predict(directAudio, in segment);
+                _vad.FeedAudio(directAudio, in segment);
                 return true;
             }
 
@@ -739,7 +739,7 @@ internal sealed class CaptureConversationPipeline
                     return false;
                 }
 
-                _vad.Predict(_readScratch.AsSpan(0, read), in sub);
+                _vad.FeedAudio(_readScratch.AsSpan(0, read), in sub);
                 cursor += chunkLen;
             }
 
@@ -747,7 +747,7 @@ internal sealed class CaptureConversationPipeline
         }
         catch
         {
-            // Keep VAD and pipeline timeline in lockstep if Predict fails after partially advancing internal state.
+            // Keep VAD and pipeline timeline in lockstep if FeedAudio fails after partially advancing internal state.
             if (!_runtime.IsStopping)
                 ResetVadForDiscontinuity();
             throw;

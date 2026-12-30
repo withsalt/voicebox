@@ -1,10 +1,9 @@
 using Microsoft.Extensions.Options;
 using VoiceBox.AEC.DFSMN.Internal;
 using VoiceBox.AEC.DFSMN.Models;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AECService;
-using VoiceBox.Core.Models.Buffering;
-using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;
 
@@ -13,7 +12,7 @@ namespace VoiceBox.AEC.DFSMN;
 /// <summary>
 /// Combined DFSMN AEC + near-end VAD service. One model invocation per ready hop produces
 /// both the AEC spectral mask and the near-end VAD probability, emitting timeline coordinates
-/// gated strictly to audio delivered to <see cref="Predict"/>.
+/// gated strictly to audio delivered to <see cref="FeedAudio"/>.
 /// </summary>
 public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcousticProcessingMetricsSource, IVoiceActivityDetectService, IDfsmnPipelineObserver
 {
@@ -31,10 +30,10 @@ public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcou
     private readonly List<NearendVadNotification> _notifications = [];
     private readonly List<HopDispatch> _dispatches = [];
 
-    private bool _hasPredictTimeline;
-    private long _predictEpoch;
-    private long _predictStartSample;
-    private long _predictExpectedNextSample;
+    private bool _hasFeedTimeline;
+    private long _feedEpoch;
+    private long _feedStartSample;
+    private long _feedExpectedNextSample;
 
     private long _resetVersion;
     private int _disposedFlag;
@@ -75,30 +74,30 @@ public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcou
 
     bool IDfsmnPipelineObserver.ShouldObserveHops => HasVadSubscribers();
 
-    public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate, in CaptureRange captureRange)
+    public void Process(Span<float> capture, ReadOnlySpan<float> render, in AudioSegment segment)
     {
         lock (_lock)
         {
             if (_disposedFlag != 0)
                 return;
 
-            _pipeline.Process(capture, render, channels, sampleRate, in captureRange, observer: this);
+            _pipeline.Process(capture, render, in segment, observer: this);
         }
     }
 
-    public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+    public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposedFlag) != 0, nameof(DfsmnAecVadService));
 
-        if (audioData.IsEmpty)
+        if (samples.IsEmpty)
         {
             if (segment != default && (!segment.IsValid || segment.Length != 0))
-                throw new ArgumentException($"Segment ({segment}) must be empty when audioData is empty.", nameof(segment));
+                throw new ArgumentException($"Segment ({segment}) must be empty when samples is empty.", nameof(segment));
             return;
         }
 
-        if (!segment.IsNonEmpty || segment.Length != audioData.Length)
-            throw new ArgumentException($"Segment ({segment}) must be valid and match audioData length ({audioData.Length}).", nameof(segment));
+        if (!segment.IsNonEmpty || segment.Length != samples.Length)
+            throw new ArgumentException($"Segment ({segment}) must be valid and match samples length ({samples.Length}).", nameof(segment));
 
         HopDispatch[]? dispatches = null;
         NearendVadNotification[]? notifications = null;
@@ -112,26 +111,26 @@ public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcou
             bool hasSpeechSubscribers = HasSpeechSubscribers();
             if (!hasProbabilitySubscribers && !hasSpeechSubscribers)
             {
-                if (_hasPredictTimeline || _observations.Count > 0)
+                if (_hasFeedTimeline || _observations.Count > 0)
                     ResetVadLocked();
                 return;
             }
 
-            if (_hasPredictTimeline && (segment.StreamEpoch != _predictEpoch || segment.StartSample != _predictExpectedNextSample))
+            if (_hasFeedTimeline && (segment.StreamEpoch != _feedEpoch || segment.StartSample != _feedExpectedNextSample))
             {
                 throw new InvalidOperationException(
-                    $"DFSMN VAD requires contiguous Predict() audio without Reset(). " +
-                    $"Expected epoch={_predictEpoch}, start={_predictExpectedNextSample}; got {segment}.");
+                    $"DFSMN VAD requires contiguous FeedAudio() audio without Reset(). " +
+                    $"Expected epoch={_feedEpoch}, start={_feedExpectedNextSample}; got {segment}.");
             }
 
-            if (!_hasPredictTimeline)
+            if (!_hasFeedTimeline)
             {
-                _hasPredictTimeline = true;
-                _predictEpoch = segment.StreamEpoch;
-                _predictStartSample = segment.StartSample;
+                _hasFeedTimeline = true;
+                _feedEpoch = segment.StreamEpoch;
+                _feedStartSample = segment.StartSample;
             }
 
-            _predictExpectedNextSample = segment.EndSampleExclusive;
+            _feedExpectedNextSample = segment.EndSampleExclusive;
             resetVersion = _resetVersion;
             _notifications.Clear();
             _dispatches.Clear();
@@ -147,9 +146,9 @@ public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcou
                 if (obsSegment.StreamEpoch > segment.StreamEpoch)
                     break;
 
-                // Discard observations produced before the current Predict window started (e.g., while suppressed
+                // Discard observations produced before the current FeedAudio window started (e.g., while suppressed
                 // or gated closed) so suppressed/overrun audio never bursts out on resumption.
-                if (obsSegment.StartSample < _predictStartSample)
+                if (obsSegment.StartSample < _feedStartSample)
                 {
                     _observations.TryDequeue(out _, out _, out _);
                     continue;
@@ -328,10 +327,10 @@ public sealed class DfsmnAecVadService : IAcousticEchoCancellationService, IAcou
     private void ResetVadLocked()
     {
         Volatile.Write(ref _resetVersion, _resetVersion + 1);
-        _hasPredictTimeline = false;
-        _predictEpoch = 0;
-        _predictStartSample = 0;
-        _predictExpectedNextSample = 0;
+        _hasFeedTimeline = false;
+        _feedEpoch = 0;
+        _feedStartSample = 0;
+        _feedExpectedNextSample = 0;
         _observations.Clear();
         _notifications.Clear();
         _dispatches.Clear();

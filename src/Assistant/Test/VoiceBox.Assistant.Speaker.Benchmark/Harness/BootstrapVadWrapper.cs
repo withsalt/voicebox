@@ -43,7 +43,7 @@ internal sealed class BootstrapVadWrapper : IVoiceActivityDetectService
         Volatile.Write(ref _bootstrapArmed, 1);
     }
 
-    public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+    public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
     {
         if (segment.IsNonEmpty &&
             Volatile.Read(ref _bootstrapArmed) == 1 &&
@@ -56,7 +56,7 @@ internal sealed class BootstrapVadWrapper : IVoiceActivityDetectService
             return;
         }
 
-        _inner.Predict(audioData, in segment);
+        _inner.FeedAudio(samples, in segment);
     }
 
     public void Reset()

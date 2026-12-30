@@ -1,9 +1,9 @@
 using Microsoft.Extensions.Options;
 using VoiceBox.AEC.DTLN.Internal;
 using VoiceBox.AEC.DTLN.Models;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AECService;
-using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.AEC.DTLN
 {
@@ -75,19 +75,17 @@ namespace VoiceBox.AEC.DTLN
             }
         }
 
-        public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate, in CaptureRange captureRange)
+        public void Process(Span<float> capture, ReadOnlySpan<float> render, in AudioSegment segment)
         {
             if (_disposed || capture.IsEmpty)
                 return;
 
-            if (channels != DtlnAecOptions.SupportedChannels ||
-                sampleRate != DtlnAecOptions.SupportedSampleRate ||
-                render.Length < capture.Length)
+            if (render.Length < capture.Length)
             {
                 if (!_unsupportedLogged)
                 {
                     System.Diagnostics.Debug.WriteLine(
-                        $"[DtlnAecService] Unsupported callback format: channels={channels}, sampleRate={sampleRate}, capture={capture.Length}, render={render.Length}. Passing through.");
+                        $"[DtlnAecService] Render span too short: capture={capture.Length}, render={render.Length}. Passing through.");
                     _unsupportedLogged = true;
                 }
                 return;

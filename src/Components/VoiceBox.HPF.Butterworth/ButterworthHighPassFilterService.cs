@@ -8,27 +8,23 @@ namespace VoiceBox.HPF.Butterworth;
 /// </summary>
 /// <remarks>
 /// The filter is implemented as cascaded RBJ biquads in transposed direct form II. Processing
-/// is allocation-free while the audio format remains unchanged. Instances are stateful and must
-/// not be processed, reset, or disposed concurrently.
+/// is allocation-free. Instances are stateful and must not be processed, reset, or disposed
+/// concurrently.
 /// </remarks>
 public sealed class ButterworthHighPassFilterService : IHighPassFilterService
 {
     private const double DenormalThreshold = 1e-300;
 
-    private readonly double _cutoffFrequency;
-    private readonly int _order;
+    private readonly int _channelCount;
+    private readonly int _sectionCount;
 
-    private uint _sampleRate;
-    private uint _channelCount;
-    private int _sectionCount;
-
-    private double[] _b0 = Array.Empty<double>();
-    private double[] _b1 = Array.Empty<double>();
-    private double[] _b2 = Array.Empty<double>();
-    private double[] _a1 = Array.Empty<double>();
-    private double[] _a2 = Array.Empty<double>();
-    private double[] _z1 = Array.Empty<double>();
-    private double[] _z2 = Array.Empty<double>();
+    private readonly double[] _b0;
+    private readonly double[] _b1;
+    private readonly double[] _b2;
+    private readonly double[] _a1;
+    private readonly double[] _a2;
+    private readonly double[] _z1;
+    private readonly double[] _z2;
 
     private bool _disposed;
 
@@ -43,34 +39,51 @@ public sealed class ButterworthHighPassFilterService : IHighPassFilterService
             ?? throw new ArgumentException("High-pass filter options cannot be null.", nameof(options));
         value.Validate();
 
-        _cutoffFrequency = value.CutoffFrequency;
-        _order = value.Order;
-        Configure(value.SampleRate, value.ChannelCount);
+        _sectionCount = value.Order / 2;
+        _channelCount = checked((int)value.ChannelCount);
+        _b0 = new double[_sectionCount];
+        _b1 = new double[_sectionCount];
+        _b2 = new double[_sectionCount];
+        _a1 = new double[_sectionCount];
+        _a2 = new double[_sectionCount];
+        int stateLength = checked(_sectionCount * _channelCount);
+        _z1 = new double[stateLength];
+        _z2 = new double[stateLength];
+
+        double angularCutoff = 2.0 * Math.PI * value.CutoffFrequency / value.SampleRate;
+        double cosine = Math.Cos(angularCutoff);
+        double sine = Math.Sin(angularCutoff);
+
+        for (int section = 0; section < _sectionCount; section++)
+        {
+            double q = 1.0 / (2.0 * Math.Cos(Math.PI * (2.0 * section + 1.0) / (2.0 * value.Order)));
+            double alpha = sine / (2.0 * q);
+            double a0 = 1.0 + alpha;
+
+            _b0[section] = ((1.0 + cosine) / 2.0) / a0;
+            _b1[section] = -(1.0 + cosine) / a0;
+            _b2[section] = ((1.0 + cosine) / 2.0) / a0;
+            _a1[section] = (-2.0 * cosine) / a0;
+            _a2[section] = (1.0 - alpha) / a0;
+        }
     }
 
     /// <inheritdoc />
-    public void Process(Span<float> capture, uint channels, uint sampleRate)
+    public void Process(Span<float> samples)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ButterworthHighPassFilterValidation.ValidateRuntimeFormat(sampleRate, channels, _cutoffFrequency);
 
-        int channelCount = checked((int)channels);
-        if (capture.Length % channelCount != 0)
+        if (samples.Length % _channelCount != 0)
         {
-            throw new ArgumentException("The sample count must be divisible by the number of interleaved channels.", nameof(capture));
+            throw new ArgumentException("The sample count must be divisible by the number of interleaved channels.", nameof(samples));
         }
 
-        if (capture.IsEmpty)
+        if (samples.IsEmpty)
         {
             return;
         }
 
-        if (channels != _channelCount || sampleRate != _sampleRate)
-        {
-            Configure(sampleRate, channels);
-        }
-
-        int frameCount = capture.Length / channelCount;
+        int frameCount = samples.Length / _channelCount;
         for (int section = 0; section < _sectionCount; section++)
         {
             double b0 = _b0[section];
@@ -78,21 +91,21 @@ public sealed class ButterworthHighPassFilterService : IHighPassFilterService
             double b2 = _b2[section];
             double a1 = _a1[section];
             double a2 = _a2[section];
-            int stateOffset = section * channelCount;
+            int stateOffset = section * _channelCount;
 
-            for (int channel = 0; channel < channelCount; channel++)
+            for (int channel = 0; channel < _channelCount; channel++)
             {
                 double z1 = _z1[stateOffset + channel];
                 double z2 = _z2[stateOffset + channel];
 
                 for (int frame = 0; frame < frameCount; frame++)
                 {
-                    int sampleIndex = frame * channelCount + channel;
-                    double input = capture[sampleIndex];
+                    int sampleIndex = frame * _channelCount + channel;
+                    double input = samples[sampleIndex];
                     double output = b0 * input + z1;
                     z1 = b1 * input - a1 * output + z2;
                     z2 = b2 * input - a2 * output;
-                    capture[sampleIndex] = (float)output;
+                    samples[sampleIndex] = (float)output;
                 }
 
                 _z1[stateOffset + channel] = ClearDenormal(z1);
@@ -113,54 +126,6 @@ public sealed class ButterworthHighPassFilterService : IHighPassFilterService
     public void Dispose()
     {
         _disposed = true;
-    }
-
-    private void Configure(uint sampleRate, uint channels)
-    {
-        int sectionCount = _order / 2;
-        int channelCount = checked((int)channels);
-
-        if (_b0.Length != sectionCount)
-        {
-            _b0 = new double[sectionCount];
-            _b1 = new double[sectionCount];
-            _b2 = new double[sectionCount];
-            _a1 = new double[sectionCount];
-            _a2 = new double[sectionCount];
-        }
-
-        int stateLength = checked(sectionCount * channelCount);
-        if (_z1.Length != stateLength)
-        {
-            _z1 = new double[stateLength];
-            _z2 = new double[stateLength];
-        }
-        else
-        {
-            Array.Clear(_z1);
-            Array.Clear(_z2);
-        }
-
-        double angularCutoff = 2.0 * Math.PI * _cutoffFrequency / sampleRate;
-        double cosine = Math.Cos(angularCutoff);
-        double sine = Math.Sin(angularCutoff);
-
-        for (int section = 0; section < sectionCount; section++)
-        {
-            double q = 1.0 / (2.0 * Math.Cos(Math.PI * (2.0 * section + 1.0) / (2.0 * _order)));
-            double alpha = sine / (2.0 * q);
-            double a0 = 1.0 + alpha;
-
-            _b0[section] = ((1.0 + cosine) / 2.0) / a0;
-            _b1[section] = -(1.0 + cosine) / a0;
-            _b2[section] = ((1.0 + cosine) / 2.0) / a0;
-            _a1[section] = (-2.0 * cosine) / a0;
-            _a2[section] = (1.0 - alpha) / a0;
-        }
-
-        _sectionCount = sectionCount;
-        _sampleRate = sampleRate;
-        _channelCount = channels;
     }
 
     private static double ClearDenormal(double value)

@@ -224,7 +224,7 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
                 {
                     CaptureRange sourceRange = identity.SourceRange;
                     var segment = AudioSegment.From(in sourceRange);
-                    _vad.Predict(identity.Audio.Span, in segment);
+                    _vad.FeedAudio(identity.Audio.Span, in segment);
                 }
                 finally { _predictingAttemptId = 0; }
             }

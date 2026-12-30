@@ -178,7 +178,7 @@ internal static class Program
                     if (currentSession is { } session)
                     {
                         AudioSegment chunk = e.ChunkSegment;
-                        asrService.FeedAudio(session.Id, audioTrack, in chunk);
+                        asrService.FeedAudio(audioTrack, in chunk, session.Id);
                     }
                 }
             }
@@ -211,7 +211,7 @@ internal static class Program
                     var segment = new AudioSegment(1, captureSampleOffset, captureSampleOffset + produced);
                     captureSampleOffset += produced;
                     audioTrack.Write(processed, in segment);
-                    vadService.Predict(processed, in segment);
+                    vadService.FeedAudio(processed, in segment);
                 }
             }
             catch (Exception ex)

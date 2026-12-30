@@ -21,7 +21,7 @@ namespace VoiceBox.Core.Services.WakeupService
         /// </remarks>
         void SetThreshold(float threshold) => throw new NotSupportedException("Dynamic wakeup threshold is not supported by this service.");
 
-        void FeedAudio(ReadOnlySpan<float> audioData);
+        void FeedAudio(ReadOnlySpan<float> samples);
 
         bool IsListening { get; }
     }

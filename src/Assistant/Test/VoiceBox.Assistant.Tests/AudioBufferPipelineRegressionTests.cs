@@ -1007,7 +1007,7 @@ public sealed class AudioBufferPipelineRegressionTests
         public Task<SessionInfo> StartSessionAsync(CancellationToken ct = default)
             => Task.FromResult(new SessionInfo($"rec-{Interlocked.Increment(ref _nextId)}"));
 
-        public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
+        public void FeedAudio(ReadOnlySpan<float> samples, string sessionId)
         {
             OnFeedAudio?.Invoke(sessionId);
             lock (_lock)
@@ -1017,8 +1017,8 @@ public sealed class AudioBufferPipelineRegressionTests
                     list = [];
                     _samplesBySession[sessionId] = list;
                 }
-                for (int i = 0; i < audioData.Length; i++)
-                    list.Add(audioData[i]);
+                for (int i = 0; i < samples.Length; i++)
+                    list.Add(samples[i]);
             }
         }
 
@@ -1065,7 +1065,7 @@ public sealed class AudioBufferPipelineRegressionTests
 
         public Task<SessionInfo> StartSessionAsync(CancellationToken ct = default) => Task.FromResult(new SessionInfo("block-1"));
 
-        public void FeedAudio(string sessionId, ReadOnlySpan<float> audioData)
+        public void FeedAudio(ReadOnlySpan<float> samples, string sessionId)
         {
             if (Interlocked.Increment(ref _calls) == 1)
             {
@@ -1103,10 +1103,10 @@ public sealed class AudioBufferPipelineRegressionTests
         public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded { add { } remove { } }
         public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
 
-        public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+        public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
             if (_hasTimeline && (segment.StreamEpoch != _streamEpoch || segment.StartSample != _expectedNextSample))
-                throw new InvalidOperationException("Non-contiguous Predict.");
+                throw new InvalidOperationException("Non-contiguous FeedAudio.");
 
             _hasTimeline = true;
             _streamEpoch = segment.StreamEpoch;
@@ -1149,7 +1149,7 @@ public sealed class AudioBufferPipelineRegressionTests
         public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded { add { } remove { } }
         public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
 
-        public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+        public void FeedAudio(ReadOnlySpan<float> samples, in AudioSegment segment)
         {
             lock (_sync)
                 _segments.Add(segment);

@@ -117,22 +117,22 @@ namespace VoiceBox.Wakeup.OpenWakeWord
             _logger.LogInformation("OpenWakeWord threshold updated to {Threshold} for {Count} wakeword(s)", threshold, _detectors.Length);
         }
 
-        public void FeedAudio(ReadOnlySpan<float> audioData)
+        public void FeedAudio(ReadOnlySpan<float> samples)
         {
-            if (audioData.IsEmpty) return;
+            if (samples.IsEmpty) return;
 
             // 快速路径: 不在监听状态时直接返回, 避免无谓的内存/扫描开销。
             // 注意此处的 IsListening 是一次性快照, 若与 Stop/Start 竞争则最差代价只是一次空跑。
             if (!_isListening) return;
 
-            float[] rented = _arrayPool.Rent(audioData.Length);
+            float[] rented = _arrayPool.Rent(samples.Length);
             List<WakeupEventArgs>? pendingSnapshot = null;
             try
             {
-                var scaled = rented.AsSpan(0, audioData.Length);
-                for (int i = 0; i < audioData.Length; i++)
+                var scaled = rented.AsSpan(0, samples.Length);
+                for (int i = 0; i < samples.Length; i++)
                 {
-                    float v = audioData[i] * Int16ScaleFactor;
+                    float v = samples[i] * Int16ScaleFactor;
                     if (v > 32767f) v = 32767f;
                     else if (v < -32768f) v = -32768f;
                     scaled[i] = v;
