@@ -11,6 +11,7 @@ using VoiceBox.Assistant.Modules.Recognition.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 
 namespace VoiceBox.Assistant.Runtime.Control.Engine;
 
@@ -336,25 +337,25 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                     : TurnAuthorizationStatus.NotRequired;
                 if (deps.Logger.IsEnabled(LogLevel.Debug))
                     deps.Logger.LogDebug("VAD 监听到用户说话: turnId={TurnId}, 直接进入 Listening 并启动 ASR。", decision.TurnId);
-                StartListeningTurn(decision.TurnId, startAuth, clearCandidates: true, initialAudio: null, admissionEpoch, utteranceId);
+                StartListeningTurn(decision.TurnId, startAuth, clearCandidates: true, AudioSegment.Empty, admissionEpoch, utteranceId);
                 return;
         }
     }
 
     private void DrainSpeechIngressAudio(long maxUtteranceId)
     {
-        while (deps.SpeechIngress.TryReadAdmittedAudio(maxUtteranceId, out float[] audio))
-            HandleSpeakingChunk(audio);
+        while (deps.SpeechIngress.TryReadAdmittedSegment(maxUtteranceId, out AudioSegment segment))
+            HandleSpeakingSegment(in segment);
     }
 
-    private void HandleSpeakingChunk(float[] audio)
+    private void HandleSpeakingSegment(in AudioSegment segment)
     {
-        if (audio.Length == 0 || deps.NearEnd?.HasActiveCapture == true)
+        if (!segment.IsNonEmpty || deps.NearEnd?.HasActiveCapture == true)
             return;
         if (IgnoreDuringPlaybackStartupGuard("OnSpeaking"))
             return;
 
-        BargeInSpeakerGateStatus speakerStatus = deps.SpeakerGate.Evaluate(audio);
+        BargeInSpeakerGateStatus speakerStatus = deps.SpeakerGate.Evaluate(in segment);
         bool singleTalkVerdictReady = false;
         BargeInSpeakerGateStatus singleTalkStatus = BargeInSpeakerGateStatus.Pending;
         SpeakerVerificationStatus singleTalkDeniedStatus = SpeakerVerificationStatus.Unavailable;
@@ -370,7 +371,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         }
 
         TurnState state = engine.CurrentState;
-        if (deps.Candidates.TryObserveCandidateAudio(audio, speakerStatus, state.NextTurnOrdinal, out SpeakingDecision decision))
+        if (deps.Candidates.TryObserveCandidateSegment(in segment, speakerStatus, state.NextTurnOrdinal, out SpeakingDecision decision))
         {
             switch (decision.Kind)
             {
@@ -395,9 +396,9 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                         return;
                     }
 
-                    List<float[]> initialAudio = deps.Candidates.TakePendingAudioAndClear();
+                    AudioSegment initialSegment = deps.Candidates.TakePendingSegmentAndClear();
                     TurnAuthorizationStatus startAuth = preResolved ?? EnsureSingleTalkCandidate(wakeupReplayAuthorized: false);
-                    StartListeningTurn(decision.TurnId, startAuth, clearCandidates: false, initialAudio, _currentAdmissionEpoch, _currentUtteranceId);
+                    StartListeningTurn(decision.TurnId, startAuth, clearCandidates: false, initialSegment, _currentAdmissionEpoch, _currentUtteranceId);
                     return;
 
                 case SpeakingDecisionKind.ConfirmedBargeIn when decision.OldState == AssistantState.Thinking:
@@ -412,7 +413,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         {
             if (!(singleTalkVerdictReady && singleTalkStatus != BargeInSpeakerGateStatus.Match))
             {
-                if (!deps.Recognition.TryFeedAudio(state.TurnId, audio))
+                if (!deps.Recognition.TryAdvanceAudio(state.TurnId, in segment))
                     ReportRecognitionQueueOverflow(state.TurnId);
             }
         }
@@ -561,7 +562,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         long turnId,
         TurnAuthorizationStatus authorization,
         bool clearCandidates,
-        IReadOnlyList<float[]>? initialAudio,
+        AudioSegment initialSegment,
         long admissionEpoch,
         long utteranceId)
     {
@@ -578,7 +579,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             _skipSingleTalkForWakeupReplay = false;
         }
 
-        RecognitionSession? session = engine.StartRecognitionTurn(turnId, initialAudio);
+        RecognitionSession? session = engine.StartRecognitionTurn(turnId, initialSegment);
         if (session is not null && speakerResolved)
             _ = deps.SpeechIngress.AttachDirectSession(session, admissionEpoch, utteranceId);
     }

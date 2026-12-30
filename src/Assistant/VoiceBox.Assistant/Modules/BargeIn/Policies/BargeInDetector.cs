@@ -1,30 +1,35 @@
 using VoiceBox.Assistant.Modules.BargeIn.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Policies;
 
 /// <summary>
-/// 维护 Idle 监听候选与 Thinking 打断候选的音频累积及确认门槛。
+/// 维护 Idle 监听候选与 Thinking 打断候选的 <see cref="AudioSegment"/> 区间累积及能量确认门槛。
+/// 音频本身保留在共享 <see cref="AudioTrack"/>，本类零音频拷贝并使用 O(1) 摊还头部裁剪 + double SIMD 能量计算。
 /// Speaking 阶段打断由 RenderAware DTD 与 NearEndCoordinator 独立授权，不经此类。
 /// </summary>
 internal sealed class BargeInDetector
 {
     private const int DefaultMaxPendingDurationSeconds = 30;
     private const long FallbackMaxPendingSamples = 16000L * DefaultMaxPendingDurationSeconds;
+    private const int PeriodicDriftRefreshInterval = 256;
 
-    private readonly Queue<PendingChunk> _pendingAudio = new();
+    private readonly AudioTrack _processedTrack;
     private readonly int _sampleRate;
     private readonly int _channels;
     private readonly long _baseMaxPendingSamples;
     private long _maxPendingSamples;
     private long _minSamples;
     private float _minRms;
-    private long _samples;
+    private AudioSegment _candidateSegment;
+    private long _candidateTrackGeneration;
     private double _energy;
-    private int _headOffset;
+    private int _incrementalTrimCount;
     private bool _confirmationMet;
 
-    public BargeInDetector(int minDurationMs, float minRms, int sampleRate, int channels, long maxPendingSamples = 0)
+    public BargeInDetector(AudioTrack processedTrack, int minDurationMs, float minRms, int sampleRate, int channels, long maxPendingSamples = 0)
     {
+        _processedTrack = processedTrack ?? throw new ArgumentNullException(nameof(processedTrack));
         _sampleRate = sampleRate;
         _channels = channels;
         _baseMaxPendingSamples = maxPendingSamples > 0
@@ -39,7 +44,7 @@ internal sealed class BargeInDetector
 
     public bool IsConfirmationMet => _confirmationMet;
 
-    public long CandidateSamples => _samples;
+    public long CandidateSamples => _candidateSegment.Length;
 
     public long InterruptedTurnId { get; private set; }
 
@@ -51,31 +56,82 @@ internal sealed class BargeInDetector
         InterruptedTurnId = interruptedTurnId;
     }
 
-    public bool AddAudio(ReadOnlySpan<float> audio)
+    public bool AddSegment(in AudioSegment segment)
     {
-        if (!IsCandidateActive || audio.IsEmpty)
+        if (!IsCandidateActive || !segment.IsNonEmpty)
             return false;
 
-        if (audio.Length >= _maxPendingSamples)
+        // Cleanly reset candidate accumulation on stream epoch change or non-contiguous gap (either direction)
+        // rather than throwing or bridging holes.
+        if (_candidateSegment.IsNonEmpty &&
+            (segment.StreamEpoch != _candidateSegment.StreamEpoch ||
+             segment.StartSample > _candidateSegment.EndSampleExclusive ||
+             segment.EndSampleExclusive < _candidateSegment.StartSample))
         {
-            _pendingAudio.Clear();
-            _samples = 0;
-            _energy = 0;
-            _headOffset = 0;
-            int keep = (int)_maxPendingSamples;
-            audio = audio.Slice(audio.Length - keep, keep);
+            ResetAccumulation();
         }
 
-        double chunkEnergy = ComputeEnergy(audio);
-        _pendingAudio.Enqueue(new PendingChunk(audio.ToArray(), chunkEnergy));
-        _energy += chunkEnergy;
-        _samples += audio.Length;
-        TrimToMaxPendingSamples();
+        if (segment.Length >= _maxPendingSamples)
+        {
+            var tail = new AudioSegment(segment.StreamEpoch, segment.EndSampleExclusive - _maxPendingSamples, segment.EndSampleExclusive);
+            RecomputeClampedSegmentEnergy(in tail, resetConfirmationOnChange: true);
+        }
+        else if (!_candidateSegment.IsNonEmpty)
+        {
+            AudioTrackBounds bounds = _processedTrack.GetBounds();
+            if (bounds.HasData &&
+                bounds.StreamEpoch == segment.StreamEpoch &&
+                _processedTrack.TryComputeEnergy(in segment, bounds.TimelineGeneration, out double chunkEnergy, out AudioReadStatus status) &&
+                status == AudioReadStatus.Ok)
+            {
+                _candidateSegment = segment;
+                _candidateTrackGeneration = bounds.TimelineGeneration;
+                _energy = chunkEnergy;
+                _incrementalTrimCount = 0;
+            }
+            else
+            {
+                RecomputeClampedSegmentEnergy(in segment, resetConfirmationOnChange: true);
+            }
+        }
+        else if (segment.StartSample < _candidateSegment.StartSample)
+        {
+            // Rare out-of-order prefix overlap (guaranteed contiguous/overlapping by gap check above).
+            var merged = new AudioSegment(segment.StreamEpoch, segment.StartSample, Math.Max(_candidateSegment.EndSampleExclusive, segment.EndSampleExclusive));
+            if (merged.Length > _maxPendingSamples)
+                merged = new AudioSegment(merged.StreamEpoch, merged.EndSampleExclusive - _maxPendingSamples, merged.EndSampleExclusive);
+            RecomputeClampedSegmentEnergy(in merged, resetConfirmationOnChange: true);
+        }
+        else if (segment.EndSampleExclusive > _candidateSegment.EndSampleExclusive)
+        {
+            long extensionStart = Math.Max(segment.StartSample, _candidateSegment.EndSampleExclusive);
+            var extension = new AudioSegment(segment.StreamEpoch, extensionStart, segment.EndSampleExclusive);
+            if (_processedTrack.TryComputeEnergy(in extension, _candidateTrackGeneration, out double addedEnergy, out AudioReadStatus status) &&
+                status == AudioReadStatus.Ok)
+            {
+                _candidateSegment = new AudioSegment(segment.StreamEpoch, _candidateSegment.StartSample, segment.EndSampleExclusive);
+                _energy += addedEnergy;
+                TrimHeadToMaxPendingSamples();
+            }
+            else if (status is AudioReadStatus.Discontinuity or AudioReadStatus.EpochChanged)
+            {
+                // Timeline generation shifted: never splice old-generation prefix with the new generation.
+                ResetAccumulation();
+                RecomputeClampedSegmentEnergy(in segment, resetConfirmationOnChange: true);
+            }
+            else
+            {
+                var merged = new AudioSegment(segment.StreamEpoch, _candidateSegment.StartSample, segment.EndSampleExclusive);
+                if (merged.Length > _maxPendingSamples)
+                    merged = new AudioSegment(merged.StreamEpoch, merged.EndSampleExclusive - _maxPendingSamples, merged.EndSampleExclusive);
+                RecomputeClampedSegmentEnergy(in merged, resetConfirmationOnChange: true);
+            }
+        }
 
         if (_confirmationMet)
             return true;
 
-        if (_samples >= _minSamples && ComputeRms() >= _minRms)
+        if (_candidateSegment.Length >= _minSamples && ComputeRms() >= _minRms)
         {
             _confirmationMet = true;
             return true;
@@ -84,45 +140,46 @@ internal sealed class BargeInDetector
         return false;
     }
 
-    public List<float[]> TakePendingAudioAndClear()
+    public AudioSegment TakePendingSegmentAndClear()
     {
-        if (_pendingAudio.Count == 0)
-        {
-            Clear();
-            return [];
-        }
-
-        var chunks = new List<float[]>(_pendingAudio.Count);
-        bool first = true;
-        while (_pendingAudio.TryDequeue(out PendingChunk chunk))
-        {
-            if (first && _headOffset > 0)
-            {
-                chunks.Add(chunk.Samples.AsSpan(_headOffset).ToArray());
-            }
-            else
-            {
-                chunks.Add(chunk.Samples);
-            }
-            first = false;
-        }
-
+        AudioSegment pending = _candidateSegment;
+        long trackGeneration = _candidateTrackGeneration;
         Clear();
-        return chunks;
+
+        if (!pending.IsNonEmpty)
+            return AudioSegment.Empty;
+
+        AudioTrackBounds bounds = _processedTrack.GetBounds();
+        if (!bounds.HasData ||
+            bounds.StreamEpoch != pending.StreamEpoch ||
+            (trackGeneration != 0 && bounds.TimelineGeneration != trackGeneration) ||
+            pending.EndSampleExclusive > bounds.EndSampleExclusive)
+        {
+            return AudioSegment.Empty;
+        }
+
+        return pending.StartSample < bounds.RetainedStartSample
+            ? pending.ClampStart(bounds.RetainedStartSample)
+            : pending;
     }
 
     public void Clear()
     {
-        _pendingAudio.Clear();
+        ResetAccumulation();
         IsCandidateActive = false;
-        _samples = 0;
-        _energy = 0;
-        _headOffset = 0;
-        _confirmationMet = false;
         InterruptedTurnId = 0;
     }
 
-    public double ComputeRms() => _samples <= 0 ? 0 : Math.Sqrt(Math.Max(0, _energy) / _samples);
+    public double ComputeRms() => _candidateSegment.Length <= 0 ? 0 : Math.Sqrt(Math.Max(0, _energy) / _candidateSegment.Length);
+
+    private void ResetAccumulation()
+    {
+        _candidateSegment = AudioSegment.Empty;
+        _candidateTrackGeneration = 0;
+        _energy = 0;
+        _incrementalTrimCount = 0;
+        _confirmationMet = false;
+    }
 
     private void ApplySettings(BargeInConfirmationSettings settings)
     {
@@ -131,47 +188,64 @@ internal sealed class BargeInDetector
         _minRms = settings.MinRms;
     }
 
-    private void TrimToMaxPendingSamples()
+    private void TrimHeadToMaxPendingSamples()
     {
-        long excess = _samples - _maxPendingSamples;
-        while (excess > 0 && _pendingAudio.Count > 0)
-        {
-            PendingChunk head = _pendingAudio.Peek();
-            int available = head.Samples.Length - _headOffset;
-            if (available <= excess)
-            {
-                _ = _pendingAudio.Dequeue();
-                double removedEnergy = _headOffset == 0 ? head.Energy : ComputeEnergy(head.Samples.AsSpan(_headOffset, available));
-                _energy = Math.Max(0, _energy - removedEnergy);
-                _samples -= available;
-                excess -= available;
-                _headOffset = 0;
-            }
-            else
-            {
-                int trim = (int)excess;
-                double removedEnergy = ComputeEnergy(head.Samples.AsSpan(_headOffset, trim));
-                _energy = Math.Max(0, _energy - removedEnergy);
-                _samples -= trim;
-                _headOffset += trim;
-                excess = 0;
-            }
-        }
+        if (_candidateSegment.Length <= _maxPendingSamples)
+            return;
 
-        if (_samples <= 0)
-            _energy = 0;
+        long oldStart = _candidateSegment.StartSample;
+        long newStart = _candidateSegment.EndSampleExclusive - _maxPendingSamples;
+        var trimmedHead = new AudioSegment(_candidateSegment.StreamEpoch, oldStart, newStart);
+        _candidateSegment = new AudioSegment(_candidateSegment.StreamEpoch, newStart, _candidateSegment.EndSampleExclusive);
+
+        // Amortized O(1) sliding energy subtraction with periodic exact refresh to prevent unbounded ulp drift.
+        if (++_incrementalTrimCount < PeriodicDriftRefreshInterval &&
+            _processedTrack.TryComputeEnergy(in trimmedHead, _candidateTrackGeneration, out double removedEnergy, out AudioReadStatus status) &&
+            status == AudioReadStatus.Ok)
+        {
+            _energy = Math.Max(0.0, _energy - removedEnergy);
+        }
+        else
+        {
+            _incrementalTrimCount = 0;
+            RecomputeClampedSegmentEnergy(in _candidateSegment, resetConfirmationOnChange: false);
+        }
     }
 
-    private static double ComputeEnergy(ReadOnlySpan<float> audio)
+    private void RecomputeClampedSegmentEnergy(in AudioSegment requested, bool resetConfirmationOnChange)
     {
-        double energy = 0;
-        for (int i = 0; i < audio.Length; i++)
+        AudioTrackBounds bounds = _processedTrack.GetBounds();
+        if (!bounds.HasData || bounds.StreamEpoch != requested.StreamEpoch)
         {
-            float sample = audio[i];
-            energy += (double)sample * sample;
+            ResetAccumulation();
+            return;
         }
-        return energy;
-    }
 
-    private readonly record struct PendingChunk(float[] Samples, double Energy);
+        long start = Math.Max(requested.StartSample, bounds.RetainedStartSample);
+        long end = Math.Min(requested.EndSampleExclusive, bounds.EndSampleExclusive);
+        if (end <= start)
+        {
+            ResetAccumulation();
+            return;
+        }
+
+        var clamped = new AudioSegment(requested.StreamEpoch, start, end);
+        if (_processedTrack.TryComputeEnergy(in clamped, bounds.TimelineGeneration, out double energy, out AudioReadStatus status) &&
+            status == AudioReadStatus.Ok)
+        {
+            bool lostAudioOrGeneration =
+                clamped != requested ||
+                (_candidateTrackGeneration != 0 && _candidateTrackGeneration != bounds.TimelineGeneration);
+            _candidateSegment = clamped;
+            _candidateTrackGeneration = bounds.TimelineGeneration;
+            _energy = energy;
+            _incrementalTrimCount = 0;
+            if (resetConfirmationOnChange || lostAudioOrGeneration)
+                _confirmationMet = false;
+        }
+        else
+        {
+            ResetAccumulation();
+        }
+    }
 }

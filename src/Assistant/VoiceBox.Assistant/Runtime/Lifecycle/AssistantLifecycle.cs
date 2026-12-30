@@ -15,6 +15,7 @@ using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
+using VoiceBox.Assistant.Realtime.Buffering;
 using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Engine;
@@ -179,7 +180,11 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
             try { await runtime.Mailbox.WaitForCompletionAsync().ConfigureAwait(false); } catch { }
             try { await runtime.Playback.StopAsync().ConfigureAwait(false); } catch { }
             await RollbackStartedModulesAsync(runtime).ConfigureAwait(false);
+            string? abandonedSession = runtime.Engine.TakeAbandonedAsrSession();
+            if (abandonedSession is not null)
+                try { await runtime.Engine.CleanupAbandonedAsrSessionAsync(abandonedSession).ConfigureAwait(false); } catch { }
             await _tasks.WaitForCompletionAsync().ConfigureAwait(false);
+            runtime.AudioBuffer.Reset();
 
             bool stateChanged;
             AssistantState oldState;
@@ -512,11 +517,13 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
 
         DetachSubscriptions(runtime);
         await StopModulesAsync(runtime).ConfigureAwait(false);
-        await _tasks.WaitForCompletionAsync().ConfigureAwait(false);
 
         string? abandonedSession = runtime.Engine.TakeAbandonedAsrSession();
         if (abandonedSession is not null)
             try { await runtime.Engine.CleanupAbandonedAsrSessionAsync(abandonedSession).ConfigureAwait(false); } catch { }
+
+        await _tasks.WaitForCompletionAsync().ConfigureAwait(false);
+        runtime.AudioBuffer.Reset();
 
         // _stopping stays latched at 1 after detaching _runCts so concurrent IsStopping readers never regress to false.
         _runToken = new CancellationToken(canceled: true);
@@ -742,6 +749,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
     internal sealed class RuntimeBindings
     {
         public required ControlMailbox Mailbox { get; init; }
+        public required AudioBuffer AudioBuffer { get; init; }
         public required TurnEngine Engine { get; init; }
         public required TurnSlots TurnSlots { get; init; }
         public required AssistantEventPublisher Events { get; init; }
@@ -751,9 +759,9 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
         public required IVoiceActivityDetectService TurnBoundary { get; init; }
         public required ProcessedCaptureFrameHandler OnProcessedCapture { get; init; }
         public required DuplexAudioFrameHandler OnDuplexFrame { get; init; }
-        public required EventHandler<EventArgs> OnSpeechStarted { get; init; }
-        public required EventHandler<VADEventArgs> OnSpeaking { get; init; }
-        public required EventHandler<VADEventArgs> OnSpeechEnded { get; init; }
+        public required EventHandler<VadSpeechEventArgs> OnSpeechStarted { get; init; }
+        public required EventHandler<VadSpeechEventArgs> OnSpeaking { get; init; }
+        public required EventHandler<VadSpeechEventArgs> OnSpeechEnded { get; init; }
         public required SpeechBoundaryIngress SpeechIngress { get; init; }
         public required RecognitionPipeline Recognition { get; init; }
         public required VadSpeakerGate SpeakerGate { get; init; }

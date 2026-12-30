@@ -8,6 +8,7 @@ using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Adapters;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.WakeupService;
 using VoiceBox.Core.Services.WakeupService.Models;
@@ -17,8 +18,8 @@ namespace VoiceBox.Assistant.Modules.Wakeup.Controllers;
 /// <summary>
 /// Wake-word session gate. Coordinates <see cref="WakeupModeState"/>, <see cref="WakeupPreRollTimeline"/>,
 /// <see cref="SpeakerCandidateSession"/>, and <see cref="WakeupDetectorAdapter"/> behind one state lock,
-/// so a mode change plus its pre-roll re-anchoring is a single atomic step. Speaker authorization is
-/// evaluated against the same capture interval reported by KWS; it never appends a second copy of audio.
+/// so a mode change plus its pre-roll re-anchoring is a single atomic step. Emits pure
+/// <see cref="AudioSegment"/> replay coordinates against <c>AudioBuffer.Processed</c> without copying PCM.
 /// </summary>
 internal sealed class WakeupSessionGate : IDisposable
 {
@@ -40,7 +41,7 @@ internal sealed class WakeupSessionGate : IDisposable
 
     private WakeupEventArgs? _pendingWakeup;
     // Capture position at which the pending candidate was last evaluated and found Waiting. The
-    // gate consults the authorization up to three times per frame (before append, after append,
+    // gate consults the authorization up to three times per frame (before advance, after advance,
     // after the detector feed); the same position is never evaluated twice.
     private long _waitingEvaluatedCaptureEnd = -1;
     private long _detectorEpoch;
@@ -161,9 +162,17 @@ internal sealed class WakeupSessionGate : IDisposable
         if (audio.IsEmpty)
         {
             AssistantWakeMode mode = Mode;
-            return new WakeupAudioDecision(WakeupAudioRoute.WakeDetectorOnly, null, null, WakeupTriggerKind.None, mode, mode, false);
+            return new WakeupAudioDecision(
+                WakeupAudioRoute.WakeDetectorOnly,
+                AudioSegment.Empty,
+                AudioSegment.Empty,
+                null,
+                WakeupTriggerKind.None,
+                mode,
+                mode,
+                false);
         }
-        if (frame.SampleRate != _sampleRate || frame.Channels != _channels || frame.SourceRange.Length != audio.Length)
+        if (frame.SampleRate != _sampleRate || frame.Channels != _channels || !frame.SourceRange.IsValid || frame.SourceRange.Length != audio.Length)
             throw new InvalidOperationException("Wakeup audio does not match its capture timeline or configured format.");
 
         bool restartForDiscontinuity = false;
@@ -179,7 +188,7 @@ internal sealed class WakeupSessionGate : IDisposable
             {
                 _timeline.SetOrigin(in sourceRange);
             }
-            else if (frame.HasDiscontinuity || frame.SourceRange.StreamEpoch != _timeline.WakeDetectorStreamEpoch)
+            else if (frame.HasDiscontinuity || sourceRange.StreamEpoch != _timeline.WakeDetectorStreamEpoch)
             {
                 _pendingWakeup = null;
                 _timeline.ClearForDiscontinuity(in sourceRange);
@@ -191,12 +200,11 @@ internal sealed class WakeupSessionGate : IDisposable
         if (restartForDiscontinuity)
             _speakerSession?.Reset();
 
-        // A wake event raised by the previous KWS feed is evaluated before the
-        // current block enters the bounded pre-roll. This preserves the entire
-        // already-buffered wake word plus the current trailing block for replay.
+        // A wake event raised by the previous KWS feed is evaluated before the current block advances
+        // the bounded pre-roll floor, preserving the full pre-roll prior to this frame plus this trailing frame.
         if (TryConsumePendingWakeup(
-            frame.SourceRange.EndSampleExclusive,
-            audio,
+            sourceRange.StartSample,
+            sourceRange.EndSampleExclusive,
             out WakeupAudioDecision beforeDecision,
             out long beforeEpoch,
             out bool stoppedBefore))
@@ -224,19 +232,27 @@ internal sealed class WakeupSessionGate : IDisposable
                 WakeupAudioRoute resetRoute = _modeState.Mode == AssistantWakeMode.ContinuousConversation
                     ? WakeupAudioRoute.Conversation
                     : WakeupAudioRoute.WakeDetectorOnly;
-                return new WakeupAudioDecision(resetRoute, null, null, WakeupTriggerKind.None, _modeState.Mode, _modeState.Mode, false);
+                return new WakeupAudioDecision(
+                    resetRoute,
+                    AudioSegment.Empty,
+                    AudioSegment.Empty,
+                    null,
+                    WakeupTriggerKind.None,
+                    _modeState.Mode,
+                    _modeState.Mode,
+                    false);
             }
 
             if (_modeState.IsListeningForWakeWordOrInSession)
-                _timeline.Append(audio, frame.SourceRange.EndSampleExclusive);
+                _timeline.AdvancePreRollFloor(sourceRange.EndSampleExclusive);
 
             feedWakeDetector = _pendingWakeup is null && _modeState.IsListeningForWakeWordOrInSession;
             feedEpoch = _detectorEpoch;
         }
 
         if (TryConsumePendingWakeup(
-            frame.SourceRange.EndSampleExclusive,
-            default,
+            sourceRange.EndSampleExclusive,
+            sourceRange.EndSampleExclusive,
             out WakeupAudioDecision pendingDecision,
             out long pendingEpoch,
             out bool stoppedPending))
@@ -253,8 +269,8 @@ internal sealed class WakeupSessionGate : IDisposable
             _detector.FeedIfActive(audio, feedEpoch);
 
         if (TryConsumePendingWakeup(
-            frame.SourceRange.EndSampleExclusive,
-            default,
+            sourceRange.EndSampleExclusive,
+            sourceRange.EndSampleExclusive,
             out WakeupAudioDecision afterDecision,
             out long afterEpoch,
             out bool stoppedAfter))
@@ -274,7 +290,15 @@ internal sealed class WakeupSessionGate : IDisposable
             WakeupAudioRoute route = _modeState.Mode == AssistantWakeMode.ContinuousConversation
                 ? WakeupAudioRoute.Conversation
                 : WakeupAudioRoute.WakeDetectorOnly;
-            return new WakeupAudioDecision(route, null, null, WakeupTriggerKind.None, _modeState.Mode, _modeState.Mode, false);
+            return new WakeupAudioDecision(
+                route,
+                AudioSegment.Empty,
+                AudioSegment.Empty,
+                null,
+                WakeupTriggerKind.None,
+                _modeState.Mode,
+                _modeState.Mode,
+                false);
         }
     }
 
@@ -327,8 +351,8 @@ internal sealed class WakeupSessionGate : IDisposable
     }
 
     private bool TryConsumePendingWakeup(
+        long preRollReferenceEndSample,
         long captureEndSample,
-        ReadOnlySpan<float> trailingAudio,
         out WakeupAudioDecision decision,
         out long completedEpoch,
         out bool stopped)
@@ -430,16 +454,21 @@ internal sealed class WakeupSessionGate : IDisposable
                     wakeup.Threshold,
                     _speakerSession is null ? "disabled" : "authorized",
                     _modeState.Mode);
-                _pendingWakeup = null;
-                AssistantWakeMode oldMode = _modeState.EnterConversation();
-                WakeupTriggerKind triggerKind = oldMode == AssistantWakeMode.WaitingForWakeWord
+                AssistantWakeMode currentMode = _modeState.Mode;
+                WakeupTriggerKind triggerKind = currentMode == AssistantWakeMode.WaitingForWakeWord
                     ? WakeupTriggerKind.InitialWakeup
                     : WakeupTriggerKind.InSessionWakeup;
-                float[] replayAudio = _timeline.TakeReplayAudio(trailingAudio, wakeup, triggerKind);
+                // Compute replay bounds before mutating mode/pending state so arithmetic failure leaves gate intact.
+                AudioSegment replaySegment = _timeline.ComputeReplaySegment(preRollReferenceEndSample, captureEndSample, wakeup, triggerKind);
+                AudioSegment wakeAnchor = AudioSegment.AnchorAt(_timeline.WakeDetectorStreamEpoch, captureEndSample);
+
+                _pendingWakeup = null;
+                AssistantWakeMode oldMode = _modeState.EnterConversation();
                 _timeline.AnchorAt(captureEndSample);
                 decision = TouchAcceptedWakeupLocked(new WakeupAudioDecision(
                     WakeupAudioRoute.Conversation,
-                    replayAudio,
+                    replaySegment,
+                    wakeAnchor,
                     wakeup,
                     triggerKind,
                     oldMode,
@@ -475,8 +504,6 @@ internal sealed class WakeupSessionGate : IDisposable
             return false;
         }
 
-        // A detector that reports no keyword extent, with no post-trigger context configured, still
-        // has to yield a candidate: the audio available now is its evidence.
         if (requiredEnd <= wakeStartSample)
             requiredEnd = captureEndSample;
         long candidateStart = _timeline.ComputeCandidateStartCaptureSample(wakeStartSample);
@@ -485,7 +512,6 @@ internal sealed class WakeupSessionGate : IDisposable
             return false;
 
         bool inputComplete = captureEndSample >= requiredEnd;
-        // A zero-duration KWS estimate carries no focus; windows then anchor on the candidate start.
         long focusEnd = Math.Min(wakeEndSample, captureEndSample);
         bool hasFocus = focusEnd > wakeStartSample;
         anchor = new SpeakerCandidateSession.Anchor(
@@ -504,10 +530,9 @@ internal sealed class WakeupSessionGate : IDisposable
     {
         AssistantWakeMode mode = _modeState.Mode;
         _pendingWakeup = null;
-        _timeline.Clear();
         _timeline.AnchorAt(captureEndSample);
         WakeupAudioRoute route = mode == AssistantWakeMode.ContinuousConversation ? WakeupAudioRoute.Conversation : WakeupAudioRoute.WakeDetectorOnly;
-        return new WakeupAudioDecision(route, null, null, WakeupTriggerKind.None, mode, mode, false);
+        return new WakeupAudioDecision(route, AudioSegment.Empty, AudioSegment.Empty, null, WakeupTriggerKind.None, mode, mode, false);
     }
 
     private void ResetWakeDetectorStateLocked()
@@ -518,13 +543,21 @@ internal sealed class WakeupSessionGate : IDisposable
 
     private WakeupAudioDecision TouchAcceptedWakeupLocked(WakeupAudioDecision decision)
     {
-        if (decision.Wakeup != null)
+        if (decision.Wakeup is not null)
             _modeState.TouchActivity();
         return decision;
     }
 
     private WakeupAudioDecision CreateStoppedDecisionLocked()
-        => new(WakeupAudioRoute.WakeDetectorOnly, null, null, WakeupTriggerKind.None, _modeState.Mode, _modeState.Mode, false);
+        => new(
+            WakeupAudioRoute.WakeDetectorOnly,
+            AudioSegment.Empty,
+            AudioSegment.Empty,
+            null,
+            WakeupTriggerKind.None,
+            _modeState.Mode,
+            _modeState.Mode,
+            false);
 
     private long AdvanceDetectorEpochLocked(bool gateActive)
     {
@@ -539,7 +572,7 @@ internal sealed class WakeupSessionGate : IDisposable
         AssistantWakeMode mode;
         lock (_lock)
         {
-            if (_disposed || !_started || _timeline.OriginPending || !_modeState.IsListeningForWakeWordOrInSession || _pendingWakeup != null)
+            if (_disposed || !_started || _timeline.OriginPending || !_modeState.IsListeningForWakeWordOrInSession || _pendingWakeup is not null)
                 return;
 
             _pendingWakeup = e;

@@ -1,16 +1,17 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
+using VoiceBox.Assistant.Realtime.Buffering;
 using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Gates;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService;
 
@@ -18,14 +19,19 @@ namespace VoiceBox.Assistant.Runtime.Pipelines;
 
 /// <summary>
 /// Wakeup-gated capture conversation path and exclusive serialized owner of VAD Reset/Replay/Predict.
-/// Buffers post-wakeup frames while control-plane confirms an in-session wakeup so live frames never
-/// overtake wakeup replay or get erased by a concurrent VAD reset, and cuts off VAD/candidates/ASR
-/// cleanly on capture stream discontinuities.
+/// Queues zero-copy <see cref="AudioSegment"/> work descriptors referencing <see cref="AudioBuffer.Processed"/>
+/// so admission boundaries (WakeDetectorOnly, pending in-session wakeup, back-to-back wakeup, closed gate,
+/// playback suppression) stay strictly intact while eliminating all cross-thread PCM copies.
 /// </summary>
-internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
+internal sealed class CaptureConversationPipeline
 {
-    private const int MaxDeferredSamples = 48_000 * 2 * 5;
+    private const int DefaultMaxDeferredSamples = 48_000 * 2 * 5;
+    private const int ReadScratchSamples = 4096;
 
+    private readonly AudioBuffer _audioBuffer;
+    private readonly AudioTrackReader _vadReader;
+    private readonly int _maxDeferredSamples;
+    private readonly float[] _readScratch = new float[ReadScratchSamples];
     private readonly WakeupSessionGate? _wakeup;
     private readonly InputGate _gate;
     private readonly IVoiceActivityDetectService _vad;
@@ -40,21 +46,22 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
     private readonly ILogger _logger;
     private readonly object _stateLock = new();
     private readonly Queue<VadWorkItem> _workQueue = new();
-    private readonly Queue<DeferredLiveFrame> _deferredAfterWakeup = new();
+    private readonly Queue<DeferredLiveSegment> _deferredAfterWakeup = new();
 
     private bool _vadOwnerActive;
+    private bool _nonConversationResetQueued;
+    private bool _hasObservedCaptureTrack;
     private long _nextWakeupSeq;
     private long _pendingInSessionWakeupSeq;
-    private long _pendingWakeupEpoch;
-    private long _pendingWakeupEndSample;
-    private bool _pendingWakeupHasValidRange;
-    private int _deferredAfterWakeupSamples;
-    private int _queuedLiveSamples;
+    private AudioSegment _pendingWakeupAnchor;
+    private long _deferredAfterWakeupSamples;
+    private long _queuedLiveSamples;
     private bool _hasVadTimeline;
     private long _lastVadStreamEpoch;
     private long _lastVadEndSample;
 
     public CaptureConversationPipeline(
+        AudioBuffer audioBuffer,
         WakeupSessionGate? wakeup,
         InputGate gate,
         IVoiceActivityDetectService vad,
@@ -66,8 +73,14 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         NearEndCoordinator? nearEnd,
         ILogger logger,
         IRuntimeTaskTracker? tasks = null,
-        SpeechPlaybackCoordinator? playback = null)
+        SpeechPlaybackCoordinator? playback = null,
+        int maxDeferredSamples = 0)
     {
+        _audioBuffer = audioBuffer ?? throw new ArgumentNullException(nameof(audioBuffer));
+        _vadReader = new AudioTrackReader(_audioBuffer.Processed);
+        int halfTrackCapacity = Math.Max(1, _audioBuffer.Processed.CapacitySamples / 2);
+        int configuredDeferred = maxDeferredSamples > 0 ? maxDeferredSamples : DefaultMaxDeferredSamples;
+        _maxDeferredSamples = Math.Min(configuredDeferred, halfTrackCapacity);
         _wakeup = wakeup;
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
         _vad = vad ?? throw new ArgumentNullException(nameof(vad));
@@ -82,13 +95,15 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         _playback = playback;
     }
 
-    public void OnProcessedCapture(in ProcessedCaptureFrame frame)
+    public void OnProcessedCapture(in ProcessedCaptureFrame frame, in AudioWriteResult written)
     {
-        ReadOnlySpan<float> raw = frame.Audio.Span;
-        if (_runtime.IsStopping)
+        if (_runtime.IsStopping || !written.RetainedSegment.IsNonEmpty)
             return;
-        if (raw.IsEmpty)
-            return;
+
+        // First normal write on an empty/reset track establishes initial timeline without being a discontinuity.
+        bool hadObservedTrack = Volatile.Read(ref _hasObservedCaptureTrack);
+        Volatile.Write(ref _hasObservedCaptureTrack, true);
+        bool hasDiscontinuity = written.InputDiscontinuity || (written.TimelineReset && hadObservedTrack);
 
         try
         {
@@ -106,7 +121,8 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                     {
                         var timeoutDecision = new WakeupAudioDecision(
                             WakeupAudioRoute.WakeDetectorOnly,
-                            null,
+                            AudioSegment.Empty,
+                            AudioSegment.Empty,
                             null,
                             WakeupTriggerKind.None,
                             timeout.OldMode,
@@ -119,7 +135,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                 WakeupAudioDecision decision = _wakeup.OnAudio(in frame);
                 if (decision.TriggerKind == WakeupTriggerKind.InSessionWakeup)
                 {
-                    HandleInSessionWakeupDetected(decision, frame.SourceRange);
+                    HandleInSessionWakeupDetected(decision);
                     return;
                 }
 
@@ -140,12 +156,15 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                     if (!_gate.IsOpen)
                         return;
 
-                    RunOrEnqueueInitialWakeup(decision.ReplayAudio, frame.SourceRange);
+                    RunOrEnqueueInitialWakeup(decision.ReplaySegment, decision.WakeAnchor);
                     return;
                 }
             }
 
-            RunOrEnqueueLiveFrame(raw, in frame);
+            var live = new DeferredLiveSegment(written.RetainedSegment, written.TimelineGeneration, hasDiscontinuity);
+            ReadOnlySpan<float> raw = frame.Audio.Span;
+            ReadOnlySpan<float> retainedDirect = written.TruncatedToCapacity ? raw.Slice(raw.Length - (int)written.RetainedSegment.Length) : raw;
+            RunOrEnqueueLiveSegment(in live, retainedDirect);
         }
         catch (ObjectDisposedException ex) when (_runtime.IsStopping)
         {
@@ -177,7 +196,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
             ScheduleBackgroundDrain();
     }
 
-    public void CompleteInSessionWakeup(long wakeupSequence, float[]? replayAudio, long replayToken = 0)
+    public void CompleteInSessionWakeup(long wakeupSequence, AudioSegment replaySegment, AudioSegment wakeAnchor, long replayToken = 0)
     {
         if (wakeupSequence <= 0)
         {
@@ -197,12 +216,8 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
             else
             {
                 _pendingInSessionWakeupSeq = 0;
-                bool hasValidRange = _pendingWakeupHasValidRange;
-                long wakeupEpoch = _pendingWakeupEpoch;
-                long wakeupEndSample = _pendingWakeupEndSample;
-                _pendingWakeupHasValidRange = false;
-                _pendingWakeupEpoch = 0;
-                _pendingWakeupEndSample = 0;
+                AudioSegment effectiveAnchor = wakeAnchor.IsValid ? wakeAnchor : _pendingWakeupAnchor;
+                _pendingWakeupAnchor = AudioSegment.Empty;
 
                 if (_runtime.IsStopping)
                 {
@@ -212,11 +227,11 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                 }
                 else
                 {
-                    _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(replayAudio, hasValidRange, wakeupEpoch, wakeupEndSample, replayToken));
-                    while (_deferredAfterWakeup.TryDequeue(out DeferredLiveFrame deferred))
+                    _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(replaySegment, effectiveAnchor, replayToken));
+                    while (_deferredAfterWakeup.TryDequeue(out DeferredLiveSegment deferred))
                     {
-                        _deferredAfterWakeupSamples -= deferred.Audio.Length;
-                        if (TryClipDeferredFrame(deferred, hasValidRange, wakeupEpoch, wakeupEndSample, out DeferredLiveFrame clipped))
+                        _deferredAfterWakeupSamples -= deferred.Segment.Length;
+                        if (TryClipDeferredSegment(deferred, effectiveAnchor, out DeferredLiveSegment clipped))
                             EnqueueLiveWorkLocked(clipped);
                     }
                     _deferredAfterWakeupSamples = 0;
@@ -248,13 +263,11 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                 return;
 
             _pendingInSessionWakeupSeq = 0;
-            _pendingWakeupHasValidRange = false;
-            _pendingWakeupEpoch = 0;
-            _pendingWakeupEndSample = 0;
+            _pendingWakeupAnchor = AudioSegment.Empty;
 
-            while (_deferredAfterWakeup.TryDequeue(out DeferredLiveFrame deferred))
+            while (_deferredAfterWakeup.TryDequeue(out DeferredLiveSegment deferred))
             {
-                _deferredAfterWakeupSamples -= deferred.Audio.Length;
+                _deferredAfterWakeupSamples -= deferred.Segment.Length;
                 EnqueueLiveWorkLocked(deferred);
             }
             _deferredAfterWakeupSamples = 0;
@@ -275,13 +288,13 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         lock (_stateLock)
         {
             _pendingInSessionWakeupSeq = 0;
-            _pendingWakeupHasValidRange = false;
-            _pendingWakeupEpoch = 0;
-            _pendingWakeupEndSample = 0;
+            _pendingWakeupAnchor = AudioSegment.Empty;
             _deferredAfterWakeup.Clear();
             _deferredAfterWakeupSamples = 0;
             _workQueue.Clear();
             _queuedLiveSamples = 0;
+            _nonConversationResetQueued = false;
+            Volatile.Write(ref _hasObservedCaptureTrack, false);
             if (!_vadOwnerActive)
             {
                 _hasVadTimeline = false;
@@ -299,16 +312,14 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         _tasks?.Track(drainTask, "capture.vad-drain", ownerTurnId: null);
     }
 
-    private void HandleInSessionWakeupDetected(WakeupAudioDecision decision, CaptureRange sourceRange)
+    private void HandleInSessionWakeupDetected(WakeupAudioDecision decision)
     {
         long wakeupSeq;
         lock (_stateLock)
         {
             wakeupSeq = ++_nextWakeupSeq;
             _pendingInSessionWakeupSeq = wakeupSeq;
-            _pendingWakeupHasValidRange = sourceRange.IsValid;
-            _pendingWakeupEpoch = sourceRange.StreamEpoch;
-            _pendingWakeupEndSample = sourceRange.EndSampleExclusive;
+            _pendingWakeupAnchor = decision.WakeAnchor;
             _deferredAfterWakeup.Clear();
             _deferredAfterWakeupSamples = 0;
             DropStaleWorkForNewerWakeupLocked();
@@ -320,47 +331,34 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
 
     private void MarkNonConversationRoute()
     {
+        bool runResetHere = false;
         lock (_stateLock)
         {
-            if (_pendingInSessionWakeupSeq == 0 && !_vadOwnerActive && _workQueue.Count == 0)
-                _hasVadTimeline = false;
-        }
-    }
+            if (_pendingInSessionWakeupSeq != 0)
+                return;
 
-    private void RunOrEnqueueInitialWakeup(float[]? replayAudio, CaptureRange sourceRange)
-    {
-        bool runHere;
-        lock (_stateLock)
-        {
-            // An initial wakeup is strictly newer than any stale pending in-session wakeup.
-            _pendingInSessionWakeupSeq = 0;
-            _pendingWakeupHasValidRange = false;
-            _pendingWakeupEpoch = 0;
-            _pendingWakeupEndSample = 0;
-            _deferredAfterWakeup.Clear();
-            _deferredAfterWakeupSamples = 0;
-            DropStaleWorkForNewerWakeupLocked();
-
-            if (_vadOwnerActive)
+            if (_vadOwnerActive || _workQueue.Count > 0)
             {
-                _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(
-                    replayAudio,
-                    sourceRange.IsValid,
-                    sourceRange.StreamEpoch,
-                    sourceRange.EndSampleExclusive,
-                    replayToken: 0));
+                if (!_nonConversationResetQueued)
+                {
+                    _workQueue.Enqueue(VadWorkItem.ForResetOnly());
+                    _nonConversationResetQueued = true;
+                }
                 return;
             }
 
-            _vadOwnerActive = true;
-            runHere = true;
+            if (_hasVadTimeline)
+            {
+                _vadOwnerActive = true;
+                runResetHere = true;
+            }
         }
 
-        if (runHere)
+        if (runResetHere)
         {
             try
             {
-                ExecuteWakeupReplay(replayAudio, sourceRange.IsValid, sourceRange.StreamEpoch, sourceRange.EndSampleExclusive, replayToken: 0);
+                ExecuteResetOnly();
             }
             finally
             {
@@ -369,20 +367,21 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         }
     }
 
-    private void RunOrEnqueueLiveFrame(ReadOnlySpan<float> raw, in ProcessedCaptureFrame frame)
+    private void RunOrEnqueueInitialWakeup(AudioSegment replaySegment, AudioSegment wakeAnchor)
     {
-        bool runHere = false;
+        bool runHere;
         lock (_stateLock)
         {
-            if (_pendingInSessionWakeupSeq != 0)
-            {
-                EnqueueDeferredAfterWakeupLocked(DeferredLiveFrame.CopyFrom(raw, in frame));
-                return;
-            }
+            // An initial wakeup is strictly newer than any stale pending in-session wakeup.
+            _pendingInSessionWakeupSeq = 0;
+            _pendingWakeupAnchor = AudioSegment.Empty;
+            _deferredAfterWakeup.Clear();
+            _deferredAfterWakeupSamples = 0;
+            DropStaleWorkForNewerWakeupLocked();
 
-            if (_vadOwnerActive || _workQueue.Count > 0)
+            if (_vadOwnerActive)
             {
-                EnqueueLiveWorkLocked(DeferredLiveFrame.CopyFrom(raw, in frame));
+                _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(replaySegment, wakeAnchor, replayToken: 0));
                 return;
             }
 
@@ -394,7 +393,41 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         {
             try
             {
-                ExecuteLiveFrame(raw, in frame);
+                ExecuteWakeupReplay(replaySegment, wakeAnchor, replayToken: 0);
+            }
+            finally
+            {
+                DrainQueuedWork();
+            }
+        }
+    }
+
+    private void RunOrEnqueueLiveSegment(in DeferredLiveSegment item, ReadOnlySpan<float> directAudio)
+    {
+        bool runHere = false;
+        lock (_stateLock)
+        {
+            if (_pendingInSessionWakeupSeq != 0)
+            {
+                EnqueueDeferredAfterWakeupLocked(item);
+                return;
+            }
+
+            if (_vadOwnerActive || _workQueue.Count > 0)
+            {
+                EnqueueLiveWorkLocked(item);
+                return;
+            }
+
+            _vadOwnerActive = true;
+            runHere = true;
+        }
+
+        if (runHere)
+        {
+            try
+            {
+                ExecuteLiveSegment(in item, directAudio);
             }
             finally
             {
@@ -414,9 +447,11 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                 {
                     _workQueue.Clear();
                     _queuedLiveSamples = 0;
+                    _nonConversationResetQueued = false;
                     _deferredAfterWakeup.Clear();
                     _deferredAfterWakeupSamples = 0;
                     _pendingInSessionWakeupSeq = 0;
+                    _pendingWakeupAnchor = AudioSegment.Empty;
                     _hasVadTimeline = false;
                     _lastVadStreamEpoch = 0;
                     _lastVadEndSample = 0;
@@ -427,12 +462,15 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
 
                 if (!_workQueue.TryDequeue(out item))
                 {
+                    _nonConversationResetQueued = false;
                     _vadOwnerActive = false;
                     return;
                 }
 
-                if (item.Kind == VadWorkKind.LiveFrame)
-                    _queuedLiveSamples = Math.Max(0, _queuedLiveSamples - item.LiveFrame.Audio.Length);
+                if (item.Kind == VadWorkKind.LiveSegment)
+                    _queuedLiveSamples = Math.Max(0, _queuedLiveSamples - item.LiveSegment.Segment.Length);
+                else if (item.Kind == VadWorkKind.ResetOnly)
+                    _nonConversationResetQueued = false;
             }
 
             try
@@ -443,11 +481,11 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                         ExecuteResetOnly();
                         break;
                     case VadWorkKind.WakeupReplay:
-                        ExecuteWakeupReplay(item.ReplayAudio, item.HasValidRange, item.StreamEpoch, item.EndSampleExclusive, item.ReplayToken);
+                        ExecuteWakeupReplay(item.ReplaySegment, item.WakeAnchor, item.ReplayToken);
                         break;
-                    case VadWorkKind.LiveFrame:
-                        ProcessedCaptureFrame frame = item.LiveFrame.ToFrame();
-                        ExecuteLiveFrame(item.LiveFrame.Audio, in frame);
+                    case VadWorkKind.LiveSegment:
+                        DeferredLiveSegment liveSegment = item.LiveSegment;
+                        ExecuteLiveSegment(in liveSegment, ReadOnlySpan<float>.Empty);
                         break;
                 }
             }
@@ -469,12 +507,13 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
 
         _nearEnd?.ObserveEndpointVadReset();
         _vad.Reset();
+        _vadReader.Reset();
         _hasVadTimeline = false;
         _lastVadStreamEpoch = 0;
         _lastVadEndSample = 0;
     }
 
-    private void ExecuteWakeupReplay(float[]? replay, bool hasValidRange, long streamEpoch, long endSampleExclusive, long replayToken)
+    private void ExecuteWakeupReplay(AudioSegment replaySegment, AudioSegment wakeAnchor, long replayToken)
     {
         if (_runtime.IsStopping)
         {
@@ -490,6 +529,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         try
         {
             _vad.Reset();
+            _vadReader.Reset();
         }
         catch
         {
@@ -497,51 +537,107 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                 _speechIngress.ReleaseWakeupReplayMute(replayToken);
             throw;
         }
+
         _hasVadTimeline = false;
         _lastVadStreamEpoch = 0;
         _lastVadEndSample = 0;
 
-        bool hasReplayAudio = replay is { Length: > 0 };
+        AudioSegment effectiveReplay = AudioSegment.Empty;
+        if (replaySegment.IsNonEmpty)
+        {
+            AudioTrackBounds bounds = _audioBuffer.Processed.GetBounds();
+            if (bounds.HasData && bounds.StreamEpoch == replaySegment.StreamEpoch)
+            {
+                long start = Math.Max(replaySegment.StartSample, bounds.RetainedStartSample);
+                long end = Math.Min(replaySegment.EndSampleExclusive, bounds.EndSampleExclusive);
+                if (end > start)
+                    effectiveReplay = new AudioSegment(replaySegment.StreamEpoch, start, end);
+            }
+        }
+
+        bool hasReplayAudio = effectiveReplay.IsNonEmpty;
         if (!_speechIngress.TryBeginWakeupReplay(replayToken, authorizeReplay: hasReplayAudio))
             return;
 
+        bool replayCompleted = false;
         if (hasReplayAudio)
         {
+            bool predictFaulted = false;
             try
             {
-                _vad.Predict(replay!);
+                if (_vadReader.Seek(effectiveReplay.StreamEpoch, effectiveReplay.StartSample, out _) == AudioReadStatus.Ok)
+                {
+                    // Stop strictly at effectiveReplay.EndSampleExclusive so back-to-back in-session wakeups
+                    // are never overtaken by an unbounded tail catch-up read.
+                    while (_vadReader.NextSample < effectiveReplay.EndSampleExclusive)
+                    {
+                        if (_runtime.IsStopping)
+                            break;
+
+                        AudioReadStatus status = _vadReader.TryReadUpTo(effectiveReplay.EndSampleExclusive, _readScratch, out AudioSegment chunk, out int read);
+                        if (status != AudioReadStatus.Ok || read <= 0)
+                            break;
+
+                        _vad.Predict(_readScratch.AsSpan(0, read), in chunk);
+                    }
+
+                    replayCompleted = _vadReader.NextSample == effectiveReplay.EndSampleExclusive;
+                }
+            }
+            catch
+            {
+                predictFaulted = true;
+                throw;
             }
             finally
             {
                 _speechIngress.EndWakeupReplay();
+                if (predictFaulted && !_runtime.IsStopping)
+                    ResetVadForDiscontinuity();
             }
+
+            if (!replayCompleted)
+            {
+                if (!_runtime.IsStopping)
+                    ResetVadForDiscontinuity();
+                return;
+            }
+
+            _hasVadTimeline = true;
+            _lastVadStreamEpoch = effectiveReplay.StreamEpoch;
+            _lastVadEndSample = effectiveReplay.EndSampleExclusive;
+            return;
         }
 
-        if (hasValidRange)
+        if (wakeAnchor.IsValid)
         {
             _hasVadTimeline = true;
-            _lastVadStreamEpoch = streamEpoch;
-            _lastVadEndSample = endSampleExclusive;
-        }
-        else if (hasReplayAudio)
-        {
-            _hasVadTimeline = true;
-            _lastVadStreamEpoch = 0;
-            _lastVadEndSample = 0;
+            _lastVadStreamEpoch = wakeAnchor.StreamEpoch;
+            _lastVadEndSample = wakeAnchor.EndSampleExclusive;
         }
     }
 
-    private void ExecuteLiveFrame(ReadOnlySpan<float> raw, in ProcessedCaptureFrame frame)
+    private void ExecuteLiveSegment(in DeferredLiveSegment item, ReadOnlySpan<float> directAudio)
     {
-        if (_runtime.IsStopping || raw.IsEmpty)
+        if (_runtime.IsStopping || !item.Segment.IsNonEmpty)
             return;
 
         if (!_gate.IsOpen)
         {
-            if (frame.HasDiscontinuity)
+            if (item.HasDiscontinuity)
+            {
                 ResetVadForDiscontinuity();
-            else
+            }
+            else if (_hasVadTimeline)
+            {
+                // Reset VAD when skipping closed-gate frames so VAD does not fail-fast on gap after reopen.
+                _nearEnd?.ObserveEndpointVadReset();
+                _vad.Reset();
+                _vadReader.Reset();
                 _hasVadTimeline = false;
+                _lastVadStreamEpoch = 0;
+                _lastVadEndSample = 0;
+            }
             return;
         }
 
@@ -549,7 +645,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         bool suppressedByUnownedPlayback = _playback?.IsUnownedPlaybackActive == true;
         if (suppressedByStartupGuard || suppressedByUnownedPlayback)
         {
-            if (frame.HasDiscontinuity)
+            if (item.HasDiscontinuity)
             {
                 ResetVadForDiscontinuity();
             }
@@ -558,6 +654,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
                 // Reset VAD when entering suppression so stale RNN/pre-roll state never bridges the skipped gap.
                 _nearEnd?.ObserveEndpointVadReset();
                 _vad.Reset();
+                _vadReader.Reset();
                 _hasVadTimeline = false;
                 _lastVadStreamEpoch = 0;
                 _lastVadEndSample = 0;
@@ -565,42 +662,43 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
 
             if (_nearEnd is not null)
             {
-                MainAudioObservation observation = _nearEnd.ObserveRecognitionAudio(in frame);
-                // Keep feeding an already-active barge-in capture so ASR is not starved if unowned speech overlaps.
+                AudioSegment suppressedSegment = item.Segment;
+                MainAudioObservation observation = _nearEnd.ObserveRecognitionAudio(in suppressedSegment, item.TrackGeneration, item.HasDiscontinuity);
+                // Keep advancing an already-active barge-in capture so ASR is not starved if unowned speech overlaps.
                 if (suppressedByUnownedPlayback && !suppressedByStartupGuard && _nearEnd.HasActiveCapture)
-                    _nearEnd.FeedFromRecognitionAudio(raw, observation);
+                    _nearEnd.AdvanceFromRecognitionAudio(observation);
             }
             return;
         }
 
-        CaptureRange sourceRange = frame.SourceRange;
+        AudioSegment segment = item.Segment;
         bool discontinuity = _hasVadTimeline &&
-            (frame.HasDiscontinuity ||
-             (sourceRange.IsValid && (_lastVadStreamEpoch != sourceRange.StreamEpoch || _lastVadEndSample != sourceRange.StartSample)));
+            (item.HasDiscontinuity || _lastVadStreamEpoch != segment.StreamEpoch || _lastVadEndSample != segment.StartSample);
         if (discontinuity)
             ResetVadForDiscontinuity();
 
+        bool predicted;
         if (_nearEnd is null)
         {
-            _vad.Predict(raw);
+            predicted = TryPredictSegment(in item, directAudio);
         }
         else
         {
             // VAD may resume speech on the very frame that catches up to a pending endpoint.
-            // Observe it before clipping the PCM, but hold finalization until both finish so
+            // Observe it before advancing recognition audio, holding finalization until both finish so
             // a synchronous endpoint (or a concurrent DTD callback) cannot outrun this feed.
             _nearEnd.BeginEndpointObservation();
             try
             {
-                MainAudioObservation observation = _nearEnd.ObserveRecognitionAudio(in frame);
+                MainAudioObservation observation = _nearEnd.ObserveRecognitionAudio(in segment, item.TrackGeneration, item.HasDiscontinuity);
                 try
                 {
                     // DTD still owns authorization; VAD contributes onset/endpoint timing.
-                    _vad.Predict(raw);
+                    predicted = TryPredictSegment(in item, directAudio);
                 }
                 finally
                 {
-                    _nearEnd.FeedFromRecognitionAudio(raw, observation);
+                    _nearEnd.AdvanceFromRecognitionAudio(observation);
                 }
             }
             finally
@@ -609,16 +707,50 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
             }
         }
 
-        _hasVadTimeline = true;
-        if (sourceRange.IsValid)
+        if (predicted)
         {
-            _lastVadStreamEpoch = sourceRange.StreamEpoch;
-            _lastVadEndSample = sourceRange.EndSampleExclusive;
+            _hasVadTimeline = true;
+            _lastVadStreamEpoch = segment.StreamEpoch;
+            _lastVadEndSample = segment.EndSampleExclusive;
         }
-        else
+    }
+
+    private bool TryPredictSegment(in DeferredLiveSegment item, ReadOnlySpan<float> directAudio)
+    {
+        AudioSegment segment = item.Segment;
+        try
         {
-            _lastVadStreamEpoch = 0;
-            _lastVadEndSample = 0;
+            if (!directAudio.IsEmpty)
+            {
+                _vad.Predict(directAudio, in segment);
+                return true;
+            }
+
+            long cursor = segment.StartSample;
+            long end = segment.EndSampleExclusive;
+            while (cursor < end)
+            {
+                int chunkLen = (int)Math.Min(_readScratch.Length, end - cursor);
+                var sub = new AudioSegment(segment.StreamEpoch, cursor, cursor + chunkLen);
+                AudioReadStatus status = _vadReader.TryReadExact(in sub, item.TrackGeneration, _readScratch.AsSpan(0, chunkLen), out int read);
+                if (status != AudioReadStatus.Ok || read != chunkLen)
+                {
+                    ResetVadForDiscontinuity();
+                    return false;
+                }
+
+                _vad.Predict(_readScratch.AsSpan(0, read), in sub);
+                cursor += chunkLen;
+            }
+
+            return true;
+        }
+        catch
+        {
+            // Keep VAD and pipeline timeline in lockstep if Predict fails after partially advancing internal state.
+            if (!_runtime.IsStopping)
+                ResetVadForDiscontinuity();
+            throw;
         }
     }
 
@@ -630,41 +762,43 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
 
         _nearEnd?.ObserveEndpointVadReset();
         _vad.Reset();
+        _vadReader.Reset();
         _hasVadTimeline = false;
         _lastVadStreamEpoch = 0;
         _lastVadEndSample = 0;
     }
 
-    private void EnqueueDeferredAfterWakeupLocked(DeferredLiveFrame frame)
+    private void EnqueueDeferredAfterWakeupLocked(DeferredLiveSegment item)
     {
-        _deferredAfterWakeup.Enqueue(frame);
-        _deferredAfterWakeupSamples += frame.Audio.Length;
-        while (_deferredAfterWakeupSamples > MaxDeferredSamples && _deferredAfterWakeup.Count > 1)
+        _deferredAfterWakeup.Enqueue(item);
+        _deferredAfterWakeupSamples += item.Segment.Length;
+        while (_deferredAfterWakeupSamples > _maxDeferredSamples && _deferredAfterWakeup.Count > 1)
         {
-            DeferredLiveFrame dropped = _deferredAfterWakeup.Dequeue();
-            _deferredAfterWakeupSamples -= dropped.Audio.Length;
+            DeferredLiveSegment dropped = _deferredAfterWakeup.Dequeue();
+            _deferredAfterWakeupSamples -= dropped.Segment.Length;
         }
     }
 
-    private void EnqueueLiveWorkLocked(DeferredLiveFrame frame)
+    private void EnqueueLiveWorkLocked(DeferredLiveSegment item)
     {
-        _workQueue.Enqueue(VadWorkItem.ForLiveFrame(frame));
-        _queuedLiveSamples += frame.Audio.Length;
-        if (_queuedLiveSamples <= MaxDeferredSamples || _workQueue.Count <= 1)
+        _nonConversationResetQueued = false;
+        _workQueue.Enqueue(VadWorkItem.ForLiveSegment(item));
+        _queuedLiveSamples += item.Segment.Length;
+        if (_queuedLiveSamples <= _maxDeferredSamples || _workQueue.Count <= 1)
             return;
 
         // Bound queued live samples even when a ResetOnly/WakeupReplay sits at the head.
         int count = _workQueue.Count;
         for (int i = 0; i < count; i++)
         {
-            VadWorkItem item = _workQueue.Dequeue();
-            if (item.Kind == VadWorkKind.LiveFrame && _queuedLiveSamples > MaxDeferredSamples && count - i > 1)
+            VadWorkItem entry = _workQueue.Dequeue();
+            if (entry.Kind == VadWorkKind.LiveSegment && _queuedLiveSamples > _maxDeferredSamples && count - i > 1)
             {
-                _queuedLiveSamples = Math.Max(0, _queuedLiveSamples - item.LiveFrame.Audio.Length);
+                _queuedLiveSamples = Math.Max(0, _queuedLiveSamples - entry.LiveSegment.Segment.Length);
                 continue;
             }
 
-            _workQueue.Enqueue(item);
+            _workQueue.Enqueue(entry);
         }
     }
 
@@ -677,9 +811,9 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         for (int i = 0; i < remaining; i++)
         {
             VadWorkItem item = _workQueue.Dequeue();
-            if (item.Kind == VadWorkKind.LiveFrame)
+            if (item.Kind == VadWorkKind.LiveSegment)
             {
-                _queuedLiveSamples = Math.Max(0, _queuedLiveSamples - item.LiveFrame.Audio.Length);
+                _queuedLiveSamples = Math.Max(0, _queuedLiveSamples - item.LiveSegment.Segment.Length);
             }
             else if (item.Kind == VadWorkKind.WakeupReplay)
             {
@@ -693,35 +827,17 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         }
     }
 
-    private static bool TryClipDeferredFrame(
-        DeferredLiveFrame deferred,
-        bool wakeupHasValidRange,
-        long wakeupEpoch,
-        long wakeupEndSample,
-        out DeferredLiveFrame clipped)
+    private static bool TryClipDeferredSegment(DeferredLiveSegment deferred, AudioSegment wakeAnchor, out DeferredLiveSegment clipped)
     {
         clipped = deferred;
-        if (!wakeupHasValidRange || !deferred.SourceRange.IsValid || deferred.SourceRange.StreamEpoch != wakeupEpoch)
+        if (!wakeAnchor.IsValid || deferred.Segment.StreamEpoch != wakeAnchor.StreamEpoch)
             return true;
 
-        if (deferred.SourceRange.EndSampleExclusive <= wakeupEndSample)
+        AudioSegment trimmed = deferred.Segment.ClampStart(wakeAnchor.EndSampleExclusive);
+        if (!trimmed.IsNonEmpty)
             return false;
 
-        if (deferred.SourceRange.StartSample < wakeupEndSample)
-        {
-            long skip = wakeupEndSample - deferred.SourceRange.StartSample;
-            if (skip >= deferred.Audio.Length)
-                return false;
-
-            float[] trimmed = deferred.Audio.AsSpan((int)skip).ToArray();
-            CaptureRange trimmedRange = deferred.SourceRange with { StartSample = wakeupEndSample };
-            clipped = deferred with
-            {
-                Audio = trimmed,
-                SourceRange = trimmedRange,
-            };
-        }
-
+        clipped = deferred with { Segment = trimmed };
         return true;
     }
 
@@ -729,37 +845,24 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
     {
         ResetOnly,
         WakeupReplay,
-        LiveFrame,
+        LiveSegment,
     }
 
-    private readonly record struct DeferredLiveFrame(
-        float[] Audio,
-        CaptureRange SourceRange,
-        uint SampleRate,
-        uint Channels,
-        int DelaySamples,
-        bool HasDiscontinuity)
-    {
-        public static DeferredLiveFrame CopyFrom(ReadOnlySpan<float> raw, in ProcessedCaptureFrame frame)
-            => new(raw.ToArray(), frame.SourceRange, frame.SampleRate, frame.Channels, frame.DelaySamples, frame.HasDiscontinuity);
-
-        public ProcessedCaptureFrame ToFrame() => new(SourceRange, SampleRate, Channels, Audio, DelaySamples, HasDiscontinuity);
-    }
+    private readonly record struct DeferredLiveSegment(AudioSegment Segment, long TrackGeneration, bool HasDiscontinuity);
 
     private readonly record struct VadWorkItem(
         VadWorkKind Kind,
-        float[]? ReplayAudio,
-        bool HasValidRange,
-        long StreamEpoch,
-        long EndSampleExclusive,
+        AudioSegment ReplaySegment,
+        AudioSegment WakeAnchor,
         long ReplayToken,
-        DeferredLiveFrame LiveFrame)
+        DeferredLiveSegment LiveSegment)
     {
-        public static VadWorkItem ForResetOnly() => new(VadWorkKind.ResetOnly, null, false, 0, 0, 0, default);
+        public static VadWorkItem ForResetOnly() => new(VadWorkKind.ResetOnly, AudioSegment.Empty, AudioSegment.Empty, 0, default);
 
-        public static VadWorkItem ForWakeupReplay(float[]? replayAudio, bool hasValidRange, long streamEpoch, long endSampleExclusive, long replayToken)
-            => new(VadWorkKind.WakeupReplay, replayAudio, hasValidRange, streamEpoch, endSampleExclusive, replayToken, default);
+        public static VadWorkItem ForWakeupReplay(AudioSegment replaySegment, AudioSegment wakeAnchor, long replayToken)
+            => new(VadWorkKind.WakeupReplay, replaySegment, wakeAnchor, replayToken, default);
 
-        public static VadWorkItem ForLiveFrame(DeferredLiveFrame frame) => new(VadWorkKind.LiveFrame, null, false, 0, 0, 0, frame);
+        public static VadWorkItem ForLiveSegment(DeferredLiveSegment liveSegment)
+            => new(VadWorkKind.LiveSegment, AudioSegment.Empty, AudioSegment.Empty, 0, liveSegment);
     }
 }

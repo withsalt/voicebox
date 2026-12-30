@@ -8,6 +8,7 @@ using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 
 namespace VoiceBox.Assistant.Runtime.Control.Engine;
 
@@ -95,9 +96,35 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         // Close any cancel-before-register race if the interrupted response attached right before BeginTurn.
         deps.Responses.Cancel(ownerTurnId);
 
-        // Step 6 (EO-21): Synchronously create RecognitionSession with pre-roll in its single channel BEFORE
-        // NearEnd.TryCommit so direct-feed frames always land strictly after pre-roll in exact FIFO order.
-        if (engine.StartRecognitionTurn(newTurnId, lease.InitialAudio) is null)
+        // Step 6 (EO-21): Synchronously create RecognitionSession with pre-roll segment BEFORE
+        // NearEnd.TryCommit so direct-feed segments always land strictly after pre-roll in exact FIFO order.
+        // If epoch/generation shifted before Step 6, gracefully downgrade to empty so Step 7 rebases cleanly.
+        AudioSegment initialSegment = lease.InitialSegment;
+        long initialTrackGeneration = lease.InitialTrackGeneration;
+        if (initialSegment.IsNonEmpty)
+        {
+            AudioTrackBounds bounds = deps.AudioBuffer.Processed.GetBounds();
+            bool trackCompatible = bounds.HasData &&
+                bounds.StreamEpoch == initialSegment.StreamEpoch &&
+                (initialTrackGeneration == 0 || bounds.TimelineGeneration == initialTrackGeneration) &&
+                initialSegment.EndSampleExclusive <= bounds.EndSampleExclusive;
+            if (!trackCompatible)
+            {
+                initialSegment = AudioSegment.Empty;
+                initialTrackGeneration = 0;
+            }
+            else if (initialSegment.StartSample < bounds.RetainedStartSample)
+            {
+                initialSegment = initialSegment.ClampStart(bounds.RetainedStartSample);
+                if (!initialSegment.IsNonEmpty)
+                    initialTrackGeneration = 0;
+            }
+        }
+
+        bool initialSegmentDowngraded = lease.InitialSegment.IsNonEmpty && !initialSegment.IsNonEmpty;
+        int committedPreRollSamples = lease.IsReady ? checked((int)initialSegment.Length) : -1;
+
+        if (engine.StartRecognitionTurn(newTurnId, initialSegment, initialTrackGeneration) is null)
         {
             deps.NearEnd.Abort(in lease);
             deps.Candidates.Clear();
@@ -107,7 +134,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         }
 
         // Step 7 (P0-5 & Bug #8): Commit NearEndCapture AFTER TurnStateStore and RecognitionSession are active, clear candidates.
-        if (!deps.NearEnd.TryCommit(in lease, newTurnId, ownerTurnId))
+        if (!deps.NearEnd.TryCommit(in lease, newTurnId, ownerTurnId, initialSegmentDowngraded, committedPreRollSamples))
         {
             deps.NearEnd.Abort(in lease);
             deps.Logger.LogWarning("Near-end capture commit rejected after barge-in state transition: turnId={TurnId}.", newTurnId);
@@ -118,15 +145,12 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
 
         if (deps.Logger.IsEnabled(LogLevel.Debug))
         {
-            long preRollSamples = 0;
-            for (int i = 0; i < lease.InitialAudio.Count; i++)
-                preRollSamples += lease.InitialAudio[i].Length;
             deps.Logger.LogDebug(
                 "播放期 barge-in 单步接受: turnId={TurnId}, interruptedTurnId={InterruptedTurnId}, reason={Reason}, samples={Samples}.",
                 newTurnId,
                 ownerTurnId,
                 reason,
-                preRollSamples);
+                initialSegment.Length);
         }
         return new ControlVerdict(Accepted: true, StateChanged: true);
     }
@@ -148,11 +172,11 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.Playback.StopOwnedPlayback(decision.InterruptedTurnId);
         deps.Responses.Cancel(decision.InterruptedTurnId);
 
-        List<float[]> initialAudio = deps.Candidates.TakePendingAudioAndClear();
+        AudioSegment initialSegment = deps.Candidates.TakePendingSegmentAndClear();
         deps.Slots.BeginTurn(decision.TurnId);
         _ = engine.CommitStateAndPublish(nextListening, notifyWakeupActivity: true);
         deps.Responses.Cancel(decision.InterruptedTurnId);
-        return engine.StartRecognitionTurn(decision.TurnId, initialAudio);
+        return engine.StartRecognitionTurn(decision.TurnId, initialSegment);
     }
 
     public void HandleInSessionWakeupInterrupt(WakeupAudioDecision decision, long wakeupSequence)
@@ -169,7 +193,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
             deps.Wakeup?.MarkUserActivity();
             if (deps.Lifecycle.CanOpenInput)
                 deps.Gate.Open();
-            deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplayAudio, idleReplayToken);
+            deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplaySegment, decision.WakeAnchor, idleReplayToken);
             return;
         }
 
@@ -216,7 +240,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         if (deps.Lifecycle.CanOpenInput)
             deps.Gate.Open();
 
-        deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplayAudio, replayToken);
+        deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplaySegment, decision.WakeAnchor, replayToken);
     }
 
     private void PublishBargeInValidation(BargeInValidationKind kind, string? reason)

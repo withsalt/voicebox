@@ -3,6 +3,7 @@ using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
+using VoiceBox.Core.Services.AudioService.Buffering;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 
@@ -16,7 +17,11 @@ internal sealed class SpeechCandidateOwner
     private SpeechCandidateKind _kind;
     private volatile bool _isCandidateActive;
 
-    public SpeechCandidateOwner(BargeInDetector detector, BargeInConfirmationSettings thinkingGate, BargeInConfirmationSettings? listeningGate, ITurnStateView turnState)
+    public SpeechCandidateOwner(
+        BargeInDetector detector,
+        BargeInConfirmationSettings thinkingGate,
+        BargeInConfirmationSettings? listeningGate,
+        ITurnStateView turnState)
     {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _thinkingGate = thinkingGate;
@@ -37,7 +42,11 @@ internal sealed class SpeechCandidateOwner
             return ObserveSpeechStartedLocked(enableBargeIn, proposedTurnId);
     }
 
-    public bool TryObserveCandidateAudio(ReadOnlySpan<float> audio, BargeInSpeakerGateStatus speakerGateStatus, long proposedTurnId, out SpeakingDecision decision)
+    public bool TryObserveCandidateSegment(
+        in AudioSegment segment,
+        BargeInSpeakerGateStatus speakerGateStatus,
+        long proposedTurnId,
+        out SpeakingDecision decision)
     {
         lock (_lock)
         {
@@ -56,7 +65,7 @@ internal sealed class SpeechCandidateOwner
                 return false;
             }
 
-            if (!_detector.AddAudio(audio))
+            if (!_detector.AddSegment(in segment))
                 return true;
 
             decision = ResolveConfirmedLocked(speakerGateStatus, proposedTurnId);
@@ -98,14 +107,14 @@ internal sealed class SpeechCandidateOwner
         }
     }
 
-    public List<float[]> TakePendingAudioAndClear()
+    public AudioSegment TakePendingSegmentAndClear()
     {
         lock (_lock)
         {
-            List<float[]> chunks = _detector.TakePendingAudioAndClear();
+            AudioSegment segment = _detector.TakePendingSegmentAndClear();
             _kind = SpeechCandidateKind.None;
             _isCandidateActive = false;
-            return chunks;
+            return segment;
         }
     }
 

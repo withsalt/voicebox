@@ -2,24 +2,22 @@ using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
+using VoiceBox.Core.Services.AudioService.Buffering;
 
 namespace VoiceBox.Assistant.Runtime.Control;
 
 /// <summary>
 /// Runtime-layer speaker identity gate for VAD Thinking barge-in and idle SingleTalk candidates.
-/// Delegates candidate versioning, interval growth, bounded inference deadlines, and cancellable
-/// completion waiting to <see cref="SpeakerCandidateSession"/>, reporting async endpoint verdicts
-/// directly to <see cref="ControlMailbox"/>.
+/// Consumes exact <see cref="AudioSegment"/> coordinates emitted by VAD and queries
+/// <see cref="SpeakerCandidateSession"/> directly without any PCM reservoir or byte-sequence lookup.
 /// </summary>
 internal sealed class VadSpeakerGate
 {
     private readonly SpeakerCandidateSession? _session;
-    private readonly ISpeechTimelineLocator? _timeline;
     private readonly ControlMailbox _mailbox;
     private readonly AssistantTaskSupervisor _tasks;
     private readonly AssistantLifecycle _lifecycle;
@@ -35,7 +33,6 @@ internal sealed class VadSpeakerGate
         ControlMailbox mailbox,
         AssistantTaskSupervisor tasks,
         AssistantLifecycle lifecycle,
-        ISpeechTimelineLocator? timeline,
         ILogger logger,
         TimeProvider? timeProvider = null)
     {
@@ -43,7 +40,6 @@ internal sealed class VadSpeakerGate
         _mailbox = mailbox ?? throw new ArgumentNullException(nameof(mailbox));
         _tasks = tasks ?? throw new ArgumentNullException(nameof(tasks));
         _lifecycle = lifecycle ?? throw new ArgumentNullException(nameof(lifecycle));
-        _timeline = timeline;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _singleTalkEffective = speaker is not null && speaker.Policy.IsEnabled(SpeakerVerificationPurpose.SingleTalk);
     }
@@ -108,24 +104,18 @@ internal sealed class VadSpeakerGate
         }
     }
 
-    public BargeInSpeakerGateStatus Evaluate(ReadOnlySpan<float> latestAudio)
+    public BargeInSpeakerGateStatus Evaluate(in AudioSegment segment)
     {
         if (_session is null || !_session.TryGetCurrentGeneration(out long generation))
             return BargeInSpeakerGateStatus.Match;
 
-        if (_timeline is null)
-            return DenyUnavailable(generation, SpeakerVerificationReason.NotReady, latestAudioSamples: latestAudio.Length);
+        if (!segment.IsNonEmpty)
+            return DenyUnavailable(generation, SpeakerVerificationReason.NotReady);
 
-        bool located = _session.TryGetSnapshot(generation, out SpeakerCandidateSession.Snapshot currentSnap) && currentSnap.HasRange
-            ? _timeline.TryLocateExpected(latestAudio, currentSnap.StreamEpoch, currentSnap.EndSampleExclusive, out long streamEpoch, out long startSample, out long endSample)
-            : _timeline.TryLocate(latestAudio, out streamEpoch, out startSample, out endSample);
-        if (!located)
-            return DenyUnavailable(generation, SpeakerVerificationReason.NotReady, latestAudioSamples: latestAudio.Length);
-
-        if (!_session.TryExtendContiguousRange(generation, streamEpoch, startSample, endSample, out bool rangeInvalid))
+        if (!_session.TryExtendContiguousRange(generation, segment.StreamEpoch, segment.StartSample, segment.EndSampleExclusive, out bool rangeInvalid))
             return BargeInSpeakerGateStatus.Rejected;
         if (rangeInvalid)
-            return DenyUnavailable(generation, SpeakerVerificationReason.CandidateRangeInvalid, startSample, endSample);
+            return DenyUnavailable(generation, SpeakerVerificationReason.CandidateRangeInvalid, segment.StartSample, segment.EndSampleExclusive);
 
         if (!_session.TryEvaluate(generation, out SpeakerCandidateSession.Evaluation evaluation))
             return BargeInSpeakerGateStatus.Rejected;
@@ -142,7 +132,13 @@ internal sealed class VadSpeakerGate
 
         if (!hasRange)
         {
-            Resolve(generation, purpose, SpeakerVerificationResult.Unavailable(0, in query, SpeakerVerificationReason.CandidateRangeInvalid), in query, hasQuery: false, duration);
+            Resolve(
+                generation,
+                purpose,
+                SpeakerVerificationResult.Unavailable(0, in query, SpeakerVerificationReason.CandidateRangeInvalid),
+                in query,
+                hasQuery: false,
+                duration);
             return;
         }
 
@@ -206,7 +202,7 @@ internal sealed class VadSpeakerGate
         _ = _mailbox.TryEnqueueCritical(ControlMessage.SpeakerGateResolved(verdict));
     }
 
-    private BargeInSpeakerGateStatus DenyUnavailable(long generation, SpeakerVerificationReason reason, long startSample = 0, long endSample = 0, int latestAudioSamples = 0)
+    private BargeInSpeakerGateStatus DenyUnavailable(long generation, SpeakerVerificationReason reason, long startSample = 0, long endSample = 0)
     {
         if (_session!.IsCurrent(generation))
             Volatile.Write(ref _lastDeniedStatus, (int)SpeakerVerificationStatus.Unavailable);
@@ -214,12 +210,11 @@ internal sealed class VadSpeakerGate
         if (_logger.IsEnabled(LogLevel.Debug))
         {
             _logger.LogDebug(
-                "VAD 说话人验证不可用: status={Status}, reason={Reason}, range=[{Start},{End}), latestAudioSamples={LatestAudioSamples}.",
+                "VAD 说话人验证不可用: status={Status}, reason={Reason}, range=[{Start},{End}).",
                 SpeakerVerificationStatus.Unavailable,
                 reason,
                 startSample,
-                endSample,
-                latestAudioSamples);
+                endSample);
         }
 
         return BargeInSpeakerGateStatus.Rejected;

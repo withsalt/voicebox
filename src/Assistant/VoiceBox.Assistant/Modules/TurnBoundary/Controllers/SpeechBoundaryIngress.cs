@@ -8,18 +8,20 @@ using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.VadService.Models;
 
 namespace VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 
 /// <summary>
 /// Audio-callback side of the turn boundary. Admits VAD boundary events to <see cref="ControlMailbox"/>
-/// and routes active utterance audio directly into the turn's single <see cref="RecognitionSession"/> channel
-/// once attached, buffering only pre-admission/candidate frames before session handoff.
+/// and routes active utterance <see cref="AudioSegment"/> intervals directly into the turn's single
+/// <see cref="RecognitionSession"/> channel once attached, buffering only pre-admission/candidate
+/// descriptors in a fixed 256-slot value-type ring with zero heap audio copies.
 /// </summary>
 internal sealed class SpeechBoundaryIngress
 {
-    private const int DeferredSpeakingAudioCapacity = 256;
+    private const int DeferredSpeakingSegmentCapacity = 256;
 
     private readonly ControlMailbox _mailbox;
     private readonly ITurnStateView _turnState;
@@ -29,7 +31,10 @@ internal sealed class SpeechBoundaryIngress
     private readonly int _listeningMinDurationMs;
     private readonly float _listeningMinRms;
     private readonly object _lock = new();
-    private readonly Queue<DeferredSpeakingAudio> _deferredSpeakingAudio = new();
+    private readonly DeferredSpeakingSegment[] _deferredSegments = new DeferredSpeakingSegment[DeferredSpeakingSegmentCapacity];
+
+    private int _deferredHead;
+    private int _deferredCount;
     private RecognitionSession? _directSession;
     private long _directEpoch;
     private long _directUtteranceId;
@@ -85,7 +90,7 @@ internal sealed class SpeechBoundaryIngress
             if (expectedReplayToken != 0 && _mutedUntilWakeupReplayToken != expectedReplayToken)
                 return false;
 
-            _mutedUntilWakeupReplayToken = 0;
+            Volatile.Write(ref _mutedUntilWakeupReplayToken, 0);
             if (authorizeReplay)
             {
                 _authorizedWakeupReplayEpoch = _speechAdmissionEpoch;
@@ -100,7 +105,7 @@ internal sealed class SpeechBoundaryIngress
         lock (_lock)
         {
             if (expectedReplayToken == 0 || _mutedUntilWakeupReplayToken == expectedReplayToken)
-                _mutedUntilWakeupReplayToken = 0;
+                Volatile.Write(ref _mutedUntilWakeupReplayToken, 0);
         }
     }
 
@@ -113,7 +118,7 @@ internal sealed class SpeechBoundaryIngress
         }
     }
 
-    public void OnSpeechStarted(object? sender, EventArgs e)
+    public void OnSpeechStarted(object? sender, VadSpeechEventArgs e)
     {
         TurnState current = _turnState.Snapshot;
         AssistantState currentState = current.ConversationState;
@@ -149,22 +154,22 @@ internal sealed class SpeechBoundaryIngress
         }
 
         if (currentState == AssistantState.Speaking || activeCapture)
-            _nearEnd?.ObserveEndpointSpeechStarted();
+            _nearEnd?.ObserveEndpointSpeechStarted(e.SpeechSegment);
 
         bool accepted = _mailbox.TryEnqueueCritical(ControlMessage.SpeechStarted(activeCapture, admissionEpoch, wakeupReplayAuthorized, utteranceId));
         if (!accepted && shouldProjectListening)
             SettlePendingSpeechStart(utteranceId);
     }
 
-    public void OnSpeaking(object? sender, VADEventArgs e)
+    public void OnSpeaking(object? sender, VadSpeechEventArgs e)
     {
-        float[] audio = e.Data;
-        if (audio.Length == 0)
+        AudioSegment segment = e.ChunkSegment;
+        if (!segment.IsNonEmpty || Volatile.Read(ref _mutedUntilWakeupReplayToken) != 0)
             return;
 
         bool activeNearEndCapture = _nearEnd?.HasActiveCapture == true;
         if (_turnState.ConversationState == AssistantState.Speaking || activeNearEndCapture)
-            _nearEnd?.ObserveEndpointSpeechAudio(audio);
+            _nearEnd?.ObserveEndpointSpeechSegment(in segment);
 
         if (activeNearEndCapture)
             return;
@@ -185,11 +190,11 @@ internal sealed class SpeechBoundaryIngress
             {
                 directSession = session;
                 directFed = true;
-                directOverflow = !session.TryFeedAudio(audio);
+                directOverflow = !session.TryAdvanceAudio(in segment);
             }
-            else if (_deferredSpeakingAudio.Count < DeferredSpeakingAudioCapacity)
+            else if (_deferredCount < DeferredSpeakingSegmentCapacity)
             {
-                _deferredSpeakingAudio.Enqueue(new DeferredSpeakingAudio(admissionEpoch, _utteranceId, audio));
+                EnqueueDeferredLocked(new DeferredSpeakingSegment(admissionEpoch, _utteranceId, segment));
                 scheduleDrain = true;
             }
             else
@@ -214,9 +219,9 @@ internal sealed class SpeechBoundaryIngress
             ScheduleDeferredSpeakingDrain();
     }
 
-    public void OnSpeechEnded(object? sender, VADEventArgs e)
+    public void OnSpeechEnded(object? sender, VadSpeechEventArgs e)
     {
-        TimeSpan duration = e.Duration ?? TimeSpan.Zero;
+        TimeSpan duration = e.Duration;
         long admissionEpoch;
         long utteranceId;
         lock (_lock)
@@ -244,7 +249,7 @@ internal sealed class SpeechBoundaryIngress
     }
 
     /// <summary>
-    /// Atomically drains any pre-admission chunks for (<paramref name="admissionEpoch"/>, <paramref name="utteranceId"/>)
+    /// Atomically drains any pre-admission segments for (<paramref name="admissionEpoch"/>, <paramref name="utteranceId"/>)
     /// into <paramref name="session"/> and attaches <paramref name="session"/> as the direct audio target while this
     /// utterance remains active. Reports VBX-CTRL-020 on channel overflow and returns false.
     /// </summary>
@@ -257,19 +262,20 @@ internal sealed class SpeechBoundaryIngress
         bool overflow = false;
         lock (_lock)
         {
-            while (_deferredSpeakingAudio.TryPeek(out DeferredSpeakingAudio head))
+            while (TryPeekDeferredLocked(out DeferredSpeakingSegment head))
             {
                 if (head.AdmissionEpoch != admissionEpoch || head.UtteranceId < utteranceId)
                 {
-                    _deferredSpeakingAudio.Dequeue();
+                    DequeueDeferredLocked();
                     continue;
                 }
 
                 if (head.UtteranceId > utteranceId)
                     break;
 
-                _deferredSpeakingAudio.Dequeue();
-                if (!session.TryFeedOwnedAudio(head.Audio))
+                DequeueDeferredLocked();
+                AudioSegment segment = head.Segment;
+                if (!session.TryAdvanceAudio(in segment))
                 {
                     overflow = true;
                     break;
@@ -302,29 +308,29 @@ internal sealed class SpeechBoundaryIngress
         }
     }
 
-    public bool TryReadAdmittedAudio(long maxUtteranceId, out float[] audio)
+    public bool TryReadAdmittedSegment(long maxUtteranceId, out AudioSegment segment)
     {
         lock (_lock)
         {
             long currentEpoch = _speechAdmissionEpoch;
-            while (_deferredSpeakingAudio.TryPeek(out DeferredSpeakingAudio head))
+            while (TryPeekDeferredLocked(out DeferredSpeakingSegment head))
             {
                 if (head.AdmissionEpoch != currentEpoch)
                 {
-                    _deferredSpeakingAudio.Dequeue();
+                    DequeueDeferredLocked();
                     continue;
                 }
 
                 if (head.UtteranceId > maxUtteranceId)
                     break;
 
-                _deferredSpeakingAudio.Dequeue();
-                audio = head.Audio;
+                DequeueDeferredLocked();
+                segment = head.Segment;
                 return true;
             }
         }
 
-        audio = [];
+        segment = AudioSegment.Empty;
         return false;
     }
 
@@ -332,7 +338,7 @@ internal sealed class SpeechBoundaryIngress
     {
         lock (_lock)
         {
-            return _deferredSpeakingAudio.TryPeek(out DeferredSpeakingAudio head) &&
+            return TryPeekDeferredLocked(out DeferredSpeakingSegment head) &&
                 head.AdmissionEpoch == _speechAdmissionEpoch &&
                 head.UtteranceId <= maxUtteranceId;
         }
@@ -359,13 +365,13 @@ internal sealed class SpeechBoundaryIngress
         {
             _directSession = null;
             _inSpeech = false;
-            _deferredSpeakingAudio.Clear();
+            ClearDeferredLocked();
             _authorizedWakeupReplayEpoch = -1;
             _authorizedWakeupReplayThreadId = 0;
             AdvanceMonotonic(ref _settledSpeechStartUtteranceId, _utteranceId);
             Interlocked.Increment(ref _speechAdmissionEpoch);
             long token = ++_nextWakeupReplayToken;
-            _mutedUntilWakeupReplayToken = muteUntilWakeupReplay ? token : 0;
+            Volatile.Write(ref _mutedUntilWakeupReplayToken, muteUntilWakeupReplay ? token : 0);
             return token;
         }
     }
@@ -381,7 +387,7 @@ internal sealed class SpeechBoundaryIngress
 
             _directSession = null;
             _inSpeech = false;
-            _deferredSpeakingAudio.Clear();
+            ClearDeferredLocked();
             _authorizedWakeupReplayEpoch = -1;
             _authorizedWakeupReplayThreadId = 0;
             AdvanceMonotonic(ref _settledSpeechStartUtteranceId, _utteranceId);
@@ -392,6 +398,39 @@ internal sealed class SpeechBoundaryIngress
     }
 
     public void ReleaseCaptureDiscontinuitySchedule() => Interlocked.Exchange(ref _captureDiscontinuityPending, 0);
+
+    private void EnqueueDeferredLocked(in DeferredSpeakingSegment item)
+    {
+        int tail = (_deferredHead + _deferredCount) % DeferredSpeakingSegmentCapacity;
+        _deferredSegments[tail] = item;
+        _deferredCount++;
+    }
+
+    private bool TryPeekDeferredLocked(out DeferredSpeakingSegment head)
+    {
+        if (_deferredCount == 0)
+        {
+            head = default;
+            return false;
+        }
+
+        head = _deferredSegments[_deferredHead];
+        return true;
+    }
+
+    private void DequeueDeferredLocked()
+    {
+        _deferredHead = (_deferredHead + 1) % DeferredSpeakingSegmentCapacity;
+        _deferredCount--;
+        if (_deferredCount == 0)
+            _deferredHead = 0;
+    }
+
+    private void ClearDeferredLocked()
+    {
+        _deferredHead = 0;
+        _deferredCount = 0;
+    }
 
     private void ReportRecognitionOverflow(RecognitionSession session)
     {
@@ -413,5 +452,5 @@ internal sealed class SpeechBoundaryIngress
         }
     }
 
-    private readonly record struct DeferredSpeakingAudio(long AdmissionEpoch, long UtteranceId, float[] Audio);
+    private readonly record struct DeferredSpeakingSegment(long AdmissionEpoch, long UtteranceId, AudioSegment Segment);
 }

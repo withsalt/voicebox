@@ -1,22 +1,26 @@
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
-using VoiceBox.Assistant.Realtime.Timeline;
-using VoiceBox.Core.Services.AudioService.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.State;
 
 /// <summary>
-/// Lock-free internal collaborator (guarded by <c>NearEndCoordinator._stateLock</c>) owning the
-/// processed-capture timeline reservoir (<see cref="CaptureTimelineReservoir"/>), stream epoch,
-/// discontinuity generation, and endpoint-VAD candidate/unowned alignment state.
+/// Lock-free internal collaborator (guarded by <c>NearEndCoordinator._stateLock</c>) tracking the
+/// observed processed-capture timeline bounds against the shared <see cref="AudioTrack"/>, stream epoch,
+/// discontinuity generation, and endpoint-VAD candidate/unowned alignment state without copying PCM.
 /// </summary>
 internal sealed class NearEndTimeline
 {
-    private readonly CaptureTimelineReservoir _reservoir;
+    private readonly AudioTrack _processedTrack;
+    private bool _hasTimeline;
+    private long _observedOriginSample;
 
-    public NearEndTimeline(int capacitySamples) => _reservoir = new CaptureTimelineReservoir(capacitySamples);
+    public NearEndTimeline(AudioTrack processedTrack)
+        => _processedTrack = processedTrack ?? throw new ArgumentNullException(nameof(processedTrack));
 
     public long Generation { get; private set; }
+
+    public long TrackGeneration { get; private set; }
 
     public long StreamEpoch { get; private set; }
 
@@ -44,54 +48,94 @@ internal sealed class NearEndTimeline
 
     public bool IsCurrentUnowned => UnownedObserved && UnownedGeneration == Generation && UnownedStreamEpoch == StreamEpoch;
 
-    public bool Add(ReadOnlySpan<float> audio, in CaptureRange sourceRange, bool hasDiscontinuity)
+    public bool Observe(in AudioSegment segment, long trackGeneration, bool hasDiscontinuity)
     {
-        bool resetExisting = _reservoir.Add(audio, in sourceRange, hasDiscontinuity);
+        if (!segment.IsNonEmpty)
+            return false;
+
+        bool resetExisting = _hasTimeline &&
+            (hasDiscontinuity ||
+             StreamEpoch != segment.StreamEpoch ||
+             EndSample != segment.StartSample ||
+             (trackGeneration != 0 && TrackGeneration != 0 && TrackGeneration != trackGeneration));
         bool discontinuity = hasDiscontinuity || resetExisting;
+        if (!_hasTimeline || resetExisting)
+        {
+            _hasTimeline = true;
+            _observedOriginSample = segment.StartSample;
+            StreamEpoch = segment.StreamEpoch;
+        }
+
         if (discontinuity)
             Generation = checked(Generation + 1);
 
-        StreamEpoch = sourceRange.StreamEpoch;
-        EndSample = sourceRange.EndSampleExclusive;
+        TrackGeneration = trackGeneration;
+        EndSample = segment.EndSampleExclusive;
         return discontinuity;
     }
 
     public void Clear()
     {
-        _reservoir.Clear();
+        _hasTimeline = false;
+        _observedOriginSample = 0;
         EndSample = 0;
         StreamEpoch = 0;
+        TrackGeneration = 0;
         Generation = checked(Generation + 1);
     }
 
-    public bool TryLocate(ReadOnlySpan<float> audio, out long streamEpoch, out long startSample, out long endSample)
-        => _reservoir.TryLocate(audio, out streamEpoch, out startSample, out endSample);
-
-    public bool TryLocateExpected(
-        ReadOnlySpan<float> audio,
-        long expectedStreamEpoch,
-        long expectedStartSample,
-        out long streamEpoch,
-        out long startSample,
-        out long endSample)
-        => _reservoir.TryLocateExpected(audio, expectedStreamEpoch, expectedStartSample, out streamEpoch, out startSample, out endSample);
-
-    public bool TryLocateEndpointCandidate(ReadOnlySpan<float> audio, out long streamEpoch, out long startSample, out long endSample)
+    public bool TryGetBounds(out long streamEpoch, out long retainedStartSample, out long endSample)
     {
-        CandidateLocationAttempted = true;
-        return CandidateLocated
-            ? _reservoir.TryLocateExpected(audio, CandidateStreamEpoch, CandidateEndSample, out streamEpoch, out startSample, out endSample)
-            : _reservoir.TryLocate(audio, out streamEpoch, out startSample, out endSample);
+        if (!_hasTimeline)
+        {
+            streamEpoch = 0;
+            retainedStartSample = 0;
+            endSample = 0;
+            return false;
+        }
+
+        AudioTrackBounds trackBounds = _processedTrack.GetBounds();
+        if (!trackBounds.HasData || trackBounds.StreamEpoch != StreamEpoch || (TrackGeneration != 0 && trackBounds.TimelineGeneration != TrackGeneration))
+        {
+            streamEpoch = 0;
+            retainedStartSample = 0;
+            endSample = 0;
+            return false;
+        }
+
+        long retained = Math.Max(_observedOriginSample, trackBounds.RetainedStartSample);
+        if (retained > EndSample)
+        {
+            streamEpoch = 0;
+            retainedStartSample = 0;
+            endSample = 0;
+            return false;
+        }
+
+        streamEpoch = StreamEpoch;
+        retainedStartSample = retained;
+        endSample = EndSample;
+        return true;
     }
 
-    public bool TryGetBounds(out long streamEpoch, out long retainedStartSample, out long endSample)
-        => _reservoir.TryGetBounds(out streamEpoch, out retainedStartSample, out endSample);
+    public bool TryValidateRange(long streamEpoch, long startSample, long endSampleExclusive, out AudioSegment segment, out long trackGeneration)
+    {
+        if (startSample >= 0 &&
+            endSampleExclusive > startSample &&
+            TryGetBounds(out long currentEpoch, out long retainedStart, out long currentEnd) &&
+            currentEpoch == streamEpoch &&
+            startSample >= retainedStart &&
+            endSampleExclusive <= currentEnd)
+        {
+            segment = new AudioSegment(streamEpoch, startSample, endSampleExclusive);
+            trackGeneration = TrackGeneration;
+            return true;
+        }
 
-    public bool TrySnapshotFrom(long streamEpoch, long startSample, int maxSamples, out IReadOnlyList<float[]> audio)
-        => _reservoir.TrySnapshotFrom(streamEpoch, startSample, maxSamples, out audio);
-
-    public bool TrySnapshotRange(long streamEpoch, long startSample, long endSampleExclusive, out float[] audio)
-        => _reservoir.TrySnapshotRange(streamEpoch, startSample, endSampleExclusive, out audio);
+        segment = AudioSegment.Empty;
+        trackGeneration = 0;
+        return false;
+    }
 
     public void BeginCandidate()
     {
@@ -117,8 +161,11 @@ internal sealed class NearEndTimeline
         CandidateEndSample = 0;
     }
 
+    public void MarkCandidateLocationAttempted() => CandidateLocationAttempted = true;
+
     public void ExtendCandidate(long streamEpoch, long startSample, long endSample)
     {
+        CandidateLocationAttempted = true;
         CandidateStreamEpoch = streamEpoch;
         if (!CandidateLocated)
         {

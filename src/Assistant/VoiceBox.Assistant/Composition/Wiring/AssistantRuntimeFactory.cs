@@ -21,10 +21,9 @@ using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
-using VoiceBox.Assistant.Modules.TurnBoundary.Adapters;
-using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
+using VoiceBox.Assistant.Realtime.Buffering;
 using VoiceBox.Assistant.Realtime.Routing;
 using VoiceBox.Assistant.Runtime;
 using VoiceBox.Assistant.Runtime.Control;
@@ -216,9 +215,27 @@ internal static class AssistantRuntimeFactory
         ConversationResponseAdapter conversation = new(context.Conversation, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
         BargeInDataPlaneController bargeInDataPlane = new(detector, mailbox, lifecycle);
 
+        // --- Shared audio buffer (single-writer processed capture track). --------------------------
+        int minIdentityCandidateMs = speaker is not null ? Math.Max(options.Speaker.MinimumSpeechMs, SpeakerDecisionPolicy.HalfSplitMinSpeechMs) : 0;
+        BargeInRuntimeOptions? bargeInRuntimeOptions = detector is null
+            ? null
+            : BargeInRuntimeOptions.From(bargeInOptions, audioFormat, identityRequired: speaker is not null, minIdentityCandidateMs, bargeInTuning);
+        bool singleTalkEffective = speaker is not null && speaker.Policy.IsEnabled(SpeakerVerificationPurpose.SingleTalk);
+        int processedCapacitySamples = AudioBufferCapacityCalculator.CalculateProcessedCapacitySamples(
+            audioFormat,
+            options,
+            bargeInRuntimeOptions,
+            singleTalkEffective);
+        AudioBuffer audioBuffer = new(processedCapacitySamples);
+
         // --- Turn observation owners & capability modules. -----------------------------------------
         int bargeInMinDurationMs = BargeInTuning.NormalizeMinDurationMs(bargeInOptions.MinDurationMs);
-        BargeInDetector candidateDetector = new(bargeInMinDurationMs, bargeInOptions.MinRms, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
+        BargeInDetector candidateDetector = new(
+            audioBuffer.Processed,
+            bargeInMinDurationMs,
+            bargeInOptions.MinRms,
+            audioFormat.AudioSampleRate,
+            audioFormat.AudioChannels);
         BargeInConfirmationSettings thinkingGate = new(bargeInMinDurationMs, bargeInOptions.MinRms);
         BargeInConfirmationSettings? listeningGate =
             options.ListeningMinDurationMs > 0 || options.ListeningMinRms > 0
@@ -226,7 +243,7 @@ internal static class AssistantRuntimeFactory
                 : null;
 
         SpeechCandidateOwner candidates = new(candidateDetector, thinkingGate, listeningGate, snapshots);
-        RecognitionPipeline recognition = new(context.Recognition, mailbox, logger, turnSlots, tasks, events);
+        RecognitionPipeline recognition = new(context.Recognition, mailbox, audioBuffer.Processed, logger, turnSlots, tasks, events);
         ActiveNearEndConversationView conversationView = new(snapshots, candidates);
 
         SpeechPlaybackCoordinator playbackSessions = new(
@@ -269,11 +286,11 @@ internal static class AssistantRuntimeFactory
                 : null;
 
         // --- Data-plane near-end & speaker-gate collaborators. -------------------------------------
-        int minIdentityCandidateMs = speaker is not null ? Math.Max(options.Speaker.MinimumSpeechMs, SpeakerDecisionPolicy.HalfSplitMinSpeechMs) : 0;
         NearEndCoordinator? nearEnd = detector is null
             ? null
             : NearEndCoordinator.Create(
                 bargeInOptions,
+                audioBuffer.Processed,
                 conversationView,
                 detector,
                 audioFormat,
@@ -286,19 +303,24 @@ internal static class AssistantRuntimeFactory
                 timeProvider,
                 tasks,
                 minIdentityCandidateMs,
-                bargeInTuning);
+                bargeInTuning,
+                bargeInRuntimeOptions);
 
-        bool singleTalkEffective = speaker is not null && speaker.Policy.IsEnabled(SpeakerVerificationPurpose.SingleTalk);
-        int standaloneRetentionMs = Math.Max(SpeakerDecisionPolicy.AudioRetentionMs, options.Speaker.MinimumSpeechMs);
-        ProcessedSpeechTimelineLocator? standaloneSpeechTimeline = detector is null && singleTalkEffective
-            ? new ProcessedSpeechTimelineLocator(
-                audioFormat.SamplesFromMillisecondsToInt32(standaloneRetentionMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels))
-            : null;
-        ISpeechTimelineLocator? speechTimeline = (ISpeechTimelineLocator?)standaloneSpeechTimeline ?? nearEnd;
-
-        VadSpeakerGate speakerGate = new(speaker, mailbox, tasks, lifecycle, speechTimeline, logger, timeProvider);
-        SpeechBoundaryIngress speechIngress = new(mailbox, snapshots, options.ListeningMinDurationMs, options.ListeningMinRms, nearEnd, speakerGate, startupGuard);
+        VadSpeakerGate speakerGate = new(speaker, mailbox, tasks, lifecycle, logger, timeProvider);
+        SpeechBoundaryIngress speechIngress = new(
+            mailbox,
+            snapshots,
+            options.ListeningMinDurationMs,
+            options.ListeningMinRms,
+            nearEnd,
+            speakerGate,
+            startupGuard);
+        int maxDeferredSamples = (int)Math.Clamp(
+            AssistantAudioFormat.SamplesFromMilliseconds(5_000, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
+            1L,
+            int.MaxValue);
         CaptureConversationPipeline capturePipeline = new(
+            audioBuffer,
             wakeup,
             inputGate,
             context.TurnBoundary,
@@ -310,12 +332,14 @@ internal static class AssistantRuntimeFactory
             nearEnd,
             logger,
             tasks,
-            playbackSessions);
+            playbackSessions,
+            maxDeferredSamples);
 
         // --- Control-plane engine (single consumer, pure TurnStateMachine). ------------------------
         TurnEngine engine = new(new TurnEngineDependencies
         {
             Mailbox = mailbox,
+            AudioBuffer = audioBuffer,
             StateStore = snapshots,
             Slots = turnSlots,
             Lifecycle = lifecycle,
@@ -343,9 +367,6 @@ internal static class AssistantRuntimeFactory
         mailbox.Bind(engine);
 
         // --- Data-plane routing and lifecycle. -----------------------------------------------------
-        List<IProcessedCaptureFrameSink> captureSinks = new(2);
-        if (standaloneSpeechTimeline is not null)
-            captureSinks.Add(standaloneSpeechTimeline);
         List<ISpeakerCaptureFrameSink> speakerSinks = new(1);
         SpeakerCaptureFrameFactory? speakerFrames = null;
         if (speaker is not null)
@@ -353,8 +374,6 @@ internal static class AssistantRuntimeFactory
             speakerSinks.Add(new SpeakerCapturePipeline(speaker, playbackSessions));
             speakerFrames = new SpeakerCaptureFrameFactory(speaker.Descriptor);
         }
-
-        captureSinks.Add(capturePipeline);
 
         RenderReferencePipeline[] renderSinks = detector is { } renderDetector
             ? [new RenderReferencePipeline(
@@ -371,11 +390,12 @@ internal static class AssistantRuntimeFactory
                 speaker,
                 timeProvider)]
             : [];
-        AudioFrameRouter router = new(captureSinks, renderSinks, speakerSinks, speakerFrames);
+        AudioFrameRouter router = new(audioBuffer, capturePipeline, renderSinks, speakerSinks, speakerFrames);
 
         lifecycle.BindRuntime(new AssistantLifecycle.RuntimeBindings
         {
             Mailbox = mailbox,
+            AudioBuffer = audioBuffer,
             Engine = engine,
             TurnSlots = turnSlots,
             Events = events,

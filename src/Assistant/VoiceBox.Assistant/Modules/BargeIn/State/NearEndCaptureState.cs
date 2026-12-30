@@ -1,6 +1,7 @@
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.State;
@@ -222,6 +223,10 @@ internal sealed class NearEndCaptureState
         {
             _feedStreamEpoch = streamEpoch;
             _nextSample = endSample;
+        }
+        else
+        {
+            _nextSample = Math.Max(_nextSample, endSample);
         }
     }
 
@@ -519,49 +524,57 @@ internal sealed class NearEndCaptureState
         return true;
     }
 
-    public static bool TrySnapshotPlan(
+    public static bool TryResolvePlanSegment(
         in NearEndCapturePlan plan,
         in BargeInDecision decision,
         NearEndTimeline timeline,
         int maxSamples,
         out ActiveNearEndPreRollSelection selection,
-        out IReadOnlyList<float[]> audio)
+        out AudioSegment segment,
+        out long trackGeneration)
     {
-        audio = [];
+        segment = AudioSegment.Empty;
+        trackGeneration = 0;
         selection = default;
-        if (!timeline.TryGetBounds(out long streamEpoch, out long retainedStart, out long endSample) || streamEpoch != plan.StreamEpoch)
+        if (maxSamples <= 0 || !timeline.TryGetBounds(out long streamEpoch, out long retainedStart, out long endSample) || streamEpoch != plan.StreamEpoch)
+        {
             return false;
+        }
 
         long selectedStartSample = Math.Max(plan.StartSample, retainedStart);
         if (selectedStartSample >= endSample)
             return false;
-        if (!timeline.TrySnapshotFrom(streamEpoch, selectedStartSample, maxSamples, out audio) || audio.Count == 0)
-        {
-            audio = [];
-            return false;
-        }
 
-        int samples = CountSamples(audio);
-        if (samples <= 0)
-        {
-            audio = [];
+        long length = endSample - selectedStartSample;
+        if (length > maxSamples)
             return false;
-        }
 
-        selection = new ActiveNearEndPreRollSelection(plan.Source, samples, plan.StreamEpoch, decision.StartSample, decision.EndSampleExclusive, selectedStartSample, selectedStartSample + samples);
+        int samples = checked((int)length);
+        segment = new AudioSegment(streamEpoch, selectedStartSample, endSample);
+        trackGeneration = timeline.TrackGeneration;
+        selection = new ActiveNearEndPreRollSelection(
+            plan.Source,
+            samples,
+            plan.StreamEpoch,
+            decision.StartSample,
+            decision.EndSampleExclusive,
+            selectedStartSample,
+            endSample);
         return true;
     }
 
     public static CommitIntent PlanCommit(
         in NearEndConfirmationLease lease,
         long committedStreamEpoch,
+        long committedTrackGeneration,
         long timelineGeneration,
         long timelineEndSample,
         (long Generation, long StartSample)? locatedVadStart,
         long resumedSpeechEndSample,
         bool endpointUnownedObserved,
         int preRollSamples,
-        long recognitionAudioLimitSamples = 0)
+        long recognitionAudioLimitSamples = 0,
+        bool initialSegmentDowngraded = false)
     {
         BargeInDecision decision = lease.Decision;
         double speechMs = Math.Max(0, decision.AcceptedDurationMs);
@@ -603,7 +616,10 @@ internal sealed class NearEndCaptureState
             return CommitIntent.Pending(pendingPlan, speechMs, speechOrigin);
         }
 
-        bool rebased = lease.Selection.StreamEpoch != committedStreamEpoch;
+        bool trackGenerationChanged = lease.InitialTrackGeneration != 0 &&
+            committedTrackGeneration != 0 &&
+            lease.InitialTrackGeneration != committedTrackGeneration;
+        bool rebased = lease.Selection.StreamEpoch != committedStreamEpoch || trackGenerationChanged || initialSegmentDowngraded;
         long firstFeedSample = rebased ? timelineEndSample : lease.Selection.SelectedEndSample;
         return CommitIntent.Immediate(firstFeedSample, rebased, speechMs, speechOrigin);
     }
@@ -657,14 +673,6 @@ internal sealed class NearEndCaptureState
 
     public static long SaturatingAdd(long left, long right)
         => right > 0 && left > long.MaxValue - right ? long.MaxValue : left + right;
-
-    private static int CountSamples(IReadOnlyList<float[]> chunks)
-    {
-        int total = 0;
-        for (int i = 0; i < chunks.Count; i++)
-            total += chunks[i].Length;
-        return total;
-    }
 
     private static long ComputeDecisionHistoryStart(in BargeInDecision decision, BargeInRuntimeOptions options, AssistantAudioFormat audioFormat, int preRollSamples)
     {

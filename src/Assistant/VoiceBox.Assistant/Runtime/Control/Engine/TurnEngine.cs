@@ -8,6 +8,7 @@ using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.WakeupService.Models;
 
 namespace VoiceBox.Assistant.Runtime.Control.Engine;
@@ -171,11 +172,37 @@ internal sealed class TurnEngine : IControlMailboxHandler
         }
     }
 
-    internal RecognitionSession? StartRecognitionTurn(long turnId, IReadOnlyList<float[]>? initialAudio = null)
+    internal RecognitionSession? StartRecognitionTurn(long turnId, AudioSegment initialSegment = default, long expectedTrackGeneration = 0)
     {
+        if (initialSegment.IsNonEmpty)
+        {
+            AudioTrackBounds bounds = _deps.AudioBuffer.Processed.GetBounds();
+            bool trackCompatible = bounds.HasData &&
+                bounds.StreamEpoch == initialSegment.StreamEpoch &&
+                (expectedTrackGeneration == 0 || bounds.TimelineGeneration == expectedTrackGeneration) &&
+                initialSegment.EndSampleExclusive <= bounds.EndSampleExclusive;
+            if (!trackCompatible)
+            {
+                initialSegment = AudioSegment.Empty;
+                expectedTrackGeneration = 0;
+            }
+            else if (initialSegment.StartSample < bounds.RetainedStartSample)
+            {
+                initialSegment = initialSegment.ClampStart(bounds.RetainedStartSample);
+                if (!initialSegment.IsNonEmpty)
+                    expectedTrackGeneration = 0;
+            }
+        }
+
         long operationId = _deps.Mailbox.NextOperationId();
         CancellationToken runToken = _deps.Lifecycle.Token;
-        RecognitionSession? session = _deps.Recognition.OpenSession(turnId, operationId, runToken, initialAudio, out bool capacityOverflow);
+        RecognitionSession? session = _deps.Recognition.OpenSession(
+            turnId,
+            operationId,
+            runToken,
+            initialSegment,
+            expectedTrackGeneration,
+            out bool capacityOverflow);
         if (session is null)
         {
             if (capacityOverflow)

@@ -10,12 +10,14 @@ using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 
 namespace VoiceBox.Assistant.Modules.Recognition.Controllers;
 
 /// <summary>
 /// Owns streaming ASR session lifecycle, synchronous per-turn session creation,
-/// single-channel audio feeding, streaming preview orchestration, and unified terminal Finish/Cancel convergence.
+/// single-channel <see cref="AudioSegment"/> feeding backed by <see cref="AudioTrack"/>,
+/// streaming preview orchestration, and unified terminal Finish/Cancel convergence.
 /// </summary>
 internal sealed class RecognitionPipeline
 {
@@ -26,6 +28,7 @@ internal sealed class RecognitionPipeline
 
     private readonly IStreamASRService _provider;
     private readonly IRecognitionSignalPublisher _control;
+    private readonly AudioTrack _processedTrack;
     private readonly ILogger _logger;
     private readonly TurnSlots? _audioSnapshots;
     private readonly AssistantTaskSupervisor? _tasks;
@@ -39,6 +42,7 @@ internal sealed class RecognitionPipeline
     public RecognitionPipeline(
         IStreamASRService provider,
         IRecognitionSignalPublisher control,
+        AudioTrack processedTrack,
         ILogger logger,
         TurnSlots? audioSnapshots = null,
         AssistantTaskSupervisor? tasks = null,
@@ -46,6 +50,7 @@ internal sealed class RecognitionPipeline
     {
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         _control = control ?? throw new ArgumentNullException(nameof(control));
+        _processedTrack = processedTrack ?? throw new ArgumentNullException(nameof(processedTrack));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _audioSnapshots = audioSnapshots;
         _tasks = tasks;
@@ -56,13 +61,15 @@ internal sealed class RecognitionPipeline
 
     /// <summary>
     /// Synchronously creates and registers a <see cref="RecognitionSession"/> for <paramref name="turnId"/>
-    /// and attaches any sample-bounded initial pre-roll / candidate audio to be drained strictly before live channel chunks.
+    /// and attaches any sample-bounded initial pre-roll / candidate <see cref="AudioSegment"/> to be drained
+    /// strictly before live channel segments.
     /// </summary>
     public RecognitionSession? OpenSession(
         long turnId,
         long operationId,
         CancellationToken runToken,
-        IReadOnlyList<float[]>? initialAudio,
+        AudioSegment initialSegment,
+        long expectedTrackGeneration,
         out bool capacityOverflow)
     {
         if (turnId <= 0)
@@ -71,9 +78,9 @@ internal sealed class RecognitionPipeline
             throw new ArgumentOutOfRangeException(nameof(operationId));
 
         capacityOverflow = false;
-        var session = new RecognitionSession(turnId, operationId, captureAudio: _audioSnapshots is not null, runToken: runToken, owner: this);
+        var session = new RecognitionSession(turnId, operationId, _processedTrack, captureAudio: _audioSnapshots is not null, runToken: runToken, owner: this);
 
-        if (!session.TryAttachInitialAudio(initialAudio))
+        if (!session.TryAttachInitialSegment(in initialSegment, expectedTrackGeneration))
         {
             session.MarkTerminal();
             capacityOverflow = true;
@@ -157,13 +164,13 @@ internal sealed class RecognitionPipeline
             return _sessionsByTurnId.TryGetValue(turnId, out RecognitionSession? session) ? session : null;
     }
 
-    public bool TryFeedAudio(long turnId, ReadOnlySpan<float> audio)
+    public bool TryAdvanceAudio(long turnId, in AudioSegment segment, long expectedTrackGeneration = 0)
     {
-        if (audio.IsEmpty)
+        if (!segment.IsNonEmpty)
             return true;
 
         RecognitionSession? session = GetActiveSession(turnId);
-        return session is null || session.TryFeedAudio(audio);
+        return session is null || session.TryAdvanceAudio(in segment, expectedTrackGeneration);
     }
 
     public bool HasAttachedSession(long turnId) => GetActiveSession(turnId)?.IsAcceptedByControl == true;
@@ -265,6 +272,9 @@ internal sealed class RecognitionPipeline
 
         await TeardownProviderSessionAsync(session, sessionId).ConfigureAwait(false);
     }
+
+    internal void TrackFeedTask(RecognitionSession session, Task feedTask)
+        => _tasks?.Track(feedTask, "recognition.audio-feed", session.TurnId);
 
     internal void ScheduleAudioFeedFailure(RecognitionSession session)
     {

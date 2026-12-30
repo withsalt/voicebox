@@ -2,27 +2,30 @@ using System.Buffers;
 using System.Threading.Channels;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Modules.Recognition.Formatting;
-using VoiceBox.Assistant.Modules.Recognition.Models;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 
 namespace VoiceBox.Assistant.Modules.Recognition.Controllers;
 
 /// <summary>
-/// Owns one streaming ASR session's single pooled bounded audio channel (writable immediately on turn creation),
-/// phase lifecycle (<see cref="SessionPhase"/>), streaming preview gate (<see cref="_previewLock"/> enforcing EO-20/EO-21),
+/// Owns one streaming ASR session's single bounded <see cref="AudioSegment"/> channel (writable lock-free
+/// immediately on turn creation), phase lifecycle (<see cref="SessionPhase"/>), streaming preview gate
+/// (<see cref="_previewLock"/> enforcing EO-20/EO-21), single-writer hot-cache audio snapshot capture,
 /// and atomic writer-quiescence teardown.
 /// </summary>
 internal sealed class RecognitionSession
 {
     public const int ChannelCapacity = 256;
     public const int MaxInitialAudioSamples = 48_000 * 2 * 60;
+    private const int FeedScratchSamples = 4096;
 
     private readonly object _stateLock = new();
     private readonly object _previewLock = new();
+    private readonly AudioTrack _processedTrack;
     private readonly RecognitionPipeline? _owner;
-    private readonly Channel<PooledAudioChunk> _channel = Channel.CreateBounded<PooledAudioChunk>(new BoundedChannelOptions(ChannelCapacity)
+    private readonly Channel<QueuedSegment> _channel = Channel.CreateBounded<QueuedSegment>(new BoundedChannelOptions(ChannelCapacity)
     {
         SingleReader = false,
         SingleWriter = false,
@@ -32,7 +35,8 @@ internal sealed class RecognitionSession
 
     private SessionPhase _phase = SessionPhase.Opening;
     private ArrayBufferWriter<float>? _capturedAudio;
-    private float[][]? _initialAudio;
+    private AudioSegment _initialSegment;
+    private long _initialTrackGeneration;
     private string? _providerSessionId;
     private Task _feedTask = Task.CompletedTask;
     private Exception? _audioFeedFailure;
@@ -58,6 +62,7 @@ internal sealed class RecognitionSession
     public RecognitionSession(
         long turnId,
         long operationId,
+        AudioTrack processedTrack,
         bool captureAudio = false,
         CancellationToken runToken = default,
         RecognitionPipeline? owner = null)
@@ -69,6 +74,7 @@ internal sealed class RecognitionSession
 
         TurnId = turnId;
         OperationId = operationId;
+        _processedTrack = processedTrack ?? throw new ArgumentNullException(nameof(processedTrack));
         _owner = owner;
         _capturedAudio = captureAudio ? new ArrayBufferWriter<float>() : null;
         _streamReadCts = runToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(runToken) : new CancellationTokenSource();
@@ -208,71 +214,48 @@ internal sealed class RecognitionSession
 
         lock (_stateLock)
         {
+            Volatile.Write(ref _cancelRequested, 1);
+            _initialSegment = AudioSegment.Empty;
+            _initialTrackGeneration = 0;
             if (_providerSessionId is { } sid)
                 return sid;
-
-            Volatile.Write(ref _cancelRequested, 1);
         }
 
         _channel.Writer.TryComplete();
-        Interlocked.Exchange(ref _initialAudio, null);
-        DrainAndReleaseChannel();
+        DrainChannel();
         return null;
     }
 
     /// <summary>
-    /// Attaches initial pre-roll / candidate audio governed by total sample count rather than live channel
-    /// chunk slots. The feed task drains this snapshot in FIFO order before reading live channel chunks.
+    /// Attaches an initial pre-roll / candidate <see cref="AudioSegment"/> governed by total sample count rather than
+    /// live channel slots. The feed task drains this segment from <see cref="_processedTrack"/> before live channel segments.
     /// </summary>
-    internal bool TryAttachInitialAudio(IReadOnlyList<float[]>? initialAudio, int maxInitialAudioSamples = MaxInitialAudioSamples)
+    internal bool TryAttachInitialSegment(in AudioSegment initialSegment, long expectedTrackGeneration = 0, int maxInitialAudioSamples = MaxInitialAudioSamples)
     {
-        if (initialAudio is not { Count: > 0 })
+        if (!initialSegment.IsNonEmpty)
             return true;
 
-        long totalSamples = 0;
-        int nonEmptyChunks = 0;
-        for (int i = 0; i < initialAudio.Count; i++)
-        {
-            float[] chunk = initialAudio[i];
-            if (chunk is null || chunk.Length == 0)
-                continue;
-
-            totalSamples += chunk.Length;
-            if (totalSamples > maxInitialAudioSamples)
-                return false;
-            nonEmptyChunks++;
-        }
-
-        if (nonEmptyChunks == 0)
-            return true;
-
-        var snapshot = new float[nonEmptyChunks][];
-        int index = 0;
-        for (int i = 0; i < initialAudio.Count; i++)
-        {
-            float[] chunk = initialAudio[i];
-            if (chunk is { Length: > 0 })
-                snapshot[index++] = chunk;
-        }
+        if (initialSegment.Length > maxInitialAudioSamples)
+            return false;
 
         lock (_stateLock)
         {
-            if (_feedStarted || IsClosing || _initialAudio is not null)
+            if (_feedStarted || IsClosing || _initialSegment.IsNonEmpty)
                 return false;
 
-            Volatile.Write(ref _initialAudio, snapshot);
+            _initialSegment = initialSegment;
+            _initialTrackGeneration = expectedTrackGeneration;
             return true;
         }
     }
 
     /// <summary>
-    /// Non-blocking, lock-free, pool-backed audio enqueue directly into the session's single channel.
-    /// Audio callbacks allocate 0 GC heap bytes; returns true when admitted or session is already closing,
-    /// false on genuine capacity overflow (VBX-CTRL-020).
+    /// Non-blocking, lock-free, zero-allocation enqueue of one <see cref="AudioSegment"/> into the session's
+    /// bounded channel. Returns true when admitted or session is already closing, false on genuine capacity overflow (VBX-CTRL-020).
     /// </summary>
-    public bool TryFeedAudio(ReadOnlySpan<float> audio)
+    public bool TryAdvanceAudio(in AudioSegment segment, long expectedTrackGeneration = 0)
     {
-        if (audio.IsEmpty)
+        if (!segment.IsNonEmpty)
             return true;
 
         Interlocked.Increment(ref _inFlightWriters);
@@ -281,32 +264,8 @@ internal sealed class RecognitionSession
             if (Volatile.Read(ref _admissionClosed) != 0)
                 return true;
 
-            PooledAudioChunk chunk = PooledAudioChunk.RentCopy(audio);
-            if (_channel.Writer.TryWrite(chunk))
-                return true;
-
-            chunk.Release();
-            return Volatile.Read(ref _admissionClosed) != 0;
-        }
-        finally
-        {
-            if (Interlocked.Decrement(ref _inFlightWriters) == 0 && Volatile.Read(ref _admissionClosed) != 0)
-                _writersIdle.TrySetResult();
-        }
-    }
-
-    public bool TryFeedOwnedAudio(float[] audio)
-    {
-        if (audio.Length == 0)
-            return true;
-
-        Interlocked.Increment(ref _inFlightWriters);
-        try
-        {
-            if (Volatile.Read(ref _admissionClosed) != 0)
-                return true;
-
-            if (_channel.Writer.TryWrite(PooledAudioChunk.WrapOwned(audio)))
+            var queued = new QueuedSegment(segment, expectedTrackGeneration, Volatile.Read(ref _pendingClearGeneration));
+            if (_channel.Writer.TryWrite(queued))
                 return true;
 
             return Volatile.Read(ref _admissionClosed) != 0;
@@ -321,10 +280,11 @@ internal sealed class RecognitionSession
     /// <summary>
     /// Starts the dedicated single-reader feed task draining <see cref="_channel"/> in exact FIFO order.
     /// Idempotent if BeginFinish already started feeding. Does not check <see cref="_admissionClosed"/>
-    /// so utterances whose speech ended before provider startup still drain all buffered audio.
+    /// so utterances whose speech ended before provider startup still drain all buffered segments.
     /// </summary>
     internal bool TryStartFeeding(IStreamASRService provider)
     {
+        Task feedTask;
         lock (_stateLock)
         {
             if (_feedStarted || IsCancelled || _phase == SessionPhase.Terminal || _providerSessionId is null)
@@ -332,9 +292,12 @@ internal sealed class RecognitionSession
 
             string sessionId = _providerSessionId;
             _feedStarted = true;
-            _feedTask = Task.Run(() => RunFeedLoopAsync(provider, sessionId));
-            return true;
+            feedTask = Task.Run(() => RunFeedLoopAsync(provider, sessionId));
+            _feedTask = feedTask;
         }
+
+        _owner?.TrackFeedTask(this, feedTask);
+        return true;
     }
 
     /// <summary>
@@ -365,10 +328,11 @@ internal sealed class RecognitionSession
         ClosePreviewPermanently();
 
         Volatile.Write(ref _cancelRequested, 1);
-        Interlocked.Exchange(ref _initialAudio, null);
         Task quiesceTask = CloseAdmissionAndQuiesceWritersAsync(quiescenceTimeout);
         lock (_stateLock)
         {
+            _initialSegment = AudioSegment.Empty;
+            _initialTrackGeneration = 0;
             _capturedAudio = null;
             ctsToCancel = ClaimStreamReadCancelLocked();
         }
@@ -387,7 +351,7 @@ internal sealed class RecognitionSession
             catch (TimeoutException) { }
         }
 
-        DrainAndReleaseChannel();
+        DrainChannel();
     }
 
     internal void OpenPreview(AssistantEventPublisher? events)
@@ -457,9 +421,15 @@ internal sealed class RecognitionSession
 
     internal void ClearPendingAudio()
     {
-        Interlocked.Exchange(ref _initialAudio, null);
-        Interlocked.Increment(ref _pendingClearGeneration);
-        DrainAndReleaseChannel();
+        lock (_stateLock)
+        {
+            _initialSegment = AudioSegment.Empty;
+            _initialTrackGeneration = 0;
+            // Drain BEFORE incrementing generation so concurrent writes stamped with the new generation
+            // are never swallowed, while stale writes from the old generation are skipped by RunFeedLoopAsync.
+            DrainChannel();
+            Interlocked.Increment(ref _pendingClearGeneration);
+        }
     }
 
     internal ReadOnlyMemory<float> TakeAudioSnapshot()
@@ -542,19 +512,20 @@ internal sealed class RecognitionSession
 
         Volatile.Write(ref _admissionClosed, 1);
         Volatile.Write(ref _cancelRequested, 1);
-        Interlocked.Exchange(ref _initialAudio, null);
         _channel.Writer.TryComplete();
 
         lock (_stateLock)
         {
             _phase = SessionPhase.Terminal;
+            _initialSegment = AudioSegment.Empty;
+            _initialTrackGeneration = 0;
             _capturedAudio = null;
             ctsToCancel = ClaimStreamReadCancelLocked();
             if (ctsToCancel is null)
                 ctsToDispose = TryTakeStreamReadCtsForDisposalLocked();
         }
 
-        DrainAndReleaseChannel();
+        DrainChannel();
 
         if (ctsToCancel is not null)
             ExecuteStreamReadCancel(ctsToCancel);
@@ -574,62 +545,107 @@ internal sealed class RecognitionSession
 
     private async Task RunFeedLoopAsync(IStreamASRService provider, string sessionId)
     {
-        ChannelReader<PooledAudioChunk> reader = _channel.Reader;
+        ChannelReader<QueuedSegment> reader = _channel.Reader;
+        AudioTrackReader feedReader = new(_processedTrack);
+        float[] feedScratch = ArrayPool<float>.Shared.Rent(FeedScratchSamples);
         try
         {
-            int clearGeneration = Volatile.Read(ref _pendingClearGeneration);
-            float[][]? initialAudio = Interlocked.Exchange(ref _initialAudio, null);
-            if (initialAudio is not null)
+            AudioSegment initialSegment;
+            long initialTrackGeneration;
+            int initialClearGeneration;
+            lock (_stateLock)
             {
-                for (int i = 0; i < initialAudio.Length; i++)
-                {
-                    if (IsCancelled)
-                        return;
-                    if (Volatile.Read(ref _pendingClearGeneration) != clearGeneration)
-                        break;
-
-                    FeedChunkToProvider(provider, sessionId, initialAudio[i]);
-                }
+                initialClearGeneration = Volatile.Read(ref _pendingClearGeneration);
+                initialSegment = _initialSegment;
+                initialTrackGeneration = _initialTrackGeneration;
+                _initialSegment = AudioSegment.Empty;
+                _initialTrackGeneration = 0;
             }
+
+            if (initialSegment.IsNonEmpty)
+                FeedSegmentFromTrack(provider, sessionId, feedReader, in initialSegment, initialTrackGeneration, feedScratch, initialClearGeneration);
 
             while (await reader.WaitToReadAsync().ConfigureAwait(false))
             {
-                while (reader.TryRead(out PooledAudioChunk chunk))
+                while (reader.TryRead(out QueuedSegment queued))
                 {
-                    try
-                    {
-                        if (IsCancelled)
-                            continue;
+                    if (IsCancelled || queued.ClearGeneration != Volatile.Read(ref _pendingClearGeneration))
+                        continue;
 
-                        FeedChunkToProvider(provider, sessionId, chunk.Span);
-                    }
-                    finally
-                    {
-                        chunk.Release();
-                    }
+                    AudioSegment segment = queued.Segment;
+                    FeedSegmentFromTrack(provider, sessionId, feedReader, in segment, queued.ExpectedTrackGeneration, feedScratch, queued.ClearGeneration);
                 }
             }
         }
         catch (Exception ex)
         {
-            MarkAudioFeedFailed(ex);
-            DrainAndReleaseChannel();
-            _owner?.ScheduleAudioFeedFailure(this);
+            if (!IsCancelled)
+            {
+                MarkAudioFeedFailed(ex);
+                DrainChannel();
+                _owner?.ScheduleAudioFeedFailure(this);
+            }
         }
         finally
         {
-            Interlocked.Exchange(ref _initialAudio, null);
-            DrainAndReleaseChannel();
+            lock (_stateLock)
+            {
+                _initialSegment = AudioSegment.Empty;
+                _initialTrackGeneration = 0;
+            }
+
+            DrainChannel();
+            ArrayPool<float>.Shared.Return(feedScratch);
         }
     }
 
-    private void FeedChunkToProvider(IStreamASRService provider, string sessionId, ReadOnlySpan<float> samples)
+    private void FeedSegmentFromTrack(
+        IStreamASRService provider,
+        string sessionId,
+        AudioTrackReader feedReader,
+        in AudioSegment segment,
+        long expectedGeneration,
+        float[] scratch,
+        int clearGeneration)
     {
-        provider.FeedAudio(sessionId, samples);
-        if (Volatile.Read(ref _capturedAudio) is not null)
+        long cursor = segment.StartSample;
+        long end = segment.EndSampleExclusive;
+        long lockedGeneration = expectedGeneration;
+
+        while (cursor < end)
         {
-            lock (_stateLock)
-                _capturedAudio?.Write(samples);
+            if (IsCancelled || Volatile.Read(ref _pendingClearGeneration) != clearGeneration)
+                return;
+
+            int chunkLen = (int)Math.Min(FeedScratchSamples, end - cursor);
+            var sub = new AudioSegment(segment.StreamEpoch, cursor, cursor + chunkLen);
+            AudioReadStatus status = feedReader.TryReadExact(in sub, lockedGeneration, scratch.AsSpan(0, chunkLen), out int read);
+            if (status != AudioReadStatus.Ok)
+            {
+                if (IsCancelled || Volatile.Read(ref _pendingClearGeneration) != clearGeneration)
+                    return;
+
+                throw new InvalidOperationException($"AudioBuffer read failed for recognition session '{sessionId}' segment {sub}: status={status}.");
+            }
+
+            if (IsCancelled || Volatile.Read(ref _pendingClearGeneration) != clearGeneration)
+                return;
+
+            if (lockedGeneration == 0)
+                lockedGeneration = feedReader.TimelineGeneration;
+
+            ReadOnlySpan<float> span = scratch.AsSpan(0, read);
+            provider.FeedAudio(sessionId, span);
+
+            // Capture snapshot from L1-hot span right after feeding ASR so slow FinishSessionAsync
+            // or multi-minute utterances are immune to ring wraparound without extra reader threads.
+            if (Volatile.Read(ref _capturedAudio) is not null)
+            {
+                lock (_stateLock)
+                    _capturedAudio?.Write(span);
+            }
+
+            cursor += read;
         }
     }
 
@@ -647,10 +663,11 @@ internal sealed class RecognitionSession
         catch (TimeoutException) { }
     }
 
-    private void DrainAndReleaseChannel()
+    private void DrainChannel()
     {
-        while (_channel.Reader.TryRead(out PooledAudioChunk chunk))
-            chunk.Release();
+        while (_channel.Reader.TryRead(out _))
+        {
+        }
     }
 
     private void TryPublishPreviewLocked(in PreviewSnapshot raw, AssistantEventPublisher? events)
@@ -734,4 +751,6 @@ internal sealed class RecognitionSession
     }
 
     private readonly record struct PreviewSnapshot(string Text, string? CommittedText, string? UncommittedText, string Language);
+
+    private readonly record struct QueuedSegment(AudioSegment Segment, long ExpectedTrackGeneration, int ClearGeneration);
 }

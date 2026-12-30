@@ -8,6 +8,7 @@ using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
+using VoiceBox.Assistant.Realtime.Buffering;
 using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Assistant.Runtime.Lifecycle;
@@ -20,6 +21,7 @@ namespace VoiceBox.Assistant.Runtime.Control.Engine;
 internal sealed class TurnEngineDependencies
 {
     public required ControlMailbox Mailbox { get; init; }
+    public required AudioBuffer AudioBuffer { get; init; }
     public required TurnStateStore StateStore { get; init; }
     public required TurnSlots Slots { get; init; }
     public required AssistantLifecycle Lifecycle { get; init; }
