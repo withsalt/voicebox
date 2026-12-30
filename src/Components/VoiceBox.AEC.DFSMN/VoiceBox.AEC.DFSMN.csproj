@@ -7,6 +7,10 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<InternalsVisibleTo Include="VoiceBox.AEC.DFSMN.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" />
 		<PackageReference Include="System.Numerics.Tensors" />
 	</ItemGroup>

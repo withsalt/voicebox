@@ -1,626 +1,591 @@
-using System.Diagnostics;
+using System.Buffers;
 using Microsoft.Extensions.Options;
-using VoiceBox.Core.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;
 using VoiceBox.VAD.FireRed.Models;
 
-namespace VoiceBox.VAD.FireRed
+namespace VoiceBox.VAD.FireRed;
+
+public sealed class FireRedVoiceActivityDetectService : IVoiceActivityDetectService
 {
-    public sealed class FireRedVoiceActivityDetectService : IVoiceActivityDetectService
+    public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
+    public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
+    public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
+    public event EventHandler<VadProbabilityEventArgs>? OnProbability;
+
+    private readonly FireRedVadOptions _options;
+    private readonly int _padStartFrame;
+    private readonly KaldiFbankExtractor _fbank;
+    private readonly float[] _cmvnMeans;
+    private readonly float[] _cmvnInvStd;
+    private readonly long _preSpeechPaddingSamples;
+    private IFireRedVadRunner? _onnx;
+
+    private readonly object _lock = new();
+    private bool _disposed;
+    private long _resetVersion;
+    private bool _inPredict;
+
+    // Timeline coordinates anchored at the first frame after construction or Reset().
+    private bool _hasTimeline;
+    private long _streamEpoch;
+    private long _originSample;
+    private long _expectedNextSample;
+    private long _minAllowedSpeechStart;
+
+    // Unified smoothing + speech state machine.
+    private enum VadState { Silence, PossibleSpeech, Speech, PossibleSilence }
+    private VadState _state = VadState.Silence;
+    private long _extractedFrameCount;
+    private readonly Queue<float> _smoothWindow = new();
+    private float _smoothSum;
+    private int _speechCnt;
+    private long _silenceCnt;
+    private bool _hitMaxSpeech;
+    private long _lastSpeechStartFrame = -1;
+    private long _lastSpeechEndFrame;
+
+    // FBank cross-call remainder (always < FrameLength = 400, int16-scaled floats).
+    private readonly float[] _fbankRemainder = new float[KaldiFbankExtractor.FrameLength];
+    private int _fbankRemainderLen;
+
+    // Currently active speech utterance coordinates.
+    private bool _isEmittingSpeech;
+    private long _currentSpeechStartSample;
+    private long _lastEmittedFrame;
+    private long _lastEmittedEndSample;
+
+    private enum VadEventType { SpeechStart, SpeechEnd }
+
+    private readonly record struct VadEvent(VadEventType Type, long StartFrame, long EndFrame);
+
+    private readonly record struct VadProbabilityObservation(
+        float Probability,
+        float SmoothedProbability,
+        bool IsSpeech,
+        long FrameIndex,
+        AudioSegment Segment);
+
+    public FireRedVoiceActivityDetectService(IOptions<FireRedVadOptions> options) : this(options, runner: null)
     {
-        public event EventHandler<EventArgs>? OnSpeechStarted;
-        public event EventHandler<VADEventArgs>? OnSpeaking;
-        public event EventHandler<VADEventArgs>? OnSpeechEnded;
-        public event EventHandler<VadProbabilityEventArgs>? OnProbability;
+    }
 
-        private readonly FireRedVadOptions _options;
-        private readonly KaldiFbankExtractor _fbank;
-        private readonly float[] _cmvnMeans;
-        private readonly float[] _cmvnInvStd;
-        private IFireRedVadRunner? _onnx;
+    internal FireRedVoiceActivityDetectService(IOptions<FireRedVadOptions> options, IFireRedVadRunner? runner)
+        : this(options, runner, cmvnMeans: null, cmvnInvStd: null)
+    {
+    }
 
-        private readonly object _lock = new();
-        private readonly Stopwatch _stopwatch = new();
-        private bool _disposed;
+    internal FireRedVoiceActivityDetectService(IOptions<FireRedVadOptions> options, IFireRedVadRunner? runner, float[]? cmvnMeans, float[]? cmvnInvStd)
+    {
+        _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
 
-        // 状态机
-        private enum VadState { Silence, PossibleSpeech, Speech, PossibleSilence }
-        private VadState _state = VadState.Silence;
-        // 帧号/帧计数器用 long: 每帧 10ms, int 在约 248 天连续运行(无 Reset)后会溢出转负,
-        // 导致环形缓冲下标 ((globalFrameIdx-1) % capacity) 变负而越界崩溃。
-        // _speechCnt 不在此列: 它在状态切换/MaxSpeechFrame 处频繁清零, 有界, 保持 int。
-        private long _frameCnt;
-        private readonly Queue<float> _smoothWindow = new();
-        private float _smoothSum;
-        private long _probabilityFrameCnt;
-        private readonly Queue<float> _probabilitySmoothWindow = new();
-        private float _probabilitySmoothSum;
-        private int _speechCnt;
-        private long _silenceCnt;
-        private bool _hitMaxSpeech;
-        private long _lastSpeechStartFrame = -1;
-        private long _lastSpeechEndFrame = -1;
+        if (_options.ChannelCount != 1)
+            throw new NotSupportedException($"FireRedVAD only supports mono (ChannelCount == 1), got {_options.ChannelCount}.");
+        if (_options.SampleRate != KaldiFbankExtractor.SampleRate)
+            throw new ArgumentException($"FireRedVAD only supports {KaldiFbankExtractor.SampleRate}Hz, got {_options.SampleRate}.");
+        if (_options.SmoothWindowSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(_options.SmoothWindowSize), _options.SmoothWindowSize, "SmoothWindowSize must be > 0.");
+        if (!float.IsFinite(_options.SpeechThreshold) || _options.SpeechThreshold < 0f || _options.SpeechThreshold > 1f)
+            throw new ArgumentOutOfRangeException(nameof(_options.SpeechThreshold), _options.SpeechThreshold, "SpeechThreshold must be in [0, 1].");
+        if (_options.PadStartFrame < 0)
+            throw new ArgumentOutOfRangeException(nameof(_options.PadStartFrame), _options.PadStartFrame, "PadStartFrame must be >= 0.");
+        if (_options.MinSpeechFrame <= 0)
+            throw new ArgumentOutOfRangeException(nameof(_options.MinSpeechFrame), _options.MinSpeechFrame, "MinSpeechFrame must be > 0.");
+        if (_options.MinSilenceFrame <= 0)
+            throw new ArgumentOutOfRangeException(nameof(_options.MinSilenceFrame), _options.MinSilenceFrame, "MinSilenceFrame must be > 0.");
+        if (_options.MaxSpeechFrame < 0)
+            throw new ArgumentOutOfRangeException(nameof(_options.MaxSpeechFrame), _options.MaxSpeechFrame, "MaxSpeechFrame must be >= 0.");
+        if (_options.PreSpeechPaddingMs < 0)
+            throw new ArgumentOutOfRangeException(nameof(_options.PreSpeechPaddingMs), _options.PreSpeechPaddingMs, "PreSpeechPaddingMs must be >= 0.");
 
-        // 帧音频历史（用于回溯前置 padding）：扁平环形缓冲，每帧 FrameShift 个 [-1,1] 量级采样。
-        // _frameAudioRingWriteFrame 表示下一个将要写入的全局帧号（1-based），即“已写入帧数 + 1”。
-        private readonly float[] _frameAudioRing;
-        private readonly int _frameAudioRingCapacity; // 帧数 (固定容量, 保持 int)
-        private long _frameAudioRingWriteFrame = 1;
+        // pad_start_frame 至少为 smooth_window_size，与 python 行为一致；不改写调用方 options。
+        _padStartFrame = Math.Max(_options.PadStartFrame, _options.SmoothWindowSize);
 
-        // 随已处理的 10ms 帧推进的前置音频缓冲（[-1,1] 量级），不包含尚未处理的后续输入。
-        private readonly RingBufferQueue<float>? _preSpeechBuffer;
-        private long _processedAudioSampleCount;
+        _fbank = new KaldiFbankExtractor();
 
-        // fbank 跨调用样本缓冲（int16 量级 float）
-        private float[] _fbankRemainder = Array.Empty<float>();
-
-        // 当前正在发射的语音段
-        private bool _isEmittingSpeech;
-        private readonly List<float> _speechBuffer;
-        private long _lastEmittedFrame;
-
-        private enum VadEventType { SpeechStart, SpeechEnd }
-        private readonly struct VadEvent
+        if (cmvnMeans is not null && cmvnInvStd is not null)
         {
-            public VadEvent(VadEventType type, long startFrame, long endFrame)
-            {
-                Type = type;
-                StartFrame = startFrame;
-                EndFrame = endFrame;
-            }
-            public VadEventType Type { get; }
-            public long StartFrame { get; }
-            public long EndFrame { get; }
+            _cmvnMeans = cmvnMeans;
+            _cmvnInvStd = cmvnInvStd;
         }
-
-        private readonly record struct VadProbabilityObservation(
-            float Probability,
-            float SmoothedProbability,
-            bool IsSpeech,
-            long FrameIndex);
-
-        public FireRedVoiceActivityDetectService(IOptions<FireRedVadOptions> options) : this(options, null)
+        else
         {
-        }
-
-        internal FireRedVoiceActivityDetectService(IOptions<FireRedVadOptions> options, IFireRedVadRunner? runner)
-        {
-            _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
-
-            if (_options.SampleRate != KaldiFbankExtractor.SampleRate)
-                throw new ArgumentException($"FireRedVAD only supports {KaldiFbankExtractor.SampleRate}Hz, got {_options.SampleRate}.");
-
-            if (string.IsNullOrWhiteSpace(_options.VADModelPath))
-                throw new ArgumentNullException(nameof(_options.VADModelPath), "VADModelPath cannot be null or empty.");
-            if (!File.Exists(_options.VADModelPath))
-                throw new FileNotFoundException($"VAD Model file not found: {_options.VADModelPath}");
-
             if (string.IsNullOrWhiteSpace(_options.CMVNPath))
                 throw new ArgumentNullException(nameof(_options.CMVNPath), "CMVNPath cannot be null or empty.");
             if (!File.Exists(_options.CMVNPath))
                 throw new FileNotFoundException($"CMVN file not found: {_options.CMVNPath}");
-
-            // pad_start_frame 至少为 smooth_window_size，与 python 行为一致
-            if (_options.PadStartFrame < _options.SmoothWindowSize)
-                _options.PadStartFrame = _options.SmoothWindowSize;
-
-            _fbank = new KaldiFbankExtractor();
             (_cmvnMeans, _cmvnInvStd) = KaldiCmvnReader.Load(_options.CMVNPath);
-            if (_cmvnMeans.Length != KaldiFbankExtractor.NumBins)
-                throw new InvalidDataException($"CMVN dim {_cmvnMeans.Length} does not match fbank dim {KaldiFbankExtractor.NumBins}.");
-
-            _onnx = runner ?? new FireRedVadOnnxRunner(_options.VADModelPath, _options);
-
-            // 环形缓冲容量需覆盖最大可能回溯跨度：MaxSpeechFrame（强制结束时回放整段）
-            // 加上 PadStartFrame（语音起点回溯）以及一些余量。
-            _frameAudioRingCapacity = Math.Max(64,
-                _options.MaxSpeechFrame + _options.PadStartFrame + _options.SmoothWindowSize + _options.MinSpeechFrame + 16);
-            _frameAudioRing = new float[_frameAudioRingCapacity * KaldiFbankExtractor.FrameShift];
-
-            if (_options.PreSpeechPaddingMs > 0)
-            {
-                int preSpeechPaddingSamples = (int)(_options.SampleRate * (_options.PreSpeechPaddingMs / 1000f));
-                if (preSpeechPaddingSamples > 0)
-                {
-                    _preSpeechBuffer = new RingBufferQueue<float>(preSpeechPaddingSamples);
-                }
-            }
-
-            _speechBuffer = new List<float>(KaldiFbankExtractor.SampleRate * 10);
         }
 
-        public void Predict(ReadOnlySpan<float> audioData)
+        if (_cmvnMeans.Length != KaldiFbankExtractor.NumBins || _cmvnInvStd.Length != KaldiFbankExtractor.NumBins)
+            throw new InvalidDataException($"CMVN dim {_cmvnMeans.Length}/{_cmvnInvStd.Length} does not match fbank dim {KaldiFbankExtractor.NumBins}.");
+
+        if (runner is null)
         {
-            lock (_lock)
+            if (string.IsNullOrWhiteSpace(_options.VADModelPath))
+                throw new ArgumentNullException(nameof(_options.VADModelPath), "VADModelPath cannot be null or empty.");
+            if (!File.Exists(_options.VADModelPath))
+                throw new FileNotFoundException($"VAD Model file not found: {_options.VADModelPath}");
+            _onnx = new FireRedVadOnnxRunner(_options.VADModelPath, _options);
+        }
+        else
+        {
+            _onnx = runner;
+        }
+
+        _preSpeechPaddingSamples = _options.PreSpeechPaddingMs > 0 ? (long)_options.SampleRate * _options.PreSpeechPaddingMs / 1000 : 0;
+    }
+
+    public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+    {
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, nameof(FireRedVoiceActivityDetectService));
+            if (_inPredict)
+                throw new InvalidOperationException("Reentrant Predict() from inside a FireRed VAD callback is not supported.");
+
+            if (audioData.IsEmpty)
             {
-                if (_disposed)
-                    throw new ObjectDisposedException(nameof(FireRedVoiceActivityDetectService));
-                if (audioData.IsEmpty)
-                    return;
+                if (segment != default && (!segment.IsValid || segment.Length != 0))
+                    throw new ArgumentException($"Segment ({segment}) must be empty when audioData is empty.", nameof(segment));
+                return;
+            }
 
-                bool hasSpeechSubscribers = OnSpeaking != null || OnSpeechStarted != null || OnSpeechEnded != null;
-                bool hasProbabilitySubscribers = OnProbability != null;
-                if (!hasSpeechSubscribers && !hasProbabilitySubscribers)
-                    return;
+            if (!segment.IsNonEmpty || segment.Length != audioData.Length)
+                throw new ArgumentException($"Segment ({segment}) must be valid and match audioData length ({audioData.Length}).", nameof(segment));
 
-                // 1) 拼接 fbank 剩余样本，并将 [-1,1] 缩放到 int16 量级
-                int totalLen = _fbankRemainder.Length + audioData.Length;
-                var combined = new float[totalLen];
-                _fbankRemainder.AsSpan().CopyTo(combined.AsSpan());
+            bool hasSpeechSubscribers = OnSpeaking is not null || OnSpeechStarted is not null || OnSpeechEnded is not null;
+            bool hasProbabilitySubscribers = OnProbability is not null;
+            if (!hasSpeechSubscribers && !hasProbabilitySubscribers)
+            {
+                if (_hasTimeline)
+                    ResetLocked();
+                return;
+            }
+
+            if (_hasTimeline && (segment.StreamEpoch != _streamEpoch || segment.StartSample != _expectedNextSample))
+            {
+                throw new InvalidOperationException(
+                    $"FireRed VAD requires contiguous audio without Reset(). Expected epoch={_streamEpoch}, start={_expectedNextSample}; got {segment}.");
+            }
+
+            // 1) Extract FBank features into temporary scratch without mutating remainder/timeline before inference succeeds.
+            int totalLen = _fbankRemainderLen + audioData.Length;
+            float[] rented = ArrayPool<float>.Shared.Rent(totalLen);
+            float[][] fbankFrames;
+            int consumedSamples;
+            int remainderLen;
+            try
+            {
+                Span<float> combined = rented.AsSpan(0, totalLen);
+                _fbankRemainder.AsSpan(0, _fbankRemainderLen).CopyTo(combined);
                 for (int i = 0; i < audioData.Length; i++)
-                {
-                    combined[_fbankRemainder.Length + i] = audioData[i] * 32768f;
-                }
+                    combined[_fbankRemainderLen + i] = audioData[i] * 32768f;
 
-                // 2) FBank 提取
-                var fbankFrames = _fbank.Extract(combined, out int consumedSamples);
+                fbankFrames = _fbank.Extract(combined, out consumedSamples);
+                remainderLen = totalLen - consumedSamples;
+
                 int numFrames = fbankFrames.Length;
                 if (numFrames == 0)
                 {
-                    _fbankRemainder = combined;
+                    AnchorIfNeeded(in segment);
+                    _expectedNextSample = segment.EndSampleExclusive;
+                    combined.Slice(0, remainderLen).CopyTo(_fbankRemainder);
+                    _fbankRemainderLen = remainderLen;
                     return;
                 }
 
-                // 3) 保存剩余样本
-                int remainderLen = totalLen - consumedSamples;
-                if (remainderLen > 0)
-                {
-                    var rem = new float[remainderLen];
-                    Buffer.BlockCopy(combined, consumedSamples * sizeof(float), rem, 0, remainderLen * sizeof(float));
-                    _fbankRemainder = rem;
-                }
-                else
-                {
-                    _fbankRemainder = Array.Empty<float>();
-                }
-
-                // 4) 应用 CMVN：(fbank - means) * inv_std
+                // 2) Apply CMVN: (fbank - means) * inv_std.
                 for (int i = 0; i < numFrames; i++)
                 {
-                    var row = fbankFrames[i];
+                    float[] row = fbankFrames[i];
                     for (int j = 0; j < row.Length; j++)
-                    {
                         row[j] = (row[j] - _cmvnMeans[j]) * _cmvnInvStd[j];
-                    }
                 }
 
-                // 5) 一次性 ONNX 推理，得到每帧的语音概率
-                if (_onnx == null)
+                // 3) Batch ONNX inference before committing timeline/remainder state so runner failures never desync coordinates.
+                if (_onnx is null)
                     throw new InvalidOperationException("VAD ONNX runner is not initialized.");
+
                 float[] probs = _onnx.Run(fbankFrames);
                 if (probs.Length != numFrames)
                 {
-                    // 兜底：若模型返回不同长度（如 [1,T]），按尾部对齐
                     var aligned = new float[numFrames];
                     int copyLen = Math.Min(numFrames, probs.Length);
                     Array.Copy(probs, probs.Length - copyLen, aligned, numFrames - copyLen, copyLen);
                     probs = aligned;
                 }
 
-                // 6) 逐帧驱动状态机并产生事件
-                long frameAudioBaseIdx = _frameCnt + 1; // 本次 chunk 中第一帧的全局索引（1-based）
-                for (int i = 0; i < numFrames; i++)
+                // Commit remainder and timeline only after inference succeeded.
+                AnchorIfNeeded(in segment);
+                _expectedNextSample = segment.EndSampleExclusive;
+                if (remainderLen > 0)
+                    combined.Slice(consumedSamples, remainderLen).CopyTo(_fbankRemainder);
+                _fbankRemainderLen = remainderLen;
+
+                // 4) Drive unified smoother and speech state machine frame by frame.
+                long resetVersion = _resetVersion;
+                _inPredict = true;
+                try
                 {
-                    if (hasSpeechSubscribers)
+                    for (int i = 0; i < numFrames; i++)
                     {
-                        long globalFrameIdx = frameAudioBaseIdx + i;
+                        if (_disposed || _resetVersion != resetVersion)
+                            return;
 
-                        // 直接把该帧 FrameShift 个采样写入环形缓冲（一边除回 [-1,1] 量级），避免每帧 new float[160]
-                        // slot 必落在 [0, capacity) 内, 转回 int 安全。
-                        int slot = (int)((globalFrameIdx - 1) % _frameAudioRingCapacity);
-                        int srcOffset = i * KaldiFbankExtractor.FrameShift;
-                        int destOffset = slot * KaldiFbankExtractor.FrameShift;
-                        for (int s = 0; s < KaldiFbankExtractor.FrameShift; s++)
+                        long globalFrameIdx = ++_extractedFrameCount;
+                        AudioSegment frameSegment = FrameToSegment(globalFrameIdx);
+                        VadProbabilityObservation observation = ObserveProbability(probs[i], globalFrameIdx, in frameSegment);
+
+                        bool speechSubscribedNow = OnSpeaking is not null || OnSpeechStarted is not null || OnSpeechEnded is not null;
+                        if (speechSubscribedNow)
                         {
-                            _frameAudioRing[destOffset + s] = combined[srcOffset + s] / 32768f;
+                            VadEvent? evt = ProcessFrame(globalFrameIdx, observation.IsSpeech);
+                            RaiseProbability(in observation);
+                            if (_disposed || _resetVersion != resetVersion)
+                                return;
+
+                            if (evt.HasValue)
+                            {
+                                HandleEvent(evt.Value, resetVersion);
+                                if (_disposed || _resetVersion != resetVersion)
+                                    return;
+                            }
                         }
-                        _frameAudioRingWriteFrame = globalFrameIdx + 1;
-
-                        // 大块唤醒回放也只推进到当前帧，防止后面的音频提前覆盖语音起点之前的 padding。
-                        _preSpeechBuffer?.EnqueueRange(_frameAudioRing.AsSpan(destOffset, KaldiFbankExtractor.FrameShift));
-                        _processedAudioSampleCount += KaldiFbankExtractor.FrameShift;
-
-                        var evt = ProcessFrame(probs[i], out VadProbabilityObservation observation);
-                        RaiseProbability(observation);
-                        if (evt.HasValue)
+                        else
                         {
-                            HandleEvent(evt.Value);
+                            ResetSpeechStateLocked(frameSegment.EndSampleExclusive);
+                            RaiseProbability(in observation);
                         }
                     }
-                    else
+
+                    // 5) Flush any remaining active speech frames produced in this Predict call.
+                    bool speechStillSubscribed = OnSpeaking is not null || OnSpeechStarted is not null || OnSpeechEnded is not null;
+                    if (!_disposed && _resetVersion == resetVersion && speechStillSubscribed && _isEmittingSpeech && _lastEmittedFrame < _extractedFrameCount)
                     {
-                        RaiseProbability(ObserveProbabilityOnly(probs[i]));
+                        long endSample = checked(_originSample + _extractedFrameCount * KaldiFbankExtractor.FrameShift);
+                        var midChunk = new AudioSegment(_streamEpoch, _lastEmittedEndSample, endSample);
+                        var fullSpeech = new AudioSegment(_streamEpoch, _currentSpeechStartSample, endSample);
+                        _lastEmittedFrame = _extractedFrameCount;
+                        _lastEmittedEndSample = endSample;
+                        var args = new VadSpeechEventArgs(VadSpeechEventKind.Speaking, fullSpeech, midChunk, SamplesToDuration(fullSpeech.Length));
+                        OnSpeaking?.Invoke(this, args);
                     }
                 }
-
-                // 7) chunk 结束时，若仍处于发射中，把本 chunk 内未发射的语音音频补发一次
-                if (hasSpeechSubscribers && _isEmittingSpeech && _lastEmittedFrame < _frameCnt)
+                finally
                 {
-                    var midAudio = ConcatFrameAudio(_lastEmittedFrame + 1, _frameCnt);
-                    if (midAudio.Length > 0)
-                    {
-                        _speechBuffer.AddRange(midAudio);
-                        SafeInvoke(OnSpeaking, new VADEventArgs(midAudio, VADEventDataType.Chunk));
-                    }
-                    _lastEmittedFrame = _frameCnt;
+                    _inPredict = false;
                 }
             }
-        }
-
-        private VadEvent? ProcessFrame(float rawProb, out VadProbabilityObservation observation)
-        {
-            observation = ObserveProbability(rawProb);
-            bool isSpeech = observation.IsSpeech;
-
-            VadEvent? evt = null;
-
-            // 上一次 max_speech 触发后，本帧需要先发一个 speech_start
-            if (_hitMaxSpeech)
+            finally
             {
-                evt = new VadEvent(VadEventType.SpeechStart, _frameCnt, _frameCnt);
-                _lastSpeechStartFrame = _frameCnt;
-                _hitMaxSpeech = false;
+                ArrayPool<float>.Shared.Return(rented);
             }
-
-            switch (_state)
-            {
-                case VadState.Silence:
-                    if (isSpeech)
-                    {
-                        _state = VadState.PossibleSpeech;
-                        _speechCnt = 1;
-                    }
-                    else
-                    {
-                        _silenceCnt++;
-                        _speechCnt = 0;
-                    }
-                    break;
-
-                case VadState.PossibleSpeech:
-                    if (isSpeech)
-                    {
-                        _speechCnt++;
-                        if (_speechCnt >= _options.MinSpeechFrame)
-                        {
-                            _state = VadState.Speech;
-                            long start = Math.Max(1L, _frameCnt - _speechCnt + 1 - _options.PadStartFrame);
-                            if (_lastSpeechEndFrame + 1 > start) start = _lastSpeechEndFrame + 1;
-                            _lastSpeechStartFrame = start;
-                            _silenceCnt = 0;
-                            evt = new VadEvent(VadEventType.SpeechStart, start, _frameCnt);
-                        }
-                    }
-                    else
-                    {
-                        _state = VadState.Silence;
-                        _silenceCnt = 1;
-                        _speechCnt = 0;
-                    }
-                    break;
-
-                case VadState.Speech:
-                    _speechCnt++;
-                    if (isSpeech)
-                    {
-                        _silenceCnt = 0;
-                        if (_speechCnt >= _options.MaxSpeechFrame)
-                        {
-                            _hitMaxSpeech = true;
-                            _speechCnt = 0;
-                            evt = new VadEvent(VadEventType.SpeechEnd, _lastSpeechStartFrame, _frameCnt);
-                            _lastSpeechEndFrame = _frameCnt;
-                            _lastSpeechStartFrame = -1;
-                        }
-                    }
-                    else
-                    {
-                        _state = VadState.PossibleSilence;
-                        _silenceCnt = 1;
-                    }
-                    break;
-
-                case VadState.PossibleSilence:
-                    _speechCnt++;
-                    if (isSpeech)
-                    {
-                        _state = VadState.Speech;
-                        _silenceCnt = 0;
-                        if (_speechCnt >= _options.MaxSpeechFrame)
-                        {
-                            _hitMaxSpeech = true;
-                            _speechCnt = 0;
-                            evt = new VadEvent(VadEventType.SpeechEnd, _lastSpeechStartFrame, _frameCnt);
-                            _lastSpeechEndFrame = _frameCnt;
-                            _lastSpeechStartFrame = -1;
-                        }
-                    }
-                    else
-                    {
-                        _silenceCnt++;
-                        if (_silenceCnt >= _options.MinSilenceFrame)
-                        {
-                            _state = VadState.Silence;
-                            evt = new VadEvent(VadEventType.SpeechEnd, _lastSpeechStartFrame, _frameCnt);
-                            _lastSpeechEndFrame = _frameCnt;
-                            _lastSpeechStartFrame = -1;
-                            _speechCnt = 0;
-                        }
-                    }
-                    break;
-            }
-
-            return evt;
         }
+    }
 
-        private VadProbabilityObservation ObserveProbability(float rawProb)
+    public void Reset()
+    {
+        lock (_lock)
         {
-            _frameCnt++;
-
-            if (!float.IsFinite(rawProb))
-                rawProb = 0f;
-            rawProb = Math.Clamp(rawProb, 0f, 1f);
-
-            // 平滑（滑动平均）
-            _smoothWindow.Enqueue(rawProb);
-            _smoothSum += rawProb;
-            if (_smoothWindow.Count > _options.SmoothWindowSize)
-            {
-                _smoothSum -= _smoothWindow.Dequeue();
-            }
-
-            float smoothed = _smoothSum / _smoothWindow.Count;
-            bool isSpeech = smoothed >= _options.SpeechThreshold;
-            return new VadProbabilityObservation(rawProb, smoothed, isSpeech, NextProbabilityFrameIndex());
+            ObjectDisposedException.ThrowIf(_disposed, nameof(FireRedVoiceActivityDetectService));
+            ResetLocked();
         }
+    }
 
-        private VadProbabilityObservation ObserveProbabilityOnly(float rawProb)
+    public void Dispose()
+    {
+        lock (_lock)
         {
-            if (!float.IsFinite(rawProb))
-                rawProb = 0f;
-            rawProb = Math.Clamp(rawProb, 0f, 1f);
-
-            _probabilitySmoothWindow.Enqueue(rawProb);
-            _probabilitySmoothSum += rawProb;
-            if (_probabilitySmoothWindow.Count > _options.SmoothWindowSize)
-            {
-                _probabilitySmoothSum -= _probabilitySmoothWindow.Dequeue();
-            }
-
-            float smoothed = _probabilitySmoothSum / _probabilitySmoothWindow.Count;
-            bool isSpeech = smoothed >= _options.SpeechThreshold;
-            return new VadProbabilityObservation(rawProb, smoothed, isSpeech, NextProbabilityFrameIndex());
-        }
-
-        private long NextProbabilityFrameIndex()
-        {
-            _probabilityFrameCnt++;
-            return _probabilityFrameCnt;
-        }
-
-        private void RaiseProbability(VadProbabilityObservation observation)
-        {
-            EventHandler<VadProbabilityEventArgs>? handler = OnProbability;
-            if (handler == null)
+            if (_disposed)
                 return;
 
-            var timestamp = TimeSpan.FromMilliseconds((observation.FrameIndex - 1) * KaldiFbankExtractor.FrameShiftMs);
-            var frameDuration = TimeSpan.FromMilliseconds(KaldiFbankExtractor.FrameShiftMs);
-            SafeInvoke(handler, new VadProbabilityEventArgs(
-                observation.Probability,
-                observation.SmoothedProbability,
-                observation.IsSpeech,
-                observation.FrameIndex,
-                timestamp,
-                frameDuration));
+            _resetVersion++;
+            _onnx?.Dispose();
+            _onnx = null;
+            _disposed = true;
+        }
+    }
+
+    private void AnchorIfNeeded(in AudioSegment segment)
+    {
+        if (_hasTimeline)
+            return;
+
+        _hasTimeline = true;
+        _streamEpoch = segment.StreamEpoch;
+        _originSample = segment.StartSample;
+        _minAllowedSpeechStart = segment.StartSample;
+    }
+
+    private VadEvent? ProcessFrame(long globalFrameIdx, bool isSpeech)
+    {
+        if (_hitMaxSpeech)
+        {
+            _hitMaxSpeech = false;
+            if (isSpeech)
+            {
+                _lastSpeechStartFrame = globalFrameIdx;
+                _state = VadState.Speech;
+                _speechCnt = 1;
+                _silenceCnt = 0;
+                return new VadEvent(VadEventType.SpeechStart, globalFrameIdx, globalFrameIdx);
+            }
+
+            _state = VadState.Silence;
+            _speechCnt = 0;
+            _silenceCnt = 1;
+            return null;
         }
 
-        private void HandleEvent(VadEvent evt)
+        VadEvent? evt = null;
+        switch (_state)
         {
-            switch (evt.Type)
-            {
-                case VadEventType.SpeechStart:
+            case VadState.Silence:
+                if (isSpeech)
                 {
-                    long startF = Math.Max(1L, evt.StartFrame);
-                    long endF = evt.EndFrame;
-
-                    var frameAudio = ConcatFrameAudio(startF, endF);
-
-                    // 取前置语音音频：仅取不与 frameAudio 重叠的部分
-                    // (frameAudio 已包含 PadStartFrame 的回溯，使用绝对样本下标精确去重)
-                    float[] preSpeechAudio = Array.Empty<float>();
-                    if (_preSpeechBuffer != null && _preSpeechBuffer.Count > 0)
+                    _speechCnt = 1;
+                    if (_speechCnt >= _options.MinSpeechFrame)
                     {
-                        long bufferStartSampleIdx = _processedAudioSampleCount - _preSpeechBuffer.Count;
-                        long frameStartSampleIdx = (long)(startF - 1) * KaldiFbankExtractor.FrameShift;
-                        long preSpeechCount = frameStartSampleIdx - bufferStartSampleIdx;
-                        if (preSpeechCount > 0)
-                        {
-                            int take = (int)Math.Min(preSpeechCount, _preSpeechBuffer.Count);
-                            preSpeechAudio = _preSpeechBuffer.DequeueRange(take);
-                        }
-                        _preSpeechBuffer.Clear();
-                    }
-
-                    float[] audio;
-                    if (preSpeechAudio.Length == 0)
-                    {
-                        audio = frameAudio;
+                        _state = VadState.Speech;
+                        long start = Math.Max(1L, globalFrameIdx - _speechCnt + 1 - _padStartFrame);
+                        if (_lastSpeechEndFrame + 1 > start)
+                            start = _lastSpeechEndFrame + 1;
+                        _lastSpeechStartFrame = start;
+                        _silenceCnt = 0;
+                        evt = new VadEvent(VadEventType.SpeechStart, start, globalFrameIdx);
                     }
                     else
                     {
-                        audio = new float[preSpeechAudio.Length + frameAudio.Length];
-                        Buffer.BlockCopy(preSpeechAudio, 0, audio, 0, preSpeechAudio.Length * sizeof(float));
-                        Buffer.BlockCopy(frameAudio, 0, audio, preSpeechAudio.Length * sizeof(float), frameAudio.Length * sizeof(float));
+                        _state = VadState.PossibleSpeech;
                     }
+                }
+                else
+                {
+                    _silenceCnt++;
+                    _speechCnt = 0;
+                }
+                break;
 
-                    _speechBuffer.Clear();
-                    _speechBuffer.AddRange(audio);
-                    _stopwatch.Restart();
-                    _isEmittingSpeech = true;
+            case VadState.PossibleSpeech:
+                if (isSpeech)
+                {
+                    _speechCnt++;
+                    if (_speechCnt >= _options.MinSpeechFrame)
+                    {
+                        _state = VadState.Speech;
+                        long start = Math.Max(1L, globalFrameIdx - _speechCnt + 1 - _padStartFrame);
+                        if (_lastSpeechEndFrame + 1 > start)
+                            start = _lastSpeechEndFrame + 1;
+                        _lastSpeechStartFrame = start;
+                        _silenceCnt = 0;
+                        evt = new VadEvent(VadEventType.SpeechStart, start, globalFrameIdx);
+                    }
+                }
+                else
+                {
+                    _state = VadState.Silence;
+                    _silenceCnt = 1;
+                    _speechCnt = 0;
+                }
+                break;
+
+            case VadState.Speech:
+                _speechCnt++;
+                if (isSpeech)
+                {
+                    _silenceCnt = 0;
+                    if (_options.MaxSpeechFrame > 0 && _speechCnt >= _options.MaxSpeechFrame)
+                        evt = ForceEndAtFrame(globalFrameIdx);
+                }
+                else
+                {
+                    _state = VadState.PossibleSilence;
+                    _silenceCnt = 1;
+                }
+                break;
+
+            case VadState.PossibleSilence:
+                _speechCnt++;
+                if (isSpeech)
+                {
+                    _state = VadState.Speech;
+                    _silenceCnt = 0;
+                    if (_options.MaxSpeechFrame > 0 && _speechCnt >= _options.MaxSpeechFrame)
+                        evt = ForceEndAtFrame(globalFrameIdx);
+                }
+                else
+                {
+                    _silenceCnt++;
+                    if (_silenceCnt >= _options.MinSilenceFrame)
+                    {
+                        _state = VadState.Silence;
+                        evt = new VadEvent(VadEventType.SpeechEnd, _lastSpeechStartFrame, globalFrameIdx);
+                        _lastSpeechEndFrame = globalFrameIdx;
+                        _lastSpeechStartFrame = -1;
+                        _speechCnt = 0;
+                    }
+                }
+                break;
+        }
+
+        return evt;
+    }
+
+    private VadEvent ForceEndAtFrame(long globalFrameIdx)
+    {
+        _hitMaxSpeech = true;
+        _state = VadState.Silence;
+        _speechCnt = 0;
+        var evt = new VadEvent(VadEventType.SpeechEnd, _lastSpeechStartFrame, globalFrameIdx);
+        _lastSpeechEndFrame = globalFrameIdx;
+        _lastSpeechStartFrame = -1;
+        return evt;
+    }
+
+    private VadProbabilityObservation ObserveProbability(float rawProb, long frameIndex, in AudioSegment frameSegment)
+    {
+        if (!float.IsFinite(rawProb))
+            rawProb = 0f;
+        rawProb = Math.Clamp(rawProb, 0f, 1f);
+
+        _smoothWindow.Enqueue(rawProb);
+        _smoothSum += rawProb;
+        if (_smoothWindow.Count > _options.SmoothWindowSize)
+            _smoothSum -= _smoothWindow.Dequeue();
+
+        float smoothed = _smoothSum / _smoothWindow.Count;
+        bool isSpeech = smoothed >= _options.SpeechThreshold;
+        return new VadProbabilityObservation(rawProb, smoothed, isSpeech, frameIndex, frameSegment);
+    }
+
+    private void RaiseProbability(in VadProbabilityObservation observation)
+    {
+        EventHandler<VadProbabilityEventArgs>? handler = OnProbability;
+        if (handler is null)
+            return;
+
+        var timestamp = TimeSpan.FromMilliseconds((observation.FrameIndex - 1) * KaldiFbankExtractor.FrameShiftMs);
+        var frameDuration = TimeSpan.FromMilliseconds(KaldiFbankExtractor.FrameShiftMs);
+        handler.Invoke(this, new VadProbabilityEventArgs(
+            observation.Probability,
+            observation.SmoothedProbability,
+            observation.IsSpeech,
+            observation.FrameIndex,
+            timestamp,
+            frameDuration,
+            observation.Segment));
+    }
+
+    private void HandleEvent(VadEvent evt, long resetVersion)
+    {
+        switch (evt.Type)
+        {
+            case VadEventType.SpeechStart:
+            {
+                long startF = Math.Max(1L, evt.StartFrame);
+                long endF = evt.EndFrame;
+                long rawStart = checked(_originSample + (startF - 1) * KaldiFbankExtractor.FrameShift);
+                long detectionEnd = checked(_originSample + endF * KaldiFbankExtractor.FrameShift);
+                long prePadStart = Math.Max(_originSample, detectionEnd - _preSpeechPaddingSamples);
+                long speechStart = Math.Max(_minAllowedSpeechStart, Math.Min(rawStart, prePadStart));
+
+                _currentSpeechStartSample = speechStart;
+                _isEmittingSpeech = true;
+                _lastEmittedFrame = endF;
+                _lastEmittedEndSample = detectionEnd;
+
+                var speechSeg = new AudioSegment(_streamEpoch, speechStart, detectionEnd);
+                TimeSpan duration = SamplesToDuration(speechSeg.Length);
+                OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, speechSeg, speechSeg, duration));
+                if (_disposed || _resetVersion != resetVersion)
+                    return;
+
+                OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, speechSeg, speechSeg, duration));
+                break;
+            }
+            case VadEventType.SpeechEnd:
+            {
+                if (!_isEmittingSpeech)
+                    break;
+
+                long endF = evt.EndFrame;
+                long endSample = checked(_originSample + endF * KaldiFbankExtractor.FrameShift);
+                if (_lastEmittedFrame < endF)
+                {
+                    var tailChunk = new AudioSegment(_streamEpoch, _lastEmittedEndSample, endSample);
+                    var fullSpeech = new AudioSegment(_streamEpoch, _currentSpeechStartSample, endSample);
                     _lastEmittedFrame = endF;
-
-                    SafeInvoke(OnSpeechStarted, EventArgs.Empty);
-                    SafeInvoke(OnSpeaking, new VADEventArgs(audio, VADEventDataType.Chunk));
-                    break;
+                    _lastEmittedEndSample = endSample;
+                    OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, fullSpeech, tailChunk, SamplesToDuration(fullSpeech.Length)));
+                    if (_disposed || _resetVersion != resetVersion)
+                        return;
                 }
-                case VadEventType.SpeechEnd:
-                {
-                    if (!_isEmittingSpeech)
-                    {
-                        // 异常情况下没有对应的 start，跳过
-                        break;
-                    }
 
-                    long endF = evt.EndFrame;
-                    if (_lastEmittedFrame < endF)
-                    {
-                        var tail = ConcatFrameAudio(_lastEmittedFrame + 1, endF);
-                        if (tail.Length > 0)
-                        {
-                            _speechBuffer.AddRange(tail);
-                            SafeInvoke(OnSpeaking, new VADEventArgs(tail, VADEventDataType.Chunk));
-                        }
-                        _lastEmittedFrame = endF;
-                    }
-
-                    _stopwatch.Stop();
-                    SafeInvoke(OnSpeechEnded, new VADEventArgs(_speechBuffer.ToArray(), VADEventDataType.End, _stopwatch.Elapsed));
-
-                    _isEmittingSpeech = false;
-                    _speechBuffer.Clear();
-                    _lastEmittedFrame = 0;
-                    // 本段已完整发射，下一段的前置音频只能来自本段结束之后。
-                    _preSpeechBuffer?.Clear();
-                    break;
-                }
-            }
-        }
-
-        private float[] ConcatFrameAudio(long startFrame, long endFrame)
-        {
-            if (startFrame > endFrame) return Array.Empty<float>();
-
-            // 限定到环形缓冲当前可用范围。可用区间为
-            // [_frameAudioRingWriteFrame - count, _frameAudioRingWriteFrame - 1]，其中 count 为已写入帧数。
-            // writtenCount 受 capacity 上限约束 (≤ 容量), 转回 int 安全。
-            int writtenCount = (int)Math.Min(_frameAudioRingWriteFrame - 1, _frameAudioRingCapacity);
-            long oldestAvailable = _frameAudioRingWriteFrame - writtenCount;
-            if (oldestAvailable < 1) oldestAvailable = 1;
-            long newestAvailable = _frameAudioRingWriteFrame - 1;
-
-            if (startFrame < oldestAvailable) startFrame = oldestAvailable;
-            if (endFrame > newestAvailable) endFrame = newestAvailable;
-            if (startFrame > endFrame) return Array.Empty<float>();
-
-            const int frameShift = KaldiFbankExtractor.FrameShift;
-            // 取数区间被夹到可用窗口内 (≤ capacity 帧), frameCount/startSlot 都落在 int 范围, 转回 int 安全。
-            int frameCount = (int)(endFrame - startFrame + 1);
-            int totalSamples = frameCount * frameShift;
-            var result = new float[totalSamples];
-
-            int startSlot = (int)((startFrame - 1) % _frameAudioRingCapacity);
-            int slotsRemainingFromStart = _frameAudioRingCapacity - startSlot;
-
-            if (frameCount <= slotsRemainingFromStart)
-            {
-                // 单段连续拷贝
-                Buffer.BlockCopy(_frameAudioRing, startSlot * frameShift * sizeof(float), result, 0, totalSamples * sizeof(float));
-            }
-            else
-            {
-                // 跨边界，分两段拷贝
-                int firstSamples = slotsRemainingFromStart * frameShift;
-                Buffer.BlockCopy(_frameAudioRing, startSlot * frameShift * sizeof(float), result, 0, firstSamples * sizeof(float));
-
-                int secondSamples = totalSamples - firstSamples;
-                Buffer.BlockCopy(_frameAudioRing, 0, result, firstSamples * sizeof(float), secondSamples * sizeof(float));
-            }
-
-            return result;
-        }
-
-        /// <summary>
-        /// 重置所有 VAD 状态（状态机、平滑窗口、帧/前置音频缓冲、fbank 剩余样本、当前发射段、ONNX 内部 caches）。
-        /// 适用于切换音源、长时间静音后重建流式上下文等场景。
-        /// 不会触发 <see cref="OnSpeechEnded"/> —— 若当前正在发射语音，调用方应自行处理收尾。
-        /// </summary>
-        public void Reset()
-        {
-            lock (_lock)
-            {
-                if (_disposed)
-                    throw new ObjectDisposedException(nameof(FireRedVoiceActivityDetectService));
-
-                // 状态机
-                _state = VadState.Silence;
-                _frameCnt = 0;
-                _smoothWindow.Clear();
-                _smoothSum = 0f;
-                _probabilityFrameCnt = 0;
-                _probabilitySmoothWindow.Clear();
-                _probabilitySmoothSum = 0f;
-                _speechCnt = 0;
-                _silenceCnt = 0;
-                _hitMaxSpeech = false;
-                _lastSpeechStartFrame = -1;
-                _lastSpeechEndFrame = -1;
-
-                // 帧音频环形缓冲
-                Array.Clear(_frameAudioRing, 0, _frameAudioRing.Length);
-                _frameAudioRingWriteFrame = 1;
-
-                // 前置语音缓冲与样本计数
-                _preSpeechBuffer?.Clear();
-                _processedAudioSampleCount = 0;
-
-                // fbank 跨调用样本剩余
-                _fbankRemainder = Array.Empty<float>();
-
-                // 发射状态
+                var endedSpeech = new AudioSegment(_streamEpoch, _currentSpeechStartSample, endSample);
                 _isEmittingSpeech = false;
-                _speechBuffer.Clear();
                 _lastEmittedFrame = 0;
-
-                _stopwatch.Reset();
-
-                // ONNX 流式 caches
-                _onnx?.ResetCaches();
+                _lastEmittedEndSample = 0;
+                _minAllowedSpeechStart = endSample;
+                var endedArgs = new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, endedSpeech, AudioSegment.Empty, SamplesToDuration(endedSpeech.Length));
+                OnSpeechEnded?.Invoke(this, endedArgs);
+                break;
             }
         }
+    }
 
-        private void SafeInvoke<T>(EventHandler<T>? handler, T args) where T : EventArgs
-        {
-            if (handler == null) return;
-            try
-            {
-                handler.Invoke(this, args);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"事件处理异常: {ex.Message}");
-            }
-        }
+    private AudioSegment FrameToSegment(long globalFrameIdx)
+    {
+        long start = checked(_originSample + (globalFrameIdx - 1) * KaldiFbankExtractor.FrameShift);
+        return new AudioSegment(_streamEpoch, start, checked(start + KaldiFbankExtractor.FrameShift));
+    }
 
-        public void Dispose()
-        {
-            Dispose(true);
-            GC.SuppressFinalize(this);
-        }
+    private TimeSpan SamplesToDuration(long sampleCount) => TimeSpan.FromSeconds(sampleCount / (double)_options.SampleRate);
 
-        private void Dispose(bool disposing)
-        {
-            lock (_lock)
-            {
-                if (_disposed) return;
-                if (disposing)
-                {
-                    _onnx?.Dispose();
-                    _onnx = null;
-                }
-                _disposed = true;
-            }
-        }
+    private void ResetSpeechStateLocked(long nextAllowedSpeechStart)
+    {
+        if (_state == VadState.Silence && !_isEmittingSpeech && !_hitMaxSpeech && _speechCnt == 0)
+            return;
+
+        _state = VadState.Silence;
+        _speechCnt = 0;
+        _silenceCnt = 0;
+        _hitMaxSpeech = false;
+        _lastSpeechStartFrame = -1;
+        _lastSpeechEndFrame = _extractedFrameCount;
+        _isEmittingSpeech = false;
+        _currentSpeechStartSample = 0;
+        _lastEmittedFrame = 0;
+        _lastEmittedEndSample = 0;
+        _minAllowedSpeechStart = Math.Max(_minAllowedSpeechStart, nextAllowedSpeechStart);
+    }
+
+    private void ResetLocked()
+    {
+        _resetVersion++;
+        _hasTimeline = false;
+        _streamEpoch = 0;
+        _originSample = 0;
+        _expectedNextSample = 0;
+        _minAllowedSpeechStart = 0;
+
+        _state = VadState.Silence;
+        _extractedFrameCount = 0;
+        _smoothWindow.Clear();
+        _smoothSum = 0f;
+        _speechCnt = 0;
+        _silenceCnt = 0;
+        _hitMaxSpeech = false;
+        _lastSpeechStartFrame = -1;
+        _lastSpeechEndFrame = 0;
+
+        _fbankRemainderLen = 0;
+        _isEmittingSpeech = false;
+        _currentSpeechStartSample = 0;
+        _lastEmittedFrame = 0;
+        _lastEmittedEndSample = 0;
+
+        _onnx?.ResetCaches();
     }
 }

@@ -1,286 +1,317 @@
-﻿using System.Diagnostics;
-using Microsoft.Extensions.Options;
-using VoiceBox.Core.Models;
+﻿using Microsoft.Extensions.Options;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;
 using VoiceBox.VAD.Silero.Models;
 
-namespace VoiceBox.VAD.Silero
+namespace VoiceBox.VAD.Silero;
+
+public sealed class SileroVoiceActivityDetectService : IVoiceActivityDetectService
 {
-    public sealed class SileroVoiceActivityDetectService : IVoiceActivityDetectService
+    public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
+    public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
+    public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
+    public event EventHandler<VadProbabilityEventArgs>? OnProbability;
+
+    private readonly SileroVadOptions _vadOptions;
+    private readonly int _minSilenceFrames;
+    private readonly int _windowSizeSample;
+    private readonly long _preSpeechPaddingSamples;
+    private readonly long _maxSpeechSamples;
+
+    private readonly float[] _windowBuffer;
+    private readonly float[][] _runnerInput;
+    private int _windowFill;
+
+    private bool _hasTimeline;
+    private long _streamEpoch;
+    private long _expectedNextSample;
+    private long _nextWindowStartSample;
+    private long _minAllowedSpeechStart;
+
+    private bool _isSpeaking;
+    private long _currentSpeechStartSample;
+    private int _silenceFrameCount;
+    private long _frameCount;
+    private long _resetVersion;
+    private bool _inPredict;
+
+    private ISileroVadRunner? _vadOnnxRunner;
+    private bool _disposed;
+    private readonly object _lock = new();
+
+    public SileroVoiceActivityDetectService(IOptions<SileroVadOptions> options) : this(options, null)
     {
-        public event EventHandler<EventArgs>? OnSpeechStarted;
-        public event EventHandler<VADEventArgs>? OnSpeaking;
-        public event EventHandler<VADEventArgs>? OnSpeechEnded;
-        public event EventHandler<VadProbabilityEventArgs>? OnProbability;
+    }
 
-        private readonly SileroVadOptions _vadOptions;
-        private readonly int _minSilenceFrames;
-        private readonly int _windowSizeSample;
-        // 单段语音最大累积样本数 (0 = 不限制)。防止持续被判为语音时 _speechBuffer 无限增长导致 OOM。
-        private readonly int _maxSpeechSamples;
+    internal SileroVoiceActivityDetectService(IOptions<SileroVadOptions> options, ISileroVadRunner? runner)
+    {
+        _vadOptions = options?.Value ?? throw new ArgumentNullException(nameof(options));
 
-        private readonly RingBufferQueue<float> _preSpeechBuffer;
-        private readonly RingBufferQueue<float> _bufferQueue;
+        if (_vadOptions.ChannelCount != 1)
+            throw new NotSupportedException($"Silero VAD 仅支持单声道 (ChannelCount == 1，实际 {_vadOptions.ChannelCount})。");
 
-        private bool _isSpeaking = false;
-        private int _silenceFrameCount = 0;
-        private long _frameCount;
-        private long _resetVersion;
-        private readonly List<float> _speechBuffer;
-
-        private ISileroVadRunner? _vadOnnxRunner;
-        private bool _disposed = false;
-
-        private readonly object _lock = new object();
-        private readonly Stopwatch _stopwatch = new Stopwatch();
-
-        public SileroVoiceActivityDetectService(IOptions<SileroVadOptions> options) : this(options, null)
+        // 窗口尺寸 (_windowSizeSample) 与推理器期望只在 8k/16k 两个原生采样率下吻合: 16k 取 512, 8k 取 256。
+        if (_vadOptions.SampleRate != 8000 && _vadOptions.SampleRate != 16000)
         {
+            throw new NotSupportedException(
+                $"Silero VAD 仅支持 SampleRate 8000 或 16000 (实际 {_vadOptions.SampleRate})。请在 upstream 将音频重采样到 16k。");
         }
 
-        internal SileroVoiceActivityDetectService(IOptions<SileroVadOptions> options, ISileroVadRunner? runner)
+        if (!float.IsFinite(_vadOptions.Threshold) || _vadOptions.Threshold < 0f || _vadOptions.Threshold > 1f)
+            throw new ArgumentOutOfRangeException(nameof(_vadOptions.Threshold), _vadOptions.Threshold, "Threshold must be in [0, 1].");
+        if (_vadOptions.MinSilenceDurationMs <= 0)
         {
-            _vadOptions = options?.Value ?? throw new ArgumentNullException(nameof(options));
+            throw new ArgumentOutOfRangeException(
+                nameof(_vadOptions.MinSilenceDurationMs),
+                _vadOptions.MinSilenceDurationMs,
+                "MinSilenceDurationMs must be > 0.");
+        }
+        if (_vadOptions.MaxSpeechDurationMs < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(_vadOptions.MaxSpeechDurationMs),
+                _vadOptions.MaxSpeechDurationMs,
+                "MaxSpeechDurationMs must be >= 0.");
+        }
+        if (_vadOptions.PreSpeechPaddingMs < 0)
+            throw new ArgumentOutOfRangeException(nameof(_vadOptions.PreSpeechPaddingMs), _vadOptions.PreSpeechPaddingMs, "PreSpeechPaddingMs must be >= 0.");
 
-            // 窗口尺寸 (_windowSizeSample) 与推理器期望只在 8k/16k 两个原生采样率下吻合: 16k 取 512,
-            // 其余取 256 (为 8k 设计)。对 16k 的整数倍 (如 48k), 推理器 ValidateInput 会先按 step
-            // 降采样到 16k 再要求 512 样本, 而服务给出 256, 首帧即抛 ArgumentException。这里前置白名单
-            // 校验, 把深层崩溃转为构造期清晰报错; 需要其它采样率请在上游重采样到 16k。
-            if (_vadOptions.SampleRate != 8000 && _vadOptions.SampleRate != 16000)
-                throw new NotSupportedException(
-                    $"Silero VAD 仅支持 SampleRate 8000 或 16000 (实际 {_vadOptions.SampleRate})。请在 upstream 将音频重采样到 16k。");
+        _windowSizeSample = _vadOptions.SampleRate == 16000 ? 512 : 256;
+        _windowBuffer = new float[_windowSizeSample];
+        _runnerInput = [_windowBuffer];
 
-            _windowSizeSample = _vadOptions.SampleRate == 16000 ? 512 : 256;
+        _preSpeechPaddingSamples = _vadOptions.PreSpeechPaddingMs > 0 ? (long)_vadOptions.SampleRate * _vadOptions.PreSpeechPaddingMs / 1000 : 0;
 
-            int preSpeechBufferSize = (int)(_vadOptions.SampleRate * (_vadOptions.PreSpeechPaddingMs / 1000f));
-            _preSpeechBuffer = new RingBufferQueue<float>(preSpeechBufferSize);
+        double windowDurationMs = (_windowSizeSample / (double)_vadOptions.SampleRate) * 1000.0;
+        _minSilenceFrames = (int)Math.Ceiling(_vadOptions.MinSilenceDurationMs / windowDurationMs);
+        _maxSpeechSamples = _vadOptions.MaxSpeechDurationMs > 0 ? (long)_vadOptions.SampleRate * _vadOptions.MaxSpeechDurationMs / 1000 : 0;
 
-            _bufferQueue = new RingBufferQueue<float>((int)_vadOptions.SampleRate * 2);
-            _speechBuffer = new List<float>((int)_vadOptions.SampleRate * 10);
-
-            float windowDurationMs = (_windowSizeSample / (float)_vadOptions.SampleRate) * 1000f;
-            _minSilenceFrames = (int)Math.Ceiling(_vadOptions.MinSilenceDurationMs / windowDurationMs);
-
-            _maxSpeechSamples = _vadOptions.MaxSpeechDurationMs > 0
-                ? (int)((long)_vadOptions.SampleRate * _vadOptions.MaxSpeechDurationMs / 1000)
-                : 0;
-
+        if (runner is null)
+        {
             if (string.IsNullOrWhiteSpace(_vadOptions.VADModelPath))
                 throw new ArgumentNullException(nameof(_vadOptions.VADModelPath), "VADModelPath cannot be null or empty.");
             if (!File.Exists(_vadOptions.VADModelPath))
                 throw new FileNotFoundException($"VAD Model file not found: {_vadOptions.VADModelPath}");
-            _vadOnnxRunner = runner ?? new SileroVadOnnxRunner(_vadOptions.VADModelPath, _vadOptions);
+            _vadOnnxRunner = new SileroVadOnnxRunner(_vadOptions.VADModelPath, _vadOptions);
         }
-
-        public void Predict(ReadOnlySpan<float> audioData)
+        else
         {
-            lock (_lock)
+            _vadOnnxRunner = runner;
+        }
+    }
+
+    public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+    {
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, nameof(SileroVoiceActivityDetectService));
+            if (_inPredict)
+                throw new InvalidOperationException("Reentrant Predict() from inside a Silero VAD callback is not supported.");
+
+            if (audioData.IsEmpty)
             {
-                if (_disposed)
-                    throw new ObjectDisposedException(nameof(SileroVoiceActivityDetectService));
-                if (audioData.IsEmpty)
-                    return;
+                if (segment != default && (!segment.IsValid || segment.Length != 0))
+                    throw new ArgumentException($"Segment ({segment}) must be empty when audioData is empty.", nameof(segment));
+                return;
+            }
 
-                bool hasSpeechSubscribers = OnSpeaking != null || OnSpeechStarted != null || OnSpeechEnded != null;
-                bool hasProbabilitySubscribers = OnProbability != null;
-                if (!hasSpeechSubscribers && !hasProbabilitySubscribers)
-                    return;
+            if (!segment.IsNonEmpty || segment.Length != audioData.Length)
+                throw new ArgumentException($"Segment ({segment}) must be valid and match audioData length ({audioData.Length}).", nameof(segment));
 
-                long resetVersion = _resetVersion;
+            bool hasSpeechSubscribers = OnSpeaking is not null || OnSpeechStarted is not null || OnSpeechEnded is not null;
+            bool hasProbabilitySubscribers = OnProbability is not null;
+            if (!hasSpeechSubscribers && !hasProbabilitySubscribers)
+            {
+                if (_hasTimeline)
+                    ResetLocked();
+                return;
+            }
+
+            if (_hasTimeline && (segment.StreamEpoch != _streamEpoch || segment.StartSample != _expectedNextSample))
+            {
+                throw new InvalidOperationException(
+                    $"Silero VAD requires contiguous audio without Reset(). Expected epoch={_streamEpoch}, start={_expectedNextSample}; got {segment}.");
+            }
+
+            if (!_hasTimeline)
+            {
+                _hasTimeline = true;
+                _streamEpoch = segment.StreamEpoch;
+                _nextWindowStartSample = segment.StartSample;
+                _minAllowedSpeechStart = segment.StartSample;
+            }
+
+            _expectedNextSample = segment.EndSampleExclusive;
+            long resetVersion = _resetVersion;
+            _inPredict = true;
+            try
+            {
                 int offset = 0;
                 while (offset < audioData.Length)
                 {
                     if (_disposed || _resetVersion != resetVersion)
                         return;
 
-                    int available = _bufferQueue.Capacity - _bufferQueue.Count;
-                    if (available <= 0)
+                    int toCopy = Math.Min(_windowSizeSample - _windowFill, audioData.Length - offset);
+                    audioData.Slice(offset, toCopy).CopyTo(_windowBuffer.AsSpan(_windowFill, toCopy));
+                    _windowFill += toCopy;
+                    offset += toCopy;
+
+                    if (_windowFill == _windowSizeSample)
                     {
-                        float[] flushChunk = _bufferQueue.DequeueRange(_windowSizeSample);
-                        ProcessVadResult(flushChunk, hasSpeechSubscribers);
-                        if (_disposed || _resetVersion != resetVersion)
-                            return;
-                        continue;
-                    }
-
-                    int toWrite = Math.Min(available, audioData.Length - offset);
-                    _bufferQueue.EnqueueRange(audioData.Slice(offset, toWrite));
-                    offset += toWrite;
-
-                    while (_bufferQueue.Count >= _windowSizeSample)
-                    {
-                        if (_disposed || _resetVersion != resetVersion)
-                            return;
-
-                        float[] audioChunk = _bufferQueue.DequeueRange(_windowSizeSample);
-                        ProcessVadResult(audioChunk, hasSpeechSubscribers);
+                        var windowSegment = new AudioSegment(_streamEpoch, _nextWindowStartSample, checked(_nextWindowStartSample + _windowSizeSample));
+                        _nextWindowStartSample = windowSegment.EndSampleExclusive;
+                        _windowFill = 0;
+                        ProcessWindow(in windowSegment, resetVersion);
                     }
                 }
+            }
+            finally
+            {
+                _inPredict = false;
             }
         }
+    }
 
-        private void ProcessVadResult(float[] audioChunk, bool hasSpeechSubscribers)
+    public void Reset()
+    {
+        lock (_lock)
         {
-            if (_vadOnnxRunner == null)
-            {
-                throw new InvalidOperationException("VAD runner is not initialized.");
-            }
+            ObjectDisposedException.ThrowIf(_disposed, nameof(SileroVoiceActivityDetectService));
+            ResetLocked();
+        }
+    }
 
-            float speechProbability = _vadOnnxRunner.Call(new[] { audioChunk }, (int)_vadOptions.SampleRate)[0];
-            if (!float.IsFinite(speechProbability))
-                speechProbability = 0f;
-            speechProbability = Math.Clamp(speechProbability, 0f, 1f);
-
-            _frameCount++;
-            bool isSpeech = speechProbability >= this._vadOptions.Threshold;
-            RaiseProbability(speechProbability, isSpeech);
-
-            if (!hasSpeechSubscribers)
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_disposed)
                 return;
 
-            if (isSpeech)
+            _resetVersion++;
+            _vadOnnxRunner?.Dispose();
+            _vadOnnxRunner = null;
+            _disposed = true;
+        }
+    }
+
+    private void ProcessWindow(in AudioSegment windowSegment, long resetVersion)
+    {
+        if (_vadOnnxRunner is null)
+            throw new InvalidOperationException("VAD runner is not initialized.");
+
+        float speechProbability = _vadOnnxRunner.Call(_runnerInput, (int)_vadOptions.SampleRate)[0];
+        if (!float.IsFinite(speechProbability))
+            speechProbability = 0f;
+        speechProbability = Math.Clamp(speechProbability, 0f, 1f);
+
+        _frameCount++;
+        bool isSpeech = speechProbability >= _vadOptions.Threshold;
+        RaiseProbability(speechProbability, isSpeech, in windowSegment);
+        if (_disposed || _resetVersion != resetVersion)
+            return;
+
+        bool hasSpeechSubscribers = OnSpeaking is not null || OnSpeechStarted is not null || OnSpeechEnded is not null;
+        if (!hasSpeechSubscribers)
+        {
+            if (_isSpeaking)
             {
+                _isSpeaking = false;
                 _silenceFrameCount = 0;
+                _currentSpeechStartSample = 0;
+                _minAllowedSpeechStart = windowSegment.EndSampleExclusive;
+            }
+            return;
+        }
 
-                if (!_isSpeaking)
-                {
-                    _isSpeaking = true;
-                    _stopwatch.Restart();
+        if (isSpeech)
+        {
+            _silenceFrameCount = 0;
 
-                    SafeInvoke(OnSpeechStarted, EventArgs.Empty);
+            if (!_isSpeaking)
+            {
+                _isSpeaking = true;
+                long preStart = Math.Max(0L, windowSegment.StartSample - _preSpeechPaddingSamples);
+                _currentSpeechStartSample = Math.Max(_minAllowedSpeechStart, preStart);
 
-                    if (_preSpeechBuffer.Count > 0)
-                    {
-                        var preSpeechData = _preSpeechBuffer.ToArray();
-                        _speechBuffer.AddRange(preSpeechData);
-                        _preSpeechBuffer.Clear();
-                    }
+                var speechSeg = new AudioSegment(_streamEpoch, _currentSpeechStartSample, windowSegment.EndSampleExclusive);
+                TimeSpan duration = SamplesToDuration(speechSeg.Length);
+                OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, speechSeg, speechSeg, duration));
+                if (_disposed || _resetVersion != resetVersion)
+                    return;
 
-                    _speechBuffer.AddRange(audioChunk);
-
-                    var startingChunk = new float[_speechBuffer.Count];
-                    _speechBuffer.CopyTo(startingChunk);
-
-                    SafeInvoke(OnSpeaking, new VADEventArgs(startingChunk, VADEventDataType.Chunk));
-                }
-                else
-                {
-                    _speechBuffer.AddRange(audioChunk);
-                    SafeInvoke(OnSpeaking, new VADEventArgs(audioChunk, VADEventDataType.Chunk));
-                }
-
-                // 强制结束超长语音段: 当 VAD 持续把输入判为语音时, 上面的分支会每帧向 _speechBuffer
-                // 追加样本而永不触发静音结束路径 (line ~134 的 Clear), 导致缓冲无限增长直至 OOM。
-                // 到达上限即结束当前段 (与 FireRedVAD 的 MaxSpeechFrame 一致), 下一帧语音会重新开始新段。
-                if (_maxSpeechSamples > 0 && _isSpeaking && _speechBuffer.Count >= _maxSpeechSamples)
-                {
-                    _stopwatch.Stop();
-                    SafeInvoke(OnSpeechEnded, new VADEventArgs(_speechBuffer.ToArray(), VADEventDataType.End, _stopwatch.Elapsed));
-
-                    _isSpeaking = false;
-                    _silenceFrameCount = 0;
-                    _speechBuffer.Clear();
-                    _preSpeechBuffer.Clear();
-                }
+                OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, speechSeg, speechSeg, duration));
+                if (_disposed || _resetVersion != resetVersion)
+                    return;
             }
             else
             {
-                // 未检测到语音 (静音)
-                if (_isSpeaking)
-                {
-                    _silenceFrameCount++;
-                    // 结束门槛前的静音仍属于当前语音段，须同步输出，避免 ASR 丢失短暂停顿或较弱的字音。
-                    _speechBuffer.AddRange(audioChunk);
-                    SafeInvoke(OnSpeaking, new VADEventArgs(audioChunk, VADEventDataType.Chunk));
-
-                    if (_silenceFrameCount >= _minSilenceFrames)
-                    {
-                        _stopwatch.Stop();
-
-                        SafeInvoke(OnSpeechEnded, new VADEventArgs(_speechBuffer.ToArray(), VADEventDataType.End, _stopwatch.Elapsed));
-
-                        // 重置状态
-                        _isSpeaking = false;
-                        _silenceFrameCount = 0;
-                        _speechBuffer.Clear();
-                        _preSpeechBuffer.Clear();
-                    }
-                }
-                else
-                {
-                    _preSpeechBuffer.EnqueueRange(audioChunk);
-                }
+                var speechSeg = new AudioSegment(_streamEpoch, _currentSpeechStartSample, windowSegment.EndSampleExclusive);
+                TimeSpan duration = SamplesToDuration(speechSeg.Length);
+                OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, speechSeg, windowSegment, duration));
+                if (_disposed || _resetVersion != resetVersion)
+                    return;
             }
-        }
 
-        private void SafeInvoke<T>(EventHandler<T>? handler, T args) where T : EventArgs
-        {
-            if (handler == null) return;
-            try
+            long speechLength = windowSegment.EndSampleExclusive - _currentSpeechStartSample;
+            if (_maxSpeechSamples > 0 && _isSpeaking && speechLength >= _maxSpeechSamples)
             {
-                handler?.Invoke(this, args);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"事件处理异常: {ex.Message}");
-            }
-        }
-
-        public void Dispose()
-        {
-            Dispose(true);
-            GC.SuppressFinalize(this);
-        }
-
-        private void Dispose(bool disposing)
-        {
-            lock (_lock)
-            {
-                if (_disposed) return;
-
-                if (disposing)
-                {
-                    // 释放托管资源
-                    _vadOnnxRunner?.Dispose();
-                    _vadOnnxRunner = null;
-                }
-                _disposed = true;
-            }
-        }
-
-        public void Reset()
-        {
-            lock (_lock)
-            {
-                if (_disposed)
-                    throw new ObjectDisposedException(nameof(SileroVoiceActivityDetectService));
-
-                // 状态机与缓冲: 复位发射状态、静音计数、语音/前置/分块缓冲。
-                _resetVersion++;
+                var endedSeg = new AudioSegment(_streamEpoch, _currentSpeechStartSample, windowSegment.EndSampleExclusive);
                 _isSpeaking = false;
                 _silenceFrameCount = 0;
-                _frameCount = 0;
-                _speechBuffer.Clear();
-                _preSpeechBuffer.Clear();
-                _bufferQueue.Clear();
-                _stopwatch.Reset();
-
-                // ONNX 循环隐藏状态 (LSTM): 不清会把上一段上下文带到新流, 造成误检。
-                _vadOnnxRunner?.ResetStates();
+                _minAllowedSpeechStart = windowSegment.EndSampleExclusive;
+                var endedArgs = new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, endedSeg, AudioSegment.Empty, SamplesToDuration(endedSeg.Length));
+                OnSpeechEnded?.Invoke(this, endedArgs);
             }
         }
-
-        private void RaiseProbability(float probability, bool isSpeech)
+        else if (_isSpeaking)
         {
-            EventHandler<VadProbabilityEventArgs>? handler = OnProbability;
-            if (handler == null)
+            _silenceFrameCount++;
+            var speechSeg = new AudioSegment(_streamEpoch, _currentSpeechStartSample, windowSegment.EndSampleExclusive);
+            TimeSpan duration = SamplesToDuration(speechSeg.Length);
+            OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, speechSeg, windowSegment, duration));
+            if (_disposed || _resetVersion != resetVersion)
                 return;
 
-            double secondsPerFrame = _windowSizeSample / (double)_vadOptions.SampleRate;
-            var timestamp = TimeSpan.FromSeconds((_frameCount - 1) * secondsPerFrame);
-            var frameDuration = TimeSpan.FromSeconds(secondsPerFrame);
-            SafeInvoke(handler, new VadProbabilityEventArgs(probability, probability, isSpeech, _frameCount, timestamp, frameDuration));
+            if (_silenceFrameCount >= _minSilenceFrames)
+            {
+                _isSpeaking = false;
+                _silenceFrameCount = 0;
+                _minAllowedSpeechStart = windowSegment.EndSampleExclusive;
+                OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, speechSeg, AudioSegment.Empty, duration));
+            }
         }
     }
+
+    private void RaiseProbability(float probability, bool isSpeech, in AudioSegment windowSegment)
+    {
+        EventHandler<VadProbabilityEventArgs>? handler = OnProbability;
+        if (handler is null)
+            return;
+
+        double secondsPerFrame = _windowSizeSample / (double)_vadOptions.SampleRate;
+        var timestamp = TimeSpan.FromSeconds((_frameCount - 1) * secondsPerFrame);
+        var frameDuration = TimeSpan.FromSeconds(secondsPerFrame);
+        handler.Invoke(this, new VadProbabilityEventArgs(probability, probability, isSpeech, _frameCount, timestamp, frameDuration, windowSegment));
+    }
+
+    private void ResetLocked()
+    {
+        _resetVersion++;
+        _hasTimeline = false;
+        _streamEpoch = 0;
+        _expectedNextSample = 0;
+        _nextWindowStartSample = 0;
+        _minAllowedSpeechStart = 0;
+        _windowFill = 0;
+        _isSpeaking = false;
+        _currentSpeechStartSample = 0;
+        _silenceFrameCount = 0;
+        _frameCount = 0;
+        _vadOnnxRunner?.ResetStates();
+    }
+
+    private TimeSpan SamplesToDuration(long sampleCount) => TimeSpan.FromSeconds(sampleCount / (double)_vadOptions.SampleRate);
 }

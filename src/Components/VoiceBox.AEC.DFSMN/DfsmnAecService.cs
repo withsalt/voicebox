@@ -3,82 +3,83 @@ using VoiceBox.AEC.DFSMN.Internal;
 using VoiceBox.AEC.DFSMN.Models;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AECService;
+using VoiceBox.Core.Services.AudioService.Models;
 
-namespace VoiceBox.AEC.DFSMN
+namespace VoiceBox.AEC.DFSMN;
+
+/// <summary>
+/// Streaming DFSMN acoustic echo cancellation service.
+/// </summary>
+public sealed class DfsmnAecService : IAcousticEchoCancellationService, IAcousticProcessingMetricsSource
 {
-    /// <summary>
-    /// Streaming DFSMN acoustic echo cancellation service.
-    /// </summary>
-    public sealed class DfsmnAecService : IAcousticEchoCancellationService, IAcousticProcessingMetricsSource
+    private readonly object _lock = new();
+    private readonly DfsmnAecPipeline _pipeline;
+    private bool _disposed;
+
+    public int FrameSize => _pipeline.HopLength;
+
+    public int DelaySamples => _pipeline.DelaySamples;
+
+    public DfsmnAecService(IOptions<DfsmnAecOptions> options)
     {
-        private readonly object _lock = new();
-        private readonly DfsmnAecPipeline _pipeline;
-        private bool _disposed;
+        ArgumentNullException.ThrowIfNull(options);
+        DfsmnAecOptions value = options.Value ?? throw new ArgumentException("DFSMN AEC options value cannot be null.", nameof(options));
+        _pipeline = new DfsmnAecPipeline(value);
+    }
 
-        public int FrameSize => _pipeline.HopLength;
+    internal DfsmnAecService(IOptions<DfsmnAecOptions> options, IDfsmnMaskRunner runner, MvnTransform mvn)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(runner);
+        ArgumentNullException.ThrowIfNull(mvn);
 
-        public int DelaySamples => _pipeline.DelaySamples;
+        DfsmnAecOptions value = options.Value ?? throw new ArgumentException("DFSMN AEC options value cannot be null.", nameof(options));
+        _pipeline = new DfsmnAecPipeline(value, runner, mvn);
+    }
 
-        public DfsmnAecService(IOptions<DfsmnAecOptions> options)
+    public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate, in CaptureRange captureRange)
+    {
+        lock (_lock)
         {
-            ArgumentNullException.ThrowIfNull(options);
-            DfsmnAecOptions value = options.Value
-                ?? throw new ArgumentException("DFSMN AEC options value cannot be null.", nameof(options));
-            _pipeline = new DfsmnAecPipeline(value);
+            if (_disposed)
+                return;
+            _pipeline.Process(capture, render, channels, sampleRate, in captureRange);
         }
+    }
 
-        internal DfsmnAecService(IOptions<DfsmnAecOptions> options, IDfsmnMaskRunner runner, MvnTransform mvn)
+    public void Reset()
+    {
+        lock (_lock)
         {
-            ArgumentNullException.ThrowIfNull(options);
-            ArgumentNullException.ThrowIfNull(runner);
-            ArgumentNullException.ThrowIfNull(mvn);
-
-            DfsmnAecOptions value = options.Value
-                ?? throw new ArgumentException("DFSMN AEC options value cannot be null.", nameof(options));
-            _pipeline = new DfsmnAecPipeline(value, runner, mvn);
+            if (_disposed)
+                return;
+            _pipeline.Reset();
         }
+    }
 
-        public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate)
+    public bool TryGetLatestMetrics(out AcousticProcessingMetrics metrics)
+    {
+        lock (_lock)
         {
-            lock (_lock)
+            if (_disposed)
             {
-                if (_disposed) return;
-                _pipeline.Process(capture, render, channels, sampleRate);
+                metrics = default;
+                return false;
             }
+
+            metrics = _pipeline.Metrics;
+            return metrics.TimestampTicks != 0;
         }
+    }
 
-        public void Reset()
+    public void Dispose()
+    {
+        lock (_lock)
         {
-            lock (_lock)
-            {
-                if (_disposed) return;
-                _pipeline.Reset();
-            }
-        }
-
-        public bool TryGetLatestMetrics(out AcousticProcessingMetrics metrics)
-        {
-            lock (_lock)
-            {
-                if (_disposed)
-                {
-                    metrics = default;
-                    return false;
-                }
-
-                metrics = _pipeline.Metrics;
-                return metrics.TimestampTicks != 0;
-            }
-        }
-
-        public void Dispose()
-        {
-            lock (_lock)
-            {
-                if (_disposed) return;
-                _disposed = true;
-                _pipeline.Dispose();
-            }
+            if (_disposed)
+                return;
+            _disposed = true;
+            _pipeline.Dispose();
         }
     }
 }

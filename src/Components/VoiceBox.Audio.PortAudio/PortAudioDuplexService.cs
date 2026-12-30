@@ -474,6 +474,7 @@ namespace VoiceBox.Audio.PortAudio
                     input,
                     output,
                     frameCount,
+                    in captureRange,
                     out int captureProcessorDelaySamples);
                 int captureSampleCount = checked((int)(frameCount * _options.Value.ChannelCount));
                 BufferedCaptureOutput captureOutput = _captureTimelineMapper.Map(
@@ -545,6 +546,7 @@ namespace VoiceBox.Audio.PortAudio
             nint input,
             nint output,
             uint frameCount,
+            in CaptureRange captureRange,
             out int algorithmicDelaySamples)
         {
             algorithmicDelaySamples = 0;
@@ -563,7 +565,7 @@ namespace VoiceBox.Audio.PortAudio
             {
                 var capture = new Span<float>(input.ToPointer(), totalSamples);
                 var render = new ReadOnlySpan<float>(output.ToPointer(), totalSamples);
-                proc.Process(capture, render, _options.Value.ChannelCount, _options.Value.SampleRate);
+                proc.Process(capture, render, _options.Value.ChannelCount, _options.Value.SampleRate, in captureRange);
                 algorithmicDelaySamples = Math.Max(0, proc.DelaySamples);
                 return true;
             }

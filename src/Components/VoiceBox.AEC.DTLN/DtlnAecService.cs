@@ -3,6 +3,7 @@ using VoiceBox.AEC.DTLN.Internal;
 using VoiceBox.AEC.DTLN.Models;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AECService;
+using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.AEC.DTLN
 {
@@ -74,7 +75,7 @@ namespace VoiceBox.AEC.DTLN
             }
         }
 
-        public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate)
+        public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate, in CaptureRange captureRange)
         {
             if (_disposed || capture.IsEmpty)
                 return;

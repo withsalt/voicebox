@@ -517,7 +517,7 @@ public sealed class MiniAudioDuplexService : MiniAudioServiceBase, IAudioDuplexS
             {
                 try
                 {
-                    captureProcessor.Process(captureSamples, outputSamples, _options.Value.ChannelCount, _options.Value.SampleRate);
+                    captureProcessor.Process(captureSamples, outputSamples, _options.Value.ChannelCount, _options.Value.SampleRate, in captureRange);
                     captureProcessed = true;
                     processorDelaySamples = Math.Max(0, captureProcessor.DelaySamples);
                 }

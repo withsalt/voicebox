@@ -4,6 +4,7 @@ using VoiceBox.APM.WebRtc.Internal;
 using VoiceBox.APM.WebRtc.Models;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AECService;
+using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.APM.WebRtc
 {
@@ -118,7 +119,7 @@ namespace VoiceBox.APM.WebRtc
         }
 
         /// <inheritdoc />
-        public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate)
+        public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate, in CaptureRange captureRange)
         {
             if (_disposed || _handle == nint.Zero) return;
 

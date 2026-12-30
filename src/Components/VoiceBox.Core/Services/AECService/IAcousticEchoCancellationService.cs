@@ -1,3 +1,5 @@
+using VoiceBox.Core.Services.AudioService.Models;
+
 namespace VoiceBox.Core.Services.AECService
 {
     /// <summary>
@@ -25,7 +27,8 @@ namespace VoiceBox.Core.Services.AECService
         /// <param name="render">与 <paramref name="capture"/> 时间对齐的远端(播放)参考信号，只读。</param>
         /// <param name="channels">声道数（交织排列）。</param>
         /// <param name="sampleRate">采样率 (Hz)。</param>
-        void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate);
+        /// <param name="captureRange">本帧近端采集信号在全双工采集时间轴上的半开区间坐标。</param>
+        void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate, in CaptureRange captureRange);
 
         /// <summary>
         /// 重置内部状态（缓冲、自适应滤波器等）。应在音频流停止/重启时调用，不应与 <see cref="Process"/> 并发。

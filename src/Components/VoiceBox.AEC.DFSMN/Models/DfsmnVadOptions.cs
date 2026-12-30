@@ -47,11 +47,6 @@ namespace VoiceBox.AEC.DFSMN.Models
         /// </summary>
         public int MaxSpeechHops { get; set; } = 1500;
 
-        /// <summary>
-        /// Audio representation emitted via OnSpeaking/OnSpeechEnded.
-        /// </summary>
-        public DfsmnVadAudioSource EventAudioSource { get; set; } = DfsmnVadAudioSource.ProcessedCapture;
-
         internal void Validate()
         {
             if (float.IsNaN(SpeechThreshold) || SpeechThreshold < 0f || SpeechThreshold > 1f)
@@ -68,8 +63,6 @@ namespace VoiceBox.AEC.DFSMN.Models
                 throw new ArgumentOutOfRangeException(nameof(PreSpeechPaddingMs), PreSpeechPaddingMs, "PreSpeechPaddingMs must be >= 0.");
             if (MaxSpeechHops < 0)
                 throw new ArgumentOutOfRangeException(nameof(MaxSpeechHops), MaxSpeechHops, "MaxSpeechHops must be >= 0.");
-            if (!Enum.IsDefined(EventAudioSource))
-                throw new ArgumentOutOfRangeException(nameof(EventAudioSource), EventAudioSource, "Unsupported VAD audio source.");
         }
     }
 }

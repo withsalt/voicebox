@@ -1,109 +1,81 @@
-namespace VoiceBox.AEC.DFSMN.Internal
+using VoiceBox.Core.Services.AudioService.Buffering;
+
+namespace VoiceBox.AEC.DFSMN.Internal;
+
+internal sealed class DfsmnVadObservationQueue
 {
-    internal sealed class DfsmnVadObservationQueue
+    private readonly record struct Entry(float Probability, AudioSegment Segment, bool DriveStateMachine);
+
+    private readonly Entry[] _entries;
+    private int _head;
+    private int _count;
+
+    public DfsmnVadObservationQueue(int capacityHops)
     {
-        private readonly float[] _audio;
-        private readonly float[] _probabilities;
-        private readonly bool[] _hasAudio;
-        private readonly VoiceBox.Core.Services.AudioService.Models.CaptureRange[] _ranges;
-        private readonly int _capacityHops;
-        private readonly int _hopSamples;
-        private int _head;
-        private int _count;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacityHops);
+        _entries = new Entry[capacityHops];
+    }
 
-        public DfsmnVadObservationQueue(int capacityHops, int hopSamples)
+    public int Count => _count;
+
+    public void Enqueue(float probability, in AudioSegment segment, bool driveStateMachine)
+    {
+        int slot;
+        if (_count == _entries.Length)
         {
-            if (capacityHops <= 0) throw new ArgumentOutOfRangeException(nameof(capacityHops));
-            if (hopSamples <= 0) throw new ArgumentOutOfRangeException(nameof(hopSamples));
-
-            _capacityHops = capacityHops;
-            _hopSamples = hopSamples;
-            _audio = new float[capacityHops * hopSamples];
-            _probabilities = new float[capacityHops];
-            _hasAudio = new bool[capacityHops];
-            _ranges = new VoiceBox.Core.Services.AudioService.Models.CaptureRange[capacityHops];
+            slot = _head;
+            _head = (_head + 1) % _entries.Length;
+        }
+        else
+        {
+            slot = (_head + _count) % _entries.Length;
+            _count++;
         }
 
-        public int Count => _count;
+        _entries[slot] = new Entry(probability, segment, driveStateMachine);
+    }
 
-        public void Enqueue(
-            float probability,
-            ReadOnlySpan<float> audioHop,
-            in VoiceBox.Core.Services.AudioService.Models.CaptureRange captureRange)
+    public bool TryPeek(out float probability, out AudioSegment segment, out bool driveStateMachine)
+    {
+        if (_count == 0)
         {
-            if (audioHop.Length != _hopSamples)
-                throw new ArgumentException($"audioHop length must be {_hopSamples}.", nameof(audioHop));
-
-            int slot;
-            if (_count == _capacityHops)
-            {
-                slot = _head;
-                _head = (_head + 1) % _capacityHops;
-            }
-            else
-            {
-                slot = (_head + _count) % _capacityHops;
-                _count++;
-            }
-
-            _probabilities[slot] = probability;
-            _hasAudio[slot] = true;
-            _ranges[slot] = captureRange;
-            audioHop.CopyTo(_audio.AsSpan(slot * _hopSamples, _hopSamples));
+            probability = 0f;
+            segment = AudioSegment.Empty;
+            driveStateMachine = false;
+            return false;
         }
 
-        public void EnqueueProbability(float probability, in VoiceBox.Core.Services.AudioService.Models.CaptureRange captureRange)
-        {
-            int slot;
-            if (_count == _capacityHops)
-            {
-                slot = _head;
-                _head = (_head + 1) % _capacityHops;
-            }
-            else
-            {
-                slot = (_head + _count) % _capacityHops;
-                _count++;
-            }
+        Entry entry = _entries[_head];
+        probability = entry.Probability;
+        segment = entry.Segment;
+        driveStateMachine = entry.DriveStateMachine;
+        return true;
+    }
 
-            _probabilities[slot] = probability;
-            _hasAudio[slot] = false;
-            _ranges[slot] = captureRange;
+    public bool TryDequeue(out float probability, out AudioSegment segment, out bool driveStateMachine)
+    {
+        if (_count == 0)
+        {
+            probability = 0f;
+            segment = AudioSegment.Empty;
+            driveStateMachine = false;
+            return false;
         }
 
-        public bool TryDequeue(
-            out float probability,
-            Span<float> audioHop,
-            out bool hasAudio,
-            out VoiceBox.Core.Services.AudioService.Models.CaptureRange captureRange)
-        {
-            if (audioHop.Length != _hopSamples)
-                throw new ArgumentException($"audioHop length must be {_hopSamples}.", nameof(audioHop));
-
-            if (_count == 0)
-            {
-                probability = 0f;
-                hasAudio = false;
-                captureRange = default;
-                return false;
-            }
-
-            int slot = _head;
-            probability = _probabilities[slot];
-            hasAudio = _hasAudio[slot];
-            captureRange = _ranges[slot];
-            if (hasAudio)
-                _audio.AsSpan(slot * _hopSamples, _hopSamples).CopyTo(audioHop);
-            _head = (_head + 1) % _capacityHops;
-            _count--;
-            if (_count == 0) _head = 0;
-            return true;
-        }
-
-        public void Clear()
-        {
+        Entry entry = _entries[_head];
+        probability = entry.Probability;
+        segment = entry.Segment;
+        driveStateMachine = entry.DriveStateMachine;
+        _head = (_head + 1) % _entries.Length;
+        _count--;
+        if (_count == 0)
             _head = 0;
-            _count = 0;
-        }
+        return true;
+    }
+
+    public void Clear()
+    {
+        _head = 0;
+        _count = 0;
     }
 }

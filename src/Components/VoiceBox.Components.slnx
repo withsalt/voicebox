@@ -36,10 +36,14 @@
     <Project Path="Demos/WakeWordDemo/WakeWordDemo.csproj" />
   </Folder>
   <Folder Name="/Test/">
+    <Project Path="Test/VoiceBox.AEC.DFSMN.Tests/VoiceBox.AEC.DFSMN.Tests.csproj" />
     <Project Path="Test/VoiceBox.ASR.Qwen3.Benchmark/VoiceBox.ASR.Qwen3.Benchmark.csproj" />
+    <Project Path="Test/VoiceBox.Core.Tests/VoiceBox.Core.Tests.csproj" />
     <Project Path="Test/VoiceBox.DNR.Benchmark/VoiceBox.DNR.Benchmark.csproj" />
     <Project Path="Test/VoiceBox.DNR.GRENet.Tests/VoiceBox.DNR.GRENet.Tests.csproj" />
     <Project Path="Test/VoiceBox.LLM.LLamaSharp.Tests/VoiceBox.LLM.LLamaSharp.Tests.csproj" />
+    <Project Path="Test/VoiceBox.VAD.FireRed.Tests/VoiceBox.VAD.FireRed.Tests.csproj" />
+    <Project Path="Test/VoiceBox.VAD.Silero.Tests/VoiceBox.VAD.Silero.Tests.csproj" />
     <Project Path="Test/VoiceBox.Wakeup.FsmnKws.Tests/VoiceBox.Wakeup.FsmnKws.Tests.csproj" />
   </Folder>
   <Folder Name="/Thirdparty/">
