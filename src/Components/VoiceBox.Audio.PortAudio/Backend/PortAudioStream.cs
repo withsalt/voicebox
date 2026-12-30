@@ -7,7 +7,7 @@ using VoiceBox.Audio.PortAudio.Backend.Models;
 using VoiceBox.Audio.PortAudio.Backend.Enums;
 using VoiceBox.Audio.PortAudio.Backend;
 
-namespace SharpASR.AudioService.Backend
+namespace VoiceBox.Audio.PortAudio.Backend
 {
     internal static partial class PortAudioNative
     {

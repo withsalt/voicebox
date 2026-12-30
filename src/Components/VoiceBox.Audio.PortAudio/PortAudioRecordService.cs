@@ -2,7 +2,6 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Extensions.Options;
-using SharpASR.AudioService.Backend;
 using VoiceBox.Audio.PortAudio.Backend;
 using VoiceBox.Audio.PortAudio.Backend.Enums;
 using VoiceBox.Audio.PortAudio.Backend.Models;

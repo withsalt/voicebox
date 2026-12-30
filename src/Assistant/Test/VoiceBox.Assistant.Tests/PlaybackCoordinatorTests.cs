@@ -27,8 +27,8 @@ using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Runtime.Users;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.Core.Services.TTSService;
-using VoiceBox.Core.Services.TTSService.Models;
+using VoiceBox.Core.Services.TtsService;
+using VoiceBox.Core.Services.TtsService.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;

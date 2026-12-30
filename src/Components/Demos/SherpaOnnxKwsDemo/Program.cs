@@ -4,8 +4,8 @@ using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
 using VoiceBox.Core.Onnx;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.DNR.DPDFNet;
-using VoiceBox.DNR.DPDFNet.Models;
+using VoiceBox.Dnr.DPDFNet;
+using VoiceBox.Dnr.DPDFNet.Models;
 using VoiceBox.Wakeup.SherpaOnnxKws;
 using VoiceBox.Wakeup.SherpaOnnxKws.Models;
 

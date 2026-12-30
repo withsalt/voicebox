@@ -1,6 +1,6 @@
 # DeepFilterNet ONNX 导出 / 流式化 / 对拍工具
 
-本目录用于**构建** `VoiceBox.DNR.DeepFilterNet`（C# DF3-LL 逐帧低延迟降噪库）所需的
+本目录用于**构建** `VoiceBox.Dnr.DeepFilterNet`（C# DF3-LL 逐帧低延迟降噪库）所需的
 有状态流式 ONNX 模型，并提供与原始模型**逐级对拍**的 Python 参考实现。
 
 ## 这个项目解决什么问题
@@ -47,7 +47,7 @@ pip install -r requirements.txt
 # 1) 构建有状态流式模型（缺模型时自动从官方仓库下载离线 ONNX）
 python build_streaming_onnx.py
 #   产物：combined_streaming.onnx + config.ini
-#   安装到：../../src/Components/VoiceBox.DNR.DeepFilterNet/runtimes/models/dnr/deepfilternet/dfn3_ll/
+#   安装到：../../src/Components/VoiceBox.Dnr.DeepFilterNet/runtimes/models/dnr/deepfilternet/dfn3_ll/
 #   重建：python build_streaming_onnx.py --force
 
 # 2) 生成对拍向量（若模型缺失会自动触发上一步）

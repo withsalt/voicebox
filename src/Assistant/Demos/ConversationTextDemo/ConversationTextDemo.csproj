@@ -14,7 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\VoiceBox.Assistant.Conversation\VoiceBox.Assistant.Conversation.csproj" />
-    <ProjectReference Include="..\..\..\Components\VoiceBox.LLM.OpenAI\VoiceBox.LLM.OpenAI.csproj" />
+    <ProjectReference Include="..\..\..\Components\VoiceBox.Llm.OpenAI\VoiceBox.Llm.OpenAI.csproj" />
   </ItemGroup>
 
 </Project>

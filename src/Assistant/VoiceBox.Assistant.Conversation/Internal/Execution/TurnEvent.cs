@@ -22,5 +22,5 @@ internal sealed record TurnExecutionContext(
     string ConversationId,
     string UserText,
     ConversationUser User,
-    IReadOnlyList<VoiceBox.Core.Services.LLMService.Models.ChatMessage> Prompt,
+    IReadOnlyList<VoiceBox.Core.Services.LlmService.Models.ChatMessage> Prompt,
     ModelGenerationOptions Options);

@@ -1,6 +1,6 @@
 # Copyright (c) 2026
 # Pure-numpy + ONNXRuntime reference engine for the exported Qwen3-TTS package.
-# This mirrors EXACTLY what the C# VoiceBox.TTS.Qwen3 pipeline does, so it doubles as:
+# This mirrors EXACTLY what the C# VoiceBox.Tts.Qwen3 pipeline does, so it doubles as:
 #   * the e2e parity reference (vs the original PyTorch model), and
 #   * the executable spec for the C# port.
 #

@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Core.Services.LLMService;
+using VoiceBox.Core.Services.LlmService;
 
 namespace VoiceBox.Assistant.Conversation;
 

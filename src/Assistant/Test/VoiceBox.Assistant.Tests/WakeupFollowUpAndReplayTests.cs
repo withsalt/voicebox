@@ -588,7 +588,7 @@ public sealed class WakeupFollowUpAndReplayTests
         var spoke = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var replied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         assistant.UserSpoke += (_, e) => spoke.TrySetResult(e.Text);
-        assistant.AssistantReplied += (_, _) => replied.TrySetResult();
+        assistant.ResponsePlayed += (_, _) => replied.TrySetResult();
 
         await assistant.StartAsync();
 

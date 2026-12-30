@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
-using VoiceBox.Core.Services.LLMService;
-using VoiceBox.Core.Services.LLMService.Models;
+using VoiceBox.Core.Services.LlmService;
+using VoiceBox.Core.Services.LlmService.Models;
 
 namespace VoiceBox.Assistant.Conversation.Internal.Execution;
 

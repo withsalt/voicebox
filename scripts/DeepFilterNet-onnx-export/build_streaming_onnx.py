@@ -1,5 +1,5 @@
 """
-构建 VoiceBox.DNR.DeepFilterNet 所需的有状态流式 ONNX（combined_streaming.onnx）。
+构建 VoiceBox.Dnr.DeepFilterNet 所需的有状态流式 ONNX（combined_streaming.onnx）。
 
 DeepFilterNet 官方只发布「离线」ONNX（enc.onnx / erb_dec.onnx / df_dec.onnx），其
 GRU 初始状态被固化为 0、不对外暴露 I/O，无法在 ONNX Runtime 下逐帧流式。本脚本把它们
@@ -46,7 +46,7 @@ STREAMING_FILES = [
 
 def default_out_dir() -> Path:
     # scripts/DeepFilterNet-onnx-export -> repo 根 -> C# runtimes/.../dfn3_ll
-    return (HERE.parent.parent / "src" / "Components" / "VoiceBox.DNR.DeepFilterNet"
+    return (HERE.parent.parent / "src" / "Components" / "VoiceBox.Dnr.DeepFilterNet"
             / "runtimes" / "models" / "dnr" / "deepfilternet" / "dfn3_ll")
 
 

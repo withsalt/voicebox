@@ -1,6 +1,6 @@
 # VoxCPM-0.5B → ONNX 导出
 
-把 **VoxCPM-0.5B**(OpenBMB tokenizer-free TTS)导出为 C#（`VoiceBox.TTS.VoxCPM`）可直接消费的 ONNX 部署包，并对每个组件做数值校验（fp32 下端到端 SNR ≥ 80dB）。
+把 **VoxCPM-0.5B**(OpenBMB tokenizer-free TTS)导出为 C#（`VoiceBox.Tts.VoxCPM`）可直接消费的 ONNX 部署包，并对每个组件做数值校验（fp32 下端到端 SNR ≥ 80dB）。
 
 ***
 

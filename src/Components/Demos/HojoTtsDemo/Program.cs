@@ -5,8 +5,8 @@ using VoiceBox.Core;
 using VoiceBox.Core.Onnx;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.Core.Services.TTSService;
-using VoiceBox.TTS.Hojo;
+using VoiceBox.Core.Services.TtsService;
+using VoiceBox.Tts.Hojo;
 
 namespace HojoTtsDemo;
 

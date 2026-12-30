@@ -92,5 +92,5 @@ await using IConversationSession session = new ConversationBuilder(llm)
 支持 stdio、Streamable HTTP 与 MCP Tasks。resources、prompts、sampling、elicitation、Apps 和
 完整 OAuth 流程不在当前范围内。
 
-Provider 能力：`VoiceBox.LLM.OpenAI` 与 `VoiceBox.LLM.LLamaSharp` 均实现
+Provider 能力：`VoiceBox.Llm.OpenAI` 与 `VoiceBox.Llm.LLamaSharp` 均实现
 `IToolCallingLlmService`，支持构建默认工具会话。

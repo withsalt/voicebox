@@ -1,6 +1,6 @@
 using VoiceBox.Core.Models.Buffering;
-using VoiceBox.Core.Services.ASRService;
-using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.AsrService;
+using VoiceBox.Core.Services.AsrService.Models;
 using Xunit;
 
 namespace VoiceBox.Core.Tests;

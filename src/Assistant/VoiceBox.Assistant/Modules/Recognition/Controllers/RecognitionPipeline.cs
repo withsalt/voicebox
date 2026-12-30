@@ -8,8 +8,8 @@ using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
-using VoiceBox.Core.Services.ASRService;
-using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.AsrService;
+using VoiceBox.Core.Services.AsrService.Models;
 using VoiceBox.Core.Models.Buffering;
 
 namespace VoiceBox.Assistant.Modules.Recognition.Controllers;

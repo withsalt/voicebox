@@ -208,7 +208,7 @@ internal sealed record TurnState(
 - **身份确认关闭（默认用户槽模式）**：不装配 `SpeakerVerifier`，所有回合路由到单一默认用户槽（`Options.Users.DefaultUser`，默认 `UserId = "default"`），播放期打断使用通用 Render-Aware DTD（关闭说话人条件模型）。近端模块在 DTD 初步接受语音帧后可临时压低原回合播放增益（`PlaybackDuckGain`，默认 0.15），连续 `PlaybackDuckReleaseMs`（默认 200ms）无新近端证据则恢复；DTD 确认 `Interrupt` 后进入停播门，理由为 `audio-confirmed`。
 - **身份确认开启（多用户槽 + 开放集 1:N + 双轨混合打断）**：
   - 唤醒、播放期打断与连续对话单讲均执行 **1:N 开放集声纹验证**（要求 `IStreamingSpeakerService` + AS-Norm 背景库 + `speaker-registry-v1` 目录库）。未知说话人一律 **Fail-Closed Reject**（不设 Guest 槽，不触发 ASR/LLM，发出脱敏 `SpeakerRejected` 事件）；Top-1/Top-2 间距不足 `CompetitorMargin` 或长句前后半段（H1/H2）识别为不同注册用户时，拒绝并报告 `AmbiguousSpeakerConflict`。
-  - 同时启用打断时自动开启 `VoiceBox.DTD.RenderAware` 的目标说话人条件 DTD，采用固定的**双轨混合打断策略（Dual-Track Hybrid）**：
+  - 同时启用打断时自动开启 `VoiceBox.Dtd.RenderAware` 的目标说话人条件 DTD，采用固定的**双轨混合打断策略（Dual-Track Hybrid）**：
     1. **快车道（当前活跃用户）**：每次进入 `Speaking` 前，`BargeInDataPlaneController.SetActiveSpeakerConditioning(activeUserId)` 动态将当前播报用户的归一化条件向量写入 `speaker_conditioned_dtd`；当前用户本人开口时，若命中 `SpeakerConditionedDtdTier.FastConfirm`，毫秒级直接停播并标记为当前用户。
     2. **1:N 接管通道（其他已注册用户）**：当其他已注册用户打断当前播报时，虽然条件 DTD 相对当前用户可能落入 `RejectImpostor`，但只要注册用户数 > 1 且通用 DTD 检出强近端/Interrupt，即回退到共享单车道 1:N `StreamingSpeakerLane` 完成身份识别；匹配到任意已注册用户即停播旧回合、切换 `ActiveUserChanged(old → new, BargeIn)` 并路由至新用户的独立会话槽。
     3. 播放期间发生按用户切换 TTS 音色/语速时，`SpeechPlaybackCoordinator` 自动触发回调清空 `SpeakerCompetitorBank` 回声竞争原型，防止旧音色原型污染新播报。
@@ -296,7 +296,7 @@ Module observation / async completion
 
 `VoiceBox.Assistant` 保持单一程序集，依赖边界由编译引用与 `ArchitectureBoundaryTests` 锁定：
 
-- `VoiceBox.Assistant` **不引用** `VoiceBox.Assistant.Conversation`、`VoiceBox.Assistant.Conversation.Mcp`、`VoiceBox.APM.WebRtc`、`VoiceBox.Assistant.SpeakerEnrollment`、`Microsoft.Extensions.Hosting.Abstractions` 或 `Microsoft.Extensions.Options`；
+- `VoiceBox.Assistant` **不引用** `VoiceBox.Assistant.Conversation`、`VoiceBox.Assistant.Conversation.Mcp`、`VoiceBox.Apm.WebRtc`、`VoiceBox.Assistant.SpeakerEnrollment`、`Microsoft.Extensions.Hosting.Abstractions` 或 `Microsoft.Extensions.Options`；
 - `VoiceBox.Assistant` 对外仅暴露 `VoiceAssistant`、`VoiceAssistantBuilder`、`AssistantCompositionException` 及 `Api/*`（唯一顶层配置命名空间 `Api/Configuration`，零 `internal` 成员，不设并行顶层 `Configuration/` 目录）；模块私有调优参数以不可变 `internal sealed record`（`*Tuning`）归属对应模块 `Models/`；
 - `VoiceBox.Assistant.SpeakerEnrollment` 独立分包并通过 `InternalsVisibleTo` 复用 `Modules/AudioFrontend` 与 `Modules/Speaker` 内部实现，避免为注册工具污染 `VoiceBox.Assistant` 的公开 API 基线；
 - `IAudioServiceManager` 与 `IServiceProvider` **禁止出现在 `VoiceBox.Assistant` 的任何位置**；

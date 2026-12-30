@@ -6,9 +6,9 @@ using VoiceBox.Audio.PortAudio;
 using VoiceBox.Audio.PortAudio.Models;
 using VoiceBox.Core.Onnx;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.Core.Services.TTSService;
-using VoiceBox.Core.Services.TTSService.Models;
-using VoiceBox.TTS.VoxCPM;
+using VoiceBox.Core.Services.TtsService;
+using VoiceBox.Core.Services.TtsService.Models;
+using VoiceBox.Tts.VoxCPM;
 
 namespace VoxCPMTtsDemo
 {

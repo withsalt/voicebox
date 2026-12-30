@@ -16,7 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\VoiceBox.Audio.PortAudio\VoiceBox.Audio.PortAudio.csproj" />
-    <ProjectReference Include="..\..\VoiceBox.DNR.Hush\VoiceBox.DNR.Hush.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Dnr.Hush\VoiceBox.Dnr.Hush.csproj" />
   </ItemGroup>
 
 </Project>

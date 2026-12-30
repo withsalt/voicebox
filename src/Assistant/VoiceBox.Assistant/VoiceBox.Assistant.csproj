@@ -15,7 +15,7 @@
     <ProjectReference Include="..\VoiceBox.Assistant.Conversation.Abstractions\VoiceBox.Assistant.Conversation.Abstractions.csproj" />
     <ProjectReference Include="..\..\Components\VoiceBox.Audio.Common\VoiceBox.Audio.Common.csproj" />
     <ProjectReference Include="..\..\Components\VoiceBox.Core\VoiceBox.Core.csproj" />
-    <ProjectReference Include="..\..\Components\VoiceBox.DTD.RenderAware\VoiceBox.DTD.RenderAware.csproj" />
+    <ProjectReference Include="..\..\Components\VoiceBox.Dtd.RenderAware\VoiceBox.Dtd.RenderAware.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,7 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using VoiceBox.APM.WebRtc;
-using VoiceBox.APM.WebRtc.Models;
+using VoiceBox.Apm.WebRtc;
+using VoiceBox.Apm.WebRtc.Models;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
@@ -13,11 +13,11 @@ using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Core;
-using VoiceBox.Core.Services.AECService;
-using VoiceBox.Core.Services.ASRService;
+using VoiceBox.Core.Services.AecService;
+using VoiceBox.Core.Services.AsrService;
 using VoiceBox.Core.Services.AudioService;
-using VoiceBox.Core.Services.LLMService;
-using VoiceBox.Core.Services.TTSService;
+using VoiceBox.Core.Services.LlmService;
+using VoiceBox.Core.Services.TtsService;
 using VoiceBox.Core.Services.VadService;
 
 namespace VoiceBox.Assistant.AecChallenge.Benchmark;

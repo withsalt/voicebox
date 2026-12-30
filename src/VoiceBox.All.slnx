@@ -16,35 +16,35 @@
     <Project Path="Assistant/Test/VoiceBox.Assistant.Tests/VoiceBox.Assistant.Tests.csproj" />
   </Folder>
   <Folder Name="/Components/">
-    <Project Path="Components/VoiceBox.AEC.DFSMN/VoiceBox.AEC.DFSMN.csproj" />
-    <Project Path="Components/VoiceBox.AEC.DTLN/VoiceBox.AEC.DTLN.csproj" />
-    <Project Path="Components/VoiceBox.APM.WebRtc/VoiceBox.APM.WebRtc.csproj" />
-    <Project Path="Components/VoiceBox.ASR.Confucius4/VoiceBox.ASR.Confucius4.csproj" />
-    <Project Path="Components/VoiceBox.ASR.DoubaoOnline/VoiceBox.ASR.DoubaoOnline.csproj" />
-    <Project Path="Components/VoiceBox.ASR.FireRedASR2/VoiceBox.ASR.FireRedASR2.csproj" Id="fce5fef5-4bfd-437d-98cc-5d2cb381b540" />
-    <Project Path="Components/VoiceBox.ASR.Qwen3/VoiceBox.ASR.Qwen3.csproj" Id="e8b6cb2b-c0d9-40f5-af20-9693b200189a" />
+    <Project Path="Components/VoiceBox.Aec.Dfsmn/VoiceBox.Aec.Dfsmn.csproj" />
+    <Project Path="Components/VoiceBox.Aec.Dtln/VoiceBox.Aec.Dtln.csproj" />
+    <Project Path="Components/VoiceBox.Apm.WebRtc/VoiceBox.Apm.WebRtc.csproj" />
+    <Project Path="Components/VoiceBox.Asr.Confucius4/VoiceBox.Asr.Confucius4.csproj" />
+    <Project Path="Components/VoiceBox.Asr.DoubaoOnline/VoiceBox.Asr.DoubaoOnline.csproj" />
+    <Project Path="Components/VoiceBox.Asr.FireRedAsr2/VoiceBox.Asr.FireRedAsr2.csproj" Id="fce5fef5-4bfd-437d-98cc-5d2cb381b540" />
+    <Project Path="Components/VoiceBox.Asr.Qwen3/VoiceBox.Asr.Qwen3.csproj" Id="e8b6cb2b-c0d9-40f5-af20-9693b200189a" />
     <Project Path="Components/VoiceBox.Audio.Common/VoiceBox.Audio.Common.csproj" />
     <Project Path="Components/VoiceBox.Audio.MiniAudio/VoiceBox.Audio.MiniAudio.csproj" />
     <Project Path="Components/VoiceBox.Audio.PortAudio/VoiceBox.Audio.PortAudio.csproj" />
     <Project Path="Components/VoiceBox.Core/VoiceBox.Core.csproj" />
-    <Project Path="Components/VoiceBox.DNR.DeepFilterNet/VoiceBox.DNR.DeepFilterNet.csproj" />
-    <Project Path="Components/VoiceBox.DNR.DPDFNet/VoiceBox.DNR.DPDFNet.csproj" />
-    <Project Path="Components/VoiceBox.DNR.GRENet/VoiceBox.DNR.GRENet.csproj" />
-    <Project Path="Components/VoiceBox.DNR.Hush/VoiceBox.DNR.Hush.csproj" />
-    <Project Path="Components/VoiceBox.DNR.RNNoise/VoiceBox.DNR.RNNoise.csproj" Id="1ee035ef-a27b-4c40-8205-d32505a77d05" />
-    <Project Path="Components/VoiceBox.DTD.RenderAware/VoiceBox.DTD.RenderAware.csproj" />
-    <Project Path="Components/VoiceBox.HPF.Butterworth/VoiceBox.HPF.Butterworth.csproj" />
-    <Project Path="Components/VoiceBox.LLM.LLamaSharp/VoiceBox.LLM.LLamaSharp.csproj" />
-    <Project Path="Components/VoiceBox.LLM.OpenAI/VoiceBox.LLM.OpenAI.csproj" />
+    <Project Path="Components/VoiceBox.Dnr.DeepFilterNet/VoiceBox.Dnr.DeepFilterNet.csproj" />
+    <Project Path="Components/VoiceBox.Dnr.DPDFNet/VoiceBox.Dnr.DPDFNet.csproj" />
+    <Project Path="Components/VoiceBox.Dnr.GRENet/VoiceBox.Dnr.GRENet.csproj" />
+    <Project Path="Components/VoiceBox.Dnr.Hush/VoiceBox.Dnr.Hush.csproj" />
+    <Project Path="Components/VoiceBox.Dnr.RNNoise/VoiceBox.Dnr.RNNoise.csproj" Id="1ee035ef-a27b-4c40-8205-d32505a77d05" />
+    <Project Path="Components/VoiceBox.Dtd.RenderAware/VoiceBox.Dtd.RenderAware.csproj" />
+    <Project Path="Components/VoiceBox.Hpf.Butterworth/VoiceBox.Hpf.Butterworth.csproj" />
+    <Project Path="Components/VoiceBox.Llm.LLamaSharp/VoiceBox.Llm.LLamaSharp.csproj" />
+    <Project Path="Components/VoiceBox.Llm.OpenAI/VoiceBox.Llm.OpenAI.csproj" />
     <Project Path="Components/VoiceBox.Speaker.CampPlus/VoiceBox.Speaker.CampPlus.csproj" />
     <Project Path="Components/VoiceBox.Speaker.Streaming/VoiceBox.Speaker.Streaming.csproj" />
     <Project Path="Components/VoiceBox.Speaker.WeSpeaker/VoiceBox.Speaker.WeSpeaker.csproj" />
-    <Project Path="Components/VoiceBox.TTS.DoubaoOnline/VoiceBox.TTS.DoubaoOnline.csproj" />
-    <Project Path="Components/VoiceBox.TTS.Hojo/VoiceBox.TTS.Hojo.csproj" />
-    <Project Path="Components/VoiceBox.TTS.Qwen3/VoiceBox.TTS.Qwen3.csproj" />
-    <Project Path="Components/VoiceBox.TTS.VoxCPM/VoiceBox.TTS.VoxCPM.csproj" />
-    <Project Path="Components/VoiceBox.VAD.FireRed/VoiceBox.VAD.FireRed.csproj" Id="ee07d613-69cc-4c35-8f5c-f511bfde9053" />
-    <Project Path="Components/VoiceBox.VAD.Silero/VoiceBox.VAD.Silero.csproj" Id="5260b298-53b9-4977-8de5-acf23c60e9c8" />
+    <Project Path="Components/VoiceBox.Tts.DoubaoOnline/VoiceBox.Tts.DoubaoOnline.csproj" />
+    <Project Path="Components/VoiceBox.Tts.Hojo/VoiceBox.Tts.Hojo.csproj" />
+    <Project Path="Components/VoiceBox.Tts.Qwen3/VoiceBox.Tts.Qwen3.csproj" />
+    <Project Path="Components/VoiceBox.Tts.VoxCPM/VoiceBox.Tts.VoxCPM.csproj" />
+    <Project Path="Components/VoiceBox.Vad.FireRed/VoiceBox.Vad.FireRed.csproj" Id="ee07d613-69cc-4c35-8f5c-f511bfde9053" />
+    <Project Path="Components/VoiceBox.Vad.Silero/VoiceBox.Vad.Silero.csproj" Id="5260b298-53b9-4977-8de5-acf23c60e9c8" />
     <Project Path="Components/VoiceBox.Wakeup.FsmnKws/VoiceBox.Wakeup.FsmnKws.csproj" />
     <Project Path="Components/VoiceBox.Wakeup.OpenWakeWord/VoiceBox.Wakeup.OpenWakeWord.csproj" />
     <Project Path="Components/VoiceBox.Wakeup.SherpaOnnxKws/VoiceBox.Wakeup.SherpaOnnxKws.csproj" />
@@ -53,8 +53,8 @@
   <Folder Name="/Components/Demos/ASR/">
     <Project Path="Components/Demos/Confucius4AsrDemo/Confucius4AsrDemo.csproj" />
     <Project Path="Components/Demos/DoubaoOnlineAsrDemo/DoubaoOnlineAsrDemo.csproj" />
-    <Project Path="Components/Demos/FireRedASRDemo/FireRedASRDemo.csproj" />
-    <Project Path="Components/Demos/Qwen3ASRDemo/Qwen3ASRDemo.csproj" />
+    <Project Path="Components/Demos/FireRedAsrDemo/FireRedAsrDemo.csproj" />
+    <Project Path="Components/Demos/Qwen3AsrDemo/Qwen3AsrDemo.csproj" />
   </Folder>
   <Folder Name="/Components/Demos/AudioBackend/">
     <Project Path="Components/Demos/AudioPlayDemo/AudioPlayDemo.csproj" />
@@ -63,13 +63,13 @@
   <Folder Name="/Components/Demos/DNR_AEC/">
     <Project Path="Components/Demos/DeepFilterNetLiveDemo/DeepFilterNetLiveDemo.csproj" />
     <Project Path="Components/Demos/DPDFNetLiveDemo/DPDFNetLiveDemo.csproj" />
-    <Project Path="Components/Demos/DTLNAecDemo/DTLNAecDemo.csproj" />
+    <Project Path="Components/Demos/DtlnAecDemo/DtlnAecDemo.csproj" />
     <Project Path="Components/Demos/HushDnrLiveDemo/HushDnrLiveDemo.csproj" />
     <Project Path="Components/Demos/WebRtcApmLiveDemo/WebRtcApmLiveDemo.csproj" />
   </Folder>
   <Folder Name="/Components/Demos/LLM/">
-    <Project Path="Components/Demos/LLamaSharpLLMDemo/LLamaSharpLLMDemo.csproj" />
-    <Project Path="Components/Demos/OpenAILLMDemo/OpenAILLMDemo.csproj" />
+    <Project Path="Components/Demos/LLamaSharpLlmDemo/LLamaSharpLlmDemo.csproj" />
+    <Project Path="Components/Demos/OpenAILlmDemo/OpenAILlmDemo.csproj" />
   </Folder>
   <Folder Name="/Components/Demos/Speaker/">
     <Project Path="Components/Demos/CampPlusSpeakerLiveDemo/CampPlusSpeakerLiveDemo.csproj" />
@@ -87,14 +87,14 @@
     <Project Path="Components/Demos/WakeWordDemo/WakeWordDemo.csproj" />
   </Folder>
   <Folder Name="/Components/Test/">
-    <Project Path="Components/Test/VoiceBox.AEC.DFSMN.Tests/VoiceBox.AEC.DFSMN.Tests.csproj" />
-    <Project Path="Components/Test/VoiceBox.ASR.Qwen3.Benchmark/VoiceBox.ASR.Qwen3.Benchmark.csproj" />
+    <Project Path="Components/Test/VoiceBox.Aec.Dfsmn.Tests/VoiceBox.Aec.Dfsmn.Tests.csproj" />
+    <Project Path="Components/Test/VoiceBox.Asr.Qwen3.Benchmark/VoiceBox.Asr.Qwen3.Benchmark.csproj" />
     <Project Path="Components/Test/VoiceBox.Core.Tests/VoiceBox.Core.Tests.csproj" />
-    <Project Path="Components/Test/VoiceBox.DNR.Benchmark/VoiceBox.DNR.Benchmark.csproj" />
-    <Project Path="Components/Test/VoiceBox.DNR.GRENet.Tests/VoiceBox.DNR.GRENet.Tests.csproj" />
-    <Project Path="Components/Test/VoiceBox.LLM.LLamaSharp.Tests/VoiceBox.LLM.LLamaSharp.Tests.csproj" />
-    <Project Path="Components/Test/VoiceBox.VAD.FireRed.Tests/VoiceBox.VAD.FireRed.Tests.csproj" />
-    <Project Path="Components/Test/VoiceBox.VAD.Silero.Tests/VoiceBox.VAD.Silero.Tests.csproj" />
+    <Project Path="Components/Test/VoiceBox.Dnr.Benchmark/VoiceBox.Dnr.Benchmark.csproj" />
+    <Project Path="Components/Test/VoiceBox.Dnr.GRENet.Tests/VoiceBox.Dnr.GRENet.Tests.csproj" />
+    <Project Path="Components/Test/VoiceBox.Llm.LLamaSharp.Tests/VoiceBox.Llm.LLamaSharp.Tests.csproj" />
+    <Project Path="Components/Test/VoiceBox.Vad.FireRed.Tests/VoiceBox.Vad.FireRed.Tests.csproj" />
+    <Project Path="Components/Test/VoiceBox.Vad.Silero.Tests/VoiceBox.Vad.Silero.Tests.csproj" />
     <Project Path="Components/Test/VoiceBox.Wakeup.FsmnKws.Tests/VoiceBox.Wakeup.FsmnKws.Tests.csproj" />
   </Folder>
   <Folder Name="/Thirdparty/">

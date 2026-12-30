@@ -32,8 +32,8 @@ using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.DTD.RenderAware;
-using VoiceBox.DTD.RenderAware.Models;
+using VoiceBox.Dtd.RenderAware;
+using VoiceBox.Dtd.RenderAware.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;

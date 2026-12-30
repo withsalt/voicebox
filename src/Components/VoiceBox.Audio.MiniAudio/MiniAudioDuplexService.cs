@@ -6,11 +6,11 @@ using Microsoft.Extensions.Options;
 using VoiceBox.Audio.MiniAudio.Backend;
 using VoiceBox.Audio.MiniAudio.Models;
 using VoiceBox.Core.Models.Buffering;
-using VoiceBox.Core.Services.AECService;
+using VoiceBox.Core.Services.AecService;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.Core.Services.DNRService;
-using VoiceBox.Core.Services.HPFService;
+using VoiceBox.Core.Services.DnrService;
+using VoiceBox.Core.Services.HpfService;
 
 namespace VoiceBox.Audio.MiniAudio;
 

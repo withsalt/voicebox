@@ -4,8 +4,8 @@ using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Policies;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.DTD.RenderAware;
-using VoiceBox.DTD.RenderAware.Models;
+using VoiceBox.Dtd.RenderAware;
+using VoiceBox.Dtd.RenderAware.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;

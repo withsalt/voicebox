@@ -5,8 +5,8 @@ using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
 using VoiceBox.Assistant.Conversation.Internal.Execution;
 using VoiceBox.Assistant.Conversation.Internal.Tools;
-using VoiceBox.Core.Services.LLMService;
-using VoiceBox.Core.Services.LLMService.Models;
+using VoiceBox.Core.Services.LlmService;
+using VoiceBox.Core.Services.LlmService.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Conversation.Tests;

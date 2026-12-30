@@ -1,0 +1,33 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="VoiceBox.Vad.Silero.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\VoiceBox.Core\VoiceBox.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="runtimes\models\vad\silero\*.onnx" />
+    <None Include="runtimes\models\vad\silero\*.onnx" Pack="true" PackagePath="runtimes\models\vad\silero\">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="build\VoiceBox.Vad.Silero.targets" Pack="true" PackagePath="build\VoiceBox.Vad.Silero.targets" />
+    <None Include="build\VoiceBox.Vad.Silero.targets" Pack="true" PackagePath="buildTransitive\VoiceBox.Vad.Silero.targets" />
+  </ItemGroup>
+
+</Project>

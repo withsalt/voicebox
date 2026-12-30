@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Conversation.Internal.Context;
 using VoiceBox.Assistant.Conversation.Internal.Execution;
-using VoiceBox.Core.Services.LLMService.Models;
+using VoiceBox.Core.Services.LlmService.Models;
 
 namespace VoiceBox.Assistant.Conversation.Internal;
 

@@ -15,14 +15,14 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\..\Components\VoiceBox.APM.WebRtc\VoiceBox.APM.WebRtc.csproj" />
+    <ProjectReference Include="..\..\..\Components\VoiceBox.Apm.WebRtc\VoiceBox.Apm.WebRtc.csproj" />
     <ProjectReference Include="..\..\..\Components\VoiceBox.Audio.Common\VoiceBox.Audio.Common.csproj" />
     <ProjectReference Include="..\..\..\Components\VoiceBox.Core\VoiceBox.Core.csproj" />
-    <ProjectReference Include="..\..\..\Components\VoiceBox.DTD.RenderAware\VoiceBox.DTD.RenderAware.csproj" />
+    <ProjectReference Include="..\..\..\Components\VoiceBox.Dtd.RenderAware\VoiceBox.Dtd.RenderAware.csproj" />
     <ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.CampPlus\VoiceBox.Speaker.CampPlus.csproj" />
     <ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.Streaming\VoiceBox.Speaker.Streaming.csproj" />
     <ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.WeSpeaker\VoiceBox.Speaker.WeSpeaker.csproj" />
-    <ProjectReference Include="..\..\..\Components\VoiceBox.VAD.FireRed\VoiceBox.VAD.FireRed.csproj" />
+    <ProjectReference Include="..\..\..\Components\VoiceBox.Vad.FireRed\VoiceBox.Vad.FireRed.csproj" />
     <ProjectReference Include="..\..\..\Components\VoiceBox.Wakeup.SherpaOnnxKws\VoiceBox.Wakeup.SherpaOnnxKws.csproj" />
     <ProjectReference Include="..\..\VoiceBox.Assistant.Conversation\VoiceBox.Assistant.Conversation.csproj" />
     <ProjectReference Include="..\..\VoiceBox.Assistant\VoiceBox.Assistant.csproj" />

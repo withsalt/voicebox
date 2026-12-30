@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Export Hush (DeepFilterNet3-SE, 16 kHz) to a fused streaming ONNX with
 externalized GRU states, matching the I/O contract of
-VoiceBox.DNR.DeepFilterNet's DeepFilterNetOnnxRunner (combined_streaming.onnx).
+VoiceBox.Dnr.DeepFilterNet's DeepFilterNetOnnxRunner (combined_streaming.onnx).
 
 Streaming contract (one 10 ms frame per call):
   inputs : feat_erb [1,1,T,nb_erb]      ERB features, T = encoder conv context frames

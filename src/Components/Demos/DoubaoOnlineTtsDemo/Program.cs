@@ -3,10 +3,10 @@ using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.Core.Services.TTSService;
-using VoiceBox.Core.Services.TTSService.Models;
-using VoiceBox.TTS.DoubaoOnline;
-using VoiceBox.TTS.DoubaoOnline.SpeakerCatalog;
+using VoiceBox.Core.Services.TtsService;
+using VoiceBox.Core.Services.TtsService.Models;
+using VoiceBox.Tts.DoubaoOnline;
+using VoiceBox.Tts.DoubaoOnline.SpeakerCatalog;
 
 namespace DoubaoOnlineTtsDemo
 {

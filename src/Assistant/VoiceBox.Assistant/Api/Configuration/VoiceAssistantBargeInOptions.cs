@@ -1,4 +1,4 @@
-using VoiceBox.DTD.RenderAware.Models;
+using VoiceBox.Dtd.RenderAware.Models;
 
 namespace VoiceBox.Assistant.Api.Configuration;
 

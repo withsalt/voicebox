@@ -45,34 +45,34 @@ Solution entry points: [all projects](src/VoiceBox.All.slnx), [assistant](src/As
 | Audio processing | `VoiceBox.Audio.Common` | PCM, WAV, and Opus reading, plus streaming resampling |
 | Audio backend | `VoiceBox.Audio.PortAudio` | PortAudio-based recording, playback, and full-duplex components |
 | Audio backend | `VoiceBox.Audio.MiniAudio` | miniaudio-based recording, playback, and full-duplex components |
-| HPF (high-pass filtering) | `VoiceBox.HPF.Butterworth` | Butterworth high-pass filter for suppressing DC and low-frequency noise |
-| APM (audio preprocessing) | `VoiceBox.APM.WebRtc` | WebRTC-based HPF, AEC3 (with neural network support), noise suppression, AGC2, and acoustic delay estimation |
-| AEC (echo cancellation) | `VoiceBox.AEC.DFSMN` | Linear echo cancellation and DFSMN neural residual echo suppression |
-| AEC (echo cancellation) | `VoiceBox.AEC.DTLN` | DTLN-aec two-stage streaming echo cancellation |
-| DNR (noise reduction) | [VoiceBox.DNR.RNNoise](src/Components/VoiceBox.DNR.RNNoise/README.md) | RNNoise real-time noise reduction with built-in sample rate conversion |
-| DNR (noise reduction) | [VoiceBox.DNR.DeepFilterNet](src/Components/VoiceBox.DNR.DeepFilterNet/README.md) | DeepFilterNet3 low-latency streaming noise reduction |
-| DNR (noise reduction) | [VoiceBox.DNR.DPDFNet](src/Components/VoiceBox.DNR.DPDFNet/README.md) | DPDFNet streaming noise reduction with multiple model sizes |
-| DNR (noise reduction) | [VoiceBox.DNR.Hush](src/Components/VoiceBox.DNR.Hush/README.md) | Hush / DeepFilterNet3-SE streaming noise reduction at 16 kHz |
-| DNR (dereverberation) | [VoiceBox.DNR.GRENet](src/Components/VoiceBox.DNR.GRENet/README.md) | GRE-Net streaming room reverberation suppression |
-| DTD (double-talk detection) | [VoiceBox.DTD.RenderAware](src/Components/VoiceBox.DTD.RenderAware/README.md) | Detects user speech during playback using microphone and playback reference signals; includes both general and speaker-conditioned models trained for `VoiceBox.Assistant` |
-| VAD (voice activity detection) | `VoiceBox.VAD.FireRed` | FireRed VAD with speech start/end events and speech probabilities |
-| VAD (voice activity detection) | `VoiceBox.VAD.Silero` | Silero VAD for detecting speech segments and silence boundaries |
+| HPF (high-pass filtering) | `VoiceBox.Hpf.Butterworth` | Butterworth high-pass filter for suppressing DC and low-frequency noise |
+| APM (audio preprocessing) | `VoiceBox.Apm.WebRtc` | WebRTC-based HPF, AEC3 (with neural network support), noise suppression, AGC2, and acoustic delay estimation |
+| AEC (echo cancellation) | `VoiceBox.Aec.Dfsmn` | Linear echo cancellation and DFSMN neural residual echo suppression |
+| AEC (echo cancellation) | `VoiceBox.Aec.Dtln` | DTLN-aec two-stage streaming echo cancellation |
+| DNR (noise reduction) | [VoiceBox.Dnr.RNNoise](src/Components/VoiceBox.Dnr.RNNoise/README.md) | RNNoise real-time noise reduction with built-in sample rate conversion |
+| DNR (noise reduction) | [VoiceBox.Dnr.DeepFilterNet](src/Components/VoiceBox.Dnr.DeepFilterNet/README.md) | DeepFilterNet3 low-latency streaming noise reduction |
+| DNR (noise reduction) | [VoiceBox.Dnr.DPDFNet](src/Components/VoiceBox.Dnr.DPDFNet/README.md) | DPDFNet streaming noise reduction with multiple model sizes |
+| DNR (noise reduction) | [VoiceBox.Dnr.Hush](src/Components/VoiceBox.Dnr.Hush/README.md) | Hush / DeepFilterNet3-SE streaming noise reduction at 16 kHz |
+| DNR (dereverberation) | [VoiceBox.Dnr.GRENet](src/Components/VoiceBox.Dnr.GRENet/README.md) | GRE-Net streaming room reverberation suppression |
+| DTD (double-talk detection) | [VoiceBox.Dtd.RenderAware](src/Components/VoiceBox.Dtd.RenderAware/README.md) | Detects user speech during playback using microphone and playback reference signals; includes both general and speaker-conditioned models trained for `VoiceBox.Assistant` |
+| VAD (voice activity detection) | `VoiceBox.Vad.FireRed` | FireRed VAD with speech start/end events and speech probabilities |
+| VAD (voice activity detection) | `VoiceBox.Vad.Silero` | Silero VAD for detecting speech segments and silence boundaries |
 | KWS (keyword spotting) | `VoiceBox.Wakeup.FsmnKws` | FSMN + CTC streaming wake word detection; reads keywords from model metadata; the recommended backend for voice wake-up |
 | KWS (keyword spotting) | `VoiceBox.Wakeup.SherpaOnnxKws` | Keyword spotting with sherpa-onnx Zipformer-Transducer models |
 | KWS (keyword spotting) | `VoiceBox.Wakeup.OpenWakeWord` | Loads openWakeWord ONNX wake word models, with shared feature extraction across multiple models |
-| ASR (speech recognition) | `VoiceBox.ASR.Qwen3` | Local streaming recognition with Qwen3-ASR |
-| ASR (speech recognition) | `VoiceBox.ASR.Confucius4` | Local streaming recognition with Confucius4-R2T2 |
-| ASR (speech recognition) | `VoiceBox.ASR.FireRedASR2` | Local recognition with FireRedASR2; streaming recognition is not supported |
-| ASR (speech recognition) | `VoiceBox.ASR.DoubaoOnline` | Online streaming recognition through Volcengine Doubao speech services |
+| ASR (speech recognition) | `VoiceBox.Asr.Qwen3` | Local streaming recognition with Qwen3-ASR |
+| ASR (speech recognition) | `VoiceBox.Asr.Confucius4` | Local streaming recognition with Confucius4-R2T2 |
+| ASR (speech recognition) | `VoiceBox.Asr.FireRedAsr2` | Local recognition with FireRedASR2; streaming recognition is not supported |
+| ASR (speech recognition) | `VoiceBox.Asr.DoubaoOnline` | Online streaming recognition through Volcengine Doubao speech services |
 | Speaker verification | [VoiceBox.Speaker.Streaming](src/Components/VoiceBox.Speaker.Streaming/README.md) | True causal streaming 256-dim speaker verification (`IStreamingSpeakerService`) with built-in AS-Norm cohort and dual-stream inference; default recommended provider for `VoiceBox.Assistant` |
 | Speaker verification | `VoiceBox.Speaker.CampPlus` | CAM++ speaker embedding extraction, enrollment, comparison, and sliding-window detection |
 | Speaker verification | [VoiceBox.Speaker.WeSpeaker](src/Components/VoiceBox.Speaker.WeSpeaker/README.md) | WeSpeaker CN-Celeb ResNet34 speaker embedding extraction and verification |
-| LLM (language model) | `VoiceBox.LLM.OpenAI` | OpenAI-compatible API with streaming text and structured tool calling |
-| LLM (language model) | `VoiceBox.LLM.LLamaSharp` | Local GGUF model inference through LLamaSharp / llama.cpp, with grammar-constrained structured tool calling |
-| TTS (speech synthesis) | `VoiceBox.TTS.Qwen3` | Qwen3-TTS CustomVoice with preset voices and streaming synthesis |
-| TTS (speech synthesis) | `VoiceBox.TTS.VoxCPM` | VoxCPM streaming synthesis with voice cloning from reference audio and text |
-| TTS (speech synthesis) | [VoiceBox.TTS.Hojo](src/Components/VoiceBox.TTS.Hojo/README.md) | Hojo 80M / 40M V2 original and INT8 models, fixed voices with native C# CPU audio streaming |
-| TTS (speech synthesis) | `VoiceBox.TTS.DoubaoOnline` | Online streaming speech synthesis through Volcengine Doubao speech services |
+| LLM (language model) | `VoiceBox.Llm.OpenAI` | OpenAI-compatible API with streaming text and structured tool calling |
+| LLM (language model) | `VoiceBox.Llm.LLamaSharp` | Local GGUF model inference through LLamaSharp / llama.cpp, with grammar-constrained structured tool calling |
+| TTS (speech synthesis) | `VoiceBox.Tts.Qwen3` | Qwen3-TTS CustomVoice with preset voices and streaming synthesis |
+| TTS (speech synthesis) | `VoiceBox.Tts.VoxCPM` | VoxCPM streaming synthesis with voice cloning from reference audio and text |
+| TTS (speech synthesis) | [VoiceBox.Tts.Hojo](src/Components/VoiceBox.Tts.Hojo/README.md) | Hojo 80M / 40M V2 original and INT8 models, fixed voices with native C# CPU audio streaming |
+| TTS (speech synthesis) | `VoiceBox.Tts.DoubaoOnline` | Online streaming speech synthesis through Volcengine Doubao speech services |
 | Assistant | `VoiceBox.Assistant` | Composable orchestration for minimal question-and-answer or multi-turn voice assistants, with wake word detection, speaker verification, and playback interruption |
 | Conversation | `VoiceBox.Assistant.Conversation.Abstractions` | Business conversation contract; BCL-only so callers can own their dialogue logic |
 | Conversation | `VoiceBox.Assistant.Conversation` | Default LLM conversation with bounded history, context providers, and a tool runtime |
@@ -114,10 +114,10 @@ Assemble a minimal question-and-answer assistant using existing service instance
 using VoiceBox.Assistant;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Core.Services.ASRService;
+using VoiceBox.Core.Services.AsrService;
 using VoiceBox.Core.Services.AudioService;
-using VoiceBox.Core.Services.LLMService;
-using VoiceBox.Core.Services.TTSService;
+using VoiceBox.Core.Services.LlmService;
+using VoiceBox.Core.Services.TtsService;
 using VoiceBox.Core.Services.VadService;
 
 static async Task RunAssistantAsync(
@@ -226,9 +226,9 @@ The demo also provides the following configurations. Switch between them using `
 | [Plan03: Local GPU](src/Assistant/Demos/VoiceAssistantDemo/Plan03_GPU_16GVRAM_ALL_LOCAL.cs) | Confucius4 | LLamaSharp | VoxCPM | Fully local GPU inference (CUDA); requires at least 16 GB of VRAM and provides a very good user experience |
 | [Plan04: Hybrid local and online (default)](src/Assistant/Demos/VoiceAssistantDemo/Plan04_MIX_8GVRAM_ASR_GPU_TTS_CPU_LLM_ONLINE.cs) | Confucius4 / CUDA | OpenAI-compatible service | VoxCPM / CPU | GPU inference for ASR and CPU inference for TTS; requires at least 8 GB of VRAM and also provides a good user experience |
 
-`VoiceBox.LLM.LLamaSharp` supports structured tool calling through llama.cpp grammars and requires a GGUF model and the appropriate native inference package. Plan01 uses `AudioDefaults.LlmGgufModelPath` with `GpuLayerCount = 0` for CPU inference.
+`VoiceBox.Llm.LLamaSharp` supports structured tool calling through llama.cpp grammars and requires a GGUF model and the appropriate native inference package. Plan01 uses `AudioDefaults.LlmGgufModelPath` with `GpuLayerCount = 0` for CPU inference.
 
-For local LLM inference, the recommended approach is to serve a model with ollama or llama.cpp and connect to it through `VoiceBox.LLM.OpenAI`.
+For local LLM inference, the recommended approach is to serve a model with ollama or llama.cpp and connect to it through `VoiceBox.Llm.OpenAI`.
 
 Plan02 requires the three `OPENAI_*` environment variables above, plus `VOLC_ASR_API_KEY` and `VOLC_TTS_API_KEY`. Audio preprocessing, VAD, wake word detection, and speaker verification still run locally. The VRAM sizes in the configuration filenames are labels for those configurations; measure actual usage with your selected models.
 
@@ -241,12 +241,12 @@ Examples are located in [src/Assistant/Demos](src/Assistant/Demos) and [src/Comp
 | Category | Examples | Description |
 | --- | --- | --- |
 | Audio | [AudioPlayDemo](src/Components/Demos/AudioPlayDemo), [AudioRecordDemo](src/Components/Demos/AudioRecordDemo) | Play WAV / PCM / Opus samples included in the repository, or record microphone audio |
-| Echo cancellation and preprocessing | [WebRtcApmLiveDemo](src/Components/Demos/WebRtcApmLiveDemo), [DTLNAecDemo](src/Components/Demos/DTLNAecDemo) | Real-time APM processing and DTLN echo cancellation |
+| Echo cancellation and preprocessing | [WebRtcApmLiveDemo](src/Components/Demos/WebRtcApmLiveDemo), [DtlnAecDemo](src/Components/Demos/DtlnAecDemo) | Real-time APM processing and DTLN echo cancellation |
 | Noise reduction | [DeepFilterNetLiveDemo](src/Components/Demos/DeepFilterNetLiveDemo), [DPDFNetLiveDemo](src/Components/Demos/DPDFNetLiveDemo), [HushDnrLiveDemo](src/Components/Demos/HushDnrLiveDemo) | Real-time microphone noise reduction |
 | Wake word detection | [FsmnKwsDemo](src/Components/Demos/FsmnKwsDemo), [SherpaOnnxKwsDemo](src/Components/Demos/SherpaOnnxKwsDemo), [WakeWordDemo](src/Components/Demos/WakeWordDemo) | Real-time detection with three wake word backends |
-| Speech recognition | [Qwen3ASRDemo](src/Components/Demos/Qwen3ASRDemo), [Confucius4AsrDemo](src/Components/Demos/Confucius4AsrDemo), [FireRedASRDemo](src/Components/Demos/FireRedASRDemo), [DoubaoOnlineAsrDemo](src/Components/Demos/DoubaoOnlineAsrDemo) | Local or online speech recognition |
+| Speech recognition | [Qwen3AsrDemo](src/Components/Demos/Qwen3AsrDemo), [Confucius4AsrDemo](src/Components/Demos/Confucius4AsrDemo), [FireRedAsrDemo](src/Components/Demos/FireRedAsrDemo), [DoubaoOnlineAsrDemo](src/Components/Demos/DoubaoOnlineAsrDemo) | Local or online speech recognition |
 | Speaker verification | [CampPlusSpeakerLiveDemo](src/Components/Demos/CampPlusSpeakerLiveDemo), [WeSpeakerSpeakerLiveDemo](src/Components/Demos/WeSpeakerSpeakerLiveDemo) | Speaker enrollment and real-time detection |
-| Language models | [OpenAILLMDemo](src/Components/Demos/OpenAILLMDemo), [LLamaSharpLLMDemo](src/Components/Demos/LLamaSharpLLMDemo) | Online or local text generation and multi-turn conversations |
+| Language models | [OpenAILlmDemo](src/Components/Demos/OpenAILlmDemo), [LLamaSharpLlmDemo](src/Components/Demos/LLamaSharpLlmDemo) | Online or local text generation and multi-turn conversations |
 | Local speech synthesis | [Qwen3TtsDemo](src/Components/Demos/Qwen3TtsDemo), [VoxCPMTtsDemo](src/Components/Demos/VoxCPMTtsDemo), [HojoTtsDemo](src/Components/Demos/HojoTtsDemo) | Text synthesis and playback with different TTS models |
 | Online speech synthesis | [DoubaoOnlineTtsDemo](src/Components/Demos/DoubaoOnlineTtsDemo) | Doubao online speech synthesis |
 | Text-only conversation | [ConversationTextDemo](src/Assistant/Demos/ConversationTextDemo) | Consumes the conversation stream without audio devices; multi-turn history and context memory |
@@ -258,9 +258,9 @@ Some linked documents are in Chinese.
 
 - [Assistant architecture and capability combinations](docs/voicebox-assistant-architecture.md)
 - [Conversation module](src/Assistant/VoiceBox.Assistant.Conversation/README.md) · [MCP tool source](src/Assistant/VoiceBox.Assistant.Conversation.Mcp/README.md)
-- [OpenAI-compatible LLM](src/Components/VoiceBox.LLM.OpenAI/README.md)
-- [Confucius4 ASR](src/Components/VoiceBox.ASR.Confucius4/README.md) · [VoxCPM TTS](src/Components/VoiceBox.TTS.VoxCPM/README.md) · [Streaming speaker verification](src/Components/VoiceBox.Speaker.Streaming/README.md) · [WeSpeaker speaker verification](src/Components/VoiceBox.Speaker.WeSpeaker/README.md)
-- [Double-talk detection](src/Components/VoiceBox.DTD.RenderAware/README.md) · [Speaker verification benchmarks](src/Assistant/Test/VoiceBox.Assistant.Speaker.Benchmark/README.md) · [AEC / interruption benchmarks](src/Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark/README.md) · [Noise reduction benchmarks](src/Components/Test/VoiceBox.DNR.Benchmark/README.md)
+- [OpenAI-compatible LLM](src/Components/VoiceBox.Llm.OpenAI/README.md)
+- [Confucius4 ASR](src/Components/VoiceBox.Asr.Confucius4/README.md) · [VoxCPM TTS](src/Components/VoiceBox.Tts.VoxCPM/README.md) · [Streaming speaker verification](src/Components/VoiceBox.Speaker.Streaming/README.md) · [WeSpeaker speaker verification](src/Components/VoiceBox.Speaker.WeSpeaker/README.md)
+- [Double-talk detection](src/Components/VoiceBox.Dtd.RenderAware/README.md) · [Speaker verification benchmarks](src/Assistant/Test/VoiceBox.Assistant.Speaker.Benchmark/README.md) · [AEC / interruption benchmarks](src/Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark/README.md) · [Noise reduction benchmarks](src/Components/Test/VoiceBox.Dnr.Benchmark/README.md)
 - [WebRTC APM native build](native/webrtc-apm/README.md) · [WeTextProcessing native build](native/wetext-processor/README.md) · [Jetson ONNX Runtime build](docs/jetson-onnxruntime-1.29.0-build.md)
 - [Model export and validation scripts](scripts) · [Assistant tests and benchmarks](src/Assistant/Test) · [Component tests and benchmarks](src/Components/Test)
 

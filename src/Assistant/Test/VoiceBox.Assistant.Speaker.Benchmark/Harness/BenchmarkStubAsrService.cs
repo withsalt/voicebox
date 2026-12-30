@@ -1,5 +1,5 @@
-using VoiceBox.Core.Services.ASRService;
-using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.AsrService;
+using VoiceBox.Core.Services.AsrService.Models;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 

@@ -1,7 +1,7 @@
 using System.Text;
 using VoiceBox.Assistant.Conversation.Internal.Context;
-using VoiceBox.Core.Services.LLMService;
-using VoiceBox.Core.Services.LLMService.Models;
+using VoiceBox.Core.Services.LlmService;
+using VoiceBox.Core.Services.LlmService.Models;
 
 namespace VoiceBox.Assistant.Conversation;
 

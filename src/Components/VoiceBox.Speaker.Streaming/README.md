@@ -6,7 +6,7 @@
 
 - **真因果流式推理**：单动态 ONNX 图（`stream_sv_encoder.onnx`，`F_L_12M`）在显式扁平 FIR 因果缓存（`90,960` floats）上执行 80 ms / 120 ms 分块推理，每步输出 20 ms 粒度的帧嵌入 `h`（512 维）、正注意力权重 `w`（512 维）与解耦质量门 `q_prob`；支持零堆分配的 `OrtIoBinding` 热路径与播放期双流 `batch=2` 联合推理。
 - **离线与流式同图一致**：通过同一个动态因果编码器与 SIMD 加速的 `LayerNorm + Linear + L2Norm` 投影头（`stream_sv_head.bin`），在线分块流式结果与零状态整句注册提取完全对齐（256 维 L2 归一化嵌入）。
-- **内置 AS-Norm 背景库**：随包附带 2,500 名未见说话人的 FP16 背景库（`cohort.bin`），与模型组合 SHA-256 摘要（`ModelDigest`）强绑定；`VoiceBox.Assistant` 开启声纹确认时自动采用 AS-Norm Z-score 裁决（默认常规阈值 `3.00`，高置信早停阈值 `3.80`），并自动联动 `VoiceBox.DTD.RenderAware` 的目标说话人条件双讲模型。
+- **内置 AS-Norm 背景库**：随包附带 2,500 名未见说话人的 FP16 背景库（`cohort.bin`），与模型组合 SHA-256 摘要（`ModelDigest`）强绑定；`VoiceBox.Assistant` 开启声纹确认时自动采用 AS-Norm Z-score 裁决（默认常规阈值 `3.00`，高置信早停阈值 `3.80`），并自动联动 `VoiceBox.Dtd.RenderAware` 的目标说话人条件双讲模型。
 
 ## 模型契约
 

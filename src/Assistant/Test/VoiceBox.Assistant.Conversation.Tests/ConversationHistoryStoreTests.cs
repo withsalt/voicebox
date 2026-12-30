@@ -1,6 +1,6 @@
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
 using VoiceBox.Assistant.Conversation.Internal.History;
-using VoiceBox.Core.Services.LLMService.Models;
+using VoiceBox.Core.Services.LlmService.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Conversation.Tests;

@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
-using VoiceBox.Core.Services.TTSService;
-using VoiceBox.Core.Services.TTSService.Models;
+using VoiceBox.Core.Services.TtsService;
+using VoiceBox.Core.Services.TtsService.Models;
 
 namespace VoiceBox.Assistant.Tests.Fakes;
 

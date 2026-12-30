@@ -17,33 +17,33 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\Components\VoiceBox.TTS.Hojo\VoiceBox.TTS.Hojo.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Tts.Hojo\VoiceBox.Tts.Hojo.csproj" />
 		<ProjectReference Include="..\..\VoiceBox.Assistant\VoiceBox.Assistant.csproj" />
 		<ProjectReference Include="..\..\VoiceBox.Assistant.SpeakerEnrollment\VoiceBox.Assistant.SpeakerEnrollment.csproj" />
 		<ProjectReference Include="..\..\VoiceBox.Assistant.Conversation\VoiceBox.Assistant.Conversation.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.APM.WebRtc\VoiceBox.APM.WebRtc.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.ASR.Confucius4\VoiceBox.ASR.Confucius4.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.ASR.FireRedASR2\VoiceBox.ASR.FireRedASR2.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.AEC.DTLN\VoiceBox.AEC.DTLN.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.ASR.DoubaoOnline\VoiceBox.ASR.DoubaoOnline.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.ASR.Qwen3\VoiceBox.ASR.Qwen3.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Apm.WebRtc\VoiceBox.Apm.WebRtc.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Asr.Confucius4\VoiceBox.Asr.Confucius4.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Asr.FireRedAsr2\VoiceBox.Asr.FireRedAsr2.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Aec.Dtln\VoiceBox.Aec.Dtln.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Asr.DoubaoOnline\VoiceBox.Asr.DoubaoOnline.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Asr.Qwen3\VoiceBox.Asr.Qwen3.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.Audio.MiniAudio\VoiceBox.Audio.MiniAudio.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.Audio.PortAudio\VoiceBox.Audio.PortAudio.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.DNR.DeepFilterNet\VoiceBox.DNR.DeepFilterNet.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.DNR.DPDFNet\VoiceBox.DNR.DPDFNet.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.DNR.GRENet\VoiceBox.DNR.GRENet.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.DNR.RNNoise\VoiceBox.DNR.RNNoise.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.HPF.Butterworth\VoiceBox.HPF.Butterworth.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.LLM.LLamaSharp\VoiceBox.LLM.LLamaSharp.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Dnr.DeepFilterNet\VoiceBox.Dnr.DeepFilterNet.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Dnr.DPDFNet\VoiceBox.Dnr.DPDFNet.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Dnr.GRENet\VoiceBox.Dnr.GRENet.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Dnr.RNNoise\VoiceBox.Dnr.RNNoise.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Hpf.Butterworth\VoiceBox.Hpf.Butterworth.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Llm.LLamaSharp\VoiceBox.Llm.LLamaSharp.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.Core\VoiceBox.Core.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.LLM.OpenAI\VoiceBox.LLM.OpenAI.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Llm.OpenAI\VoiceBox.Llm.OpenAI.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.CampPlus\VoiceBox.Speaker.CampPlus.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.Streaming\VoiceBox.Speaker.Streaming.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.Speaker.WeSpeaker\VoiceBox.Speaker.WeSpeaker.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.TTS.DoubaoOnline\VoiceBox.TTS.DoubaoOnline.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.TTS.Qwen3\VoiceBox.TTS.Qwen3.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.TTS.VoxCPM\VoiceBox.TTS.VoxCPM.csproj" />
-		<ProjectReference Include="..\..\..\Components\VoiceBox.VAD.FireRed\VoiceBox.VAD.FireRed.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Tts.DoubaoOnline\VoiceBox.Tts.DoubaoOnline.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Tts.Qwen3\VoiceBox.Tts.Qwen3.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Tts.VoxCPM\VoiceBox.Tts.VoxCPM.csproj" />
+		<ProjectReference Include="..\..\..\Components\VoiceBox.Vad.FireRed\VoiceBox.Vad.FireRed.csproj" />
 		<ProjectReference Include="..\..\..\Components\VoiceBox.Wakeup.FsmnKws\VoiceBox.Wakeup.FsmnKws.csproj" />
 	</ItemGroup>
 

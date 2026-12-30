@@ -13,10 +13,10 @@
 	</ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\VoiceBox.AEC.DFSMN\VoiceBox.AEC.DFSMN.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Aec.Dfsmn\VoiceBox.Aec.Dfsmn.csproj" />
     <ProjectReference Include="..\..\VoiceBox.Audio.PortAudio\VoiceBox.Audio.PortAudio.csproj" />
-    <ProjectReference Include="..\..\VoiceBox.DNR.DPDFNet\VoiceBox.DNR.DPDFNet.csproj" />
-    <ProjectReference Include="..\..\VoiceBox.DNR.RNNoise\VoiceBox.DNR.RNNoise.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Dnr.DPDFNet\VoiceBox.Dnr.DPDFNet.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Dnr.RNNoise\VoiceBox.Dnr.RNNoise.csproj" />
   </ItemGroup>
 
 </Project>

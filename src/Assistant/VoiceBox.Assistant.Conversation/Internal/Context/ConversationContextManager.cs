@@ -2,7 +2,7 @@ using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
 using VoiceBox.Assistant.Conversation.Internal.Execution;
 using VoiceBox.Assistant.Conversation.Internal.History;
-using VoiceBox.Core.Services.LLMService.Models;
+using VoiceBox.Core.Services.LlmService.Models;
 
 namespace VoiceBox.Assistant.Conversation.Internal.Context;
 

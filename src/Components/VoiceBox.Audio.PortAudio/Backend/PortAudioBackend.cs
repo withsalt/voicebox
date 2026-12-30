@@ -4,7 +4,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
-using SharpASR.AudioService.Backend;
 using VoiceBox.Audio.PortAudio.Backend.Models;
 using VoiceBox.Audio.PortAudio.Backend.Enums;
 using VoiceBox.Core.Services.AudioService.Models;

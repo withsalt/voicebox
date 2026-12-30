@@ -6,10 +6,10 @@ from pathlib import Path
 import numpy as np
 
 DEFAULT_WEBRTC_APM_DLL = Path(
-    r"E:\Projects\voicebox\src\Components\VoiceBox.APM.WebRtc\runtimes\win-x64\native\webrtc-apm.dll"
+    r"E:\Projects\voicebox\src\Components\VoiceBox.Apm.WebRtc\runtimes\win-x64\native\webrtc-apm.dll"
 )
 DEFAULT_NEURAL_ECHO_MODEL = Path(
-    r"E:\Projects\voicebox\src\Components\VoiceBox.APM.WebRtc\runtimes\models\aec\webrtc\v20260212\model.tflite"
+    r"E:\Projects\voicebox\src\Components\VoiceBox.Apm.WebRtc\runtimes\models\aec\webrtc\v20260212\model.tflite"
 )
 EXPECTED_ABI_VERSION = 4
 BLOCK_SAMPLES = 160  # 10 ms @ 16 kHz

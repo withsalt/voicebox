@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
-using VoiceBox.APM.WebRtc;
+using VoiceBox.Apm.WebRtc;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;

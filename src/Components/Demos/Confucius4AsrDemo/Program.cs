@@ -1,14 +1,14 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.ASR.Confucius4;
+using VoiceBox.Asr.Confucius4;
 using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
 using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Onnx;
-using VoiceBox.Core.Services.ASRService;
-using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.AsrService;
+using VoiceBox.Core.Services.AsrService.Models;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.DNR.RNNoise;
-using VoiceBox.VAD.FireRed;
+using VoiceBox.Dnr.RNNoise;
+using VoiceBox.Vad.FireRed;
 
 namespace Confucius4AsrDemo;
 

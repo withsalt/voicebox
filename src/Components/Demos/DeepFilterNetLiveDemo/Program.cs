@@ -2,8 +2,8 @@ using Microsoft.Extensions.Logging;
 using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.DNR.DeepFilterNet;
-using VoiceBox.DNR.DeepFilterNet.Models;
+using VoiceBox.Dnr.DeepFilterNet;
+using VoiceBox.Dnr.DeepFilterNet.Models;
 
 namespace DeepFilterNetLiveDemo
 {

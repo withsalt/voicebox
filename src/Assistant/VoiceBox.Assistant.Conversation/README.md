@@ -112,7 +112,7 @@ finally
 在 `UseTools` 中通过 `tools.UseOptions` 配置。以下示例适合只处理库存查询的会话。
 
 ```csharp
-using VoiceBox.Core.Services.LLMService.Models;
+using VoiceBox.Core.Services.LlmService.Models;
 
 tools.UseOptions(options =>
 {
@@ -128,7 +128,7 @@ tools.UseOptions(options =>
 强制选择仅应用于首次推理，回传结果后恢复 `Auto`，避免强制重复调用。
 
 `StrictArguments` 默认关闭，开启后向模型提供方传递严格 Schema 要求，执行前的 `ValidateArguments` 仍默认开启。
-本地推理的协议选择、参数范围及测试方式见 [LLamaSharp 工具调用](../../Components/VoiceBox.LLM.LLamaSharp/README.md)。
+本地推理的协议选择、参数范围及测试方式见 [LLamaSharp 工具调用](../../Components/VoiceBox.Llm.LLamaSharp/README.md)。
 
 ### 流式输出
 

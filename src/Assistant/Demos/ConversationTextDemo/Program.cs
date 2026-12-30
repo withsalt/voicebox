@@ -3,9 +3,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Core.Services.LLMService;
-using VoiceBox.Core.Services.LLMService.Models;
-using VoiceBox.LLM.OpenAI;
+using VoiceBox.Core.Services.LlmService;
+using VoiceBox.Core.Services.LlmService.Models;
+using VoiceBox.Llm.OpenAI;
 
 namespace ConversationTextDemo;
 

@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using VoiceBox.APM.WebRtc;
+using VoiceBox.Apm.WebRtc;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
@@ -19,8 +19,8 @@ using VoiceBox.Core.Onnx;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.SpeakerService;
 using VoiceBox.Core.Services.WakeupService;
-using VoiceBox.VAD.FireRed;
-using VoiceBox.VAD.FireRed.Models;
+using VoiceBox.Vad.FireRed;
+using VoiceBox.Vad.FireRed.Models;
 using VoiceBox.Wakeup.SherpaOnnxKws;
 using VoiceBox.Wakeup.SherpaOnnxKws.Models;
 

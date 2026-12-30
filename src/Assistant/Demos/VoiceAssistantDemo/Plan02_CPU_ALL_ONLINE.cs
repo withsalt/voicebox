@@ -1,19 +1,19 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using VoiceBox.APM.WebRtc;
-using VoiceBox.ASR.DoubaoOnline;
+using VoiceBox.Apm.WebRtc;
+using VoiceBox.Asr.DoubaoOnline;
 using VoiceBox.Audio.PortAudio;
 using VoiceBox.Audio.MiniAudio;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.DNR.DPDFNet;
-using VoiceBox.LLM.OpenAI;
-using VoiceBox.VAD.FireRed;
+using VoiceBox.Dnr.DPDFNet;
+using VoiceBox.Llm.OpenAI;
+using VoiceBox.Vad.FireRed;
 using VoiceBox.Wakeup.FsmnKws;
 using VoiceBox.Speaker.Streaming;
-using VoiceBox.TTS.DoubaoOnline;
-using VoiceBox.TTS.DoubaoOnline.SpeakerCatalog;
-using VoiceBox.DNR.DPDFNet.Models;
+using VoiceBox.Tts.DoubaoOnline;
+using VoiceBox.Tts.DoubaoOnline.SpeakerCatalog;
+using VoiceBox.Dnr.DPDFNet.Models;
 
 namespace VoiceAssistantDemo
 {

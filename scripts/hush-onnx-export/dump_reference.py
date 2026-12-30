@@ -3,7 +3,7 @@
 
 Pure numpy port of the libDF DSP + deepfilter-rt combined_streaming / StatefulH0
 per-frame orchestration, driving the re-exported `combined_streaming.onnx` frame by
-frame. This is the *exact* arithmetic the C# VoiceBox.DNR.Hush mirrors, so its output
+frame. This is the *exact* arithmetic the C# VoiceBox.Dnr.Hush mirrors, so its output
 can be compared to the C# implementation at tight tolerance.
 
 It also (a) loads the shipped reference denoised wav and reports correlation, closing
@@ -30,7 +30,7 @@ import onnxruntime as ort
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Point at the C# project's bundled model so vectors match what C# loads byte-for-byte.
 MODEL_DIR = os.path.join(
-    HERE, "..", "..", "src", "Components", "VoiceBox.DNR.Hush",
+    HERE, "..", "..", "src", "Components", "VoiceBox.Dnr.Hush",
     "runtimes", "models", "dnr", "hush", "hush16k",
 )
 OUT_DIR = os.path.join(HERE, "outputs", "vectors")

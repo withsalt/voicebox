@@ -1,6 +1,6 @@
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Core.Onnx;
-using VoiceBox.DTD.RenderAware.Models;
+using VoiceBox.Dtd.RenderAware.Models;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Models;
 

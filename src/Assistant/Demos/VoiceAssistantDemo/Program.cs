@@ -11,7 +11,7 @@ using VoiceBox.Assistant.Composition.Builder;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.SpeakerEnrollment;
-using VoiceBox.APM.WebRtc;
+using VoiceBox.Apm.WebRtc;
 
 namespace VoiceAssistantDemo
 {

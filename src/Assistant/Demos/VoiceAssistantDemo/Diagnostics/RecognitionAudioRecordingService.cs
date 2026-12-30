@@ -2,8 +2,8 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
-using VoiceBox.Core.Services.ASRService;
-using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.AsrService;
+using VoiceBox.Core.Services.AsrService.Models;
 
 namespace VoiceAssistantDemo.Diagnostics;
 

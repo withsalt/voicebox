@@ -6,7 +6,7 @@ using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Core.Services.AcousticProcessing;
-using VoiceBox.DTD.RenderAware;
+using VoiceBox.Dtd.RenderAware;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 
@@ -64,7 +64,7 @@ internal sealed class RenderAwarePlaybackBargeInDetectorFactory : IPlaybackBarge
 
     private IRenderAwareDtdService CreateDtd()
     {
-        VoiceBox.DTD.RenderAware.Models.RenderAwareDtdOptions modelOptions = BargeInTuning.CloneModel(_options.DtdModel);
+        VoiceBox.Dtd.RenderAware.Models.RenderAwareDtdOptions modelOptions = BargeInTuning.CloneModel(_options.DtdModel);
         modelOptions.EnableSpeakerConditioning = _enableSpeakerConditioning;
         return new RenderAwareDtdService(modelOptions);
     }

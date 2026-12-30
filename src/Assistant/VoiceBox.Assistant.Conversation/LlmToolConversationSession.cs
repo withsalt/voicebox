@@ -6,7 +6,7 @@ using VoiceBox.Assistant.Conversation.Internal;
 using VoiceBox.Assistant.Conversation.Internal.Context;
 using VoiceBox.Assistant.Conversation.Internal.Execution;
 using VoiceBox.Assistant.Conversation.Internal.Tools;
-using VoiceBox.Core.Services.LLMService;
+using VoiceBox.Core.Services.LlmService;
 
 namespace VoiceBox.Assistant.Conversation;
 

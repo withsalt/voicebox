@@ -1,6 +1,6 @@
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Modules.Playback.Models;
-using VoiceBox.Core.Services.TTSService.Models;
+using VoiceBox.Core.Services.TtsService.Models;
 
 namespace VoiceBox.Assistant.Modules.Playback.Buffering;
 

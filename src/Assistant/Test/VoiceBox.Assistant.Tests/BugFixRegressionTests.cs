@@ -30,12 +30,12 @@ using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.Core.Services.TTSService;
-using VoiceBox.Core.Services.TTSService.Models;
+using VoiceBox.Core.Services.TtsService;
+using VoiceBox.Core.Services.TtsService.Models;
 using VoiceBox.Core.Services.WakeupService;
 using VoiceBox.Core.Services.WakeupService.Models;
-using VoiceBox.DTD.RenderAware;
-using VoiceBox.DTD.RenderAware.Models;
+using VoiceBox.Dtd.RenderAware;
+using VoiceBox.Dtd.RenderAware.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;

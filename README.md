@@ -45,34 +45,34 @@ VoiceBox 是基于 **.NET** 开发的模块化语音交互框架，**基本覆�
 | 音频处理 | `VoiceBox.Audio.Common` | PCM、WAV、Opus 读取与流式重采样 |
 | 音频后端 | `VoiceBox.Audio.PortAudio` | 基于 PortAudio 的录音、播放、全双工组件 |
 | 音频后端 | `VoiceBox.Audio.MiniAudio` | 基于 miniaudio 的录音、播放、全双工组件 |
-| HPF（高通滤波） | `VoiceBox.HPF.Butterworth` | Butterworth 高通滤波，抑制直流与低频噪声 |
-| APM（音频前处理） | `VoiceBox.APM.WebRtc` | 基于WebRTC的HPF、AEC3（支持神经网络）、噪声抑制、AGC2 与声学延迟估计 |
-| AEC（回声消除） | `VoiceBox.AEC.DFSMN` | 线性回声消除与 DFSMN 神经网络残余回声抑制 |
-| AEC（回声消除） | `VoiceBox.AEC.DTLN` | DTLN-aec 双阶段流式回声消除 |
-| DNR（降噪） | [VoiceBox.DNR.RNNoise](src/Components/VoiceBox.DNR.RNNoise/README.md) | RNNoise 实时降噪，内置采样率转换 |
-| DNR（降噪） | [VoiceBox.DNR.DeepFilterNet](src/Components/VoiceBox.DNR.DeepFilterNet/README.md) | DeepFilterNet3 低延迟流式降噪 |
-| DNR（降噪） | [VoiceBox.DNR.DPDFNet](src/Components/VoiceBox.DNR.DPDFNet/README.md) | DPDFNet 流式降噪，提供多种模型规模 |
-| DNR（降噪） | [VoiceBox.DNR.Hush](src/Components/VoiceBox.DNR.Hush/README.md) | Hush / DeepFilterNet3-SE 16 kHz 流式降噪 |
-| DNR（去混响） | [VoiceBox.DNR.GRENet](src/Components/VoiceBox.DNR.GRENet/README.md) | GRE-Net 流式房间混响抑制 |
-| DTD（双讲检测） | [VoiceBox.DTD.RenderAware](src/Components/VoiceBox.DTD.RenderAware/README.md) | 结合麦克风与播放参考信号检测播放期用户语音，支持通用与目标说话人条件双讲模型，专为 `VoiceBox.Assistant` 训练 |
-| VAD（语音活动检测） | `VoiceBox.VAD.FireRed` | FireRed VAD，输出语音起止事件与语音概率 |
-| VAD（语音活动检测） | `VoiceBox.VAD.Silero` | Silero VAD，检测语音片段与静音边界 |
+| HPF（高通滤波） | `VoiceBox.Hpf.Butterworth` | Butterworth 高通滤波，抑制直流与低频噪声 |
+| APM（音频前处理） | `VoiceBox.Apm.WebRtc` | 基于WebRTC的HPF、AEC3（支持神经网络）、噪声抑制、AGC2 与声学延迟估计 |
+| AEC（回声消除） | `VoiceBox.Aec.Dfsmn` | 线性回声消除与 DFSMN 神经网络残余回声抑制 |
+| AEC（回声消除） | `VoiceBox.Aec.Dtln` | DTLN-aec 双阶段流式回声消除 |
+| DNR（降噪） | [VoiceBox.Dnr.RNNoise](src/Components/VoiceBox.Dnr.RNNoise/README.md) | RNNoise 实时降噪，内置采样率转换 |
+| DNR（降噪） | [VoiceBox.Dnr.DeepFilterNet](src/Components/VoiceBox.Dnr.DeepFilterNet/README.md) | DeepFilterNet3 低延迟流式降噪 |
+| DNR（降噪） | [VoiceBox.Dnr.DPDFNet](src/Components/VoiceBox.Dnr.DPDFNet/README.md) | DPDFNet 流式降噪，提供多种模型规模 |
+| DNR（降噪） | [VoiceBox.Dnr.Hush](src/Components/VoiceBox.Dnr.Hush/README.md) | Hush / DeepFilterNet3-SE 16 kHz 流式降噪 |
+| DNR（去混响） | [VoiceBox.Dnr.GRENet](src/Components/VoiceBox.Dnr.GRENet/README.md) | GRE-Net 流式房间混响抑制 |
+| DTD（双讲检测） | [VoiceBox.Dtd.RenderAware](src/Components/VoiceBox.Dtd.RenderAware/README.md) | 结合麦克风与播放参考信号检测播放期用户语音，支持通用与目标说话人条件双讲模型，专为 `VoiceBox.Assistant` 训练 |
+| VAD（语音活动检测） | `VoiceBox.Vad.FireRed` | FireRed VAD，输出语音起止事件与语音概率 |
+| VAD（语音活动检测） | `VoiceBox.Vad.Silero` | Silero VAD，检测语音片段与静音边界 |
 | KWS（唤醒词检测） | `VoiceBox.Wakeup.FsmnKws` | FSMN + CTC 流式唤醒，从模型元数据读取关键词，语音唤醒只推荐用这个 |
 | KWS（唤醒词检测） | `VoiceBox.Wakeup.SherpaOnnxKws` | 基于 sherpa-onnx Zipformer-Transducer 模型的关键词检测 |
 | KWS（唤醒词检测） | `VoiceBox.Wakeup.OpenWakeWord` | 加载 openWakeWord ONNX 唤醒模型，支持多模型共用特征提取 |
-| ASR（语音识别） | `VoiceBox.ASR.Qwen3` | Qwen3-ASR 本地流式识别 |
-| ASR（语音识别） | `VoiceBox.ASR.Confucius4` | Confucius4-R2T2 本地流式识别 |
-| ASR（语音识别） | `VoiceBox.ASR.FireRedASR2` | FireRedASR2 本地识别，不支持流式识别 |
-| ASR（语音识别） | `VoiceBox.ASR.DoubaoOnline` | 在线流式识别，使用火山引擎豆包语音服务 |
+| ASR（语音识别） | `VoiceBox.Asr.Qwen3` | Qwen3-ASR 本地流式识别 |
+| ASR（语音识别） | `VoiceBox.Asr.Confucius4` | Confucius4-R2T2 本地流式识别 |
+| ASR（语音识别） | `VoiceBox.Asr.FireRedAsr2` | FireRedASR2 本地识别，不支持流式识别 |
+| ASR（语音识别） | `VoiceBox.Asr.DoubaoOnline` | 在线流式识别，使用火山引擎豆包语音服务 |
 | 说话人验证 | [VoiceBox.Speaker.Streaming](src/Components/VoiceBox.Speaker.Streaming/README.md) | 真因果流式 256 维声纹认证（`IStreamingSpeakerService`），内置 AS-Norm 背景库与双流推理，`VoiceBox.Assistant` 在线本人确认默认推荐 |
 | 说话人验证 | `VoiceBox.Speaker.CampPlus` | CAM++ 声纹提取、注册、比对与滑动窗口检测 |
 | 说话人验证 | [VoiceBox.Speaker.WeSpeaker](src/Components/VoiceBox.Speaker.WeSpeaker/README.md) | WeSpeaker CN-Celeb ResNet34 声纹提取与验证 |
-| LLM（语言模型） | `VoiceBox.LLM.OpenAI` | OpenAI 兼容接口，支持流式文本与结构化工具调用 |
-| LLM（语言模型） | `VoiceBox.LLM.LLamaSharp` | 基于 LLamaSharp / llama.cpp 的本地 GGUF 模型推理，支持 grammar 约束的结构化工具调用 |
-| TTS（语音合成） | `VoiceBox.TTS.Qwen3` | Qwen3-TTS CustomVoice，支持预置音色与流式合成 |
-| TTS（语音合成） | `VoiceBox.TTS.VoxCPM` | VoxCPM 流式合成，支持参考音频与文本进行音色克隆 |
-| TTS（语音合成） | [VoiceBox.TTS.Hojo](src/Components/VoiceBox.TTS.Hojo/README.md) | Hojo 80M / 40M V2 原版及 INT8，固定音色、原生 C# CPU 分块流式合成 |
-| TTS（语音合成） | `VoiceBox.TTS.DoubaoOnline` | 在线流式语音合成，使用火山引擎豆包语音服务 |
+| LLM（语言模型） | `VoiceBox.Llm.OpenAI` | OpenAI 兼容接口，支持流式文本与结构化工具调用 |
+| LLM（语言模型） | `VoiceBox.Llm.LLamaSharp` | 基于 LLamaSharp / llama.cpp 的本地 GGUF 模型推理，支持 grammar 约束的结构化工具调用 |
+| TTS（语音合成） | `VoiceBox.Tts.Qwen3` | Qwen3-TTS CustomVoice，支持预置音色与流式合成 |
+| TTS（语音合成） | `VoiceBox.Tts.VoxCPM` | VoxCPM 流式合成，支持参考音频与文本进行音色克隆 |
+| TTS（语音合成） | [VoiceBox.Tts.Hojo](src/Components/VoiceBox.Tts.Hojo/README.md) | Hojo 80M / 40M V2 原版及 INT8，固定音色、原生 C# CPU 分块流式合成 |
+| TTS（语音合成） | `VoiceBox.Tts.DoubaoOnline` | 在线流式语音合成，使用火山引擎豆包语音服务 |
 | 助手 | `VoiceBox.Assistant` | 按需编排最小问答或多轮语音助理，支持唤醒、说话人验证与播放打断 |
 | 会话 | `VoiceBox.Assistant.Conversation.Abstractions` | 业务会话契约，仅依赖 BCL；调用方自行实现对话逻辑 |
 | 会话 | `VoiceBox.Assistant.Conversation` | 默认 LLM 会话、内存历史、上下文扩展与工具运行时 |
@@ -115,10 +115,10 @@ VoiceBox 是基于 **.NET** 开发的模块化语音交互框架，**基本覆�
 using VoiceBox.Assistant;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Core.Services.ASRService;
+using VoiceBox.Core.Services.AsrService;
 using VoiceBox.Core.Services.AudioService;
-using VoiceBox.Core.Services.LLMService;
-using VoiceBox.Core.Services.TTSService;
+using VoiceBox.Core.Services.LlmService;
+using VoiceBox.Core.Services.TtsService;
 using VoiceBox.Core.Services.VadService;
 
 static async Task RunAssistantAsync(
@@ -227,9 +227,9 @@ Demo 还提供以下组合，在 `Program.cs` 中切换 `Plan*.Buid(...)`：
 | [Plan03：GPU 本地](src/Assistant/Demos/VoiceAssistantDemo/Plan03_GPU_16GVRAM_ALL_LOCAL.cs) | Confucius4 | LLamaSharp | VoxCPM |  使用GPU推理（CUDA），完全本地化运行，至少需要16G显存，体验非常好  |
 | [Plan04：本地与在线混合（默认）](src/Assistant/Demos/VoiceAssistantDemo/Plan04_MIX_8GVRAM_ASR_GPU_TTS_CPU_LLM_ONLINE.cs) | Confucius4 / CUDA | OpenAI 兼容服务 | VoxCPM / CPU |  ASR使用GPU推理，TTS使用CPU，至少需要8G显存，体验也很棒 |
 
-`VoiceBox.LLM.LLamaSharp` 支持基于 llama.cpp grammar 的结构化调用，需配置 GGUF 模型及对应的原生推理包。Plan01 使用 `AudioDefaults.LlmGgufModelPath`，并通过 `GpuLayerCount = 0` 在 CPU 上推理。
+`VoiceBox.Llm.LLamaSharp` 支持基于 llama.cpp grammar 的结构化调用，需配置 GGUF 模型及对应的原生推理包。Plan01 使用 `AudioDefaults.LlmGgufModelPath`，并通过 `GpuLayerCount = 0` 在 CPU 上推理。
 
-LLM本地推理建议使用ollama或llama.cpp等本地部署模型，然后通过`VoiceBox.LLM.OpenAI`接入。  
+LLM本地推理建议使用ollama或llama.cpp等本地部署模型，然后通过`VoiceBox.Llm.OpenAI`接入。  
 
 Plan02 需要上述三个 `OPENAI_*` 环境变量，以及 `VOLC_ASR_API_KEY` 和 `VOLC_TTS_API_KEY`，音频前处理、VAD、唤醒及声纹仍在本地运行。方案文件名中的显存大小仅为方案命名，实际占用请按所选模型实测。
 
@@ -242,12 +242,12 @@ Plan02 需要上述三个 `OPENAI_*` 环境变量，以及 `VOLC_ASR_API_KEY` �
 | 分类 | 示例 | 内容 |
 | --- | --- | --- |
 | 音频 | [AudioPlayDemo](src/Components/Demos/AudioPlayDemo)、[AudioRecordDemo](src/Components/Demos/AudioRecordDemo) | 播放仓库内 WAV / PCM / Opus 样本，或录制麦克风 |
-| 回声与前处理 | [WebRtcApmLiveDemo](src/Components/Demos/WebRtcApmLiveDemo)、[DTLNAecDemo](src/Components/Demos/DTLNAecDemo) | APM 实时处理与 DTLN 回声消除 |
+| 回声与前处理 | [WebRtcApmLiveDemo](src/Components/Demos/WebRtcApmLiveDemo)、[DtlnAecDemo](src/Components/Demos/DtlnAecDemo) | APM 实时处理与 DTLN 回声消除 |
 | 降噪 | [DeepFilterNetLiveDemo](src/Components/Demos/DeepFilterNetLiveDemo)、[DPDFNetLiveDemo](src/Components/Demos/DPDFNetLiveDemo)、[HushDnrLiveDemo](src/Components/Demos/HushDnrLiveDemo) | 麦克风实时降噪 |
 | 唤醒 | [FsmnKwsDemo](src/Components/Demos/FsmnKwsDemo)、[SherpaOnnxKwsDemo](src/Components/Demos/SherpaOnnxKwsDemo)、[WakeWordDemo](src/Components/Demos/WakeWordDemo) | 三种唤醒后端的实时检测 |
-| 语音识别 | [Qwen3ASRDemo](src/Components/Demos/Qwen3ASRDemo)、[Confucius4AsrDemo](src/Components/Demos/Confucius4AsrDemo)、[FireRedASRDemo](src/Components/Demos/FireRedASRDemo)、[DoubaoOnlineAsrDemo](src/Components/Demos/DoubaoOnlineAsrDemo) | 本地或在线语音识别 |
+| 语音识别 | [Qwen3AsrDemo](src/Components/Demos/Qwen3AsrDemo)、[Confucius4AsrDemo](src/Components/Demos/Confucius4AsrDemo)、[FireRedAsrDemo](src/Components/Demos/FireRedAsrDemo)、[DoubaoOnlineAsrDemo](src/Components/Demos/DoubaoOnlineAsrDemo) | 本地或在线语音识别 |
 | 说话人 | [CampPlusSpeakerLiveDemo](src/Components/Demos/CampPlusSpeakerLiveDemo)、[WeSpeakerSpeakerLiveDemo](src/Components/Demos/WeSpeakerSpeakerLiveDemo) | 声纹注册与实时检测 |
-| 语言模型 | [OpenAILLMDemo](src/Components/Demos/OpenAILLMDemo)、[LLamaSharpLLMDemo](src/Components/Demos/LLamaSharpLLMDemo) | 在线或本地文本生成、多轮对话 |
+| 语言模型 | [OpenAILlmDemo](src/Components/Demos/OpenAILlmDemo)、[LLamaSharpLlmDemo](src/Components/Demos/LLamaSharpLlmDemo) | 在线或本地文本生成、多轮对话 |
 | 本地语音合成 | [Qwen3TtsDemo](src/Components/Demos/Qwen3TtsDemo)、[VoxCPMTtsDemo](src/Components/Demos/VoxCPMTtsDemo)、[HojoTtsDemo](src/Components/Demos/HojoTtsDemo) | 不同 TTS 模型的文本合成与播放 |
 | 在线语音合成 | [DoubaoOnlineTtsDemo](src/Components/Demos/DoubaoOnlineTtsDemo) | 豆包在线语音合成 |
 | 独立文字会话 | [ConversationTextDemo](src/Assistant/Demos/ConversationTextDemo) | 不创建音频设备, 直接消费会话输出流; 多轮历史与上下文记忆 |
@@ -257,9 +257,9 @@ Plan02 需要上述三个 `OPENAI_*` 环境变量，以及 `VOLC_ASR_API_KEY` �
 
 - [助手架构与能力组合](docs/voicebox-assistant-architecture.md)
 - [会话模块](src/Assistant/VoiceBox.Assistant.Conversation/README.md) · [MCP 工具来源](src/Assistant/VoiceBox.Assistant.Conversation.Mcp/README.md)
-- [OpenAI 兼容 LLM](src/Components/VoiceBox.LLM.OpenAI/README.md)
-- [Confucius4 ASR](src/Components/VoiceBox.ASR.Confucius4/README.md) · [VoxCPM TTS](src/Components/VoiceBox.TTS.VoxCPM/README.md) · [流式声纹认证](src/Components/VoiceBox.Speaker.Streaming/README.md) · [WeSpeaker 声纹](src/Components/VoiceBox.Speaker.WeSpeaker/README.md)
-- [双讲检测](src/Components/VoiceBox.DTD.RenderAware/README.md) · [声纹评测](src/Assistant/Test/VoiceBox.Assistant.Speaker.Benchmark/README.md) · [AEC / 打断评测](src/Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark/README.md) · [降噪评测](src/Components/Test/VoiceBox.DNR.Benchmark/README.md)
+- [OpenAI 兼容 LLM](src/Components/VoiceBox.Llm.OpenAI/README.md)
+- [Confucius4 ASR](src/Components/VoiceBox.Asr.Confucius4/README.md) · [VoxCPM TTS](src/Components/VoiceBox.Tts.VoxCPM/README.md) · [流式声纹认证](src/Components/VoiceBox.Speaker.Streaming/README.md) · [WeSpeaker 声纹](src/Components/VoiceBox.Speaker.WeSpeaker/README.md)
+- [双讲检测](src/Components/VoiceBox.Dtd.RenderAware/README.md) · [声纹评测](src/Assistant/Test/VoiceBox.Assistant.Speaker.Benchmark/README.md) · [AEC / 打断评测](src/Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark/README.md) · [降噪评测](src/Components/Test/VoiceBox.Dnr.Benchmark/README.md)
 - [WebRTC APM 原生构建](native/webrtc-apm/README.md) · [WeTextProcessing 原生构建](native/wetext-processor/README.md) · [Jetson ONNX Runtime 构建](docs/jetson-onnxruntime-1.29.0-build.md)
 - [模型导出与验证脚本](scripts) · [助手测试与基准](src/Assistant/Test) · [组件测试与基准](src/Components/Test)
 

@@ -11,9 +11,9 @@
   </ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="../../VoiceBox.ASR.Confucius4/VoiceBox.ASR.Confucius4.csproj" />
+		<ProjectReference Include="../../VoiceBox.Asr.Confucius4/VoiceBox.Asr.Confucius4.csproj" />
 		<ProjectReference Include="../../VoiceBox.Audio.PortAudio/VoiceBox.Audio.PortAudio.csproj" />
-		<ProjectReference Include="../../VoiceBox.DNR.RNNoise/VoiceBox.DNR.RNNoise.csproj" />
-		<ProjectReference Include="../../VoiceBox.VAD.FireRed/VoiceBox.VAD.FireRed.csproj" />
+		<ProjectReference Include="../../VoiceBox.Dnr.RNNoise/VoiceBox.Dnr.RNNoise.csproj" />
+		<ProjectReference Include="../../VoiceBox.Vad.FireRed/VoiceBox.Vad.FireRed.csproj" />
 	</ItemGroup>
 </Project>

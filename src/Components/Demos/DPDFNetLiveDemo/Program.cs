@@ -1,11 +1,11 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.AEC.DFSMN;
+using VoiceBox.Aec.Dfsmn;
 using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.DNR.DPDFNet;
-using VoiceBox.DNR.DPDFNet.Models;
-using VoiceBox.DNR.RNNoise;
+using VoiceBox.Dnr.DPDFNet;
+using VoiceBox.Dnr.DPDFNet.Models;
+using VoiceBox.Dnr.RNNoise;
 
 namespace DPDFNetLiveDemo
 {

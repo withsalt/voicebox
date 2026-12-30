@@ -20,7 +20,7 @@ using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Runtime.Users;
-using VoiceBox.Core.Services.TTSService.Models;
+using VoiceBox.Core.Services.TtsService.Models;
 
 namespace VoiceBox.Assistant.Modules.Response.Controllers;
 

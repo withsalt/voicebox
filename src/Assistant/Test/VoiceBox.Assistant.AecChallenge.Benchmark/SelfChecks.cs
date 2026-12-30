@@ -1,7 +1,7 @@
 using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Core.Services.AECService;
+using VoiceBox.Core.Services.AecService;
 using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 

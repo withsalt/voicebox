@@ -2,8 +2,8 @@ using Microsoft.Extensions.Logging;
 using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.DNR.Hush;
-using VoiceBox.DNR.Hush.Models;
+using VoiceBox.Dnr.Hush;
+using VoiceBox.Dnr.Hush.Models;
 
 namespace HushDnrLiveDemo
 {

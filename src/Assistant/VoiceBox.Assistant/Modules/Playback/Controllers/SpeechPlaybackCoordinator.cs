@@ -7,8 +7,8 @@ using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Modules.Playback.Buffering;
 using VoiceBox.Assistant.Modules.Playback.Models;
 using VoiceBox.Audio.Common.Resampling.Service;
-using VoiceBox.Core.Services.TTSService;
-using VoiceBox.Core.Services.TTSService.Models;
+using VoiceBox.Core.Services.TtsService;
+using VoiceBox.Core.Services.TtsService.Models;
 
 namespace VoiceBox.Assistant.Modules.Playback.Controllers;
 

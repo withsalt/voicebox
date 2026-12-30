@@ -13,8 +13,8 @@ using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Tests.Fakes;
-using VoiceBox.Core.Services.ASRService;
-using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.AsrService;
+using VoiceBox.Core.Services.AsrService.Models;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.WakeupService;
@@ -377,7 +377,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         }
     }
 
-    private sealed class GatedTtsService : VoiceBox.Core.Services.TTSService.IStreamingTtsService
+    private sealed class GatedTtsService : VoiceBox.Core.Services.TtsService.IStreamingTtsService
     {
         private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -388,15 +388,15 @@ public sealed class ControlPlaneOrderingAndBargeInTests
 
         public void ReleaseSynthesis() => _release.TrySetResult();
 
-        public IReadOnlyList<VoiceBox.Core.Services.TTSService.Models.TtsVoice> ListVoices() =>
-            [new VoiceBox.Core.Services.TTSService.Models.TtsVoice { Name = "test" }];
+        public IReadOnlyList<VoiceBox.Core.Services.TtsService.Models.TtsVoice> ListVoices() =>
+            [new VoiceBox.Core.Services.TtsService.Models.TtsVoice { Name = "test" }];
 
-        public VoiceBox.Core.Services.TTSService.Models.TtsVoice? GetDefaultVoice() => new VoiceBox.Core.Services.TTSService.Models.TtsVoice { Name = "test" };
+        public VoiceBox.Core.Services.TtsService.Models.TtsVoice? GetDefaultVoice() => new VoiceBox.Core.Services.TtsService.Models.TtsVoice { Name = "test" };
 
-        public Task<VoiceBox.Core.Services.TTSService.Models.TtsResult> SynthesizeAsync(
+        public Task<VoiceBox.Core.Services.TtsService.Models.TtsResult> SynthesizeAsync(
             string text,
-            VoiceBox.Core.Services.TTSService.Models.TtsSynthesisOptions? options = null,
-            CancellationToken ct = default) => Task.FromResult(new VoiceBox.Core.Services.TTSService.Models.TtsResult
+            VoiceBox.Core.Services.TtsService.Models.TtsSynthesisOptions? options = null,
+            CancellationToken ct = default) => Task.FromResult(new VoiceBox.Core.Services.TtsService.Models.TtsResult
         {
             Samples = new float[320],
             SampleRate = OutputSampleRate,
@@ -404,15 +404,15 @@ public sealed class ControlPlaneOrderingAndBargeInTests
             Voice = "test",
         });
 
-        public async IAsyncEnumerable<VoiceBox.Core.Services.TTSService.Models.TtsAudioChunk> SynthesizeStreamAsync(
+        public async IAsyncEnumerable<VoiceBox.Core.Services.TtsService.Models.TtsAudioChunk> SynthesizeStreamAsync(
             string text,
-            VoiceBox.Core.Services.TTSService.Models.TtsSynthesisOptions? options = null,
+            VoiceBox.Core.Services.TtsService.Models.TtsSynthesisOptions? options = null,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
         {
             _started.TrySetResult();
             await _release.Task.WaitAsync(ct).ConfigureAwait(false);
             float[] samples = new float[320];
-            yield return new VoiceBox.Core.Services.TTSService.Models.TtsAudioChunk
+            yield return new VoiceBox.Core.Services.TtsService.Models.TtsAudioChunk
             {
                 Samples = samples,
                 SampleRate = OutputSampleRate,

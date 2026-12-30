@@ -1,6 +1,6 @@
 #:property TargetFramework=net10.0
 #:property PublishAot=false
-#:project ../../src/Components/VoiceBox.DNR.GRENet/VoiceBox.DNR.GRENet.csproj
+#:project ../../src/Components/VoiceBox.Dnr.GRENet/VoiceBox.Dnr.GRENet.csproj
 #:package Microsoft.ML.OnnxRuntime.Gpu@1.32.0
 
 using System.Diagnostics;
@@ -8,8 +8,8 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Microsoft.ML.OnnxRuntime;
 using VoiceBox.Core.Onnx;
-using VoiceBox.DNR.GRENet;
-using VoiceBox.DNR.GRENet.Models;
+using VoiceBox.Dnr.GRENet;
+using VoiceBox.Dnr.GRENet.Models;
 
 if (args.Length is < 1 or > 4)
 {

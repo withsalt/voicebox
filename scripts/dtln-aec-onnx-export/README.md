@@ -111,4 +111,4 @@ ONNX 模型本身不包含 FFT、iFFT、滚动输入缓冲和 overlap-add。宿�
 - 频域 `mask` 应用
 - overlap-add 输出，每个 hop 产出 128 samples
 
-接入 VoiceBox 时，可以参考现有 `VoiceBox.AEC.DFSMN` 服务里的实时 FIFO、ONNX Runtime session 持有方式和 STFT 类处理结构。
+接入 VoiceBox 时，可以参考现有 `VoiceBox.Aec.Dfsmn` 服务里的实时 FIFO、ONNX Runtime session 持有方式和 STFT 类处理结构。

@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>VoiceBox.Asr.Qwen3.Benchmark</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+		<!--<PackageReference Include="Microsoft.ML.OnnxRuntime" />-->
+		<PackageReference Include="Microsoft.ML.OnnxRuntime.Gpu" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\VoiceBox.Asr.Qwen3\VoiceBox.Asr.Qwen3.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Core\VoiceBox.Core.csproj" />
+    <!-- AEC/DNR preprocessing for the matrix mode. Bundled ONNX models / native rnnoise.dll
+         (runtimes\...) flow to this project's output via CopyToOutputDirectory. -->
+    <ProjectReference Include="..\..\VoiceBox.Aec.Dfsmn\VoiceBox.Aec.Dfsmn.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Apm.WebRtc\VoiceBox.Apm.WebRtc.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Dnr.DPDFNet\VoiceBox.Dnr.DPDFNet.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Dnr.DeepFilterNet\VoiceBox.Dnr.DeepFilterNet.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Dnr.Hush\VoiceBox.Dnr.Hush.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Dnr.RNNoise\VoiceBox.Dnr.RNNoise.csproj" />
+  </ItemGroup>
+
+</Project>

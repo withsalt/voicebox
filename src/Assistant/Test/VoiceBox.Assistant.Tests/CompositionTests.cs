@@ -386,7 +386,7 @@ public sealed class CompositionTests
             BargeIn = new VoiceAssistantBargeInOptions
             {
                 MinDuration = TimeSpan.FromMilliseconds(240),
-                DtdModel = new VoiceBox.DTD.RenderAware.Models.RenderAwareDtdOptions
+                DtdModel = new VoiceBox.Dtd.RenderAware.Models.RenderAwareDtdOptions
                 {
                     Threshold = 0.62f,
                     TargetThreshold = 0.78f,

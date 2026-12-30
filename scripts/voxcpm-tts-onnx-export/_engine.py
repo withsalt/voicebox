@@ -1,7 +1,7 @@
 # Copyright (c) 2026
 # Pure numpy + ONNXRuntime reference engine for the exported VoxCPM package.
 # Mirrors VoxCPMModel._generate_with_prompt_cache / _inference step by step and is the
-# executable spec for the C# pipeline (VoiceBox.TTS.VoxCPM.Internal.VoxCpmPipeline):
+# executable spec for the C# pipeline (VoiceBox.Tts.VoxCPM.Internal.VoxCpmPipeline):
 #
 #   prefill: tokenize(+zh split)+audio_start -> embeds -> lm.onnx (P=0)
 #   loop   : cfm_decode.onnx (noise from host RNG) -> feat_encoder.onnx (T=1)

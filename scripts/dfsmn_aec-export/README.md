@@ -9,7 +9,7 @@
 - 输出当前帧近端语音概率 `vad_prob`
 - 输出更新后的 DFSMN cache
 
-音频侧的 STFT、ISTFT、FIFO、线性 AEC、残余回声抑制由 C# `VoiceBox.AEC.DFSMN` 实现，不放进 ONNX。
+音频侧的 STFT、ISTFT、FIFO、线性 AEC、残余回声抑制由 C# `VoiceBox.Aec.Dfsmn` 实现，不放进 ONNX。
 
 ## 文件说明
 
@@ -54,7 +54,7 @@ scripts/dfsmn_aec-export/export/feature.DEY.mvn.txt
 
 ```powershell
 conda run -n voicebox python scripts\dfsmn_aec-export\export_dfsmn_mask_stream.py `
-  --output src\Components\VoiceBox.AEC.DFSMN\runtimes\models\aec\dfsmn\dfsmn_aec_mask_vad_stream.onnx
+  --output src\Components\VoiceBox.Aec.Dfsmn\runtimes\models\aec\dfsmn\dfsmn_aec_mask_vad_stream.onnx
 ```
 
 ## 验证
@@ -69,7 +69,7 @@ conda run -n voicebox python scripts\dfsmn_aec-export\verify_dfsmn_mask_stream.p
 
 ```powershell
 conda run -n voicebox python scripts\dfsmn_aec-export\verify_dfsmn_mask_stream.py `
-  --onnx src\Components\VoiceBox.AEC.DFSMN\runtimes\models\aec\dfsmn\dfsmn_aec_mask_vad_stream.onnx `
+  --onnx src\Components\VoiceBox.Aec.Dfsmn\runtimes\models\aec\dfsmn\dfsmn_aec_mask_vad_stream.onnx `
   --frames 17
 ```
 

@@ -2,7 +2,7 @@
 using System.Collections.Generic;
 using System.Text;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
-using VoiceBox.Core.Services.LLMService.Models;
+using VoiceBox.Core.Services.LlmService.Models;
 
 namespace VoiceBox.Assistant.Conversation.Internal.Tools
 {

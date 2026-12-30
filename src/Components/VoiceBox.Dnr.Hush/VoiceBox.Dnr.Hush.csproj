@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\VoiceBox.Core\VoiceBox.Core.csproj" />
+  </ItemGroup>
+	
+  <ItemGroup>
+    <None Remove="runtimes\models\dnr\hush\**\*.onnx" />
+    <None Remove="runtimes\models\dnr\hush\**\*.ini" />
+    <None Include="runtimes\models\dnr\hush\**\*.onnx" Pack="true" PackagePath="runtimes\models\dnr\hush\">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="runtimes\models\dnr\hush\**\*.ini" Pack="true" PackagePath="runtimes\models\dnr\hush\">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="build\VoiceBox.Dnr.Hush.targets" Pack="true" PackagePath="build\VoiceBox.Dnr.Hush.targets" />
+    <None Include="build\VoiceBox.Dnr.Hush.targets" Pack="true" PackagePath="buildTransitive\VoiceBox.Dnr.Hush.targets" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="" />
+  </ItemGroup>
+
+</Project>

@@ -3,17 +3,16 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Microsoft.Extensions.Options;
-using SharpASR.AudioService.Backend;
 using VoiceBox.Audio.PortAudio.Backend;
 using VoiceBox.Audio.PortAudio.Backend.Enums;
 using VoiceBox.Audio.PortAudio.Backend.Models;
 using VoiceBox.Audio.PortAudio.Models;
 using VoiceBox.Core.Models.Buffering;
-using VoiceBox.Core.Services.AECService;
+using VoiceBox.Core.Services.AecService;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.Core.Services.DNRService;
-using VoiceBox.Core.Services.HPFService;
+using VoiceBox.Core.Services.DnrService;
+using VoiceBox.Core.Services.HpfService;
 
 namespace VoiceBox.Audio.PortAudio
 {

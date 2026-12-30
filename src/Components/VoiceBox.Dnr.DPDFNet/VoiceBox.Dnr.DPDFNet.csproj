@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\VoiceBox.Core\VoiceBox.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="runtimes\models\dnr\dpdfnet\*.onnx" />
+    <None Include="runtimes\models\dnr\dpdfnet\*.onnx" Pack="true" PackagePath="runtimes\models\dnr\dpdfnet\">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="build\VoiceBox.Dnr.DPDFNet.targets" Pack="true" PackagePath="build\VoiceBox.Dnr.DPDFNet.targets" />
+    <None Include="build\VoiceBox.Dnr.DPDFNet.targets" Pack="true" PackagePath="buildTransitive\VoiceBox.Dnr.DPDFNet.targets" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="" />
+  </ItemGroup>
+
+</Project>

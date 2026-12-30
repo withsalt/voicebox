@@ -20,7 +20,7 @@ trained specifically for `VoiceBox.Assistant`.
 - Causal step: 320 samples (20 ms, 2x stem subsampling); default chunk 1280 samples (80 ms, configurable multiple of 20 ms)
 - Inputs: `fbank_chunk [B, 2*S, 80]`, `cache_in [B, 90960]` (`B = 1` single-stream or `B = 2` playback dual-stream)
 - Outputs: `h [B, S, 512]`, `w [B, S, 512]` (positive ASTP weights), `q_prob [B, S]`, `cache_out [B, 90960]`
-- Embedding: 256-dim L2-normalized vector (shared between online progressive ASTP pooling, offline enrollment, and `VoiceBox.DTD.RenderAware` speaker-conditioned DTD)
+- Embedding: 256-dim L2-normalized vector (shared between online progressive ASTP pooling, offline enrollment, and `VoiceBox.Dtd.RenderAware` speaker-conditioned DTD)
 
 The library references `Microsoft.ML.OnnxRuntime.Managed` only; consuming executables
 must provide a matching native ONNX Runtime package (e.g., `Microsoft.ML.OnnxRuntime`

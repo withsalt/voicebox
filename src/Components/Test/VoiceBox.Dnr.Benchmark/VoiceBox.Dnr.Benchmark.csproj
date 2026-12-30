@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>VoiceBox.Dnr.Benchmark</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+    <!-- Gpu 变体让 ONNX 后端(DeepFilterNet/DPDFNet/Hush)可选 CUDA/DirectML; CPU 亦可跑。 -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Gpu" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\VoiceBox.Core\VoiceBox.Core.csproj" />
+    <!-- 被评测的 DNR 后端。各库自带的 ONNX/native 模型 (runtimes\...) 经其
+         CopyToOutputDirectory 流入本项目输出 (与 VoiceBox.Asr.Qwen3.Benchmark 同理)。 -->
+    <ProjectReference Include="..\..\VoiceBox.Dnr.DeepFilterNet\VoiceBox.Dnr.DeepFilterNet.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Dnr.DPDFNet\VoiceBox.Dnr.DPDFNet.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Dnr.Hush\VoiceBox.Dnr.Hush.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Dnr.RNNoise\VoiceBox.Dnr.RNNoise.csproj" />
+    <ProjectReference Include="..\..\VoiceBox.Apm.WebRtc\VoiceBox.Apm.WebRtc.csproj" />
+  </ItemGroup>
+
+</Project>

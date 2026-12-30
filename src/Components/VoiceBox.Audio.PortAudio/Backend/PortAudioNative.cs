@@ -1,7 +1,7 @@
 ﻿using System.Runtime.InteropServices;
 using VoiceBox.Audio.PortAudio.Backend.Enums;
 
-namespace SharpASR.AudioService.Backend
+namespace VoiceBox.Audio.PortAudio.Backend
 {
     internal static partial class PortAudioNative
     {

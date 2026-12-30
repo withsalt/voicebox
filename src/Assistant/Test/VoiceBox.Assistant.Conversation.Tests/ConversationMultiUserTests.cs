@@ -1,8 +1,8 @@
 using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
-using VoiceBox.Core.Services.LLMService;
-using VoiceBox.Core.Services.LLMService.Models;
+using VoiceBox.Core.Services.LlmService;
+using VoiceBox.Core.Services.LlmService.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Conversation.Tests;

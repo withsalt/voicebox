@@ -1,5 +1,5 @@
 using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Core.Services.LLMService.Models;
+using VoiceBox.Core.Services.LlmService.Models;
 
 namespace VoiceBox.Assistant.Conversation;
 

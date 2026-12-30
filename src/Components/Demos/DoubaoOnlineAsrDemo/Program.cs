@@ -1,14 +1,14 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.ASR.DoubaoOnline;
+using VoiceBox.Asr.DoubaoOnline;
 using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
 using VoiceBox.Core.Models.Buffering;
-using VoiceBox.Core.Services.ASRService;
+using VoiceBox.Core.Services.AsrService;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService.Models;
-using VoiceBox.DNR.RNNoise;
-using VoiceBox.VAD.FireRed;
+using VoiceBox.Dnr.RNNoise;
+using VoiceBox.Vad.FireRed;
 
 namespace DoubaoOnlineAsrDemo
 {
@@ -339,7 +339,7 @@ namespace DoubaoOnlineAsrDemo
 
         private static void WireRecording(
             IAudioRecordService recordService,
-            VoiceBox.Core.Services.DNRService.IDigitalNoiseReductionService dnrService,
+            VoiceBox.Core.Services.DnrService.IDigitalNoiseReductionService dnrService,
             VoiceBox.Core.Services.VadService.IVoiceActivityDetectionService vadService)
         {
             recordService.AudioCaptured += (e) =>

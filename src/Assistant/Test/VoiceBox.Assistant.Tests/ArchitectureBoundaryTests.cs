@@ -16,7 +16,7 @@ public sealed class ArchitectureBoundaryTests
 
         Assert.DoesNotContain("VoiceBox.Assistant.Conversation", referenced, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("VoiceBox.Assistant.Conversation.Mcp", referenced, StringComparer.OrdinalIgnoreCase);
-        Assert.DoesNotContain("VoiceBox.APM.WebRtc", referenced, StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("VoiceBox.Apm.WebRtc", referenced, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("VoiceBox.Assistant.SpeakerEnrollment", referenced, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("Microsoft.Extensions.Hosting.Abstractions", referenced, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("Microsoft.Extensions.Options", referenced, StringComparer.OrdinalIgnoreCase);

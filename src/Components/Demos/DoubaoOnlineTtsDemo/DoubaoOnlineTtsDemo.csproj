@@ -12,7 +12,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\VoiceBox.TTS.DoubaoOnline\VoiceBox.TTS.DoubaoOnline.csproj" />
+		<ProjectReference Include="..\..\VoiceBox.Tts.DoubaoOnline\VoiceBox.Tts.DoubaoOnline.csproj" />
 		<ProjectReference Include="..\..\VoiceBox.Audio.PortAudio\VoiceBox.Audio.PortAudio.csproj" />
 		<ProjectReference Include="..\..\VoiceBox.Core\VoiceBox.Core.csproj" />
 	</ItemGroup>
