@@ -41,7 +41,7 @@ internal sealed class ConversationResponseAdapter
         var visible = new StringBuilder();
         try
         {
-            ConversationAudio? snapshot = audio.IsEmpty ? null : new ConversationAudio(audio.Span, _sampleRate, _channels);
+            ConversationAudio? snapshot = audio.IsEmpty ? null : ConversationAudio.FromOwned(audio, _sampleRate, _channels);
             await foreach (ConversationEvent update in _conversation
                 .StreamAsync(new ConversationRequest(requestId, text, snapshot), cancellationToken)
                 .WithCancellation(cancellationToken)

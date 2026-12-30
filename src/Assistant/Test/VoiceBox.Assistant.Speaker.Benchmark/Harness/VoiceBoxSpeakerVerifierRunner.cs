@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.APM.WebRtc;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
@@ -31,29 +32,25 @@ internal static class VoiceBoxSpeakerVerifierRunner
         var opts = new VoiceAssistantSpeakerOptions
         {
             ProfilePath = profilePath,
-            Confirmation =
-            {
-                Enable = true,
-                Threshold = benchmarkOptions.ThresholdOverride,
-                WakeupThreshold = benchmarkOptions.WakeupThresholdOverride,
-                BargeInThreshold = benchmarkOptions.BargeInThresholdOverride,
-                SingleTalkThreshold = benchmarkOptions.SingleTalkThresholdOverride,
-                HighConfidenceThreshold = benchmarkOptions.HighConfidenceThresholdOverride,
-                InferenceTimeoutMs = benchmarkOptions.InferenceTimeoutMs,
-            },
-            Scoring =
-            {
-                AsNormCohortPath = benchmarkOptions.CohortPath,
-            },
+            Threshold = benchmarkOptions.ThresholdOverride ?? VoiceAssistantSpeakerOptions.DefaultThreshold,
+            AsNormCohortPath = benchmarkOptions.CohortPath,
         };
         if (benchmarkOptions.MinimumSpeechMsOverride is > 0)
-            opts.Confirmation.MinimumSpeechMs = benchmarkOptions.MinimumSpeechMsOverride.Value;
+            opts.MinimumSpeechMs = benchmarkOptions.MinimumSpeechMsOverride.Value;
         if (benchmarkOptions.DisableRecentOwnerPrior)
-            opts.Confirmation.RecentOwnerPriorMs = 0;
-        if (benchmarkOptions.DisableSessionOwnerAdaptation)
-            opts.Scoring.EnableSessionOwnerAdaptation = false;
+            opts.RecentOwnerPriorMs = 0;
         return opts;
     }
+
+    public static SpeakerInternalOptions CreateSpeakerInternalOptions(SpeakerBenchmarkOptions benchmarkOptions)
+        => new()
+        {
+            WakeupThreshold = benchmarkOptions.WakeupThresholdOverride,
+            BargeInThreshold = benchmarkOptions.BargeInThresholdOverride,
+            SingleTalkThreshold = benchmarkOptions.SingleTalkThresholdOverride,
+            HighConfidenceThreshold = benchmarkOptions.HighConfidenceThresholdOverride,
+            InferenceTimeoutMs = benchmarkOptions.InferenceTimeoutMs,
+        };
 
     public static async Task<(SpeakerTrialResult Result, SpeakerAuthMetadata Metadata)> RunTrialAsync(
         ISpeakerService speaker,
@@ -103,6 +100,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
             : SpeakerProfileEnrollmentRunner.DefaultCaptureDeviceId;
         SpeakerCaptureDescriptor descriptor = SpeakerProfileEnrollmentRunner.CreateBenchmarkDescriptor(captureDeviceId);
         VoiceAssistantSpeakerOptions speakerOptions = CreateSpeakerOptions(options, profilePath);
+        SpeakerInternalOptions speakerInternalOptions = CreateSpeakerInternalOptions(options);
 
         var purposes = new SpeakerPurposeSet(
             Wakeup: purpose == SpeakerVerificationPurpose.Wakeup,
@@ -124,14 +122,13 @@ internal static class VoiceBoxSpeakerVerifierRunner
             SampleRate,
             audioChannels: 1,
             NullLogger.Instance,
-            clock);
+            clock,
+            internalOptions: speakerInternalOptions);
 
         IPlaybackBargeInDetector? detector = null;
         bool speakerCondActive = false;
-        var bargeInOpts = new VoiceAssistantBargeInOptions
-        {
-            Enable = isBargeIn,
-        };
+        var bargeInOpts = new VoiceAssistantBargeInOptions();
+        var bargeInInternalOpts = new BargeInInternalOptions();
 
         try
         {
@@ -173,7 +170,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
             var qualityBatch = new ResolvedNearEndQuality[32];
             var linearScratch = new float[320];
 
-            long postTriggerSamples = (long)speakerOptions.WakeupPostTriggerEvidenceMs * SampleRate / 1000;
+            long postTriggerSamples = (long)speakerInternalOptions.WakeupPostTriggerEvidenceMs * SampleRate / 1000;
             long effectiveCandEnd = purpose == SpeakerVerificationPurpose.Wakeup
                 ? Math.Min(totalSamples, Math.Max(scene.CandidateEndSampleExclusive, scene.OracleSpeechEndSampleExclusive + postTriggerSamples))
                 : scene.CandidateEndSampleExclusive;
@@ -277,7 +274,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
                             delayHint = new RenderDelayHint(aecMetrics.DelayMs, aecMetrics.TimestampTicks, IsStable: false);
                     }
 
-                    bool decisionEnabled = playbackNow && processedEnd >= scene.PlaybackActiveStartSample + (long)bargeInOpts.PlaybackStartupGuardMs * SampleRate / 1000;
+                    bool decisionEnabled = playbackNow && processedEnd >= scene.PlaybackActiveStartSample + (long)bargeInOpts.StartupGuardMs * SampleRate / 1000;
                     bool echoLearning = playbackNow && (isPureEcho || processedEnd < scene.OracleSpeechOnsetSample);
                     _ = detector.Push(in duplex, delayHint, decisionEnabled, echoLearning, qualityObservationEnabled: playbackNow);
 
@@ -312,8 +309,8 @@ internal static class VoiceBoxSpeakerVerifierRunner
                     if (decisionEnabled && processedEnd >= scene.CandidateStartSample)
                     {
                         BargeInDecision dtdDec = detector.GetRecentDecision(
-                            TimeSpan.FromMilliseconds(bargeInOpts.ActiveNearEndWindowMs),
-                            VoiceAssistantBargeInOptions.NormalizeMinDurationMs(bargeInOpts.MinDurationMs),
+                            TimeSpan.FromMilliseconds(bargeInInternalOpts.ActiveNearEndWindowMs),
+                            BargeInInternalOptions.NormalizeMinDurationMs(bargeInOpts.MinDurationMs),
                             bargeInOpts.MinRms);
                         if (dtdDec.Action == BargeInAction.Interrupt)
                             dtdInterrupted = true;

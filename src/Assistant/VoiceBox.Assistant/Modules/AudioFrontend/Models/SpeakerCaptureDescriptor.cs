@@ -11,7 +11,7 @@ namespace VoiceBox.Assistant.Modules.AudioFrontend.Models;
 /// the fingerprint. <see cref="CaptureDeviceId"/> carries physical capture device identity used to
 /// gate optional channel-mean pre-warming without locking out voiceprints across mic switches.
 /// </summary>
-public sealed record SpeakerCaptureDescriptor(
+internal sealed record SpeakerCaptureDescriptor(
     string TapId,
     int SampleRate,
     int Channels,

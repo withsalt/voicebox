@@ -54,9 +54,9 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
             .UseOptions(o =>
             {
-                o.Conversation.ContinuousConversationEnabled = false;
-                o.Listening.MinDurationMs = 0;
-                o.Listening.MinRms = 0;
+                o.ContinuousConversationEnabled = false;
+                o.ListeningMinDurationMs = 0;
+                o.ListeningMinRms = 0;
             })
             .UseAudio(duplex)
             .UseVad(vad)
@@ -106,8 +106,8 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
             .UseOptions(o =>
             {
-                o.Listening.MinDurationMs = 0;
-                o.Listening.MinRms = 0;
+                o.ListeningMinDurationMs = 0;
+                o.ListeningMinRms = 0;
             })
             .UseAudio(duplex)
             .UseVad(vad)
@@ -235,8 +235,8 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
             .UseOptions(o =>
             {
-                o.Listening.MinDurationMs = 0;
-                o.Listening.MinRms = 0;
+                o.ListeningMinDurationMs = 0;
+                o.ListeningMinRms = 0;
             })
             .UseAudio(record, play)
             .UseVad(vad)

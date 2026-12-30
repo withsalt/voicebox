@@ -1,13 +1,11 @@
-using Microsoft.Extensions.Logging;
 using System.Diagnostics;
+using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 
 namespace VoiceBox.Assistant.Modules.Speaker.Diagnostics;
 
 /// <summary>
-/// Lock-free counters for the identity data plane. The snapshot is intentionally owned by the
-/// Assistant and contains no provider objects or audio buffers. It is used by diagnostics and
-/// tests to distinguish acoustic rejection from timeline, capacity, and scheduling failures.
+/// Lock-free counters and candidate transition logging for the streaming identity data plane.
 /// </summary>
 internal sealed class SpeakerVerificationDiagnostics
 {
@@ -21,10 +19,7 @@ internal sealed class SpeakerVerificationDiagnostics
     private readonly HashSet<FinalCandidateKey> _finalizedKeys = [];
     private readonly Queue<FinalCandidateKey> _finalizedOrder = [];
     private long _lastSummary;
-    private long _queueWaitTicks;
-    private long _queueWaitCount;
     private long _missingSamples;
-    private long _qualityRejected;
     private long _finalCandidates;
     private long _queries;
     private long _matches;
@@ -32,12 +27,6 @@ internal sealed class SpeakerVerificationDiagnostics
     private long _mismatches;
     private long _insufficientEvidence;
     private long _unavailable;
-    private long _cacheHits;
-    private long _cacheMisses;
-    private long _inferenceScheduled;
-    private long _prefetchScheduled;
-    private long _prefetchRejected;
-    private long _inferenceOverload;
     private long _inferenceCompleted;
     private long _inferenceLatencyTicks;
     private long _inferenceLatencyMaxTicks;
@@ -45,7 +34,6 @@ internal sealed class SpeakerVerificationDiagnostics
     private long _audioExpired;
     private long _invalidFrames;
     private long _appendedFrames;
-    private long _maxQueueDepth;
 
     public SpeakerVerificationDiagnostics(ILogger logger) => _logger = logger;
 
@@ -72,9 +60,11 @@ internal sealed class SpeakerVerificationDiagnostics
                 return;
             if (!exists && _candidates.Count >= MaxTrackedCandidates)
                 _candidates.Remove(_candidates.MinBy(pair => pair.Value.Started).Key);
-            changed = !exists || previous.Status != result.Status || previous.Reason != result.Reason ||
-                previous.PendingWindowStart != result.PendingWindowStartSample ||
-                previous.PendingWindowEnd != result.PendingWindowEndSampleExclusive;
+            changed = !exists
+                || previous.Status != result.Status
+                || previous.Reason != result.Reason
+                || previous.PendingWindowStart != result.PendingWindowStartSample
+                || previous.PendingWindowEnd != result.PendingWindowEndSampleExclusive;
             observation = (exists ? previous : new CandidateObservation(now)).Observe(in result, now);
             _candidates[query.CandidateId] = observation;
             if (result.IsFinal)
@@ -85,11 +75,9 @@ internal sealed class SpeakerVerificationDiagnostics
         {
             _logger.LogDebug(
                 "Speaker candidate: purpose={Purpose}, candidate={CandidateId}, owner={OwnerTurnId}, epoch={Epoch}, " +
-                "range=[{Start},{End}), status={Status}, reason={Reason}, observed={Observed}, matched={Matched}/{Required}, " +
-                "invalid={Invalid}, missing={Missing}, scoreZ={Score:F3}, thresholdZ={Threshold:F3}, rawCos={RawCos:F4}, " +
-                "elapsedMs={ElapsedMs:F1}, collectingMs={CollectingMs:F1}, evidenceWaitMs={EvidenceWaitMs:F1}, " +
-                "inferenceWaitMs={InferenceWaitMs:F1}, firstInferenceReadyMs={FirstInferenceReadyMs:F1}, " +
-                "inferenceElapsedMs={InferenceElapsedMs:F1}, requiredEnd={RequiredEnd}, pendingWindow=[{PendingStart},{PendingEnd}).",
+                "range=[{Start},{End}), status={Status}, reason={Reason}, scoreZ={Score:F3}, thresholdZ={Threshold:F3}, " +
+                "rawCos={RawCos:F4}, elapsedMs={ElapsedMs:F1}, collectingMs={CollectingMs:F1}, evidenceWaitMs={EvidenceWaitMs:F1}, " +
+                "inferenceWaitMs={InferenceWaitMs:F1}, requiredEnd={RequiredEnd}, pendingWindow=[{PendingStart},{PendingEnd}).",
                 query.Purpose,
                 query.CandidateId.Value,
                 query.OwnerTurnId,
@@ -98,11 +86,6 @@ internal sealed class SpeakerVerificationDiagnostics
                 query.CandidateEndSampleExclusive,
                 result.Status,
                 result.Reason,
-                result.ObservedWindows,
-                result.MatchedWindows,
-                result.RequiredMatches,
-                result.InvalidWindows,
-                result.MissingWindows,
                 result.Score,
                 result.Threshold,
                 result.RawCosineScore,
@@ -110,16 +93,14 @@ internal sealed class SpeakerVerificationDiagnostics
                 Milliseconds(observation.CollectingTicks),
                 Milliseconds(observation.EvidenceWaitTicks),
                 Milliseconds(observation.InferenceWaitTicks),
-                observation.FirstInferenceReadyAt < 0 ? -1 : Milliseconds(observation.FirstInferenceReadyAt - observation.Started),
-                observation.FirstInferenceReadyAt < 0 ? -1 : Milliseconds(now - observation.FirstInferenceReadyAt),
                 result.RequiredEvidenceEndSampleExclusive,
                 result.PendingWindowStartSample,
                 result.PendingWindowEndSampleExclusive);
         }
 
         long previousSummary = Volatile.Read(ref _lastSummary);
-        if (Stopwatch.GetElapsedTime(previousSummary, now) >= TimeSpan.FromSeconds(1) &&
-            Interlocked.CompareExchange(ref _lastSummary, now, previousSummary) == previousSummary)
+        if (Stopwatch.GetElapsedTime(previousSummary, now) >= TimeSpan.FromSeconds(1)
+            && Interlocked.CompareExchange(ref _lastSummary, now, previousSummary) == previousSummary)
         {
             LogSummary();
         }
@@ -131,31 +112,11 @@ internal sealed class SpeakerVerificationDiagnostics
             _candidates.Remove(id);
     }
 
-    private void RecordFinalCandidateOnceLocked(in SpeakerEvidenceQuery query)
-    {
-        var key = new FinalCandidateKey(query.StreamEpoch, query.CandidateId, query.Purpose);
-        if (!_finalizedKeys.Add(key))
-            return;
-
-        _finalizedOrder.Enqueue(key);
-        if (_finalizedOrder.Count > MaxTrackedCandidates)
-            _finalizedKeys.Remove(_finalizedOrder.Dequeue());
-        Interlocked.Increment(ref _finalCandidates);
-    }
-
     public void LogSummary()
     {
         if (_logger.IsEnabled(LogLevel.Trace))
             _logger.LogTrace("Speaker diagnostics: {Snapshot}", Snapshot());
     }
-
-    public void RecordQueueWait(long ticks)
-    {
-        Interlocked.Add(ref _queueWaitTicks, ticks);
-        Interlocked.Increment(ref _queueWaitCount);
-    }
-
-    public void RecordQualityRejected() => Interlocked.Increment(ref _qualityRejected);
 
     public void RecordQuery() => Interlocked.Increment(ref _queries);
 
@@ -163,45 +124,16 @@ internal sealed class SpeakerVerificationDiagnostics
     {
         switch (status)
         {
-            case SpeakerVerificationStatus.Match:
-                Interlocked.Increment(ref _matches);
-                break;
-            case SpeakerVerificationStatus.Pending:
-                Interlocked.Increment(ref _pending);
-                break;
-            case SpeakerVerificationStatus.Mismatch:
-                Interlocked.Increment(ref _mismatches);
-                break;
-            case SpeakerVerificationStatus.InsufficientEvidence:
-                Interlocked.Increment(ref _insufficientEvidence);
-                break;
-            case SpeakerVerificationStatus.Unavailable:
-                Interlocked.Increment(ref _unavailable);
-                break;
+            case SpeakerVerificationStatus.Match: Interlocked.Increment(ref _matches); break;
+            case SpeakerVerificationStatus.Pending: Interlocked.Increment(ref _pending); break;
+            case SpeakerVerificationStatus.Mismatch: Interlocked.Increment(ref _mismatches); break;
+            case SpeakerVerificationStatus.InsufficientEvidence: Interlocked.Increment(ref _insufficientEvidence); break;
+            case SpeakerVerificationStatus.Unavailable: Interlocked.Increment(ref _unavailable); break;
         }
 
-        switch (reason)
-        {
-            case SpeakerVerificationReason.AudioExpired:
-                RecordAudioExpired();
-                break;
-        }
+        if (reason == SpeakerVerificationReason.AudioExpired)
+            Interlocked.Increment(ref _audioExpired);
     }
-
-    public void RecordCacheHit() => Interlocked.Increment(ref _cacheHits);
-
-    public void RecordCacheMiss() => Interlocked.Increment(ref _cacheMisses);
-
-    public void RecordInferenceScheduled(bool prefetch)
-    {
-        Interlocked.Increment(ref _inferenceScheduled);
-        if (prefetch)
-            Interlocked.Increment(ref _prefetchScheduled);
-    }
-
-    public void RecordPrefetchRejected() => Interlocked.Increment(ref _prefetchRejected);
-
-    public void RecordInferenceOverload() => Interlocked.Increment(ref _inferenceOverload);
 
     public void RecordInferenceCompleted(long elapsedTicks)
     {
@@ -223,24 +155,9 @@ internal sealed class SpeakerVerificationDiagnostics
         Interlocked.Add(ref _missingSamples, missingSamples);
     }
 
-    public void RecordAudioExpired() => Interlocked.Increment(ref _audioExpired);
-
     public void RecordInvalidFrame() => Interlocked.Increment(ref _invalidFrames);
 
     public void RecordAppendedFrame() => Interlocked.Increment(ref _appendedFrames);
-
-    public void ObserveQueueDepth(int depth)
-    {
-        long value = Math.Max(0, depth);
-        long observed;
-        do
-        {
-            observed = Volatile.Read(ref _maxQueueDepth);
-            if (value <= observed)
-                return;
-        }
-        while (Interlocked.CompareExchange(ref _maxQueueDepth, value, observed) != observed);
-    }
 
     public SpeakerVerificationDiagnosticsSnapshot Snapshot()
         => new(
@@ -250,12 +167,6 @@ internal sealed class SpeakerVerificationDiagnostics
             Mismatches: Volatile.Read(ref _mismatches),
             InsufficientEvidence: Volatile.Read(ref _insufficientEvidence),
             Unavailable: Volatile.Read(ref _unavailable),
-            CacheHits: Volatile.Read(ref _cacheHits),
-            CacheMisses: Volatile.Read(ref _cacheMisses),
-            InferenceScheduled: Volatile.Read(ref _inferenceScheduled),
-            PrefetchScheduled: Volatile.Read(ref _prefetchScheduled),
-            PrefetchRejected: Volatile.Read(ref _prefetchRejected),
-            InferenceOverload: Volatile.Read(ref _inferenceOverload),
             InferenceCompleted: Volatile.Read(ref _inferenceCompleted),
             InferenceLatencyTicks: Volatile.Read(ref _inferenceLatencyTicks),
             InferenceLatencyMaxTicks: Volatile.Read(ref _inferenceLatencyMaxTicks),
@@ -263,11 +174,20 @@ internal sealed class SpeakerVerificationDiagnostics
             AudioExpired: Volatile.Read(ref _audioExpired),
             InvalidFrames: Volatile.Read(ref _invalidFrames),
             AppendedFrames: Volatile.Read(ref _appendedFrames),
-            MaxQueueDepth: Volatile.Read(ref _maxQueueDepth),
-            QueueWaitMilliseconds: Volatile.Read(ref _queueWaitTicks) * 1000d / Stopwatch.Frequency / Math.Max(1, Volatile.Read(ref _queueWaitCount)),
             MissingSamples: Volatile.Read(ref _missingSamples),
-            QualityRejected: Volatile.Read(ref _qualityRejected),
             FinalCandidates: Volatile.Read(ref _finalCandidates));
+
+    private void RecordFinalCandidateOnceLocked(in SpeakerEvidenceQuery query)
+    {
+        var key = new FinalCandidateKey(query.StreamEpoch, query.CandidateId, query.Purpose);
+        if (!_finalizedKeys.Add(key))
+            return;
+
+        _finalizedOrder.Enqueue(key);
+        if (_finalizedOrder.Count > MaxTrackedCandidates)
+            _finalizedKeys.Remove(_finalizedOrder.Dequeue());
+        Interlocked.Increment(ref _finalCandidates);
+    }
 
     private static double Milliseconds(long ticks) => ticks * 1000d / Stopwatch.Frequency;
 
@@ -277,7 +197,6 @@ internal sealed class SpeakerVerificationDiagnostics
         public SpeakerVerificationStatus Status { get; init; }
         public SpeakerVerificationReason Reason { get; init; }
         public bool Final { get; init; }
-        public long FirstInferenceReadyAt { get; init; } = -1;
         public long CollectingTicks { get; init; }
         public long EvidenceWaitTicks { get; init; }
         public long InferenceWaitTicks { get; init; }
@@ -293,8 +212,6 @@ internal sealed class SpeakerVerificationDiagnostics
                 Status = result.Status,
                 Reason = result.Reason,
                 Final = result.IsFinal,
-                FirstInferenceReadyAt = FirstInferenceReadyAt < 0 && result.Reason == SpeakerVerificationReason.WaitingForInference
-                    ? now : FirstInferenceReadyAt,
                 CollectingTicks = CollectingTicks + (Reason == SpeakerVerificationReason.CollectingCandidate ? elapsed : 0),
                 EvidenceWaitTicks = EvidenceWaitTicks + (Reason == SpeakerVerificationReason.WaitingForEvidence ? elapsed : 0),
                 InferenceWaitTicks = InferenceWaitTicks + (Reason == SpeakerVerificationReason.WaitingForInference ? elapsed : 0),

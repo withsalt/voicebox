@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
@@ -40,6 +41,7 @@ internal sealed class RenderReferencePipeline
     private readonly SpeechPlaybackCoordinator _playback;
     private readonly BargeInDataPlaneController _faults;
     private readonly ISpeakerVerifier? _speaker;
+    private readonly uint _speakerSampleRate;
     private readonly ResolvedNearEndQuality[]? _resolvedQualityBatch;
     private readonly float[]? _linearAecHopScratch;
     private readonly TimeProvider _timeProvider;
@@ -59,14 +61,16 @@ internal sealed class RenderReferencePipeline
         SpeechPlaybackCoordinator playback,
         BargeInDataPlaneController faults,
         ISpeakerVerifier? speaker = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        BargeInInternalOptions? internalOptions = null)
     {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _aecMetrics = aecMetrics ?? throw new ArgumentNullException(nameof(aecMetrics));
         _playbackStartupGuard = playbackStartupGuard ?? throw new ArgumentNullException(nameof(playbackStartupGuard));
         _bargeInOptions = bargeInOptions ?? throw new ArgumentNullException(nameof(bargeInOptions));
-        _bargeInMinDurationMs = VoiceAssistantBargeInOptions.NormalizeMinDurationMs(_bargeInOptions.MinDurationMs);
-        _activeNearEndWindow = TimeSpan.FromMilliseconds(_bargeInOptions.ActiveNearEndWindowMs);
+        BargeInInternalOptions tuning = internalOptions ?? new BargeInInternalOptions();
+        _bargeInMinDurationMs = BargeInInternalOptions.NormalizeMinDurationMs(_bargeInOptions.MinDurationMs);
+        _activeNearEndWindow = TimeSpan.FromMilliseconds(tuning.ActiveNearEndWindowMs);
         _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
         _nearEnd = nearEnd ?? throw new ArgumentNullException(nameof(nearEnd));
         _benchmarkProbe = benchmarkProbe;
@@ -75,6 +79,7 @@ internal sealed class RenderReferencePipeline
         _playback = playback ?? throw new ArgumentNullException(nameof(playback));
         _faults = faults ?? throw new ArgumentNullException(nameof(faults));
         _speaker = speaker;
+        _speakerSampleRate = speaker is not null && speaker.Descriptor.SampleRate > 0 ? (uint)speaker.Descriptor.SampleRate : 0u;
         _resolvedQualityBatch = speaker is not null ? new ResolvedNearEndQuality[32] : null;
         _linearAecHopScratch = speaker is not null ? new float[320] : null;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -95,67 +100,69 @@ internal sealed class RenderReferencePipeline
         ActiveNearEndProcessingState processingState = default;
         try
         {
-            if (frame.HasDiscontinuity)
-                _aecMetrics.Reset();
-            _aecMetrics.SampleIfDue(frame.TimestampTicks);
-
-            RenderDelayHint? delayHint = null;
-            if (_aecMetrics.TryGetLatest(out AcousticProcessingMetrics metrics) && metrics.TimestampTicks > 0)
-            {
-                if (metrics.HasDelayMedianMs && metrics.DelayMedianMs >= 0)
-                    delayHint = new RenderDelayHint(metrics.DelayMedianMs, metrics.TimestampTicks, IsStable: true);
-                else if (metrics.HasDelayMs && metrics.DelayMs >= 0)
-                    delayHint = new RenderDelayHint(metrics.DelayMs, metrics.TimestampTicks, IsStable: false);
-            }
-
-            startupGuardActive = _playbackStartupGuard.IsActiveAt(frame.TimestampTicks);
+            startupGuardActive = _playbackStartupGuard.IsActive;
             playbackTransportActive = _playback.IsPlaybackActive;
             processingState = _nearEnd.GetProcessingState();
-            // New candidates need an active reply to interrupt. An active capture, however, keeps
-            // its decisions running after the owner-scoped stop has already silenced the reply: the
-            // physical stop precedes the endpoint now, and the utterance still has to be followed
-            // to its end on the same acoustic authority.
-            decisionEnabled =
-                !startupGuardActive &&
-                ((playbackTransportActive && _conversation.IsSpeakingWithoutPendingCandidate) || processingState.HasActiveCapture);
-            echoLearningEnabled =
-                playbackTransportActive &&
-                !processingState.HasActiveCapture &&
-                !processingState.HasPendingCandidate;
-            bool qualityObservationEnabled = _speaker is not null && playbackTransportActive;
-            batch = _detector.Push(in frame, delayHint, decisionEnabled, echoLearningEnabled, qualityObservationEnabled);
-            if (_speaker is not null && _resolvedQualityBatch is { } qualityBatch)
+            if (playbackTransportActive)
             {
-                int resolvedCount;
-                while ((resolvedCount = _detector.DrainResolvedQualities(qualityBatch)) > 0)
-                {
-                    for (int i = 0; i < resolvedCount; i++)
-                    {
-                        ResolvedNearEndQuality resolved = qualityBatch[i];
-                        if (resolved.EndSampleExclusive <= resolved.StartSample)
-                            continue;
+                if (frame.HasDiscontinuity)
+                    _aecMetrics.Reset();
+                _aecMetrics.SampleIfDue(frame.TimestampTicks);
 
-                        _speaker.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(
-                            resolved.StreamEpoch,
-                            resolved.StartSample,
-                            resolved.EndSampleExclusive,
-                            resolved.NearEndProbability,
-                            resolved.IsNearEndSpeech,
-                            resolved.IsEchoLike));
+                RenderDelayHint? delayHint = null;
+                if (_aecMetrics.TryGetLatest(out AcousticProcessingMetrics metrics) && metrics.TimestampTicks > 0)
+                {
+                    if (metrics.HasDelayMedianMs && metrics.DelayMedianMs >= 0)
+                        delayHint = new RenderDelayHint(metrics.DelayMedianMs, metrics.TimestampTicks, IsStable: true);
+                    else if (metrics.HasDelayMs && metrics.DelayMs >= 0)
+                        delayHint = new RenderDelayHint(metrics.DelayMs, metrics.TimestampTicks, IsStable: false);
+                }
+
+                decisionEnabled = !startupGuardActive && (_conversation.IsSpeakingWithoutPendingCandidate || processingState.HasActiveCapture);
+                echoLearningEnabled = !processingState.HasActiveCapture && !processingState.HasPendingCandidate;
+                bool qualityObservationEnabled = _speaker is not null;
+                batch = _detector.Push(in frame, delayHint, decisionEnabled, echoLearningEnabled, qualityObservationEnabled);
+                if (_speaker is not null && _resolvedQualityBatch is { } qualityBatch)
+                {
+                    bool scaleQuality = _speakerSampleRate > 0u && (frame.SampleRate != _speakerSampleRate || frame.Channels != 1u);
+                    double qualityScale = scaleQuality ? (double)_speakerSampleRate / ((double)frame.SampleRate * frame.Channels) : 1.0;
+                    int resolvedCount;
+                    while ((resolvedCount = _detector.DrainResolvedQualities(qualityBatch)) > 0)
+                    {
+                        for (int i = 0; i < resolvedCount; i++)
+                        {
+                            ResolvedNearEndQuality resolved = qualityBatch[i];
+                            if (resolved.EndSampleExclusive <= resolved.StartSample)
+                                continue;
+
+                            long qStart = scaleQuality ? (long)Math.Round(resolved.StartSample * qualityScale) : resolved.StartSample;
+                            long qEnd = scaleQuality ? (long)Math.Round(resolved.EndSampleExclusive * qualityScale) : resolved.EndSampleExclusive;
+                            if (qEnd <= qStart)
+                                continue;
+
+                            _speaker.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(
+                                resolved.StreamEpoch,
+                                qStart,
+                                qEnd,
+                                resolved.NearEndProbability,
+                                resolved.IsNearEndSpeech,
+                                resolved.IsEchoLike));
+                        }
+                    }
+                }
+
+                if (_speaker is not null && _linearAecHopScratch is { } linearScratch)
+                {
+                    while (_detector.TryDequeueLinearAecHop(linearScratch, out long epoch, out long start, out long end, out bool isConverged))
+                    {
+                        if (end > start)
+                            _speaker.ObserveLinearAecAudio(epoch, start, end, linearScratch, isConverged);
                     }
                 }
             }
-
-            if (_speaker is not null && _linearAecHopScratch is { } linearScratch)
+            else
             {
-                while (_detector.TryDequeueLinearAecHop(linearScratch, out long epoch, out long start, out long end, out bool isConverged))
-                {
-                    if (playbackTransportActive && end > start)
-                    {
-                        int sampleCount = (int)Math.Min(linearScratch.Length, end - start);
-                        _speaker.ObserveLinearAecAudio(epoch, start, end, linearScratch.AsSpan(0, sampleCount), isConverged);
-                    }
-                }
+                batch = default;
             }
 
             debugLogDue = _logger.IsEnabled(LogLevel.Debug) && IsNearEndDiagnosticLogDue();
@@ -163,8 +170,7 @@ internal sealed class RenderReferencePipeline
             if (needSnapshot)
                 snapshot = _detector.GetSnapshot();
         }
-        catch (ObjectDisposedException ex) when (
-            _runtime.IsStopping)
+        catch (ObjectDisposedException ex) when (_runtime.IsStopping)
         {
             _logger.LogDebug(ex, "Ignoring render-aware DTD callback during shutdown.");
             return;
@@ -185,7 +191,8 @@ internal sealed class RenderReferencePipeline
                 batch.IsNearEndSpeech,
                 batch.AcousticPathChangeGuardActive,
                 out decisionEvaluated,
-                out decision);
+                out decision,
+                playbackTransportActive);
         }
         catch (ObjectDisposedException ex) when (_runtime.IsStopping)
         {

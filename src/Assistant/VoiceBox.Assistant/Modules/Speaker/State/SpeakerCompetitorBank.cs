@@ -1,39 +1,72 @@
+using System.Buffers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
+using VoiceBox.Assistant.Modules.Speaker.Streaming;
 
 namespace VoiceBox.Assistant.Modules.Speaker.State;
 
 /// <summary>
-/// Thread-safe rolling store of active TTS competitor embeddings learned from both pure playback
-/// render reference audio and confirmed post-AEC acoustic residual-echo intervals. Partitions
-/// capacity between dry-render and acoustic-echo prototypes so dry updates never evict real
-/// echo-path prototypes. Publishes immutable snapshots for lock-free reads during online scoring.
+/// Rolling store and tracker of active TTS competitor embeddings learned from both dry playback
+/// render reference audio and DTD-confirmed pure-echo intervals. Partitions capacity between
+/// dry-render and acoustic-echo prototypes and publishes immutable snapshots for lock-free scoring.
 /// </summary>
 internal sealed class SpeakerCompetitorBank
 {
     private const float DuplicateCosineThreshold = 0.985f;
+    private const float MaxPureEchoNearEndProbability = 0.25f;
 
-    private readonly object _lock = new();
+    private readonly object _bankLock = new();
     private readonly int _maxPrototypes;
     private readonly int _maxRenderPrototypes;
     private readonly int _maxEchoPrototypes;
     private readonly List<float[]> _renderPrototypes = [];
     private readonly List<float[]> _echoPrototypes = [];
     private long _generation;
-    private SpeakerCompetitorSnapshot _snapshot = SpeakerCompetitorSnapshot.Empty;
+    private BankSnapshot _snapshot = BankSnapshot.Empty;
 
-    public SpeakerCompetitorBank(int maxPrototypes)
+    private readonly object _trackerLock = new();
+    private readonly float[] _renderBuffer;
+    private readonly int _warmupIntervalSamples;
+    private readonly int _refreshIntervalSamples;
+    private readonly int _echoWindowSamples;
+    private readonly int _echoMaxGapSamples;
+    private readonly float _renderActiveRms;
+    private readonly bool _trackingEnabled;
+    private int _writePos;
+    private int _filled;
+    private int _samplesSinceSchedule;
+    private int _scheduledCount;
+    private long _lastRenderEpoch;
+    private long _echoEpoch;
+    private long _echoRunStart = long.MinValue;
+    private long _echoRunEnd = long.MinValue;
+    private long _lastEchoScheduledEnd = long.MinValue;
+    private int _echoScheduledCount;
+
+    public SpeakerCompetitorBank(int maxPrototypes, int sampleRate = 16000, int windowSamples = 8000, float renderActiveRms = 0.01f)
     {
         if (maxPrototypes < 0)
             throw new ArgumentOutOfRangeException(nameof(maxPrototypes));
+        if (sampleRate <= 0)
+            throw new ArgumentOutOfRangeException(nameof(sampleRate));
+
         _maxPrototypes = maxPrototypes;
         _maxEchoPrototypes = maxPrototypes >= 2 ? Math.Max(1, maxPrototypes / 2) : maxPrototypes;
         _maxRenderPrototypes = maxPrototypes >= 2 ? maxPrototypes - _maxEchoPrototypes : maxPrototypes;
+
+        int length = Math.Clamp(windowSamples, Math.Max(160, sampleRate / 2), sampleRate);
+        _renderBuffer = new float[length];
+        _warmupIntervalSamples = length;
+        _refreshIntervalSamples = Math.Max(length, sampleRate * 4);
+        _echoWindowSamples = length;
+        _echoMaxGapSamples = Math.Max(160, sampleRate / 25);
+        _renderActiveRms = Math.Max(0f, renderActiveRms);
+        _trackingEnabled = maxPrototypes > 0;
     }
 
     public int MaxPrototypes => _maxPrototypes;
 
-    public SpeakerCompetitorSnapshot Snapshot => Volatile.Read(ref _snapshot);
+    public BankSnapshot Snapshot => Volatile.Read(ref _snapshot);
 
     public bool ObservePrototype(ReadOnlySpan<float> embedding, bool isAcousticEcho = false)
     {
@@ -45,10 +78,10 @@ internal sealed class SpeakerCompetitorBank
         if (!SpeakerEmbeddingMath.TryNormalizeInPlace(normalized))
             return false;
 
-        lock (_lock)
+        lock (_bankLock)
         {
-            if ((_renderPrototypes.Count > 0 && _renderPrototypes[0].Length != normalized.Length) ||
-                (_echoPrototypes.Count > 0 && _echoPrototypes[0].Length != normalized.Length))
+            if ((_renderPrototypes.Count > 0 && _renderPrototypes[0].Length != normalized.Length)
+                || (_echoPrototypes.Count > 0 && _echoPrototypes[0].Length != normalized.Length))
             {
                 _renderPrototypes.Clear();
                 _echoPrototypes.Clear();
@@ -91,20 +124,163 @@ internal sealed class SpeakerCompetitorBank
                 return false;
 
             long nextGeneration = checked(++_generation);
-            var snapshot = new SpeakerCompetitorSnapshot(nextGeneration, centroid, combined.ToArray());
-            Volatile.Write(ref _snapshot, snapshot);
+            Volatile.Write(ref _snapshot, new BankSnapshot(nextGeneration, centroid, combined.ToArray()));
             return true;
         }
     }
 
+    public void ObserveRender(long streamEpoch, ReadOnlySpan<float> renderAudio, float renderRms, bool playbackActive, StreamingSpeakerLane lane)
+    {
+        if (!_trackingEnabled || !playbackActive || renderAudio.IsEmpty || !(renderRms >= _renderActiveRms))
+            return;
+
+        float[]? rented = null;
+        int length = 0;
+        lock (_trackerLock)
+        {
+            if (_lastRenderEpoch != streamEpoch)
+            {
+                _lastRenderEpoch = streamEpoch;
+                _writePos = 0;
+                _filled = 0;
+                _samplesSinceSchedule = 0;
+                _scheduledCount = 0;
+            }
+
+            AppendRenderLocked(renderAudio);
+            _samplesSinceSchedule = checked(_samplesSinceSchedule + renderAudio.Length);
+            int interval = _scheduledCount < 2 ? _warmupIntervalSamples : _refreshIntervalSamples;
+            if (_filled < _renderBuffer.Length || _samplesSinceSchedule < interval)
+                return;
+
+            _samplesSinceSchedule = 0;
+            length = _renderBuffer.Length;
+            rented = RentLinearCopyLocked();
+            _scheduledCount++;
+        }
+
+        if (rented is not null)
+            lane.ScheduleRenderCompetitor(streamEpoch, rented, length);
+    }
+
+    public void ObserveEchoQuality(in SpeakerNearEndFrameQuality quality, bool playbackActive, StreamingSpeakerLane lane)
+    {
+        if (!_trackingEnabled || !playbackActive || quality.StreamEpoch <= 0 || quality.EndSampleExclusive <= quality.StartSample)
+            return;
+
+        bool isPureEcho = quality.IsEchoLike
+            && !quality.IsNearEndSpeech
+            && quality.NearEndProbability >= 0f
+            && quality.NearEndProbability < MaxPureEchoNearEndProbability;
+
+        long scheduleStart = 0;
+        long scheduleEnd = 0;
+        bool shouldSchedule = false;
+        lock (_trackerLock)
+        {
+            if (_echoEpoch != quality.StreamEpoch)
+            {
+                _echoEpoch = quality.StreamEpoch;
+                _echoRunStart = long.MinValue;
+                _echoRunEnd = long.MinValue;
+                _lastEchoScheduledEnd = long.MinValue;
+                _echoScheduledCount = 0;
+            }
+
+            if (!isPureEcho)
+            {
+                _echoRunStart = long.MinValue;
+                _echoRunEnd = long.MinValue;
+                return;
+            }
+
+            if (_echoRunStart == long.MinValue || quality.StartSample > _echoRunEnd + _echoMaxGapSamples || quality.StartSample < _echoRunStart)
+            {
+                _echoRunStart = quality.StartSample;
+                _echoRunEnd = quality.EndSampleExclusive;
+            }
+            else if (quality.EndSampleExclusive > _echoRunEnd)
+            {
+                _echoRunEnd = quality.EndSampleExclusive;
+            }
+
+            if (_echoRunEnd - _echoRunStart < _echoWindowSamples)
+                return;
+
+            long minAdvance = _echoScheduledCount < 2 ? _warmupIntervalSamples : _refreshIntervalSamples;
+            if (_lastEchoScheduledEnd != long.MinValue && _echoRunEnd - _lastEchoScheduledEnd < minAdvance)
+                return;
+
+            scheduleEnd = _echoRunEnd;
+            scheduleStart = scheduleEnd - _echoWindowSamples;
+            _lastEchoScheduledEnd = scheduleEnd;
+            _echoScheduledCount++;
+            _echoRunStart = scheduleEnd;
+            shouldSchedule = true;
+        }
+
+        if (shouldSchedule)
+            lane.ScheduleEchoCompetitor(quality.StreamEpoch, scheduleStart, scheduleEnd);
+    }
+
     public void Reset()
     {
-        lock (_lock)
+        lock (_bankLock)
         {
             _renderPrototypes.Clear();
             _echoPrototypes.Clear();
             _generation = checked(_generation + 1);
-            Volatile.Write(ref _snapshot, new SpeakerCompetitorSnapshot(_generation, [], []));
+            Volatile.Write(ref _snapshot, new BankSnapshot(_generation, [], []));
         }
+
+        lock (_trackerLock)
+        {
+            _writePos = 0;
+            _filled = 0;
+            _samplesSinceSchedule = 0;
+            _scheduledCount = 0;
+            _lastRenderEpoch = 0;
+            _echoEpoch = 0;
+            _echoRunStart = long.MinValue;
+            _echoRunEnd = long.MinValue;
+            _lastEchoScheduledEnd = long.MinValue;
+            _echoScheduledCount = 0;
+        }
+    }
+
+    private void AppendRenderLocked(ReadOnlySpan<float> samples)
+    {
+        int capacity = _renderBuffer.Length;
+        if (samples.Length >= capacity)
+        {
+            samples.Slice(samples.Length - capacity).CopyTo(_renderBuffer);
+            _writePos = 0;
+            _filled = capacity;
+            return;
+        }
+
+        int first = Math.Min(samples.Length, capacity - _writePos);
+        samples.Slice(0, first).CopyTo(_renderBuffer.AsSpan(_writePos, first));
+        if (first < samples.Length)
+            samples.Slice(first).CopyTo(_renderBuffer.AsSpan(0, samples.Length - first));
+        _writePos = (_writePos + samples.Length) % capacity;
+        _filled = Math.Min(capacity, _filled + samples.Length);
+    }
+
+    private float[] RentLinearCopyLocked()
+    {
+        float[] output = ArrayPool<float>.Shared.Rent(_renderBuffer.Length);
+        int first = _renderBuffer.Length - _writePos;
+        Array.Copy(_renderBuffer, _writePos, output, 0, first);
+        if (_writePos > 0)
+            Array.Copy(_renderBuffer, 0, output, first, _writePos);
+        return output;
+    }
+
+    internal sealed record BankSnapshot(long Generation, float[] Centroid, IReadOnlyList<float[]> Prototypes)
+    {
+        public static BankSnapshot Empty { get; } = new(0, [], []);
+
+        public bool IsUsable => Centroid.Length > 0 && Prototypes.Count > 0;
     }
 }

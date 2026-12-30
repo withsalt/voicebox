@@ -8,15 +8,14 @@ using VoiceBox.Core.Services.SpeakerService;
 namespace VoiceBox.Assistant.Modules.Speaker.Profiles;
 
 /// <summary>
-/// Owner speaker profile persistence. Writes and reads strictly <c>owner-speaker-profile-v4</c>
-/// (format 8) for true causal streaming encoders with isolated DTD conditioning embedding and
-/// optional device-bound residual FBank prior. Fails closed on retired pre-v4 formats.
+/// Owner speaker profile persistence. Reads and writes strictly <c>owner-speaker-profile-v4</c>
+/// (format 8) for true causal streaming encoders with isolated DTD conditioning embedding.
+/// Preserves backups before overwriting higher-version or unreadable files.
 /// </summary>
-public static class SpeakerProfileStore
+internal static class SpeakerProfileStore
 {
     public const int CurrentFormatVersion = 8;
     public const string CurrentSchema = "owner-speaker-profile-v4";
-    public const string RetiredProcessedCaptureTap = "processed-capture-v1";
     private const int MaxProfileBytes = 512 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -31,7 +30,12 @@ public static class SpeakerProfileStore
         return Decode(ReadDocument(path), service, path);
     }
 
-    public static async Task SaveAsync(ISpeakerService service, string path, OwnerSpeakerProfile profile, CancellationToken ct = default)
+    public static async Task SaveAsync(
+        ISpeakerService service,
+        string path,
+        OwnerSpeakerProfile profile,
+        CancellationToken ct = default,
+        bool forceCorruptBackup = false)
     {
         ArgumentNullException.ThrowIfNull(service);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -44,7 +48,7 @@ public static class SpeakerProfileStore
             throw new InvalidOperationException($"Cannot resolve speaker profile directory from '{path}'.");
 
         Directory.CreateDirectory(directory);
-        PreserveUnknownHigherVersionBackup(fullPath);
+        PreserveExistingBackupIfNeeded(fullPath, forceCorruptBackup);
 
         string tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
         ProfileDocument document = Encode(profile);
@@ -95,9 +99,19 @@ public static class SpeakerProfileStore
         }
     }
 
+    /// <summary>Copies an unreadable/corrupt profile file aside to <c>.corrupt.bak</c> before overwriting.</summary>
+    public static string? PreserveCorruptBackup(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return null;
+
+        string fullPath = Path.GetFullPath(path);
+        return CopyToUniqueBackup(fullPath, "corrupt");
+    }
+
     /// <summary>
     /// Selects the exact front-end variant and verifies every bank the requested purposes need.
-    /// No nearest-variant or clean-bank fallback exists: a missing variant or bank fails closed.
+    /// Fails closed when the matching variant or any required bank is missing.
     /// </summary>
     public static OwnerSpeakerProfileVariant RequireVariant(
         OwnerSpeakerProfile profile,
@@ -148,14 +162,29 @@ public static class SpeakerProfileStore
             StepSamples: enc.StepSamples);
     }
 
-    private static string? PreserveUnknownHigherVersionBackup(string fullPath)
+    private static void PreserveExistingBackupIfNeeded(string fullPath, bool forceCorruptBackup)
     {
-        if (!TryPeekProfileVersion(fullPath, out int existingVersion, out _) || existingVersion <= CurrentFormatVersion)
-            return null;
+        if (!File.Exists(fullPath))
+            return;
+        if (!TryPeekProfileVersion(fullPath, out int existingVersion, out string? existingSchema))
+        {
+            CopyToUniqueBackup(fullPath, "corrupt");
+            return;
+        }
+        if (existingVersion > CurrentFormatVersion)
+        {
+            CopyToUniqueBackup(fullPath, $"v{existingVersion}");
+            return;
+        }
+        if (forceCorruptBackup || existingVersion != CurrentFormatVersion || !string.Equals(existingSchema, CurrentSchema, StringComparison.Ordinal))
+            CopyToUniqueBackup(fullPath, "corrupt");
+    }
 
-        string backupPath = $"{fullPath}.v{existingVersion}.bak";
+    private static string CopyToUniqueBackup(string fullPath, string label)
+    {
+        string backupPath = $"{fullPath}.{label}.bak";
         if (File.Exists(backupPath))
-            backupPath = $"{fullPath}.v{existingVersion}.{DateTimeOffset.UtcNow:yyyyMMddHHmmss}.bak";
+            backupPath = $"{fullPath}.{label}.{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}.{Guid.NewGuid().ToString("N")[..8]}.bak";
         File.Copy(fullPath, backupPath, overwrite: false);
         return backupPath;
     }
@@ -164,7 +193,6 @@ public static class SpeakerProfileStore
     {
         if (!string.Equals(profile.SpeakerId, OwnerSpeakerProfile.OwnerSpeakerId, StringComparison.Ordinal))
             throw new InvalidDataException($"Speaker profile '{path}' does not contain the owner profile.");
-
         if (service is not IStreamSpeakerService enc)
             throw new NotSupportedException($"SpeakerProfileStore requires an IStreamSpeakerService implementation, got '{service.GetType().Name}'.");
 
@@ -172,8 +200,7 @@ public static class SpeakerProfileStore
         string serviceType = service.GetType().FullName ?? service.GetType().Name;
         if (!string.Equals(provider.ServiceType, serviceType, StringComparison.Ordinal))
             throw new InvalidDataException($"Speaker profile '{path}' was created for '{provider.ServiceType}', current service is '{serviceType}'.");
-        if (HasKnownDigest(service.ModelDigest)
-            && !string.Equals(provider.ModelDigest, service.ModelDigest, StringComparison.OrdinalIgnoreCase))
+        if (HasKnownDigest(service.ModelDigest) && !string.Equals(provider.ModelDigest, service.ModelDigest, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException(
                 $"Speaker profile '{path}' model digest '{provider.ModelDigest}' does not match active service digest '{service.ModelDigest}'.");
@@ -182,7 +209,6 @@ public static class SpeakerProfileStore
             throw new InvalidDataException($"Speaker profile '{path}' sample rate {provider.SampleRate}Hz does not match {service.SampleRate}Hz.");
         if (provider.EmbeddingSize != service.EmbeddingSize)
             throw new InvalidDataException($"Speaker profile '{path}' embedding size {provider.EmbeddingSize} does not match {service.EmbeddingSize}.");
-
         if (provider.ChunkSamples <= 0 || provider.StepSamples != enc.StepSamples)
         {
             throw new InvalidDataException(
@@ -194,7 +220,6 @@ public static class SpeakerProfileStore
         if (profile.Variants.Count > OwnerSpeakerProfile.MaxVariants)
             throw new InvalidDataException($"Speaker profile '{path}' has more than {OwnerSpeakerProfile.MaxVariants} variants.");
 
-        int expectedFeatureDim = enc.FeatureDim;
         var fingerprints = new HashSet<string>(StringComparer.Ordinal);
         foreach (OwnerSpeakerProfileVariant variant in profile.Variants)
         {
@@ -206,15 +231,11 @@ public static class SpeakerProfileStore
             {
                 throw new InvalidDataException($"Speaker profile '{path}' has a variant without identity fields.");
             }
-            if (string.Equals(variant.TapId, RetiredProcessedCaptureTap, StringComparison.Ordinal))
-            {
-                throw new InvalidDataException(
-                    $"Speaker profile '{path}' uses the retired audio tap '{RetiredProcessedCaptureTap}'. Re-enroll on the identity tap.");
-            }
             if (!fingerprints.Add(variant.FrontendFingerprint))
                 throw new InvalidDataException($"Speaker profile '{path}' has duplicate variant '{variant.FrontendFingerprint}'.");
             if (variant.Banks is null || variant.Banks.Count == 0)
                 throw new InvalidDataException($"Speaker profile '{path}' variant '{variant.VariantId}' has no banks.");
+
             foreach ((SpeakerPurposeBank bankKind, SpeakerPrototypeBank bank) in variant.Banks)
             {
                 if (bank is null || bank.Centroid is null || bank.Prototypes is null)
@@ -236,10 +257,6 @@ public static class SpeakerProfileStore
 
             if (variant.ConditioningEmbedding is not null)
                 ValidateEmbedding(variant.ConditioningEmbedding, provider.EmbeddingSize, $"{path}:{variant.VariantId}:conditioningEmbedding");
-            if (variant.DeviceResidualPrior is not null)
-                ValidateFeatureVector(variant.DeviceResidualPrior, expectedFeatureDim, $"{path}:{variant.VariantId}:deviceResidualPrior");
-            if (variant.DeviceResidualFrameCount < 0)
-                throw new InvalidDataException($"Speaker profile '{path}' variant '{variant.VariantId}' has negative deviceResidualFrameCount.");
         }
     }
 
@@ -322,9 +339,6 @@ public static class SpeakerProfileStore
             float[]? conditioning = variant.ConditioningEmbedding is not null
                 ? DecodeEmbedding(variant.ConditioningEmbedding, provider.EmbeddingSize, $"{path}:{variant.VariantId}:conditioningEmbedding")
                 : null;
-            float[]? deviceResidualPrior = variant.DeviceResidualPrior is not null
-                ? DecodeFeatureVector(variant.DeviceResidualPrior, $"{path}:{variant.VariantId}:deviceResidualPrior")
-                : null;
 
             variants.Add(new OwnerSpeakerProfileVariant(
                 variant.VariantId ?? string.Empty,
@@ -341,10 +355,7 @@ public static class SpeakerProfileStore
                         variant.Quality.PairwiseMedian,
                         variant.Quality.ConfirmationMinScore,
                         variant.Quality.WithinSpeakerSpread),
-                conditioning,
-                deviceResidualPrior,
-                string.IsNullOrWhiteSpace(variant.CaptureDeviceId) ? null : variant.CaptureDeviceId,
-                variant.DeviceResidualFrameCount));
+                conditioning));
         }
 
         var profile = new OwnerSpeakerProfile(document.SpeakerId ?? string.Empty, document.CreatedAt, provider, variants.AsReadOnly());
@@ -398,9 +409,6 @@ public static class SpeakerProfileStore
                     WithinSpeakerSpread = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).WithinSpeakerSpread,
                 },
                 ConditioningEmbedding = variant.ConditioningEmbedding is { Length: > 0 } cond ? EncodeEmbedding(cond) : null,
-                DeviceResidualPrior = variant.DeviceResidualPrior is { Length: > 0 } prior ? EncodeEmbedding(prior) : null,
-                CaptureDeviceId = string.IsNullOrWhiteSpace(variant.CaptureDeviceId) ? null : variant.CaptureDeviceId,
-                DeviceResidualFrameCount = variant.DeviceResidualFrameCount,
             }).ToList(),
         };
 
@@ -447,38 +455,6 @@ public static class SpeakerProfileStore
         }
         ValidateEmbedding(embedding, embeddingSize, source);
         return embedding;
-    }
-
-    private static float[] DecodeFeatureVector(string encoded, string source)
-    {
-        byte[] bytes;
-        try { bytes = Convert.FromBase64String(encoded); }
-        catch (FormatException ex) { throw new InvalidDataException($"Speaker feature vector from '{source}' is not valid Base64.", ex); }
-        if (bytes.Length == 0 || bytes.Length % sizeof(float) != 0)
-            throw new InvalidDataException($"Speaker feature vector from '{source}' byte length {bytes.Length} is invalid.");
-
-        int length = bytes.Length / sizeof(float);
-        var values = new float[length];
-        for (int i = 0; i < length; i++)
-        {
-            int bits = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(i * sizeof(float), sizeof(float)));
-            values[i] = BitConverter.Int32BitsToSingle(bits);
-        }
-        ValidateFeatureVector(values, expectedFeatureDim: null, source);
-        return values;
-    }
-
-    private static void ValidateFeatureVector(ReadOnlySpan<float> vector, int? expectedFeatureDim, string source)
-    {
-        if (vector.IsEmpty)
-            throw new InvalidDataException($"Device residual prior from '{source}' is empty.");
-        if (expectedFeatureDim.HasValue && vector.Length != expectedFeatureDim.Value)
-            throw new InvalidDataException($"Device residual prior from '{source}' has {vector.Length} dimensions; expected {expectedFeatureDim.Value}.");
-        for (int i = 0; i < vector.Length; i++)
-        {
-            if (!float.IsFinite(vector[i]))
-                throw new InvalidDataException($"Device residual prior from '{source}' contains non-finite values.");
-        }
     }
 
     internal static void ValidateEmbedding(ReadOnlySpan<float> embedding, int embeddingSize, string source)
@@ -528,9 +504,6 @@ public static class SpeakerProfileStore
         public Dictionary<string, BankDocument>? Banks { get; set; }
         public QualityDocument? Quality { get; set; }
         public string? ConditioningEmbedding { get; set; }
-        public string? DeviceResidualPrior { get; set; }
-        public string? CaptureDeviceId { get; set; }
-        public int DeviceResidualFrameCount { get; set; }
     }
 
     private sealed class BankDocument

@@ -98,7 +98,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
         for (int i = 0; i < 20; i++)
         {
             _ = evaluator.Evaluate(window);
-            Assert.True(StreamingIntervalPooler.PoolAndProject(fake, packedH, packedW, steps, emb));
+            Assert.True(SpeakerIntervalPooler.PoolAndProject(fake, packedH, packedW, steps, emb));
         }
 
         long startTs1 = Stopwatch.GetTimestamp();
@@ -109,18 +109,18 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
 
         long startTs2 = Stopwatch.GetTimestamp();
         for (int i = 0; i < 500; i++)
-            Assert.True(StreamingIntervalPooler.PoolAndProject(fake, packedH, packedW, steps, emb));
+            Assert.True(SpeakerIntervalPooler.PoolAndProject(fake, packedH, packedW, steps, emb));
         double poolMs = Stopwatch.GetElapsedTime(startTs2).TotalMilliseconds;
 
         long allocBefore = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 50; i++)
         {
             _ = evaluator.Evaluate(window);
-            Assert.True(StreamingIntervalPooler.PoolAndProject(fake, packedH, packedW, steps, emb));
+            Assert.True(SpeakerIntervalPooler.PoolAndProject(fake, packedH, packedW, steps, emb));
         }
         long alloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
 
-        output.WriteLine($"SpeakerWindowQualityEvaluator (2k x 8000): {evalMs:F3} ms (rmsSum={rmsSum:F4}); StreamingIntervalPooler (500 x 100x256): {poolMs:F3} ms; steadyAlloc={alloc} B");
+        output.WriteLine($"SpeakerWindowQualityEvaluator (2k x 8000): {evalMs:F3} ms (rmsSum={rmsSum:F4}); SpeakerIntervalPooler (500 x 100x256): {poolMs:F3} ms; steadyAlloc={alloc} B");
         Assert.Equal(0, alloc);
     }
 
@@ -160,7 +160,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
         double meanSum = 0;
         for (int i = 0; i < 2_000; i++)
         {
-            Assert.True(cohort.TryComputeStats(test, topK, 1e-3f, out SpeakerAsNormStats stats));
+            Assert.True(cohort.TryComputeStats(test, topK, 1e-3f, out SpeakerAsNormCohort.Stats stats));
             meanSum += stats.Mean;
         }
         double perWindowMs = Stopwatch.GetElapsedTime(startTs).TotalMilliseconds / 2_000.0;
@@ -184,7 +184,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
             Assert.Equal(50, bundled.DefaultTopK);
             Assert.True(bundled.PriorMean is > 0.20f and < 0.35f, $"Unexpected WeSpeaker PriorMean={bundled.PriorMean}");
             Assert.True(bundled.PriorStd is > 0.04f and < 0.12f, $"Unexpected WeSpeaker PriorStd={bundled.PriorStd}");
-            Assert.True(bundled.TryComputeStats(test, topKOverride: 0, minStd: 1e-3f, out SpeakerAsNormStats bundledStats));
+            Assert.True(bundled.TryComputeStats(test, topKOverride: 0, minStd: 1e-3f, out SpeakerAsNormCohort.Stats bundledStats));
             Assert.True(bundledStats.IsValid);
             Assert.True(bundledStats.Mean >= bundled.PriorMean);
             Assert.True(bundledStats.Std >= bundled.PriorStd);
@@ -211,7 +211,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
             Assert.Equal(50, campBundled.DefaultTopK);
             Assert.True(campBundled.PriorMean is > 0.20f and < 0.35f, $"Unexpected CampPlus PriorMean={campBundled.PriorMean}");
             Assert.True(campBundled.PriorStd is > 0.04f and < 0.12f, $"Unexpected CampPlus PriorStd={campBundled.PriorStd}");
-            Assert.True(campBundled.TryComputeStats(campTest, topKOverride: 0, minStd: 1e-3f, out SpeakerAsNormStats campStats));
+            Assert.True(campBundled.TryComputeStats(campTest, topKOverride: 0, minStd: 1e-3f, out SpeakerAsNormCohort.Stats campStats));
             Assert.True(campStats.IsValid);
             Assert.True(campStats.Mean >= campBundled.PriorMean);
             Assert.True(campStats.Std >= campBundled.PriorStd);

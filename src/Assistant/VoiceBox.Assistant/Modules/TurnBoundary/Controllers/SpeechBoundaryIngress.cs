@@ -1,7 +1,9 @@
-using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
+using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
@@ -23,7 +25,9 @@ internal sealed class SpeechBoundaryIngress
     private readonly ITurnStateView _turnState;
     private readonly NearEndCoordinator? _nearEnd;
     private readonly VadSpeakerGate _speakerGate;
-    private readonly VoiceAssistantListeningOptions _listeningOptions;
+    private readonly PlaybackStartupGuard? _startupGuard;
+    private readonly int _listeningMinDurationMs;
+    private readonly float _listeningMinRms;
     private readonly object _lock = new();
     private readonly Queue<DeferredSpeakingAudio> _deferredSpeakingAudio = new();
     private RecognitionSession? _directSession;
@@ -44,15 +48,19 @@ internal sealed class SpeechBoundaryIngress
     public SpeechBoundaryIngress(
         ControlMailbox mailbox,
         ITurnStateView turnState,
-        VoiceAssistantListeningOptions listeningOptions,
+        int listeningMinDurationMs,
+        float listeningMinRms,
         NearEndCoordinator? nearEnd,
-        VadSpeakerGate speakerGate)
+        VadSpeakerGate speakerGate,
+        PlaybackStartupGuard? startupGuard = null)
     {
         _mailbox = mailbox ?? throw new ArgumentNullException(nameof(mailbox));
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
-        _listeningOptions = listeningOptions ?? throw new ArgumentNullException(nameof(listeningOptions));
+        _listeningMinDurationMs = listeningMinDurationMs;
+        _listeningMinRms = listeningMinRms;
         _nearEnd = nearEnd;
         _speakerGate = speakerGate ?? throw new ArgumentNullException(nameof(speakerGate));
+        _startupGuard = startupGuard;
     }
 
     public long AdmissionEpoch => Volatile.Read(ref _speechAdmissionEpoch);
@@ -107,8 +115,10 @@ internal sealed class SpeechBoundaryIngress
 
     public void OnSpeechStarted(object? sender, EventArgs e)
     {
-        AssistantState currentState = _turnState.ConversationState;
-        bool shouldProjectListening = currentState == AssistantState.Idle && _listeningOptions.MinDurationMs == 0 && _listeningOptions.MinRms == 0;
+        TurnState current = _turnState.Snapshot;
+        AssistantState currentState = current.ConversationState;
+        bool activeCapture = _nearEnd?.HasActiveCapture == true;
+        bool shouldProjectListening = false;
         long admissionEpoch;
         long utteranceId;
         bool wakeupReplayAuthorized;
@@ -127,11 +137,17 @@ internal sealed class SpeechBoundaryIngress
                 _authorizedWakeupReplayEpoch = -1;
                 _authorizedWakeupReplayThreadId = 0;
             }
+
+            shouldProjectListening = currentState == AssistantState.Idle
+                && _listeningMinDurationMs == 0
+                && _listeningMinRms == 0
+                && !activeCapture
+                && _startupGuard?.IsActive != true
+                && (current.WakeMode != AssistantWakeMode.WaitingForWakeWord || wakeupReplayAuthorized);
             if (shouldProjectListening)
                 MarkPendingSpeechStart(utteranceId);
         }
 
-        bool activeCapture = _nearEnd?.HasActiveCapture == true;
         if (currentState == AssistantState.Speaking || activeCapture)
             _nearEnd?.ObserveEndpointSpeechStarted();
 

@@ -1,4 +1,5 @@
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
@@ -134,7 +135,7 @@ public sealed class RenderAwareDelayAlignmentTests
     [Fact]
     public void AdaptiveRenderDelayTracker_RefinedEstimateSnapsOverEarlierCorrelationFallback()
     {
-        var tracker = new AdaptiveRenderDelayTracker(new VoiceAssistantRenderAlignmentOptions());
+        var tracker = new AdaptiveRenderDelayTracker(new RenderAlignmentOptions());
         var fallback = new RenderDelayEstimate(HasEstimate: true, DelaySamples: 46.0 * 16.0, Confidence: 0.85, IsRefined: false, IsCorrelationFallback: true);
         RenderAlignmentUpdate initial = tracker.Observe(samplePosition: 3200, in fallback);
         Assert.True(initial.IsAligned);
@@ -161,7 +162,7 @@ public sealed class RenderAwareDelayAlignmentTests
     [Fact]
     public void RenderAlignmentStage_DeduplicatesCachedExternalHintTimestamp()
     {
-        var alignmentOptions = new VoiceAssistantRenderAlignmentOptions();
+        var alignmentOptions = new RenderAlignmentOptions();
         var stage = new RenderAlignmentStage(TimeProvider.System, alignmentOptions.DelayHintMaxAgeMs, 480000);
         var tracker = new AdaptiveRenderDelayTracker(alignmentOptions);
         long cachedTimestamp = TimeSpan.TicksPerMillisecond * 100;
@@ -193,13 +194,10 @@ public sealed class RenderAwareDelayAlignmentTests
     public void RenderAwarePlaybackBargeInDetector_ZeroEchoHeadphoneFallback_DetectsSpeechWithoutEchoLearning()
     {
         const int hop = 320;
-        var dtdOptions = new VoiceAssistantRenderAwareDtdOptions();
-        var alignmentOptions = new VoiceAssistantRenderAlignmentOptions
-        {
-            MaxTrackedDelayMs = 100,
-        };
+        var options = new VoiceAssistantBargeInOptions();
+        var internalOptions = new BargeInInternalOptions { RenderAlignment = { MaxTrackedDelayMs = 100 } };
         using var dtd = new StubDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(dtdOptions, alignmentOptions, dtd);
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, internalOptions: internalOptions);
 
         float[] render = GenerateSpeechLikeSignal(16000 * 2, seed: 404);
         float[] nearSpeech = GenerateSpeechLikeSignal(16000 * 2, seed: 808);
@@ -250,13 +248,10 @@ public sealed class RenderAwareDelayAlignmentTests
     public void RenderAwarePlaybackBargeInDetector_UnalignedAecCancellingEcho_DoesNotFallBackToZeroDelay()
     {
         const int hop = 320;
-        var dtdOptions = new VoiceAssistantRenderAwareDtdOptions();
-        var alignmentOptions = new VoiceAssistantRenderAlignmentOptions
-        {
-            MaxTrackedDelayMs = 100,
-        };
+        var options = new VoiceAssistantBargeInOptions();
+        var internalOptions = new BargeInInternalOptions { RenderAlignment = { MaxTrackedDelayMs = 100 } };
         using var dtd = new StubDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(dtdOptions, alignmentOptions, dtd);
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, internalOptions: internalOptions);
 
         float[] render = GenerateSpeechLikeSignal(16000 * 2, seed: 505);
         float[] echoCapture = GenerateSpeechLikeSignal(16000 * 2, seed: 606);
@@ -297,7 +292,7 @@ public sealed class RenderAwareDelayAlignmentTests
     public void OnlyShortContiguousGapsReuseTheLastAlignedDelay(int gapHops, bool reuse)
     {
         using var dtd = new StubDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), dtd);
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), dtd);
         EstablishDelay(detector);
         for (int i = 0; i < gapHops; i++)
         {
@@ -330,7 +325,7 @@ public sealed class RenderAwareDelayAlignmentTests
     [InlineData(1, 1, 16000, 1, 320)]
     public void GapDelayDoesNotCrossStreamOrFormatChanges(long captureEpoch, long renderEpoch, uint sampleRate, uint channels, long captureOffset)
     {
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), new StubDtd());
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new StubDtd());
         EstablishDelay(detector);
         detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
 
@@ -353,7 +348,7 @@ public sealed class RenderAwareDelayAlignmentTests
     [Fact]
     public void EchoLearningWaitsForFreshAlignmentAfterAGap()
     {
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), new StubDtd(nearEnd: false));
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new StubDtd(nearEnd: false));
         EstablishDelay(detector);
         detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
 
@@ -384,7 +379,7 @@ public sealed class RenderAwareDelayAlignmentTests
     [Fact]
     public void TemporaryDelayExpiresAfterOneSecondAndClearsPendingSpeech()
     {
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), new StubDtd());
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new StubDtd());
         EstablishDelay(detector);
         detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
         // At 16 kHz mono, 50 hops (i = 11..60) cover the exact 1000 ms (16000-sample) holdover window with zero holdback.
@@ -403,7 +398,7 @@ public sealed class RenderAwareDelayAlignmentTests
     public void FreshAlignmentReplacesTheTemporaryDelayAndDiscardsUnverifiedDecisions()
     {
         using var dtd = new StubDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), dtd);
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), dtd);
         EstablishDelay(detector);
         detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
         for (int i = 11; i < 20; i++)
@@ -425,7 +420,7 @@ public sealed class RenderAwareDelayAlignmentTests
     [InlineData(RenderTimelineStatus.Missing)]
     public void FurtherRenderLossCannotRenewAnUnverifiedDelay(RenderTimelineStatus status)
     {
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), new StubDtd());
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new StubDtd());
         EstablishDelay(detector);
         detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
         for (int i = 11; i < 18; i++)
@@ -573,7 +568,7 @@ public sealed class RenderAwareDelayAlignmentTests
     public void ResetStreamClearsStaleExternalDelayHint()
     {
         var clock = new ManualTimeProvider();
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new(), new StubDtd(), delayEstimator: null, logger: null, timeProvider: clock);
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new StubDtd(), delayEstimator: null, logger: null, timeProvider: clock);
         var frame0 = CreateHop(0) with { TimestampTicks = clock.GetTimestamp() };
         var hint = new RenderDelayHint(40, frame0.TimestampTicks, IsStable: true);
         detector.Push(in frame0, hint, decisionEnabled: true);

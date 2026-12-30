@@ -14,9 +14,6 @@ internal sealed class PlaybackStartupGuard
 
     public int RemainingMilliseconds => GetRemainingMilliseconds();
 
-    public bool IsActiveAt(long timestampTicks)
-        => Volatile.Read(ref _suppressionUntilTicks) > (timestampTicks > 0 ? timestampTicks : _timeProvider.GetTimestamp());
-
     public void Start(int durationMs)
     {
         if (durationMs <= 0)

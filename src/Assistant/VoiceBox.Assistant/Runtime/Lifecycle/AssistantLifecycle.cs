@@ -23,7 +23,6 @@ using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Lifecycle.Models;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
-using VoiceBox.Assistant.Runtime.Telemetry;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;
@@ -164,7 +163,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
             if (runtime.BackgroundBridge is not null)
                 _ = _tasks.Track(runtime.BackgroundBridge.RunAsync(runCts.Token), "conversation.background-output", ownerTurnId: null);
             runtime.Gate.Open();
-            _logger.LogInformation(AssistantRuntimeEventIds.Started, "VoiceAssistant started.");
+            _logger.LogInformation(new EventId(1000, "Started"), "VoiceAssistant started.");
             startupCompletion.TrySetResult();
         }
         catch
@@ -245,12 +244,13 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
 
         runtime?.Mailbox.FailPendingSignals();
         Exception exception = cause
-            ?? runtime?.BargeInDataPlane.FatalFault
+            ?? failure.Cause
+            ?? (failure.Code == "VBX-CTRL-006" ? runtime?.BargeInDataPlane.FatalFault : null)
             ?? new InvalidOperationException($"{failure.Code}:{failure.Component}:{failure.MessageKey}");
         runtime?.Gate.Close();
         CancelRun();
         _logger.LogCritical(
-            AssistantRuntimeEventIds.TerminalFault,
+            new EventId(1002, "TerminalFault"),
             exception,
             "Assistant control ingress terminated ({Code}, {Component}, {MessageKey}); stopping.",
             failure.Code,
@@ -532,7 +532,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
             runtime.Events.PublishStateChanged(oldState, AssistantState.Stopped);
 
         try { await runtime.Events.DrainAsync().ConfigureAwait(false); } catch { }
-        _logger.LogInformation(AssistantRuntimeEventIds.Stopped, "VoiceAssistant stopped.");
+        _logger.LogInformation(new EventId(1001, "Stopped"), "VoiceAssistant stopped.");
         if (playbackFailure is not null)
             ExceptionDispatchInfo.Capture(playbackFailure).Throw();
     }

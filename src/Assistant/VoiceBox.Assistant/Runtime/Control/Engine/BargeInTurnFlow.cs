@@ -30,8 +30,8 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.BargeInDataPlane.ResetDecisionState();
         deps.CapturePipeline.ResetVad();
         deps.NearEnd?.ClearAudioReservoirs(turnId);
-        if (deps.Options.BargeIn.PlaybackStartupGuardMs > 0)
-            deps.StartupGuard.Start(deps.Options.BargeIn.PlaybackStartupGuardMs);
+        if (deps.Options.BargeIn.StartupGuardMs > 0 && deps.Playback.IsPlaybackActive && !deps.StartupGuard.IsActive)
+            deps.StartupGuard.Start(deps.Options.BargeIn.StartupGuardMs);
         return new ControlVerdict(Accepted: true, StateChanged: false);
     }
 
@@ -73,10 +73,11 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         BargeInDecisionDiagnostics diagnostics = DiagnosticsFromNearEndWindow(lease.Decision);
 
         deps.BenchmarkProbe?.ObserveControlTrace("near-end.confirmation.reduced", newTurnId, operationId);
-        deps.Journal.RecordConfirmed(newTurnId, in diagnostics, BargeInTriggerSource.NearEndWindow);
+        deps.BenchmarkProbe?.ObserveAcceptedBargeIn(lease.Decision);
+        deps.Journal.RecordConfirmed(newTurnId, in diagnostics);
 
         // Step 2 (EO-15): Publish Heard while TurnState is still Speaking (no StateChanged yet).
-        PublishBargeInValidation(BargeInValidationKind.Heard, reason: null, BargeInTriggerSource.NearEndWindow, diagnostics);
+        PublishBargeInValidation(BargeInValidationKind.Heard, reason: null);
 
         // Step 3: Unique physical stop — StopOwnedPlayback BEFORE CancelResponse.
         deps.BenchmarkProbe?.ObserveControlTrace("effect.stop-playback", ownerTurnId, operationId);
@@ -86,7 +87,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
 
         // Step 4 (EO-12 / EO-13): Publish Accepted strictly BEFORE StateChanged(Speaking -> Listening).
         string reason = lease.IdentityRequired ? SpeakerMatchReason : AudioConfirmedReason;
-        PublishBargeInValidation(BargeInValidationKind.Accepted, reason, BargeInTriggerSource.NearEndWindow, diagnostics);
+        PublishBargeInValidation(BargeInValidationKind.Accepted, reason);
 
         // Step 5 (EO-13): Commit new TurnState(Listening) and publish StateChanged(Speaking -> Listening).
         deps.Slots.BeginTurn(newTurnId);
@@ -130,7 +131,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         return new ControlVerdict(Accepted: true, StateChanged: true);
     }
 
-    public RecognitionSession? HandleThinkingBargeIn(SpeakingDecision decision, BargeInTriggerSource source)
+    public RecognitionSession? HandleThinkingBargeIn(SpeakingDecision decision)
     {
         TurnState current = engine.CurrentState;
         if (!TurnStateMachine.TryInterruptThinking(current, decision.InterruptedTurnId, decision.TurnId, out TurnState nextListening))
@@ -139,8 +140,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         if (deps.Logger.IsEnabled(LogLevel.Debug))
         {
             deps.Logger.LogDebug(
-                "Thinking barge-in accepted: source={Source}, turnId={TurnId}, interruptedTurnId={InterruptedTurnId}, samples={Samples}.",
-                source,
+                "Thinking barge-in accepted: turnId={TurnId}, interruptedTurnId={InterruptedTurnId}, samples={Samples}.",
                 decision.TurnId,
                 decision.InterruptedTurnId,
                 decision.CandidateSamples);
@@ -219,19 +219,12 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplayAudio, replayToken);
     }
 
-    private void PublishBargeInValidation(BargeInValidationKind kind, string? reason, BargeInTriggerSource source, in BargeInDecisionDiagnostics diagnostics)
+    private void PublishBargeInValidation(BargeInValidationKind kind, string? reason)
     {
         deps.Events.PublishBargeInValidation(new BargeInValidationEventArgs
         {
             Kind = kind,
             Reason = reason,
-            Source = source,
-            AudioFrameCount = diagnostics.FrameCount,
-            AudioAcceptedFrameCount = diagnostics.AcceptedFrameCount,
-            AudioEchoLikeFrameCount = diagnostics.EchoLikeFrameCount,
-            AudioAcceptedDurationMs = diagnostics.AcceptedDurationMs,
-            AudioScoreDurationMs = diagnostics.ScoreDurationMs,
-            AudioPeakScoreDurationMs = diagnostics.PeakScoreDurationMs,
         });
     }
 

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
@@ -141,22 +142,22 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
     private double? _heldDelaySamples;
 
     internal RenderAwarePlaybackBargeInDetector(
-        VoiceAssistantRenderAwareDtdOptions dtdOptions,
-        VoiceAssistantRenderAlignmentOptions alignmentOptions,
+        VoiceAssistantBargeInOptions bargeInOptions,
         IRenderAwareDtdService dtd,
         IRenderDelayEstimator? delayEstimator = null,
         ILogger? logger = null,
         TimeProvider? timeProvider = null,
-        bool enableLinearAecForSpeaker = false)
+        bool enableLinearAecForSpeaker = false,
+        BargeInInternalOptions? internalOptions = null)
     {
-        ArgumentNullException.ThrowIfNull(dtdOptions, "dtdOptions");
-        ArgumentNullException.ThrowIfNull(alignmentOptions, "alignmentOptions");
-        ArgumentNullException.ThrowIfNull(dtdOptions.Model, "dtdOptions.Model");
-        _dtd = dtd ?? throw new ArgumentNullException("dtd");
+        ArgumentNullException.ThrowIfNull(bargeInOptions, nameof(bargeInOptions));
+        ArgumentNullException.ThrowIfNull(bargeInOptions.DtdModel, nameof(bargeInOptions.DtdModel));
+        BargeInInternalOptions tuning = internalOptions ?? new BargeInInternalOptions();
+        RenderAlignmentOptions alignmentOptions = tuning.RenderAlignment
+            ?? throw new ArgumentNullException(nameof(tuning.RenderAlignment));
+        _dtd = dtd ?? throw new ArgumentNullException(nameof(dtd));
         if (dtd.SampleRate != 16000 || dtd.ChannelCount != 1 || dtd.HopLength != 320)
-        {
-            throw new ArgumentException("The playback DTD must use the render-aware model format.", "dtd");
-        }
+            throw new ArgumentException("The playback DTD must use the render-aware model format.", nameof(dtd));
 
         _delayEstimator = delayEstimator;
         _delayTracker = new AdaptiveRenderDelayTracker(alignmentOptions);
@@ -168,22 +169,22 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
 
         _renderBuffer = new BoundedFractionalRenderBuffer(Math.Max(val, dtd.WindowLength + 320));
         _postAecBuffer = new BoundedFractionalRenderBuffer(Math.Max(val, dtd.WindowLength + 320));
-        int capacity = Math.Max(1, (dtdOptions.DecisionHistoryMs + 19) / 20);
+        int capacity = Math.Max(1, (tuning.DecisionHistoryMs + 19) / 20);
         var speakerGate = new SpeakerConditionedGateThresholds(
-            dtdOptions.SpeakerFastConfirmThreshold,
-            dtdOptions.SpeakerFastConfirmMinHops,
-            dtdOptions.SpeakerSpeculativeDuckThreshold,
-            dtdOptions.SpeakerImpostorRejectThreshold,
-            dtdOptions.SpeakerImpostorRejectMinHops);
+            tuning.SpeakerFastConfirmThreshold,
+            tuning.SpeakerFastConfirmMinHops,
+            tuning.SpeakerSpeculativeDuckThreshold,
+            tuning.SpeakerImpostorRejectThreshold,
+            tuning.SpeakerImpostorRejectMinHops);
         _decisions = new BargeInDecisionAccumulator(capacity, speakerGate);
-        if (dtdOptions.EnableLinearAecFrontend && (dtd.SupportsSpeakerConditioning || (enableLinearAecForSpeaker && dtdOptions.EnableLinearAecForSpeakerVerification)))
+        if (tuning.EnableLinearAecFrontend && (dtd.SupportsSpeakerConditioning || (enableLinearAecForSpeaker && tuning.EnableLinearAecForSpeakerVerification)))
         {
             _linearAec = new TwoPathLinearEchoCanceller();
             _linearAecHop = new float[320];
             _linearAecQueueSamples = new float[LinearAecQueueCapacity * 320];
             _linearAecQueueMeta = new LinearAecHopMeta[LinearAecQueueCapacity];
         }
-        _evidencePolicy = new RenderAwareDtdEvidencePolicy(dtdOptions.Model.Threshold);
+        _evidencePolicy = new RenderAwareDtdEvidencePolicy(bargeInOptions.DtdModel.Threshold);
         _pendingObservations = new PendingDtdObservation[Math.Max(16, (int)Math.Ceiling((alignmentOptions.MaxTrackedDelayMs + 500) / 20.0) + 16)];
         _resolvedQualities = new ResolvedNearEndQuality[Math.Max(32, _pendingObservations.Length * 2)];
         _resampledPairHandler = OnResampledPair;
@@ -192,9 +193,9 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
         _alignmentStage = new RenderAlignmentStage(_timeProvider, alignmentOptions.DelayHintMaxAgeMs, checked((long)Math.Max(1, alignmentOptions.EstimateHoldoverMs) * 16));
         _postAecWaitSamples = checked((long)Math.Max(dtd.WindowLength + 320, (alignmentOptions.MaxTrackedDelayMs + 500) * 16));
         _unalignedSearchFloorSamples = checked((long)alignmentOptions.MaxTrackedDelayMs * 16 + 1024);
-        if (dtdOptions.AcousticPathChangeGuardMs is < 0 or > 60000)
-            throw new ArgumentOutOfRangeException(nameof(dtdOptions.AcousticPathChangeGuardMs));
-        _pathChangeGuard = new AcousticPathChangeGuard(checked((long)dtdOptions.AcousticPathChangeGuardMs * 16));
+        if (tuning.AcousticPathChangeGuardMs is < 0 or > 60000)
+            throw new ArgumentOutOfRangeException(nameof(tuning.AcousticPathChangeGuardMs));
+        _pathChangeGuard = new AcousticPathChangeGuard(checked((long)tuning.AcousticPathChangeGuardMs * 16));
     }
 
     public DtdProcessBatch Push(
@@ -312,7 +313,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
             if (window <= TimeSpan.Zero)
                 return default;
 
-            int requiredDurationMs = VoiceAssistantBargeInOptions.NormalizeMinDurationMs(minDurationMs);
+            int requiredDurationMs = BargeInInternalOptions.NormalizeMinDurationMs(minDurationMs);
             return _decisions.AggregateRecent(window.TotalMilliseconds, requiredDurationMs, minRms, BargeInDecisionParameters.Default);
         }
     }
@@ -573,7 +574,7 @@ internal sealed class RenderAwarePlaybackBargeInDetector : IPlaybackBargeInDetec
                 ? (int)Math.Round(_alignment.DelaySamples)
                 : (localEstimate.HasEstimate ? (int)Math.Round(localEstimate.DelaySamples) : null);
             _linearAec.Process(_microphoneHop, _renderHop, _linearAecHop, _previousNearEndProbability, linearDelayHint);
-            if (_pushQualityObservationEnabled && _inputSampleRate == TargetSampleRate && _inputChannels == 1)
+            if (_pushQualityObservationEnabled)
             {
                 long linearStartSource = MapTargetToSource(hopStartSample);
                 long linearEndSource = MapTargetToSource(hopStartSample + 320);

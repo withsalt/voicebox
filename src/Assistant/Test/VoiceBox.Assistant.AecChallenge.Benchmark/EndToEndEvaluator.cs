@@ -12,7 +12,7 @@ using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Diagnostics.Benchmarking.Models;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.AECService;
@@ -199,7 +199,7 @@ internal sealed class EndToEndEvaluator : IDisposable
 
         await using var _ = new AsyncCaseCleanup(_tts);
         var probe = new VoiceAssistantBenchmarkProbe();
-        probe.AttachCapturePosition(_audio);
+        probe.AttachCapturePosition(() => _audio.CurrentCaptureSamplePosition);
         VoiceAssistantOptions? assistantOptions = null;
         await using IConversationSession conversation = new ConversationBuilder(_llm).Build();
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
@@ -251,7 +251,7 @@ internal sealed class EndToEndEvaluator : IDisposable
                 nearRirSamples,
                 noiseSamples,
                 testCase.CallbackSamples,
-                assistantOptions!.BargeIn.PlaybackStartupGuardMs,
+                assistantOptions!.BargeIn.StartupGuardMs,
                 assistantOptions.BargeIn.MinDurationMs,
                 // Noise recorded in the case's own room already carries that room's acoustics;
                 // convolving it again would double-reverberate it. Only geometry-less external
@@ -346,7 +346,7 @@ internal sealed class EndToEndEvaluator : IDisposable
             }
 
             BargeInValidationEventArgs? outcome = terminal.Task.IsCompletedSuccessfully ? terminal.Task.Result : null;
-            BargeInValidationEventArgs? decision = heard ?? outcome;
+            BargeInDecision? probeDecision = probe.GetSnapshot().AcceptedDecision;
             string recognized = recognizedFromUserSpoke ?? string.Empty;
             string reference = PreparedSpeechTranscript.ResolvePreparedReference(_manifest, testCase, speech);
             (int errors, int referenceCharacters, double? cer, bool exact) =
@@ -461,13 +461,13 @@ internal sealed class EndToEndEvaluator : IDisposable
                     : null,
                 NearEndEligible = scene.NearEndEligibleOnsetSample >= 0,
                 NearEndActiveDurationMs = scene.NearEndActivity.ActiveDurationMs,
-                TriggerSource = decision?.Source.ToString(),
-                DecisionFrameCount = decision?.AudioFrameCount ?? 0,
-                DecisionAcceptedFrameCount = decision?.AudioAcceptedFrameCount ?? 0,
-                DecisionEchoLikeFrameCount = decision?.AudioEchoLikeFrameCount ?? 0,
-                DecisionAcceptedDurationMs = decision?.AudioAcceptedDurationMs ?? 0,
-                DecisionScoreDurationMs = decision?.AudioScoreDurationMs ?? 0,
-                DecisionPeakScoreDurationMs = decision?.AudioPeakScoreDurationMs ?? 0,
+                TriggerSource = heard is not null ? "NearEndWindow" : null,
+                DecisionFrameCount = probeDecision?.FrameCount ?? 0,
+                DecisionAcceptedFrameCount = probeDecision?.AcceptedFrameCount ?? 0,
+                DecisionEchoLikeFrameCount = probeDecision?.EchoLikeFrameCount ?? 0,
+                DecisionAcceptedDurationMs = probeDecision?.AcceptedDurationMs ?? 0,
+                DecisionScoreDurationMs = probeDecision?.ScoreDurationMs ?? 0,
+                DecisionPeakScoreDurationMs = probeDecision?.PeakScoreDurationMs ?? 0,
                 CharacterErrors = errors,
                 ReferenceCharacters = referenceCharacters,
                 CharacterErrorRate = cer,
@@ -509,6 +509,7 @@ internal sealed class EndToEndEvaluator : IDisposable
                 ? ex.ToString()
                 : $"{fatalFault.Component}: {fatalFault.Exception}" + $"{Environment.NewLine}Subsequent exception: {ex}";
             DumpControlTraceIfRequested(testCase, probe);
+            VoiceAssistantBenchmarkProbe.Snapshot errorSnapshot = probe.GetSnapshot();
             return new EndToEndCaseResult
             {
                 Id = testCase.Id,
@@ -541,13 +542,13 @@ internal sealed class EndToEndEvaluator : IDisposable
                 StopLatencyMs = null,
                 AudibleStopLatencyMs = null,
                 AudibleTailLatencyMs = null,
-                TriggerSource = heard?.Source.ToString(),
-                DecisionFrameCount = heard?.AudioFrameCount ?? 0,
-                DecisionAcceptedFrameCount = heard?.AudioAcceptedFrameCount ?? 0,
-                DecisionEchoLikeFrameCount = heard?.AudioEchoLikeFrameCount ?? 0,
-                DecisionAcceptedDurationMs = heard?.AudioAcceptedDurationMs ?? 0,
-                DecisionScoreDurationMs = heard?.AudioScoreDurationMs ?? 0,
-                DecisionPeakScoreDurationMs = heard?.AudioPeakScoreDurationMs ?? 0,
+                TriggerSource = heard is not null ? "NearEndWindow" : null,
+                DecisionFrameCount = errorSnapshot.AcceptedDecision?.FrameCount ?? 0,
+                DecisionAcceptedFrameCount = errorSnapshot.AcceptedDecision?.AcceptedFrameCount ?? 0,
+                DecisionEchoLikeFrameCount = errorSnapshot.AcceptedDecision?.EchoLikeFrameCount ?? 0,
+                DecisionAcceptedDurationMs = errorSnapshot.AcceptedDecision?.AcceptedDurationMs ?? 0,
+                DecisionScoreDurationMs = errorSnapshot.AcceptedDecision?.ScoreDurationMs ?? 0,
+                DecisionPeakScoreDurationMs = errorSnapshot.AcceptedDecision?.PeakScoreDurationMs ?? 0,
                 CharacterErrors = 0,
                 ReferenceCharacters = 0,
                 CharacterErrorRate = null,
@@ -612,11 +613,11 @@ internal sealed class EndToEndEvaluator : IDisposable
                 return;
             }
 
-            foreach (ControlTraceEntry entry in probe.GetControlTrace())
+            foreach (VoiceAssistantBenchmarkProbe.ControlTraceEntry entry in probe.GetControlTrace())
             {
                 Console.Error.WriteLine(
                     $"[TRACE] {testCase.Id} seq={entry.Sequence} stage={entry.Stage} " +
-                    $"capture={entry.CapturePosition} turn={entry.TurnId} op={entry.OperationId} " +
+                    $"capture={entry.CaptureSamplePosition} turn={entry.TurnId} op={entry.OperationId} " +
                     $"detail={entry.Detail ?? "-"}");
             }
         }
@@ -663,12 +664,8 @@ internal sealed class EndToEndEvaluator : IDisposable
     private void ConfigureAssistantOptions(VoiceAssistantOptions options)
     {
         options.TtsVoice = _options.TtsVoice;
-        options.BargeIn.Enable = true;
         if (_speaker is not null)
-        {
             options.Speaker.ProfilePath = _options.SpeakerProfilePath ?? options.Speaker.ProfilePath;
-            options.Speaker.Confirmation.Enable = true;
-        }
     }
 
     private static void ApplyRenderGap(PreparedEndToEndCase testCase, int frameOffset, Span<float> render)

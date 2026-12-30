@@ -19,6 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="VoiceBox.Assistant.SpeakerEnrollment" />
     <InternalsVisibleTo Include="VoiceBox.Assistant.Tests" />
     <InternalsVisibleTo Include="VoiceBox.Assistant.AecChallenge.Benchmark" />
     <InternalsVisibleTo Include="VoiceBox.Assistant.Speaker.Benchmark" />

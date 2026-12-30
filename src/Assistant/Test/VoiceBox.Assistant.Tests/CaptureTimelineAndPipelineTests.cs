@@ -282,7 +282,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
         var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, timeline: null, NullLogger.Instance);
-        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, new VoiceAssistantListeningOptions(), nearEnd: null, speakerGate);
+        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningMinDurationMs: 200, listeningMinRms: 0.02f, nearEnd: null, speakerGate);
 
         ingress.BeginWakeupReplay();
         try
@@ -419,9 +419,9 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
             .AddWakeup(wakeup)
             .UseOptions(o =>
             {
-                o.Conversation.ContinuousConversationEnabled = false;
-                o.Listening.MinDurationMs = 0;
-                o.Listening.MinRms = 0;
+                o.ContinuousConversationEnabled = false;
+                o.ListeningMinDurationMs = 0;
+                o.ListeningMinRms = 0;
             })
             .Build();
 
@@ -569,8 +569,8 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
             .AddWakeup(wakeup)
             .UseOptions(o =>
             {
-                o.Listening.MinDurationMs = 0;
-                o.Listening.MinRms = 0;
+                o.ListeningMinDurationMs = 0;
+                o.ListeningMinRms = 0;
             })
             .Build();
 

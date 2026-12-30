@@ -1,6 +1,4 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
@@ -8,31 +6,30 @@ using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;
 
-/// <summary>
-/// Stateless barge-in decision diagnostic logger.
-/// </summary>
+/// <summary>Stateless barge-in decision diagnostic logger.</summary>
 internal sealed class BargeInDecisionJournal
 {
-    private readonly VoiceAssistantListeningOptions _listeningOptions;
+    private readonly int _listeningMinDurationMs;
+    private readonly float _listeningMinRms;
     private readonly AssistantAudioFormat _audioFormat;
     private readonly ILogger _logger;
 
-    public BargeInDecisionJournal(VoiceAssistantListeningOptions listeningOptions, AssistantAudioFormat audioFormat, ILogger logger)
+    public BargeInDecisionJournal(int listeningMinDurationMs, float listeningMinRms, AssistantAudioFormat audioFormat, ILogger logger)
     {
-        _listeningOptions = listeningOptions ?? throw new ArgumentNullException(nameof(listeningOptions));
+        _listeningMinDurationMs = listeningMinDurationMs;
+        _listeningMinRms = listeningMinRms;
         _audioFormat = audioFormat ?? throw new ArgumentNullException(nameof(audioFormat));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
-    public void RecordConfirmed(long turnId, in BargeInDecisionDiagnostics diagnostics, BargeInTriggerSource source)
+    public void RecordConfirmed(long turnId, in BargeInDecisionDiagnostics diagnostics)
     {
         if (!_logger.IsEnabled(LogLevel.Debug))
             return;
 
         _logger.LogDebug(
-            "Barge-in acoustic authorization: source={Source}, turnId={TurnId}, frames={Frames}, accepted={AcceptedFrames}, echoLike={EchoLikeFrames}, "
+            "Barge-in acoustic authorization: turnId={TurnId}, frames={Frames}, accepted={AcceptedFrames}, echoLike={EchoLikeFrames}, "
             + "acceptedMs={AcceptedMs:F0}, scoreMs={ScoreMs:F0}, peakScoreMs={PeakScoreMs:F0}, reason={Reason}.",
-            source,
             turnId,
             diagnostics.FrameCount,
             diagnostics.AcceptedFrameCount,
@@ -54,8 +51,8 @@ internal sealed class BargeInDecisionJournal
             decision.DiscardedCandidateSamples,
             _audioFormat.SamplesToMilliseconds(decision.DiscardedCandidateSamples),
             decision.DiscardedCandidateRms,
-            _listeningOptions.MinDurationMs,
-            _listeningOptions.MinRms);
+            _listeningMinDurationMs,
+            _listeningMinRms);
     }
 
     public void RecordDiscardedPlaybackCandidate(SpeechEndedDecision decision, AssistantState currentState)

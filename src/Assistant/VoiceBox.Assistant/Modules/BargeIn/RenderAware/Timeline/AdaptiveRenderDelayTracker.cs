@@ -1,4 +1,4 @@
-using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.RenderAware.Timeline;
@@ -10,7 +10,7 @@ internal sealed class AdaptiveRenderDelayTracker
     private const int RequiredConsistentObservations = 3;
     private const double UnverifiedCorrectionThresholdSamples = 160;
 
-    private readonly VoiceAssistantRenderAlignmentOptions _options;
+    private readonly RenderAlignmentOptions _options;
     private readonly double _maximumDelaySamples;
     private readonly double _pathChangeSamples;
     private readonly long _minimumUpdateSamples;
@@ -29,12 +29,12 @@ internal sealed class AdaptiveRenderDelayTracker
     private DelayConsensusWindow _coarseCandidate;
     private DelayConsensusWindow _pathChangeCandidate;
 
-    public AdaptiveRenderDelayTracker(VoiceAssistantRenderAlignmentOptions options)
+    public AdaptiveRenderDelayTracker(RenderAlignmentOptions? options = null)
     {
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-        _maximumDelaySamples = (double)options.MaxTrackedDelayMs * 16.0;
-        _pathChangeSamples = (double)options.PathChangeThresholdMs * 16.0;
-        _minimumUpdateSamples = Math.Max(1L, checked((long)Math.Round((double)options.DelayUpdateIntervalMs * 16.0)));
+        _options = options ?? new RenderAlignmentOptions();
+        _maximumDelaySamples = (double)_options.MaxTrackedDelayMs * 16.0;
+        _pathChangeSamples = (double)_options.PathChangeThresholdMs * 16.0;
+        _minimumUpdateSamples = Math.Max(1L, checked((long)Math.Round((double)_options.DelayUpdateIntervalMs * 16.0)));
     }
 
     public long Generation => _generation;

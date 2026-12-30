@@ -313,8 +313,8 @@ public sealed class LifecycleAndOrderingTests
     {
         using var harness = new TestAssistantHarness(options =>
         {
-            options.Listening.MinDurationMs = 0;
-            options.Listening.MinRms = 0;
+            options.ListeningMinDurationMs = 0;
+            options.ListeningMinRms = 0;
         });
         var startEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var startGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -87,7 +87,7 @@ internal sealed class VadSpeakerGate
         if (_session is null)
             return;
 
-        SpeakerCandidateRetirement retirement;
+        SpeakerCandidateSession.Retirement retirement;
         lock (_verdictLock)
         {
             _activeGeneration = 0;
@@ -113,7 +113,13 @@ internal sealed class VadSpeakerGate
         if (_session is null || !_session.TryGetCurrentGeneration(out long generation))
             return BargeInSpeakerGateStatus.Match;
 
-        if (_timeline is null || !_timeline.TryLocate(latestAudio, out long streamEpoch, out long startSample, out long endSample))
+        if (_timeline is null)
+            return DenyUnavailable(generation, SpeakerVerificationReason.NotReady, latestAudioSamples: latestAudio.Length);
+
+        bool located = _session.TryGetSnapshot(generation, out SpeakerCandidateSession.Snapshot currentSnap) && currentSnap.HasRange
+            ? _timeline.TryLocateExpected(latestAudio, currentSnap.StreamEpoch, currentSnap.EndSampleExclusive, out long streamEpoch, out long startSample, out long endSample)
+            : _timeline.TryLocate(latestAudio, out streamEpoch, out startSample, out endSample);
+        if (!located)
             return DenyUnavailable(generation, SpeakerVerificationReason.NotReady, latestAudioSamples: latestAudio.Length);
 
         if (!_session.TryExtendContiguousRange(generation, streamEpoch, startSample, endSample, out bool rangeInvalid))
@@ -121,7 +127,7 @@ internal sealed class VadSpeakerGate
         if (rangeInvalid)
             return DenyUnavailable(generation, SpeakerVerificationReason.CandidateRangeInvalid, startSample, endSample);
 
-        if (!_session.TryEvaluate(generation, out SpeakerCandidateEvaluation evaluation))
+        if (!_session.TryEvaluate(generation, out SpeakerCandidateSession.Evaluation evaluation))
             return BargeInSpeakerGateStatus.Rejected;
 
         SpeakerVerificationResult result = evaluation.Result;
@@ -140,7 +146,7 @@ internal sealed class VadSpeakerGate
             return;
         }
 
-        if (!_session.TryEvaluate(generation, out SpeakerCandidateEvaluation evaluation))
+        if (!_session.TryEvaluate(generation, out SpeakerCandidateSession.Evaluation evaluation))
             return;
 
         if (evaluation.Result.IsFinal)
@@ -150,7 +156,7 @@ internal sealed class VadSpeakerGate
             return;
         }
 
-        if (_session.TryStartCompletionWait(generation, _lifecycle.Token, out Task<SpeakerCandidateEvaluation?> waitTask))
+        if (_session.TryStartCompletionWait(generation, _lifecycle.Token, out Task<SpeakerCandidateSession.Evaluation?> waitTask))
             _tasks.Track(ObserveCompletionWaitAsync(generation, purpose, evaluation.Query, duration, waitTask), "speaker.vad-verification", ownerTurnId: null);
     }
 
@@ -159,11 +165,11 @@ internal sealed class VadSpeakerGate
         SpeakerVerificationPurpose purpose,
         SpeakerEvidenceQuery query,
         TimeSpan duration,
-        Task<SpeakerCandidateEvaluation?> waitTask)
+        Task<SpeakerCandidateSession.Evaluation?> waitTask)
     {
         try
         {
-            SpeakerCandidateEvaluation? outcome = await waitTask.ConfigureAwait(false);
+            SpeakerCandidateSession.Evaluation? outcome = await waitTask.ConfigureAwait(false);
             if (outcome is { } final)
             {
                 SpeakerEvidenceQuery finalQuery = final.Query;

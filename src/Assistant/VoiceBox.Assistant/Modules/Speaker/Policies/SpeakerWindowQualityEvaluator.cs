@@ -10,7 +10,7 @@ namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 /// window has to be finite, loud enough and mostly speech (by the energy mask) before the provider
 /// is asked for an embedding. Eligibility is not identity: it only decides whether inference runs.
 /// </summary>
-public sealed class SpeakerWindowQualityEvaluator
+internal sealed class SpeakerWindowQualityEvaluator
 {
     public const double DefaultMinSpeechRatio = 0.5;
     public const double DefaultMaxClippingRatio = 0.002;
@@ -167,15 +167,6 @@ public sealed class SpeakerWindowQualityEvaluator
 
     /// <summary>Whether the window may be handed to the embedding model at all.</summary>
     public bool IsEligible(in SpeakerWindowQuality quality) => ClassifyIneligibility(in quality) == SpeakerVerificationReason.None;
-
-    /// <summary>Whether a single frame is loud enough to open or extend the speech gate.</summary>
-    public bool IsSpeechFrame(ReadOnlySpan<float> audio)
-    {
-        if (audio.IsEmpty)
-            return false;
-        double energy = SumFiniteSquares(audio);
-        return energy / audio.Length >= (double)_minFrameRms * _minFrameRms;
-    }
 
     private static double SumFiniteSquares(ReadOnlySpan<float> samples)
     {

@@ -14,19 +14,12 @@ internal sealed class BargeInDataPlaneController
     private readonly ControlMailbox _mailbox;
     private readonly IRuntimeLivenessView _liveness;
     private Exception? _fatalFault;
-    private int _faultEventPublished;
 
     public BargeInDataPlaneController(IPlaybackBargeInDetector? detector, ControlMailbox mailbox, IRuntimeLivenessView liveness)
     {
         _detector = detector;
         _mailbox = mailbox ?? throw new ArgumentNullException(nameof(mailbox));
         _liveness = liveness ?? throw new ArgumentNullException(nameof(liveness));
-    }
-
-    public bool TryClaim(out Exception? fatalException)
-    {
-        fatalException = Volatile.Read(ref _fatalFault);
-        return Interlocked.Exchange(ref _faultEventPublished, 1) == 0;
     }
 
     public Exception? FatalFault => Volatile.Read(ref _fatalFault);
@@ -55,6 +48,6 @@ internal sealed class BargeInDataPlaneController
         if (Interlocked.CompareExchange(ref _fatalFault, exception, null) is not null)
             return;
 
-        _mailbox.TryTerminate(new AssistantFailure("VBX-CTRL-006", "runtime", "render-aware-dtd", "playback-detector-fault"));
+        _mailbox.TryTerminate(new AssistantFailure("VBX-CTRL-006", "runtime", "render-aware-dtd", "playback-detector-fault", exception));
     }
 }

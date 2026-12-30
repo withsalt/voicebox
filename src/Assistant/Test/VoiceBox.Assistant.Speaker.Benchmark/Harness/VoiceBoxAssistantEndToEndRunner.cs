@@ -6,6 +6,7 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Composition.Builder;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
@@ -110,7 +111,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
             throw new InvalidOperationException("End-to-end Wakeup mode requires SherpaOnnxKws model files (--kws-model-dir).");
 
         var probe = new VoiceAssistantBenchmarkProbe();
-        probe.AttachCapturePosition(ingress);
+        probe.AttachCapturePosition(() => ingress.CurrentCaptureSamplePosition);
 
         IStreamSpeakerService streamingEncoder = speaker as IStreamSpeakerService
             ?? throw new NotSupportedException($"VoiceAssistant E2E requires IStreamSpeakerService (use --provider streaming), got '{speaker.GetType().Name}'.");
@@ -119,10 +120,10 @@ internal static class VoiceBoxAssistantEndToEndRunner
             && options.EnableSpeakerConditionedDtd
             && VoiceBoxSpeakerVerifierRunner.IsSpeakerConditionedDtdContractCompatible(streamingEncoder);
         VoiceAssistantSpeakerOptions speakerOpts = VoiceBoxSpeakerVerifierRunner.CreateSpeakerOptions(options, profilePath);
-        speakerOpts.Confirmation.InferenceTimeoutMs = options.InferenceTimeoutMs;
+        SpeakerInternalOptions speakerInternalOpts = VoiceBoxSpeakerVerifierRunner.CreateSpeakerInternalOptions(options);
 
         var purposes = new SpeakerPurposeSet(Wakeup: isWakeup, BargeInCommand: isBargeIn, SingleTalk: purpose == SpeakerVerificationPurpose.SingleTalk);
-        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(streamingEncoder, speakerOpts, SampleRate, 1, purposes);
+        SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(streamingEncoder, speakerOpts, SampleRate, 1, purposes, internalOptions: speakerInternalOpts);
         SpeakerAuthMetadata metadata = SpeakerAuthMetadataInspector.Inspect(
             speaker,
             policy,
@@ -131,6 +132,15 @@ internal static class VoiceBoxAssistantEndToEndRunner
             realVadEnabled: true,
             realKwsEnabled: realKwsEnabled);
 
+        var tuningOverrides = new VoiceAssistantBenchmarkProbe.BenchmarkTuningOverrides
+        {
+            WakeupThreshold = options.WakeupThresholdOverride,
+            BargeInThreshold = options.BargeInThresholdOverride,
+            SingleTalkThreshold = options.SingleTalkThresholdOverride,
+            HighConfidenceThreshold = options.HighConfidenceThresholdOverride,
+            InferenceTimeoutMs = options.InferenceTimeoutMs,
+        };
+
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
             .UseLoggerFactory(NullLoggerFactory.Instance)
             .UseOptions(o =>
@@ -138,29 +148,21 @@ internal static class VoiceBoxAssistantEndToEndRunner
                 o.MinSentenceChars = 1;
                 o.PlaybackTailBufferMs = 0;
                 o.PlaybackPrerollMs = 0;
-                o.Conversation.ContinuousConversationEnabled = !isWakeup;
-                o.Conversation.ContinuousConversationIdleTimeout = TimeSpan.FromSeconds(30);
+                o.ContinuousConversationEnabled = !isWakeup;
+                o.ContinuousConversationIdleTimeout = TimeSpan.FromSeconds(30);
                 if (isBargeIn)
                 {
-                    o.Listening.MinDurationMs = 0;
-                    o.Listening.MinRms = 0;
+                    o.ListeningMinDurationMs = 0;
+                    o.ListeningMinRms = 0;
                 }
                 o.Speaker.ProfilePath = profilePath;
-                o.Speaker.Confirmation.Enable = true;
-                o.Speaker.Confirmation.Threshold = options.ThresholdOverride;
-                o.Speaker.Confirmation.WakeupThreshold = options.WakeupThresholdOverride;
-                o.Speaker.Confirmation.BargeInThreshold = options.BargeInThresholdOverride;
-                o.Speaker.Confirmation.SingleTalkThreshold = options.SingleTalkThresholdOverride;
-                o.Speaker.Confirmation.HighConfidenceThreshold = options.HighConfidenceThresholdOverride;
-                o.Speaker.Confirmation.InferenceTimeoutMs = options.InferenceTimeoutMs;
+                if (options.ThresholdOverride is { } th)
+                    o.Speaker.Threshold = th;
                 if (options.MinimumSpeechMsOverride is > 0)
-                    o.Speaker.Confirmation.MinimumSpeechMs = options.MinimumSpeechMsOverride.Value;
+                    o.Speaker.MinimumSpeechMs = options.MinimumSpeechMsOverride.Value;
                 if (options.DisableRecentOwnerPrior)
-                    o.Speaker.Confirmation.RecentOwnerPriorMs = 0;
-                if (options.DisableSessionOwnerAdaptation)
-                    o.Speaker.Scoring.EnableSessionOwnerAdaptation = false;
-                o.Speaker.Scoring.AsNormCohortPath = options.CohortPath;
-                o.BargeIn.Enable = isBargeIn;
+                    o.Speaker.RecentOwnerPriorMs = 0;
+                o.Speaker.AsNormCohortPath = options.CohortPath;
             })
             .UseAudio(ingress)
             .UseVad(vad)
@@ -175,7 +177,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
             builder.AddBargeIn(new WebRtcAec3DelayEstimatorFactory(), b =>
             {
                 if (!wantSpeakerCondDtd)
-                    b.Dtd.Model.ModelPath = Path.Combine(AppContext.BaseDirectory, "runtimes", "models", "dtd", "render-aware", "render_aware_dtd.onnx");
+                    b.DtdModel.ModelPath = Path.Combine(AppContext.BaseDirectory, "runtimes", "models", "dtd", "render-aware", "render_aware_dtd.onnx");
             });
         }
         if (kws is not null)
@@ -204,7 +206,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
         };
 
         Exception? assistantFault = null;
-        using VoiceAssistant assistant = builder.BuildForBenchmark(clock, probe, speakerPurposesOverride: purposes);
+        using VoiceAssistant assistant = builder.BuildForBenchmark(clock, probe, speakerPurposesOverride: purposes, tuningOverrides: tuningOverrides);
         assistant.Faulted += (_, args) => Volatile.Write(ref assistantFault, args.Exception);
         assistant.WakeupDetected += (_, _) =>
         {

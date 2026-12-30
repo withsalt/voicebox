@@ -9,12 +9,6 @@ internal readonly record struct SpeakerVerificationDiagnosticsSnapshot(
     long Mismatches,
     long InsufficientEvidence,
     long Unavailable,
-    long CacheHits,
-    long CacheMisses,
-    long InferenceScheduled,
-    long PrefetchScheduled,
-    long PrefetchRejected,
-    long InferenceOverload,
     long InferenceCompleted,
     long InferenceLatencyTicks,
     long InferenceLatencyMaxTicks,
@@ -22,10 +16,7 @@ internal readonly record struct SpeakerVerificationDiagnosticsSnapshot(
     long AudioExpired,
     long InvalidFrames,
     long AppendedFrames,
-    long MaxQueueDepth,
-    double QueueWaitMilliseconds,
     long MissingSamples,
-    long QualityRejected,
     long FinalCandidates)
 {
     public double AverageInferenceMilliseconds => InferenceCompleted == 0 ? 0 : InferenceLatencyTicks * 1000d / Stopwatch.Frequency / InferenceCompleted;

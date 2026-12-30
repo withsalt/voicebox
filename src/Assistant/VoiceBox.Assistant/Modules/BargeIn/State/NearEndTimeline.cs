@@ -67,10 +67,21 @@ internal sealed class NearEndTimeline
     public bool TryLocate(ReadOnlySpan<float> audio, out long streamEpoch, out long startSample, out long endSample)
         => _reservoir.TryLocate(audio, out streamEpoch, out startSample, out endSample);
 
+    public bool TryLocateExpected(
+        ReadOnlySpan<float> audio,
+        long expectedStreamEpoch,
+        long expectedStartSample,
+        out long streamEpoch,
+        out long startSample,
+        out long endSample)
+        => _reservoir.TryLocateExpected(audio, expectedStreamEpoch, expectedStartSample, out streamEpoch, out startSample, out endSample);
+
     public bool TryLocateEndpointCandidate(ReadOnlySpan<float> audio, out long streamEpoch, out long startSample, out long endSample)
     {
         CandidateLocationAttempted = true;
-        return _reservoir.TryLocate(audio, out streamEpoch, out startSample, out endSample);
+        return CandidateLocated
+            ? _reservoir.TryLocateExpected(audio, CandidateStreamEpoch, CandidateEndSample, out streamEpoch, out startSample, out endSample)
+            : _reservoir.TryLocate(audio, out streamEpoch, out startSample, out endSample);
     }
 
     public bool TryGetBounds(out long streamEpoch, out long retainedStartSample, out long endSample)

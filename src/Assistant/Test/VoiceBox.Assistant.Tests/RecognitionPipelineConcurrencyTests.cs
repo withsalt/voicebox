@@ -432,8 +432,8 @@ public sealed class RecognitionPipelineConcurrencyTests
     {
         using var harness = new TestAssistantHarness(options =>
         {
-            options.Listening.MinDurationMs = 100;
-            options.Listening.MinRms = 0.05f;
+            options.ListeningMinDurationMs = 100;
+            options.ListeningMinRms = 0.05f;
         });
         harness.Asr.ResultText = "候选合并无损";
 
@@ -468,12 +468,7 @@ public sealed class RecognitionPipelineConcurrencyTests
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
         var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, timeline: null, NullLogger.Instance);
-        var listeningOptions = new VoiceAssistantListeningOptions
-        {
-            MinDurationMs = 0,
-            MinRms = 0,
-        };
-        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningOptions, nearEnd: null, speakerGate);
+        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningMinDurationMs: 0, listeningMinRms: 0f, nearEnd: null, speakerGate);
 
         using var provider = new ControlledAsrService();
         var session1 = new RecognitionSession(turnId: 1, operationId: 1);
@@ -518,12 +513,7 @@ public sealed class RecognitionPipelineConcurrencyTests
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
         var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, timeline: null, NullLogger.Instance);
-        var listeningOptions = new VoiceAssistantListeningOptions
-        {
-            MinDurationMs = 0,
-            MinRms = 0,
-        };
-        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningOptions, nearEnd: null, speakerGate);
+        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningMinDurationMs: 0, listeningMinRms: 0f, nearEnd: null, speakerGate);
 
         // 1. Concurrent immediate consumer must never leave HasPendingListeningProjection stuck true (BUG-014).
         int settledCount = 0;
@@ -556,7 +546,7 @@ public sealed class RecognitionPipelineConcurrencyTests
 
         // 2. Back-to-back utterances in one admission epoch settle individually by utteranceId (fresh mailbox without consumer).
         using var manualMailbox = new ControlMailbox();
-        var manualIngress = new SpeechBoundaryIngress(manualMailbox, stateStore, listeningOptions, nearEnd: null, speakerGate);
+        var manualIngress = new SpeechBoundaryIngress(manualMailbox, stateStore, listeningMinDurationMs: 0, listeningMinRms: 0f, nearEnd: null, speakerGate);
         manualIngress.OnSpeechStarted(this, EventArgs.Empty);
         manualIngress.OnSpeechStarted(this, EventArgs.Empty);
         Assert.True(manualMailbox.TryReadCriticalForTest(out ControlMessage first));

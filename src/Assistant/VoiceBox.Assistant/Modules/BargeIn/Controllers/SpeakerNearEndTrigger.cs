@@ -84,7 +84,7 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
 
             Debug.Assert(!_coordinator.IsStateLockHeld);
             Task? update = _session.Verifier.EvidenceChanged;
-            if (!_session.TryEvaluate(generation, out SpeakerCandidateEvaluation evaluation))
+            if (!_session.TryEvaluate(generation, out SpeakerCandidateSession.Evaluation evaluation))
                 return;
             if (evaluation.Result.IsFinal)
             {
@@ -93,7 +93,8 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
             }
             else
             {
-                if (!decision.HasSpeakerConditioning || decision.SpeakerTier != SpeakerConditionedDtdTier.RejectImpostor)
+                if (!decision.HasSpeakerConditioning
+                    || decision.SpeakerTier is SpeakerConditionedDtdTier.SpeculativeDuck or SpeakerConditionedDtdTier.FastConfirm)
                     ApplySpeculativeDucking(generation, in frame, in decision);
                 else
                     RestoreDucking();
@@ -247,18 +248,18 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
             return;
 
         Debug.Assert(!_coordinator.IsStateLockHeld);
-        if (!_session.TryStartStreamingWait(generation, update, remaining, CancellationToken.None, out Task<SpeakerCandidateEvaluation?> waitTask))
+        if (!_session.TryStartStreamingWait(generation, update, remaining, _coordinator.StoppingToken, out Task<SpeakerCandidateSession.Evaluation?> waitTask))
             return;
 
         Task observeTask = ObserveStreamingWaitAsync(generation, waitTask);
         _taskTracker?.Track(observeTask, "active-near-end.speaker-wait", ownerTurnId);
     }
 
-    private async Task ObserveStreamingWaitAsync(long generation, Task<SpeakerCandidateEvaluation?> waitTask)
+    private async Task ObserveStreamingWaitAsync(long generation, Task<SpeakerCandidateSession.Evaluation?> waitTask)
     {
         try
         {
-            SpeakerCandidateEvaluation? outcome = await waitTask.ConfigureAwait(false);
+            SpeakerCandidateSession.Evaluation? outcome = await waitTask.ConfigureAwait(false);
             if (outcome is { } final)
             {
                 SpeakerVerificationResult result = final.Result;

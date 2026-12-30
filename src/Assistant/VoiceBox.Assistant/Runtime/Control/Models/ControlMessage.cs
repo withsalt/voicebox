@@ -21,7 +21,6 @@ internal readonly record struct ControlMessage
         bool flag2 = false,
         string? text = null,
         object? payload = null,
-        AssistantFailure failure = default,
         AssistantWakeMode fromWakeMode = AssistantWakeMode.Disabled,
         AssistantWakeMode toWakeMode = AssistantWakeMode.Disabled)
     {
@@ -34,7 +33,6 @@ internal readonly record struct ControlMessage
         Flag2 = flag2;
         Text = text;
         Payload = payload;
-        Failure = failure;
         FromWakeMode = fromWakeMode;
         ToWakeMode = toWakeMode;
     }
@@ -48,7 +46,7 @@ internal readonly record struct ControlMessage
     public bool Flag2 { get; }
     public string? Text { get; }
     public object? Payload { get; }
-    public AssistantFailure Failure { get; }
+    public AssistantFailure Failure => Payload is AssistantFailure failure ? failure : default;
     public AssistantWakeMode FromWakeMode { get; }
     public AssistantWakeMode ToWakeMode { get; }
 
@@ -95,7 +93,7 @@ internal readonly record struct ControlMessage
         => new(ControlMessageKind.RecognitionCompleted, turnId: turnId, operationId: operationId, durationTicks: speechDuration.Ticks, text: text);
 
     public static ControlMessage RecognitionFailed(long turnId, long operationId, AssistantFailure failure)
-        => new(ControlMessageKind.RecognitionFailed, turnId: turnId, operationId: operationId, failure: failure);
+        => new(ControlMessageKind.RecognitionFailed, turnId: turnId, operationId: operationId, payload: failure);
 
     public static ControlMessage BackgroundResponseStarted(long turnId, long operationId)
         => new(ControlMessageKind.BackgroundResponseStarted, turnId: turnId, operationId: operationId);
@@ -110,7 +108,7 @@ internal readonly record struct ControlMessage
         => new(ControlMessageKind.PlaybackCompleted, turnId: turnId, operationId: operationId, durationTicks: elapsed.Ticks, text: text);
 
     public static ControlMessage ResponseTerminated(long turnId, long operationId, bool isFailure, AssistantFailure failure = default)
-        => new(ControlMessageKind.ResponseTerminated, turnId: turnId, operationId: operationId, flag: isFailure, failure: failure);
+        => new(ControlMessageKind.ResponseTerminated, turnId: turnId, operationId: operationId, flag: isFailure, payload: failure == default ? null : failure);
 
     public static ControlMessage TurnCompleted(long turnId, bool endConversationRequested)
         => new(ControlMessageKind.TurnCompleted, turnId: turnId, flag: endConversationRequested);

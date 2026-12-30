@@ -9,7 +9,6 @@ internal enum SpeakerVerificationReason
     AudioExpired,
     CandidateRangeInvalid,
     MissingPurposeBank,
-    InferenceOverload,
     InferenceTimeout,
     ProviderError,
     InvalidEmbedding,
@@ -17,7 +16,6 @@ internal enum SpeakerVerificationReason
     LowEnergy,
     Clipping,
     DcOffset,
-    RuntimeStopping,
     NotReady,
     CollectingCandidate,
     WaitingForEvidence,
@@ -29,7 +27,6 @@ internal enum SpeakerVerificationReason
     MajorityMatch,
     MajorityMismatch,
     CompactedUtteranceMatch,
-    AggregatedMatch,
     EchoDominatedMismatch,
     SpeakerConditionedDtdFastConfirm,
 }

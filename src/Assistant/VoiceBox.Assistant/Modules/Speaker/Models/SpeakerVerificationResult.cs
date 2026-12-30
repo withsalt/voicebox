@@ -19,7 +19,6 @@ internal readonly record struct SpeakerVerificationResult(
     bool HighConfidenceMatch = false,
     int AmbiguousWindows = 0,
     int RejectedWindows = 0,
-    int InvalidWindows = 0,
     bool UsedStrongUpstreamEvidence = false,
     bool UsedRecentOwnerPrior = false,
     long RequiredEvidenceEndSampleExclusive = 0,
@@ -29,8 +28,6 @@ internal readonly record struct SpeakerVerificationResult(
     SpeakerCandidateId CandidateId = default,
     long PendingWindowStartSample = -1,
     long PendingWindowEndSampleExclusive = -1,
-    int MissingWindows = 0,
-    long LatestEvaluatedWindowStartSample = -1,
     float LogLikelihoodRatio = 0f,
     float CompetitorScore = float.NaN,
     float OrthogonalOwnerScore = float.NaN,
@@ -50,15 +47,9 @@ internal readonly record struct SpeakerVerificationResult(
         float threshold,
         in SpeakerEvidenceQuery query,
         SpeakerVerificationReason reason,
-        int observedWindows = 0,
-        int matchedWindows = 0,
-        int requiredMatches = 0,
-        int ambiguousWindows = 0,
-        int rejectedWindows = 0,
-        int invalidWindows = 0,
         long requiredEvidenceEndSampleExclusive = 0,
-        int missingWindows = 0,
-        long latestEvaluatedWindowStartSample = -1)
+        long pendingWindowStartSample = -1,
+        long pendingWindowEndSampleExclusive = -1)
         => new(
             SpeakerVerificationStatus.Pending,
             0,
@@ -67,26 +58,16 @@ internal readonly record struct SpeakerVerificationResult(
             query.CandidateStartSample,
             query.CandidateEndSampleExclusive,
             reason,
-            observedWindows,
-            matchedWindows,
-            requiredMatches,
-            AmbiguousWindows: ambiguousWindows,
-            RejectedWindows: rejectedWindows,
-            InvalidWindows: invalidWindows,
             RequiredEvidenceEndSampleExclusive: requiredEvidenceEndSampleExclusive,
             CandidateId: query.CandidateId,
-            MissingWindows: missingWindows,
-            LatestEvaluatedWindowStartSample: latestEvaluatedWindowStartSample);
+            PendingWindowStartSample: pendingWindowStartSample,
+            PendingWindowEndSampleExclusive: pendingWindowEndSampleExclusive);
 
     public static SpeakerVerificationResult Unavailable(
         float threshold,
         in SpeakerEvidenceQuery query,
         SpeakerVerificationReason reason,
-        int requiredMatches = 0,
-        int invalidWindows = 0,
-        int missingWindows = 0,
-        long requiredEvidenceEndSampleExclusive = 0,
-        long latestEvaluatedWindowStartSample = -1)
+        int requiredMatches = 0)
         => new(
             SpeakerVerificationStatus.Unavailable,
             0,
@@ -96,48 +77,5 @@ internal readonly record struct SpeakerVerificationResult(
             query.CandidateEndSampleExclusive,
             reason,
             RequiredMatches: requiredMatches,
-            InvalidWindows: invalidWindows,
-            RequiredEvidenceEndSampleExclusive: requiredEvidenceEndSampleExclusive,
-            CandidateId: query.CandidateId,
-            MissingWindows: missingWindows,
-            LatestEvaluatedWindowStartSample: latestEvaluatedWindowStartSample);
-
-    public static SpeakerVerificationResult InsufficientEvidence(
-        float threshold,
-        in SpeakerEvidenceQuery query,
-        SpeakerVerificationReason reason,
-        int observedWindows = 0,
-        int matchedWindows = 0,
-        int requiredMatches = 0,
-        int ambiguousWindows = 0,
-        int rejectedWindows = 0,
-        int invalidWindows = 0,
-        long requiredEvidenceEndSampleExclusive = 0,
-        int missingWindows = 0,
-        float score = 0,
-        float centroidScore = 0,
-        float bestPrototypeScore = 0,
-        float top2MeanScore = 0,
-        long latestEvaluatedWindowStartSample = -1)
-        => new(
-            SpeakerVerificationStatus.InsufficientEvidence,
-            score,
-            threshold,
-            query.StreamEpoch,
-            query.CandidateStartSample,
-            query.CandidateEndSampleExclusive,
-            reason,
-            observedWindows,
-            matchedWindows,
-            requiredMatches,
-            AmbiguousWindows: ambiguousWindows,
-            RejectedWindows: rejectedWindows,
-            InvalidWindows: invalidWindows,
-            RequiredEvidenceEndSampleExclusive: requiredEvidenceEndSampleExclusive,
-            CentroidScore: centroidScore,
-            BestPrototypeScore: bestPrototypeScore,
-            Top2MeanScore: top2MeanScore,
-            CandidateId: query.CandidateId,
-            MissingWindows: missingWindows,
-            LatestEvaluatedWindowStartSample: latestEvaluatedWindowStartSample);
+            CandidateId: query.CandidateId);
 }

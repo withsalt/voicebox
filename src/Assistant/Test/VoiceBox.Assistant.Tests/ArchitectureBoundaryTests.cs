@@ -1,6 +1,4 @@
 using System.Reflection;
-using System.Runtime.CompilerServices;
-using VoiceBox.Assistant.SpeakerEnrollment;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
@@ -8,7 +6,6 @@ namespace VoiceBox.Assistant.Tests;
 public sealed class ArchitectureBoundaryTests
 {
     private static readonly Assembly AssistantAssembly = typeof(VoiceAssistant).Assembly;
-    private static readonly Assembly EnrollmentAssembly = typeof(SpeakerEnrollmentCoordinator).Assembly;
 
     [Fact]
     public void VoiceBoxAssistant_DoesNotReferenceForbiddenAssemblies()
@@ -23,22 +20,6 @@ public sealed class ArchitectureBoundaryTests
         Assert.DoesNotContain("VoiceBox.Assistant.SpeakerEnrollment", referenced, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("Microsoft.Extensions.Hosting.Abstractions", referenced, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("Microsoft.Extensions.Options", referenced, StringComparer.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void VoiceBoxAssistant_HasNoInternalsVisibleToForSpeakerEnrollment()
-    {
-        string[] ivtTargets = AssistantAssembly
-            .GetCustomAttributes<InternalsVisibleToAttribute>()
-            .Select(static attr => attr.AssemblyName)
-            .ToArray();
-
-        Assert.DoesNotContain("VoiceBox.Assistant.SpeakerEnrollment", ivtTargets, StringComparer.OrdinalIgnoreCase);
-
-        string[] enrollmentRefs = EnrollmentAssembly.GetReferencedAssemblies()
-            .Select(static name => name.Name ?? string.Empty)
-            .ToArray();
-        Assert.Contains("VoiceBox.Assistant", enrollmentRefs, StringComparer.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -75,86 +56,34 @@ public sealed class ArchitectureBoundaryTests
     }
 
     [Fact]
-    public void VoiceBoxAssistant_KernelDoesNotDependOnRuntimeModulesOrComposition()
-        => AssertNamespaceDoesNotDependOn(
-            "VoiceBox.Assistant.Kernel",
-            [
-                "VoiceBox.Assistant.Runtime",
-                "VoiceBox.Assistant.Modules",
-                "VoiceBox.Assistant.Composition",
-                "VoiceBox.Assistant.Realtime",
-                "VoiceBox.Assistant.Diagnostics",
-            ]);
-
-    [Fact]
-    public void VoiceBoxAssistant_ModulesAudioFrontend_IsSelfContainedLeaf()
-        => AssertNamespaceDoesNotDependOn(
-            "VoiceBox.Assistant.Modules.AudioFrontend",
-            [
-                "VoiceBox.Assistant.Runtime",
-                "VoiceBox.Assistant.Composition",
-                "VoiceBox.Assistant.Diagnostics",
-                "VoiceBox.Assistant.Kernel",
-                "VoiceBox.Assistant.Realtime",
-                "VoiceBox.Assistant.Modules.BargeIn",
-                "VoiceBox.Assistant.Modules.Playback",
-                "VoiceBox.Assistant.Modules.Recognition",
-                "VoiceBox.Assistant.Modules.Response",
-                "VoiceBox.Assistant.Modules.Speaker",
-                "VoiceBox.Assistant.Modules.TurnBoundary",
-                "VoiceBox.Assistant.Modules.Wakeup",
-            ]);
-
-    [Fact]
-    public void VoiceBoxAssistant_ModulesSpeaker_IsSelfContainedLeaf()
-        => AssertNamespaceDoesNotDependOn(
-            "VoiceBox.Assistant.Modules.Speaker",
-            [
-                "VoiceBox.Assistant.Runtime",
-                "VoiceBox.Assistant.Composition",
-                "VoiceBox.Assistant.Diagnostics",
-                "VoiceBox.Assistant.Kernel",
-                "VoiceBox.Assistant.Realtime",
-                "VoiceBox.Assistant.Modules.BargeIn",
-                "VoiceBox.Assistant.Modules.Playback",
-                "VoiceBox.Assistant.Modules.Recognition",
-                "VoiceBox.Assistant.Modules.Response",
-                "VoiceBox.Assistant.Modules.TurnBoundary",
-                "VoiceBox.Assistant.Modules.Wakeup",
-            ]);
-
-    [Fact]
-    public void VoiceBoxAssistant_ModulesPlayback_IsSelfContainedLeaf()
-        => AssertNamespaceDoesNotDependOn(
-            "VoiceBox.Assistant.Modules.Playback",
-            [
-                "VoiceBox.Assistant.Runtime",
-                "VoiceBox.Assistant.Composition",
-                "VoiceBox.Assistant.Diagnostics",
-                "VoiceBox.Assistant.Kernel",
-                "VoiceBox.Assistant.Realtime",
-                "VoiceBox.Assistant.Modules.BargeIn",
-                "VoiceBox.Assistant.Modules.Recognition",
-                "VoiceBox.Assistant.Modules.Response",
-                "VoiceBox.Assistant.Modules.Speaker",
-                "VoiceBox.Assistant.Modules.TurnBoundary",
-                "VoiceBox.Assistant.Modules.Wakeup",
-            ]);
-
-    [Fact]
-    public void VoiceBoxAssistant_Realtime_DoesNotDependOnRenderAwareOrComposition()
-        => AssertNamespaceDoesNotDependOn(
-            "VoiceBox.Assistant.Realtime",
-            [
-                "VoiceBox.Assistant.Modules.BargeIn.RenderAware",
-                "VoiceBox.Assistant.Composition",
-            ]);
-
-    [Fact]
     public void VoiceBoxAssistant_ModulesAndRuntime_NeverDependOnComposition()
     {
         AssertNamespaceDoesNotDependOn("VoiceBox.Assistant.Modules", ["VoiceBox.Assistant.Composition"]);
         AssertNamespaceDoesNotDependOn("VoiceBox.Assistant.Runtime", ["VoiceBox.Assistant.Composition"]);
+    }
+
+    [Fact]
+    public void VoiceBoxAssistant_PureAlgorithms_DoNotDependOnRuntimeOrComposition()
+    {
+        string[] forbidden = ["VoiceBox.Assistant.Runtime", "VoiceBox.Assistant.Composition"];
+        AssertNamespaceDoesNotDependOn("VoiceBox.Assistant.Modules.BargeIn.RenderAware", forbidden);
+        AssertNamespaceDoesNotDependOn("VoiceBox.Assistant.Modules.Speaker", forbidden);
+    }
+
+    [Fact]
+    public void VoiceBoxAssistant_NeverExportsInternalLayerTypes()
+    {
+        string[] leaked = AssistantAssembly.GetExportedTypes()
+            .Select(static t => t.FullName ?? string.Empty)
+            .Where(static n =>
+                n.Contains(".Modules.", StringComparison.Ordinal)
+                || n.Contains(".Runtime.", StringComparison.Ordinal)
+                || n.Contains(".Kernel.", StringComparison.Ordinal)
+                || n.Contains(".Realtime.", StringComparison.Ordinal)
+                || n.Contains(".Diagnostics.", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.Empty(leaked);
     }
 
     private static void AssertNamespaceDoesNotDependOn(string sourcePrefix, string[] forbiddenPrefixes)

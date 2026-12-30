@@ -10,7 +10,6 @@ using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Diagnostics.Benchmarking.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.AECService;
@@ -99,10 +98,11 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
         try
         {
             var probe = new VoiceAssistantBenchmarkProbe();
-            probe.AttachCapturePosition(_audio);
+            probe.AttachCapturePosition(() => _audio.CurrentCaptureSamplePosition);
             await using IConversationSession conversation = new ConversationBuilder(_llm).Build();
             VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
                 .UseOptions(ConfigureAssistantOptions)
+                .UseInternalOptions(i => i.BargeIn.ActiveNearEndWindowMs = _options.ActiveNearEndWindowMs)
                 .UseAudio(_audio)
                 .UseVad(_vad)
                 .UseAsr(_asr)
@@ -161,20 +161,8 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
                     _audio.FlushCaptureProcessorDelay();
                 }
 
-                VoiceAssistantBenchmarkSnapshot snapshot = probe.GetSnapshot();
-                BargeInDecision decision = snapshot.Decision;
-                if (heard is not null)
-                {
-                    decision = decision with
-                    {
-                        FrameCount = heard.AudioFrameCount,
-                        AcceptedFrameCount = heard.AudioAcceptedFrameCount,
-                        EchoLikeFrameCount = heard.AudioEchoLikeFrameCount,
-                        AcceptedDurationMs = heard.AudioAcceptedDurationMs,
-                        ScoreDurationMs = heard.AudioScoreDurationMs,
-                        PeakScoreDurationMs = heard.AudioPeakScoreDurationMs,
-                    };
-                }
+                VoiceAssistantBenchmarkProbe.Snapshot snapshot = probe.GetSnapshot();
+                BargeInDecision decision = snapshot.AcceptedDecision ?? snapshot.Decision;
 
                 bool gradeablePositive = testCase.ExpectedNearEnd && (!oracle.Available || oracle.Eligible);
                 bool earlyFalseTrigger =
@@ -305,7 +293,7 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
 
             void OnBargeInValidation(object? sender, BargeInValidationEventArgs args)
             {
-                if (args.Kind != BargeInValidationKind.Heard || args.Source != BargeInTriggerSource.NearEndWindow)
+                if (args.Kind != BargeInValidationKind.Heard)
                 {
                     return;
                 }
@@ -342,12 +330,11 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
         options.MinSentenceChars = 1;
         options.PlaybackTailBufferMs = 0;
         options.PlaybackPrerollMs = 0;
-        options.BargeIn.PlaybackStartupGuardMs = _options.PlaybackStartupGuardMs;
-        options.BargeIn.ActiveNearEndWindowMs = _options.ActiveNearEndWindowMs;
+        options.BargeIn.StartupGuardMs = _options.PlaybackStartupGuardMs;
         options.BargeIn.MinDurationMs = _options.MinDurationMs;
         options.BargeIn.MinRms = _options.MinRms;
-        options.Listening.MinDurationMs = 0;
-        options.Listening.MinRms = 0;
+        options.ListeningMinDurationMs = 0;
+        options.ListeningMinRms = 0;
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken)
@@ -397,7 +384,7 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
         if (heardPublished)
             return false;
 
-        VoiceAssistantBenchmarkSnapshot snapshot = probe.GetSnapshot();
+        VoiceAssistantBenchmarkProbe.Snapshot snapshot = probe.GetSnapshot();
         return !probe.InterruptionAdmissionsSettled || snapshot.Coordinator.ConfirmationPending || snapshot.Coordinator.ActiveTurnId != 0;
     }
 

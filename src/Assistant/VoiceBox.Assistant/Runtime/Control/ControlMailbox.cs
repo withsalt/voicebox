@@ -1,4 +1,3 @@
-using VoiceBox.Assistant.Diagnostics.Benchmarking.Contracts;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.Recognition.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
@@ -8,16 +7,16 @@ namespace VoiceBox.Assistant.Runtime.Control;
 
 /// <summary>
 /// Dual-lane control mailbox with a single synchronization gate and a dedicated OS consumer thread:
-/// - Critical lane (audio callbacks): bounded ring queue (capacity 8, 0-allocation steady state); overflow triggers VBX-CTRL-001.
+/// - Critical lane (audio callbacks): bounded ring queue (capacity 64, 0-allocation steady state); overflow triggers VBX-CTRL-001.
 /// - Normal lane (async completions and shutdown ingress barrier): bounded completion slots (capacity 24) with per-message verdict receipts.
 /// Keeping one dedicated OS thread shields real-time barge-in dispatch from ThreadPool starvation while keeping synchronization minimal.
 /// </summary>
-internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IRecognitionSignalPublisher, IDisposable
+internal sealed class ControlMailbox : IRecognitionSignalPublisher, IDisposable
 {
-    public const int CriticalCapacity = 8;
+    public const int CriticalCapacity = 64;
     public const int CompletionCapacity = 24;
 
-    private const int CriticalBatchLimit = 8;
+    private const int CriticalBatchLimit = 16;
     private const string ConsumerThreadName = "voicebox-assistant-control-loop";
 
     private readonly object _gate = new();
@@ -551,7 +550,7 @@ internal sealed class ControlMailbox : IInterruptionAdmissionProgressView, IReco
             if (_disposed)
                 return false;
 
-            var failure = new AssistantFailure("VBX-CTRL-010", "handler", "ControlMailbox", exception.GetType().Name);
+            var failure = new AssistantFailure("VBX-CTRL-010", "handler", "ControlMailbox", exception.GetType().Name, exception);
             _terminalFault ??= failure;
             Volatile.Write(ref _acceptingSignals, 0);
             _terminalConsumed = true;

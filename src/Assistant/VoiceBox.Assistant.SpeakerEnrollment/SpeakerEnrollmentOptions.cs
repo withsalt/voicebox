@@ -1,3 +1,5 @@
+using VoiceBox.Assistant.Modules.Speaker.Models;
+
 namespace VoiceBox.Assistant.SpeakerEnrollment;
 
 public sealed class SpeakerEnrollmentOptions
@@ -11,24 +13,8 @@ public sealed class SpeakerEnrollmentOptions
     /// <summary>Independent wakeup-phrase segments to populate the wakeupPhrase secondary bank; 0 disables, or &gt;= 2 to enable. Default 3.</summary>
     public int WakeupPhraseSegmentCount { get; set; } = 3;
 
-    /// <summary>Owner speech per wakeup-phrase segment (fits one natural wakeup call and >= 1 WeSpeaker 495ms window). Default 0.55s.</summary>
+    /// <summary>Owner speech per wakeup-phrase segment. Default 0.55s.</summary>
     public TimeSpan WakeupPhraseSpeech { get; set; } = TimeSpan.FromMilliseconds(550);
-
-    /// <summary>
-    /// Controlled A/B switch: when true, starts clean enrollment with <see cref="AdaptiveCleanInitialSegments"/> segments
-    /// and automatically supplements up to <see cref="CleanSegmentCount"/> only when spread/agreement/confirmation is marginal.
-    /// Default false (keeps full 5-segment baseline).
-    /// </summary>
-    public bool EnableAdaptiveCleanSupplement { get; set; }
-
-    /// <summary>Initial clean segments recorded before checking adaptive early completion. Default 3.</summary>
-    public int AdaptiveCleanInitialSegments { get; set; } = 3;
-
-    /// <summary>Minimum pairwise P10 required to complete clean enrollment early under adaptive supplement mode. Default 0.60.</summary>
-    public double MinAdaptiveCleanPairwiseP10 { get; set; } = 0.60;
-
-    /// <summary>Maximum within-speaker spread allowed to complete clean enrollment early under adaptive supplement mode. Default 0.30.</summary>
-    public double MaxAdaptiveCleanSpread { get; set; } = 0.30;
 
     /// <summary>Whether to record an extra independent double-talk confirmation segment in addition to the clean confirmation. Default false.</summary>
     public bool ConfirmDoubleTalkBank { get; set; }
@@ -81,7 +67,7 @@ public sealed class SpeakerEnrollmentOptions
     /// <summary>Minimum median cosine similarity between a segment's own windows. Default 0.3.</summary>
     public double MinWithinSegmentSimilarity { get; set; } = 0.3;
 
-    /// <summary>Minimum inter-segment agreement / LOOCV similarity for enrollment outlier screening (decoupled from online match threshold). Default 0.40.</summary>
+    /// <summary>Minimum inter-segment agreement / LOOCV similarity for enrollment outlier screening. Default 0.40.</summary>
     public double MinSegmentAgreement { get; set; } = 0.40;
 
     /// <summary>Minimum cosine similarity between double-talk and clean bank centroids when double-talk is not separately confirmed. Default 0.35.</summary>
@@ -100,4 +86,44 @@ public sealed class SpeakerEnrollmentOptions
 
     /// <summary>AEC convergence period counted from actual detected render activity; early user speech opens collection immediately. Default 600ms.</summary>
     public TimeSpan DoubleTalkAecConvergenceDelay { get; set; } = TimeSpan.FromMilliseconds(600);
+
+    internal void Validate(string paramName = "enrollmentOptions")
+    {
+        if (CleanSegmentCount < 1)
+            throw new ArgumentException("CleanSegmentCount must be >= 1.", paramName);
+        if (DoubleTalkSegmentCount < 0)
+            throw new ArgumentException("DoubleTalkSegmentCount must be >= 0.", paramName);
+        if (WakeupPhraseSegmentCount != 0 && WakeupPhraseSegmentCount < SpeakerPrototypeBank.MinPrototypes)
+            throw new ArgumentException($"WakeupPhraseSegmentCount must be 0 or >= {SpeakerPrototypeBank.MinPrototypes}.", paramName);
+        if (WakeupPhraseSpeech <= TimeSpan.Zero || SegmentSpeech <= TimeSpan.Zero || ConfirmationSpeech <= TimeSpan.Zero)
+            throw new ArgumentException("SegmentSpeech, WakeupPhraseSpeech, and ConfirmationSpeech must be > 0.", paramName);
+        if (SegmentTimeout < SegmentSpeech || SegmentTimeout < ConfirmationSpeech || SegmentTimeout < WakeupPhraseSpeech)
+            throw new ArgumentException("SegmentTimeout must be >= SegmentSpeech, WakeupPhraseSpeech, and ConfirmationSpeech.", paramName);
+        if (MaxAttemptsPerSegment < 1)
+            throw new ArgumentException("MaxAttemptsPerSegment must be >= 1.", paramName);
+        if (MaxTargetedSupplementsPerStage < 0)
+            throw new ArgumentException("MaxTargetedSupplementsPerStage must be >= 0.", paramName);
+        if (MinCleanSegmentsRetained < SpeakerPrototypeBank.MinPrototypes || MinCleanSegmentsRetained > CleanSegmentCount)
+            throw new ArgumentException($"MinCleanSegmentsRetained must be within [{SpeakerPrototypeBank.MinPrototypes}, CleanSegmentCount].", paramName);
+        if (DoubleTalkSegmentCount > 0 && (MinDoubleTalkSegmentsRetained < SpeakerPrototypeBank.MinPrototypes || MinDoubleTalkSegmentsRetained > DoubleTalkSegmentCount))
+            throw new ArgumentException($"MinDoubleTalkSegmentsRetained must be within [{SpeakerPrototypeBank.MinPrototypes}, DoubleTalkSegmentCount].", paramName);
+        if (MaxPrototypesPerBank < MinPrototypesPerBank || MinPrototypesPerBank < SpeakerPrototypeBank.MinPrototypes || MaxPrototypesPerBank > SpeakerPrototypeBank.MaxPrototypes)
+            throw new ArgumentException("Prototype counts must satisfy 2 <= Min <= Max <= 8.", paramName);
+        if (!float.IsFinite(MinimumRms) || MinimumRms < 0f || !float.IsFinite(RenderActiveRms) || RenderActiveRms < 0f)
+            throw new ArgumentException("MinimumRms and RenderActiveRms must be finite and >= 0.", paramName);
+        if (!double.IsFinite(MaxClippingRatio) || MaxClippingRatio is < 0 or > 1 || !double.IsFinite(MaxDcOffset) || MaxDcOffset < 0)
+            throw new ArgumentException("MaxClippingRatio must be in [0, 1] and MaxDcOffset >= 0.", paramName);
+        if (!double.IsFinite(MinSpeechRatio) || MinSpeechRatio is < 0 or > 1 || !double.IsFinite(MinRenderActiveRatio) || MinRenderActiveRatio is < 0 or > 1)
+            throw new ArgumentException("MinSpeechRatio and MinRenderActiveRatio must be within [0, 1].", paramName);
+        if (MaxBridgeSilence < TimeSpan.Zero || DoubleTalkRenderStartTimeout < TimeSpan.Zero || DoubleTalkAecConvergenceDelay < TimeSpan.Zero)
+            throw new ArgumentException("Durations must be >= 0.", paramName);
+        if (!double.IsFinite(MinCleanSnrDb) || MinNoiseFloorFrames < 1)
+            throw new ArgumentException("MinCleanSnrDb must be finite and MinNoiseFloorFrames >= 1.", paramName);
+        if (!double.IsFinite(MinWithinSegmentSimilarity) || MinWithinSegmentSimilarity is < -1 or > 1
+            || !double.IsFinite(MinSegmentAgreement) || MinSegmentAgreement is < -1 or > 1
+            || !double.IsFinite(MinCrossBankSimilarity) || MinCrossBankSimilarity is < -1 or > 1)
+            throw new ArgumentException("Similarity thresholds must be finite and within [-1, 1].", paramName);
+        if (!double.IsFinite(OutlierMadMultiplier) || OutlierMadMultiplier < 0 || !double.IsFinite(OutlierMadFloor) || OutlierMadFloor < 0)
+            throw new ArgumentException("OutlierMadMultiplier and OutlierMadFloor must be finite and >= 0.", paramName);
+    }
 }

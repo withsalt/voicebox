@@ -1,5 +1,5 @@
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
-using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Speaker.Controllers;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Models;
 
@@ -9,7 +9,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.Models;
 /// lock-free so continuations or timer callbacks can never inline onto a lock-holding thread.
 /// </summary>
 internal readonly record struct NearEndCleanupIntents(
-    SpeakerCandidateRetirement SpeakerRetirement,
+    SpeakerCandidateSession.Retirement SpeakerRetirement,
     ITimer? PendingTimerToDispose,
     PlaybackDuckingPolicy.Command PlaybackRestore)
 {

@@ -1,11 +1,10 @@
-using VoiceBox.Assistant.Diagnostics.Benchmarking.Contracts;
 using VoiceBox.Core.Services.AECService;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 
-internal sealed class BenchmarkDuplexIngress : IAudioDuplexService, ICapturePositionView
+internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
 {
     private readonly IAcousticEchoCancellationService _aecService;
     private readonly TimeProvider _timeProvider;

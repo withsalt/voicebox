@@ -7,10 +7,8 @@ namespace VoiceBox.Assistant.SpeakerEnrollment;
 /// <summary>
 /// Collects one enrollment segment from the identity tap by buffering contiguous PCM keyed by
 /// <see cref="CaptureRange"/> and aligning frame-level VAD <c>OnProbability</c> observations
-/// onto exact sample offsets. Pre-speech silence is excluded from speech runs, brief intra-word
-/// dips keep continuous PCM without splicing, longer pauses split into independent runs, and
-/// double-talk segments time convergence from actual render activity without turning early user
-/// speech into pure-echo baseline.
+/// onto exact sample offsets. Retryable capture failures (discontinuity, missing double-talk render)
+/// complete normally with <see cref="Capture.FailureReason"/> instead of throwing exceptions.
 /// </summary>
 internal sealed class SpeakerEnrollmentSegmentCollector
 {
@@ -24,7 +22,7 @@ internal sealed class SpeakerEnrollmentSegmentCollector
     private readonly List<float[]> _completedRuns = [];
     private readonly List<float> _nonSpeechFrameRms = [];
 
-    private TaskCompletionSource<SpeakerEnrollmentSegmentCapture>? _completion;
+    private TaskCompletionSource<Capture>? _completion;
     private long _attemptSequence;
     private long _activeAttemptId;
     private CaptureRange? _previousRange;
@@ -55,29 +53,17 @@ internal sealed class SpeakerEnrollmentSegmentCollector
 
     public event Action<int, int>? Progress;
 
-    public bool IsActive
-    {
-        get { lock (_lock) return _completion is not null; }
-    }
+    public bool IsActive { get { lock (_lock) return _completion is not null; } }
+    public long ActiveAttemptId { get { lock (_lock) return _activeAttemptId; } }
 
-    public long ActiveAttemptId
-    {
-        get { lock (_lock) return _activeAttemptId; }
-    }
-
-    public Task<SpeakerEnrollmentSegmentCapture> Begin(int requiredSpeechSamples, out long attemptId)
+    public Task<Capture> Begin(int requiredSpeechSamples, out long attemptId)
         => Begin(requiredSpeechSamples, requireRenderActive: false, renderStartTimeoutSamples: 0, convergenceSamples: 0, out attemptId);
 
-    public Task<SpeakerEnrollmentSegmentCapture> Begin(
-        int requiredSpeechSamples,
-        bool requireRenderActive,
-        int renderStartTimeoutSamples,
-        int convergenceSamples,
-        out long attemptId)
+    public Task<Capture> Begin(int requiredSpeechSamples, bool requireRenderActive, int renderStartTimeoutSamples, int convergenceSamples, out long attemptId)
     {
         if (requiredSpeechSamples <= 0)
             throw new ArgumentOutOfRangeException(nameof(requiredSpeechSamples));
-        var completion = new TaskCompletionSource<SpeakerEnrollmentSegmentCapture>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion = new TaskCompletionSource<Capture>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_lock)
         {
             ResetLocked();
@@ -94,11 +80,10 @@ internal sealed class SpeakerEnrollmentSegmentCollector
         return completion.Task;
     }
 
-    /// <summary>Ends the attempt and returns any partial speech collected so far.</summary>
-    public SpeakerEnrollmentSegmentCapture? End()
+    public Capture? End()
     {
-        TaskCompletionSource<SpeakerEnrollmentSegmentCapture>? completion;
-        SpeakerEnrollmentSegmentCapture? partial;
+        TaskCompletionSource<Capture>? completion;
+        Capture? partial;
         lock (_lock)
         {
             completion = _completion;
@@ -112,7 +97,7 @@ internal sealed class SpeakerEnrollmentSegmentCollector
 
     public void Fail(Exception exception)
     {
-        TaskCompletionSource<SpeakerEnrollmentSegmentCapture>? completion;
+        TaskCompletionSource<Capture>? completion;
         lock (_lock)
         {
             completion = _completion;
@@ -121,15 +106,10 @@ internal sealed class SpeakerEnrollmentSegmentCollector
         completion?.TrySetException(exception);
     }
 
-    /// <summary>
-    /// Buffers one identity-tap PCM frame and validates timeline contiguity and double-talk render
-    /// onset. Returns false when the attempt is inactive or fails due to a discontinuity or missing
-    /// double-talk render.
-    /// </summary>
     public bool TryAcceptIdentityFrame(long attemptId, in SpeakerCaptureFrame frame, bool renderActive, out bool timelineGap)
     {
-        TaskCompletionSource<SpeakerEnrollmentSegmentCapture>? failedCompletion = null;
-        Exception? failure = null;
+        TaskCompletionSource<Capture>? failedCompletion = null;
+        SpeakerEnrollmentReasonCode failureReason = SpeakerEnrollmentReasonCode.None;
         timelineGap = false;
         lock (_lock)
         {
@@ -142,9 +122,7 @@ internal sealed class SpeakerEnrollmentSegmentCollector
                 failedCompletion = _completion;
                 ResetLocked();
                 timelineGap = true;
-                failure = new SpeakerEnrollmentSegmentException(
-                    SpeakerEnrollmentReasonCode.TimelineGap,
-                    "Speaker enrollment capture timeline was interrupted; the current segment is retried.");
+                failureReason = SpeakerEnrollmentReasonCode.TimelineGap;
             }
             else
             {
@@ -170,9 +148,7 @@ internal sealed class SpeakerEnrollmentSegmentCollector
                         {
                             failedCompletion = _completion;
                             ResetLocked();
-                            failure = new SpeakerEnrollmentSegmentException(
-                                SpeakerEnrollmentReasonCode.NoRenderDuringDoubleTalk,
-                                "Double-talk calibration playback did not become active in time.");
+                            failureReason = SpeakerEnrollmentReasonCode.NoRenderDuringDoubleTalk;
                         }
                     }
                 }
@@ -187,22 +163,17 @@ internal sealed class SpeakerEnrollmentSegmentCollector
             }
         }
 
-        if (failedCompletion is not null && failure is not null)
-            failedCompletion.TrySetException(failure);
+        if (failedCompletion is not null)
+            failedCompletion.TrySetResult(Capture.Failed(failureReason));
         return false;
     }
 
-    /// <summary>
-    /// Aligns one frame-level VAD probability observation onto the buffered identity-tap PCM.
-    /// Non-speech frames outside an open run update the background noise floor without polluting
-    /// speech runs; speech frames extend or open contiguous runs without cross-pause splicing.
-    /// </summary>
     public void OnProbability(long attemptId, VadProbabilityEventArgs args)
     {
         ArgumentNullException.ThrowIfNull(args);
 
-        TaskCompletionSource<SpeakerEnrollmentSegmentCapture>? completion = null;
-        SpeakerEnrollmentSegmentCapture? completed = null;
+        TaskCompletionSource<Capture>? completion = null;
+        Capture? completed = null;
         int collected = 0;
         int required = 0;
         bool report = false;
@@ -244,8 +215,6 @@ internal sealed class SpeakerEnrollmentSegmentCollector
                 if (!_firstRenderActiveSample.HasValue)
                     return;
 
-                // Never record early user speech during AEC convergence into the pure-echo baseline:
-                // if near-end speech arrives while render is already active, open speech collection immediately.
                 if (!_doubleTalkCollectionOpen)
                 {
                     if (args.IsSpeech && renderOverlap > 0)
@@ -383,11 +352,11 @@ internal sealed class SpeakerEnrollmentSegmentCollector
         _completedRuns.Add(run);
     }
 
-    private SpeakerEnrollmentSegmentCapture SnapshotLocked()
+    private Capture SnapshotLocked()
     {
         FinalizeOpenRunLocked();
         double noiseFloorRms = SpeakerEnrollmentQualityEvaluator.Median(_nonSpeechFrameRms);
-        return new SpeakerEnrollmentSegmentCapture(
+        return new Capture(
             _completedRuns.ToArray(),
             _collectedSpeechSamples,
             _pcmBuffer.Count,
@@ -419,5 +388,28 @@ internal sealed class SpeakerEnrollmentSegmentCollector
         _firstRenderActiveSample = null;
         _samplesBeforeRenderActive = 0;
         _doubleTalkCollectionOpen = false;
+    }
+
+    internal sealed record Capture(
+        IReadOnlyList<float[]> SpeechRuns,
+        int VadSpeechSamples,
+        int TotalCapturedSamples,
+        int SpeechSamplesWithRender,
+        double NoiseFloorRms,
+        int NonSpeechFrameCount,
+        SpeakerEnrollmentReasonCode FailureReason = SpeakerEnrollmentReasonCode.None)
+    {
+        public int TotalRunSamples
+        {
+            get
+            {
+                int sum = 0;
+                for (int i = 0; i < SpeechRuns.Count; i++)
+                    sum += SpeechRuns[i].Length;
+                return sum;
+            }
+        }
+
+        public static Capture Failed(SpeakerEnrollmentReasonCode reason) => new([], 0, 0, 0, 0, 0, reason);
     }
 }

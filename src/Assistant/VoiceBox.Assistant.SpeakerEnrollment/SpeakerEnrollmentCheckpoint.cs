@@ -6,9 +6,9 @@ namespace VoiceBox.Assistant.SpeakerEnrollment;
 /// </summary>
 internal sealed class SpeakerEnrollmentCheckpoint
 {
-    public List<SpeakerEnrollmentSegmentEmbedding> Clean { get; } = [];
-    public List<SpeakerEnrollmentSegmentEmbedding> WakeupPhrase { get; } = [];
-    public List<SpeakerEnrollmentSegmentEmbedding> DoubleTalk { get; } = [];
+    public List<SpeakerProfileBuilder.SegmentEmbedding> Clean { get; } = [];
+    public List<SpeakerProfileBuilder.SegmentEmbedding> WakeupPhrase { get; } = [];
+    public List<SpeakerProfileBuilder.SegmentEmbedding> DoubleTalk { get; } = [];
     public SpeakerEnrollmentStage NextStage { get; set; } = SpeakerEnrollmentStage.CleanEnrollment;
     public int NextIndex { get; set; }
     public int RetriedSegments { get; set; }
@@ -19,37 +19,19 @@ internal sealed class SpeakerEnrollmentCheckpoint
 
     public SpeakerEnrollmentResumeInfo ToResumeInfo() => new(NextStage, NextIndex, Clean.Count, DoubleTalk.Count, CleanConfirmationPassed, WakeupPhrase.Count);
 
-    public void ResetCleanForRebuild()
-    {
-        Clean.Clear();
-        CleanConfirmationPassed = false;
-        CleanConfirmationScore = 0;
-    }
-
-    public void ResetDoubleTalkForRebuild()
-    {
-        DoubleTalk.Clear();
-        DoubleTalkConfirmationPassed = false;
-        DoubleTalkConfirmationScore = 0;
-    }
-
-    /// <summary>
-    /// Removes only the specified outlier segments (purging all of their window embeddings and
-    /// speech runs) and invalidates confirmation for that bank while preserving retained segments.
-    /// </summary>
-    public int RemoveSegments(SpeakerEnrollmentCondition condition, IReadOnlyCollection<SpeakerEnrollmentSegmentEmbedding> outliers)
+    public int RemoveSegments(SpeakerEnrollmentCondition condition, IReadOnlyCollection<SpeakerProfileBuilder.SegmentEmbedding> outliers)
     {
         ArgumentNullException.ThrowIfNull(outliers);
         if (outliers.Count == 0)
             return 0;
 
-        List<SpeakerEnrollmentSegmentEmbedding> list = condition switch
+        List<SpeakerProfileBuilder.SegmentEmbedding> list = condition switch
         {
             SpeakerEnrollmentCondition.Clean => Clean,
             SpeakerEnrollmentCondition.WakeupPhrase => WakeupPhrase,
             _ => DoubleTalk,
         };
-        var toRemove = new HashSet<SpeakerEnrollmentSegmentEmbedding>(outliers, ReferenceEqualityComparer.Instance);
+        var toRemove = new HashSet<SpeakerProfileBuilder.SegmentEmbedding>(outliers, ReferenceEqualityComparer.Instance);
         int removed = list.RemoveAll(s => toRemove.Contains(s));
         if (removed > 0)
         {

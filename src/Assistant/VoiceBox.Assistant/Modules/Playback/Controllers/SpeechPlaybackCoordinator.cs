@@ -39,6 +39,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
     private SpeechPlaybackRequest? _active;
     private TaskCompletionSource? _activeStopCompletion;
     private long _lastStoppedOwnerTurnId;
+    private int _activeUnownedPlayback;
     private bool _started;
     private bool _stopping;
     private bool _disposed;
@@ -83,6 +84,9 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
     }
 
     public bool IsPlaybackActive => _audioOutput.IsPlaying || _audioOutput.CurrentQueueSize > 0;
+
+    /// <summary>True while an unowned host speech request (<c>OwnerTurnId == null</c>) is active.</summary>
+    public bool IsUnownedPlaybackActive => Volatile.Read(ref _activeUnownedPlayback) != 0;
 
     /// <summary>The turn owning the active request, or null when none (or the active request is host speech).</summary>
     public long? ActiveOwnerTurnId
@@ -338,6 +342,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             {
                 _started = false;
                 _active = null;
+                Volatile.Write(ref _activeUnownedPlayback, 0);
                 _worker = null;
                 _runCancellation?.Dispose();
                 _runCancellation = null;
@@ -376,7 +381,9 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             _onSpeechScheduled,
             _resampleScratch,
             request,
-            _timeProvider);
+            _timeProvider,
+            _startupGuard,
+            _options.BargeIn.StartupGuardMs);
         try
         {
             return await pump.RunAsync(request.Text, cancellationToken).ConfigureAwait(false);
@@ -406,7 +413,11 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
                     continue;
 
                 lock (_gate)
+                {
                     _active = request;
+                    if (request.OwnerTurnId is null)
+                        Volatile.Write(ref _activeUnownedPlayback, 1);
+                }
 
                 string? result = null;
                 Exception? failure = null;
@@ -505,7 +516,11 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         lock (_gate)
         {
             if (ReferenceEquals(_active, request))
+            {
                 _active = null;
+                if (request.OwnerTurnId is null)
+                    Volatile.Write(ref _activeUnownedPlayback, 0);
+            }
             restoreGain = request.RestoreGain;
             request.RestoreGain = null;
             request.CloseWrites();

@@ -41,11 +41,13 @@ internal sealed class TtsPlaybackPump
         Action<long, string>? onSpeechScheduled,
         float[]? scratchBuffer = null,
         SpeechPlaybackRequest? request = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        PlaybackStartupGuard? startupGuard = null,
+        int startupGuardMs = 0)
     {
         _tts = tts ?? throw new ArgumentNullException(nameof(tts));
         _ttsOptions = ttsOptions;
-        _playbackWriter = new BoundedPlaybackWriter(playback, logger, ownerTurnId, onPlaybackStarted, request, timeProvider);
+        _playbackWriter = new BoundedPlaybackWriter(playback, logger, ownerTurnId, onPlaybackStarted, request, timeProvider, startupGuard, startupGuardMs);
         _drainWaiter = new PlaybackDrainWaiter(playback, logger, tailBufferMs, timeProvider);
         _minSentenceChars = minSentenceChars;
         _prerollMs = prerollMs;
@@ -97,14 +99,14 @@ internal sealed class TtsPlaybackPump
                 if (!string.IsNullOrEmpty(delta.Text))
                 {
                     visible.Append(delta.Text);
-
                     await sentences.WriteAsync(delta.Text, pipelineToken).ConfigureAwait(false);
-                    if (delta.ForceSpeechBoundary)
-                    {
-                        TaskCompletionSource completion = delta.SpeechBoundaryCompletion ?? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                        await sentences.FlushAsync(completion, pipelineToken).ConfigureAwait(false);
-                        await AwaitSpeechBoundaryAsync(completion.Task, synthesisTask, pipelineToken).ConfigureAwait(false);
-                    }
+                }
+
+                if (delta.ForceSpeechBoundary)
+                {
+                    TaskCompletionSource completion = delta.SpeechBoundaryCompletion ?? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    await sentences.FlushAsync(completion, pipelineToken).ConfigureAwait(false);
+                    await AwaitSpeechBoundaryAsync(completion.Task, synthesisTask, pipelineToken).ConfigureAwait(false);
                 }
             }
 
@@ -151,11 +153,8 @@ internal sealed class TtsPlaybackPump
                     enqueuedSamples += await SynthesizeAndEnqueueAsync(item.Text, preroll, playbackChannels, sourceSampleRateFallback, sourceChannelsFallback, ct).ConfigureAwait(false);
                 }
 
-                if (item.Completion is not null)
+                if (item.Completion is not null && enqueuedSamples > lastBoundarySamples)
                 {
-                    if (enqueuedSamples <= lastBoundarySamples)
-                        throw new InvalidOperationException("A forced speech boundary did not produce any audio samples.");
-
                     await preroll.FlushAsync(ct).ConfigureAwait(false);
                     lastBoundarySamples = enqueuedSamples;
                 }

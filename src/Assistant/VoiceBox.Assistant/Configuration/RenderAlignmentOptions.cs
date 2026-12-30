@@ -1,17 +1,10 @@
-namespace VoiceBox.Assistant.Api.Configuration;
+namespace VoiceBox.Assistant.Configuration;
 
-/// <summary>Adaptive render/capture alignment settings for playback DTD.</summary>
-public sealed class VoiceAssistantRenderAlignmentOptions
+/// <summary>Render-aware 声学延迟对齐内部参数，不对外暴露。</summary>
+internal sealed class RenderAlignmentOptions
 {
-    /// <summary>Maximum age of a primary-AEC delay hint before local estimation takes over.</summary>
     public int DelayHintMaxAgeMs { get; set; } = 500;
-
-    /// <summary>
-    /// How long a runtime delay estimate may be extrapolated from its measured drift when
-    /// speech content temporarily prevents a fresh correlation observation.
-    /// </summary>
     public int EstimateHoldoverMs { get; set; } = 30000;
-
     public int MaxTrackedDelayMs { get; set; } = 800;
     public int PathChangeThresholdMs { get; set; } = 40;
     public int DelayUpdateIntervalMs { get; set; } = 100;
@@ -19,7 +12,7 @@ public sealed class VoiceAssistantRenderAlignmentOptions
     public double MaximumDelaySlewPerSecond { get; set; } = 160;
     public double MinimumAlignmentConfidence { get; set; } = 0.55;
 
-    internal VoiceAssistantRenderAlignmentOptions Clone() => new()
+    public RenderAlignmentOptions Clone() => new()
     {
         DelayHintMaxAgeMs = DelayHintMaxAgeMs,
         EstimateHoldoverMs = EstimateHoldoverMs,

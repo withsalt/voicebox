@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Security.Cryptography;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Modules.Speaker.Models;
@@ -11,29 +10,20 @@ namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 
 internal static class SpeakerAuthMetadataInspector
 {
-    private static readonly PropertyInfo? RawCosineScoreProperty = typeof(SpeakerVerificationResult).GetProperty("RawCosineScore", BindingFlags.Public | BindingFlags.Instance);
-    private static readonly bool HasAsNormDefaultThreshold = typeof(SpeakerConfirmationOptions).GetField("DefaultThreshold", BindingFlags.Public | BindingFlags.Static) is not null;
+    public static bool IsAsNormBranch => true;
 
-    public static bool IsAsNormBranch => HasAsNormDefaultThreshold;
-
-    public static float ReadRawCosineScore(in SpeakerVerificationResult result)
-    {
-        if (RawCosineScoreProperty is null)
-            return float.NaN;
-        object? value = RawCosineScoreProperty.GetValue(result);
-        return value is float f ? f : float.NaN;
-    }
+    public static float ReadRawCosineScore(in SpeakerVerificationResult result) => result.RawCosineScore;
 
     public static SpeakerAuthMetadata Inspect(
         ISpeakerService speaker,
-        SpeakerVerificationPolicy policy,
+        SpeakerDecisionPolicy policy,
         SpeakerBenchmarkOptions options,
         bool speakerConditionedDtdActive,
         bool realVadEnabled = false,
         bool realKwsEnabled = false)
     {
-        string algorithmFamily = HasAsNormDefaultThreshold ? "as-norm" : "legacy-cosine";
-        string scoreScale = HasAsNormDefaultThreshold ? "z-score" : "cosine";
+        string algorithmFamily = "as-norm";
+        string scoreScale = "z-score";
         string? cohortPath = !string.IsNullOrWhiteSpace(options.CohortPath) ? options.CohortPath : speaker.CohortPath;
         string? cohortSha256 = !string.IsNullOrWhiteSpace(cohortPath) && File.Exists(cohortPath) ? ComputeFileSha256(cohortPath) : null;
         string enrollProto = options.StrictProductionEnrollment

@@ -1,6 +1,8 @@
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Builder;
+using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Composition.Exceptions;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
@@ -56,18 +58,16 @@ public sealed class CompositionTests
     }
 
     [Fact]
-    public void Build_SpeakerConfirmationWithoutSpeakerProvider_ThrowsVbxComp004()
+    public void Build_SpeakerVerificationWithNullProvider_ThrowsArgumentNullException()
     {
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
             .UseAudio(new FakeAudioRecordService(), new FakeAudioPlayService())
             .UseVad(new FakeVadService())
             .UseAsr(new FakeAsrService())
             .UseConversation(new FakeConversationSession())
-            .UseTts(new FakeTtsService())
-            .UseOptions(options => options.Speaker.Confirmation.Enable = true);
+            .UseTts(new FakeTtsService());
 
-        AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
-        Assert.Equal("VBX-COMP-004", ex.Code);
+        Assert.Throws<ArgumentNullException>(() => builder.AddSpeakerVerification(null!));
     }
 
     [Fact]
@@ -94,8 +94,7 @@ public sealed class CompositionTests
             .UseAsr(new FakeAsrService())
             .UseConversation(new FakeConversationSession())
             .UseTts(new FakeTtsService())
-            .AddSpeakerVerification(new FakeNonStreamingSpeakerService(embeddingSize: 192))
-            .UseOptions(options => options.Speaker.Confirmation.Enable = true);
+            .AddSpeakerVerification(new FakeNonStreamingSpeakerService(embeddingSize: 192));
 
         AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
         Assert.Equal("VBX-COMP-004", ex.Code);
@@ -140,11 +139,7 @@ public sealed class CompositionTests
                 .UseTts(new FakeTtsService())
                 .AddSpeakerVerification(fakeSpeaker)
                 .AddBargeIn(new FakeDelayEstimatorFactory())
-                .UseOptions(o =>
-                {
-                    o.Speaker.ProfilePath = profilePath;
-                    o.Speaker.Confirmation.Enable = true;
-                });
+                .UseOptions(o => o.Speaker.ProfilePath = profilePath);
 
             AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
             Assert.Equal("VBX-COMP-014", ex.Code);
@@ -169,55 +164,70 @@ public sealed class CompositionTests
             .UseOptions(options =>
             {
                 captured = options;
-                options.Listening.MinDurationMs = 250;
+                options.ListeningMinDurationMs = 250;
             });
 
         Assert.NotNull(captured);
-        captured!.Listening.MinDurationMs = -999;
+        captured!.ListeningMinDurationMs = -999;
 
         using VoiceAssistant assistant = builder.Build();
         Assert.NotNull(assistant);
     }
 
     [Fact]
-    public void UseOptions_AfterOptionalRegistrations_SucceedsAndComposesWithAddBargeIn()
+    public async Task UseOptions_AfterOptionalRegistrations_SucceedsAndComposesWithAddBargeIn()
     {
-        VoiceAssistantBuilder wakeupBuilder = VoiceAssistant.CreateBuilder()
-            .UseAudio(new FakeAudioDuplexService())
-            .UseVad(new FakeVadService())
-            .UseAsr(new FakeAsrService())
-            .UseConversation(new FakeConversationSession())
-            .UseTts(new FakeTtsService())
-            .AddWakeup(new FakeWakeupService())
-            .AddSpeakerVerification(new FakeSpeakerService())
-            .UseOptions(options => options.Listening.MinDurationMs = 220);
+        string profilePath = Path.Combine(Path.GetTempPath(), $"vbx-comp-compose-{Guid.NewGuid():N}.json");
+        try
+        {
+            var duplex1 = new FakeAudioDuplexService();
+            var speaker1 = new FakeSpeakerService();
+            await SaveTestProfileAsync(speaker1, duplex1, profilePath);
 
-        using VoiceAssistant wakeupAssistant = wakeupBuilder.Build();
-        Assert.NotNull(wakeupAssistant);
+            VoiceAssistantBuilder wakeupBuilder = VoiceAssistant.CreateBuilder()
+                .UseAudio(duplex1)
+                .UseVad(new FakeVadService())
+                .UseAsr(new FakeAsrService())
+                .UseConversation(new FakeConversationSession())
+                .UseTts(new FakeTtsService())
+                .AddWakeup(new FakeWakeupService())
+                .AddSpeakerVerification(speaker1, s => s.ProfilePath = profilePath)
+                .UseOptions(options => options.ListeningMinDurationMs = 220);
 
-        VoiceAssistantBuilder bargeInBuilder = VoiceAssistant.CreateBuilder()
-            .UseAudio(new FakeAudioDuplexService())
-            .UseVad(new FakeVadService())
-            .UseAsr(new FakeAsrService())
-            .UseConversation(new FakeConversationSession())
-            .UseTts(new FakeTtsService())
-            .AddWakeup(new FakeWakeupService())
-            .AddSpeakerVerification(new FakeSpeakerService())
-            .AddBargeIn(new FakeDelayEstimatorFactory(), b => b.MinDurationMs = 350)
-            .UseOptions(options =>
-            {
-                Assert.Equal(350, options.BargeIn.MinDurationMs);
-                options.Listening.MinDurationMs = 220;
-            });
+            using VoiceAssistant wakeupAssistant = wakeupBuilder.Build();
+            Assert.NotNull(wakeupAssistant);
 
-        using VoiceAssistant bargeInAssistant = bargeInBuilder.BuildForBenchmark(
-            TimeProvider.System,
-            new VoiceAssistantBenchmarkProbe(),
-            playbackBargeInDetectorFactory: new StubBargeInDetectorFactory());
-        Assert.NotNull(bargeInAssistant);
+            var duplex2 = new FakeAudioDuplexService();
+            var speaker2 = new FakeSpeakerService();
+            VoiceAssistantBuilder bargeInBuilder = VoiceAssistant.CreateBuilder()
+                .UseAudio(duplex2)
+                .UseVad(new FakeVadService())
+                .UseAsr(new FakeAsrService())
+                .UseConversation(new FakeConversationSession())
+                .UseTts(new FakeTtsService())
+                .AddWakeup(new FakeWakeupService())
+                .AddSpeakerVerification(speaker2, s => s.ProfilePath = profilePath)
+                .AddBargeIn(new FakeDelayEstimatorFactory(), b => b.MinDurationMs = 350)
+                .UseOptions(options =>
+                {
+                    Assert.Equal(350, options.BargeIn.MinDurationMs);
+                    options.ListeningMinDurationMs = 220;
+                });
 
-        AssistantCompositionException duplicate = Assert.Throws<AssistantCompositionException>(() => bargeInBuilder.UseOptions(_ => { }));
-        Assert.Equal("VBX-COMP-002", duplicate.Code);
+            using VoiceAssistant bargeInAssistant = bargeInBuilder.BuildForBenchmark(
+                TimeProvider.System,
+                new VoiceAssistantBenchmarkProbe(),
+                playbackBargeInDetectorFactory: new StubBargeInDetectorFactory());
+            Assert.NotNull(bargeInAssistant);
+
+            AssistantCompositionException duplicate = Assert.Throws<AssistantCompositionException>(() => bargeInBuilder.UseOptions(_ => { }));
+            Assert.Equal("VBX-COMP-002", duplicate.Code);
+        }
+        finally
+        {
+            if (File.Exists(profilePath))
+                File.Delete(profilePath);
+        }
     }
 
     [Fact]
@@ -254,7 +264,7 @@ public sealed class CompositionTests
             .UseTts(new FakeTtsService())
             .UseOptions(options =>
             {
-                options.Wakeup = null!;
+                options.Speaker = null!;
                 options.BargeIn = null!;
             });
 
@@ -264,38 +274,65 @@ public sealed class CompositionTests
     [Fact]
     public void Build_SpeakerAsNormThresholds_ValidatesZScoreScaleAndOrder()
     {
-        VoiceAssistantBuilder CreateBuilder(Action<VoiceAssistantOptions> configure) => VoiceAssistant.CreateBuilder()
-            .UseAudio(new FakeAudioDuplexService())
-            .UseVad(new FakeVadService())
-            .UseAsr(new FakeAsrService())
-            .UseConversation(new FakeConversationSession())
-            .UseTts(new FakeTtsService())
-            .AddSpeakerVerification(new FakeSpeakerService())
-            .UseOptions(configure);
-
         // Valid Z-score thresholds beyond [-1, 1] are accepted.
-        using VoiceAssistant valid = CreateBuilder(o =>
-        {
-            o.Speaker.Threshold = 1.80f;
-            o.Speaker.Confirmation.Threshold = 2.10f;
-            o.Speaker.Confirmation.HighConfidenceThreshold = 3.00f;
-            o.Speaker.Confirmation.IndeterminateScoreMargin = 0.50f;
-            o.Speaker.Scoring.ShortUtterancePriorThresholdRelaxation = 0.45f;
-        }).Build();
-        Assert.NotNull(valid);
+        var valid = new VoiceAssistantOptions();
+        valid.Speaker.Threshold = 2.10f;
+        var validInternal = new AssistantInternalOptions();
+        validInternal.Speaker.HighConfidenceThreshold = 3.00f;
+        validInternal.Speaker.IndeterminateScoreMargin = 0.50f;
+        validInternal.Speaker.ShortUtterancePriorThresholdRelaxation = 0.45f;
+        VoiceAssistantBuilder.ValidateOptions(valid);
+        VoiceAssistantValidator.ValidateInternalOptions(validInternal, valid, nameof(validInternal));
 
-        // HighConfidenceThreshold <= effective normal threshold (default 1.60) is rejected.
-        Assert.Throws<ArgumentException>(() => CreateBuilder(o => o.Speaker.Confirmation.HighConfidenceThreshold = 1.50f).Build());
+        // HighConfidenceThreshold <= Threshold (default 3.00) is rejected.
+        var lowHigh = new AssistantInternalOptions();
+        lowHigh.Speaker.HighConfidenceThreshold = 1.50f;
+        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateInternalOptions(lowHigh, new VoiceAssistantOptions(), nameof(lowHigh)));
 
         // Out-of-range Z-score threshold is rejected.
-        Assert.Throws<ArgumentException>(() => CreateBuilder(o => o.Speaker.Confirmation.Threshold = 25f).Build());
-        Assert.Throws<ArgumentException>(() => CreateBuilder(o => o.Speaker.Threshold = -6f).Build());
+        var tooHigh = new VoiceAssistantOptions();
+        tooHigh.Speaker.Threshold = 25f;
+        Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(tooHigh));
 
-        // Implicit default HighConfidenceThreshold (Threshold + 0.65) exceeding 20 is rejected at validation time.
-        Assert.Throws<ArgumentException>(() => CreateBuilder(o => o.Speaker.Confirmation.Threshold = 19.50f).Build());
+        var tooLow = new VoiceAssistantOptions();
+        tooLow.Speaker.Threshold = -6f;
+        Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(tooLow));
+
+        // Implicit default HighConfidenceThreshold (Threshold + 0.80) exceeding 20 is rejected at validation time.
+        var implicitOverflow = new VoiceAssistantOptions();
+        implicitOverflow.Speaker.Threshold = 19.50f;
+        Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(implicitOverflow));
 
         // AsNormTopK == 1 is rejected consistently with cohort TopK >= 2 requirement.
-        Assert.Throws<ArgumentException>(() => CreateBuilder(o => o.Speaker.Scoring.AsNormTopK = 1).Build());
+        var badTopK = new AssistantInternalOptions();
+        badTopK.Speaker.AsNormTopK = 1;
+        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateInternalOptions(badTopK, new VoiceAssistantOptions(), nameof(badTopK)));
+    }
+
+    private static async Task SaveTestProfileAsync(FakeSpeakerService speaker, FakeAudioDuplexService duplex, string profilePath)
+    {
+        float[] unit = new float[speaker.EmbeddingSize];
+        unit[0] = 1f;
+        var bank = new SpeakerPrototypeBank(unit, [new SpeakerPrototype("p1", unit, 1f), new SpeakerPrototype("p2", unit, 1f)]);
+        var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>
+        {
+            [SpeakerPurposeBank.CleanNearEnd] = bank,
+            [SpeakerPurposeBank.DoubleTalkNearEnd] = bank,
+        };
+        SpeakerCaptureDescriptor descriptor = new VoiceBox.Assistant.Modules.AudioFrontend.Adapters.DuplexAssistantAudioFrontend(duplex).SpeakerCapture!;
+        var variant = new OwnerSpeakerProfileVariant(
+            "v1",
+            descriptor.FrontendFingerprint,
+            descriptor.TapId,
+            DateTimeOffset.UtcNow,
+            banks,
+            OwnerSpeakerProfileQuality.Empty);
+        var profile = new OwnerSpeakerProfile(
+            OwnerSpeakerProfile.OwnerSpeakerId,
+            DateTimeOffset.UtcNow,
+            SpeakerProfileStore.DescribeProvider(speaker),
+            [variant]);
+        await SpeakerProfileStore.SaveAsync(speaker, profilePath, profile);
     }
 
     private sealed class StubBargeInDetectorFactory : IPlaybackBargeInDetectorFactory

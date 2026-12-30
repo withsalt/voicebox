@@ -1,6 +1,5 @@
 using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Diagnostics.Benchmarking.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Core.Services.AECService;
 
@@ -42,14 +41,14 @@ internal static partial class SelfChecks
     private static void AcousticWaitUsesInterruptionAdmissionLifecycle()
     {
         var probe = new VoiceAssistantBenchmarkProbe();
-        var admission = new MutableAdmissionProgress { IsSettled = false };
-        probe.AttachInterruptionAdmissionView(admission);
+        bool settled = false;
+        probe.AttachInterruptionAdmissionCheck(() => settled);
 
         Assert(
             BargeInCorpusEvaluator.ShouldWaitForQueuedConfirmation(probe, heardPublished: false),
             "an admitted confirmation must keep the acoustic clock on the current callback");
 
-        admission.IsSettled = true;
+        settled = true;
         Assert(
             !BargeInCorpusEvaluator.ShouldWaitForQueuedConfirmation(probe, heardPublished: false),
             "a rejected confirmation with no pending capture may release the acoustic clock");
@@ -585,12 +584,5 @@ internal static partial class SelfChecks
         public void Dispose()
         {
         }
-    }
-
-    private sealed class MutableAdmissionProgress : IInterruptionAdmissionProgressView
-    {
-        public bool IsSettled { get; set; }
-
-        public bool HasSettledAllInterruptionAdmissions => IsSettled;
     }
 }

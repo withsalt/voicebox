@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
@@ -114,7 +115,9 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         ILogger logger,
         ISpeakerVerifier? speaker = null,
         TimeProvider? timeProvider = null,
-        IRuntimeTaskTracker? taskTracker = null)
+        IRuntimeTaskTracker? taskTracker = null,
+        int minIdentityCandidateMs = 0,
+        BargeInInternalOptions? internalOptions = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(conversation);
@@ -126,12 +129,12 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(logger);
 
-        bool speakerConditioningActive = speaker is not null && decisions.SupportsSpeakerConditioning;
         BargeInRuntimeOptions runtimeOptions = BargeInRuntimeOptions.From(
             options,
             audioFormat,
             identityRequired: speaker is not null,
-            speakerConditioningActive);
+            minIdentityCandidateMs,
+            internalOptions);
         return new NearEndCoordinator(
             runtimeOptions,
             audioFormat,
@@ -150,6 +153,8 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
     internal bool IsStateLockHeld => Monitor.IsEntered(_stateLock);
 
     internal bool IsStopping => _runtime.IsStopping;
+
+    internal CancellationToken StoppingToken => _runtime.Token;
 
     internal long CurrentConversationTurnId => _conversation.CurrentTurnId;
 
@@ -201,6 +206,18 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             return _timeline.TryLocate(audio, out streamEpoch, out startSample, out endSample);
     }
 
+    public bool TryLocateExpected(
+        ReadOnlySpan<float> audio,
+        long expectedStreamEpoch,
+        long expectedStartSample,
+        out long streamEpoch,
+        out long startSample,
+        out long endSample)
+    {
+        lock (_stateLock)
+            return _timeline.TryLocateExpected(audio, expectedStreamEpoch, expectedStartSample, out streamEpoch, out startSample, out endSample);
+    }
+
     // ---------------------------------------------------------------------------------------
     // Audio callback ingress (duplex & processed capture & endpoint VAD)
     // ---------------------------------------------------------------------------------------
@@ -211,7 +228,8 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         bool latestNearEndSpeech,
         bool acousticPathChangeGuardActive,
         out bool decisionEvaluated,
-        out BargeInDecision decision)
+        out BargeInDecision decision,
+        bool playbackTransportActive = true)
     {
         decisionEvaluated = false;
         decision = default;
@@ -233,13 +251,23 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 return;
             }
 
-            decision = GetRecentDecision();
-            decisionEvaluated = true;
+            bool fallbackSpeechActive;
+            if (playbackTransportActive)
+            {
+                decision = GetRecentDecision();
+                decisionEvaluated = true;
+                fallbackSpeechActive = decision.LatestFrameAccepted;
+            }
+            else
+            {
+                fallbackSpeechActive = ComputePostStopSpeechActive(in frame, _options.MinRms);
+            }
+
             double frameMs = NearEndCaptureState.ComputeFrameDurationMs(in frame);
             NearEndCaptureState.Finalization finalization;
             lock (_stateLock)
             {
-                bool latestSpeechActive = _timeline.IsLatestSpeechActive(decision.LatestFrameAccepted);
+                bool latestSpeechActive = _timeline.IsLatestSpeechActive(fallbackSpeechActive);
                 finalization = _capture.ObserveAudioFrame(activeTurnId, frame.StreamEpoch, frame.EndSampleExclusive, frame.HasDiscontinuity, frameMs, latestSpeechActive, _options.ActiveNearEndEndSilenceMs, _options.DrainTimeoutSamples);
             }
             CompleteFinalization(in finalization);
@@ -292,7 +320,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 _capture.ClearSpeechOrigin();
                 _journal.ClearResumedSpeech();
                 _journal.InvalidateEndpointVad();
-                ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement);
+                ClearCandidateAndAnchorLocked(out SpeakerCandidateSession.Retirement retirement);
                 _timeline.ClearCandidate();
                 _timeline.ClearUnowned();
                 _timeline.ClearCaptureObservation();
@@ -573,7 +601,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                     {
                         NearEndCapturePlan pendingPlan = intent.PendingPlan;
                         _capture.BeginPending(newTurnId, in pendingPlan, in committedLease, intent.SpeechDurationMs, in speechOrigin);
-                        commitCleanup = new NearEndCleanupIntents(SpeakerCandidateRetirement.None, _capture.TakePendingTimerForDispose(), RestoreDuckingLocked());
+                        commitCleanup = new NearEndCleanupIntents(SpeakerCandidateSession.Retirement.None, _capture.TakePendingTimerForDispose(), RestoreDuckingLocked());
                     }
                     else
                     {
@@ -585,7 +613,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                             committedLease.Selection.Source,
                             committedLease.Selection.Samples,
                             in speechOrigin);
-                        commitCleanup = new NearEndCleanupIntents(SpeakerCandidateRetirement.None, PendingTimerToDispose: null, RestoreDuckingLocked());
+                        commitCleanup = new NearEndCleanupIntents(SpeakerCandidateSession.Retirement.None, PendingTimerToDispose: null, RestoreDuckingLocked());
                         if (_timeline.ReconcileOnCaptureActive(
                             committedStreamEpoch,
                             intent.FirstFeedSample,
@@ -670,7 +698,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         lock (_stateLock)
         {
             if (_journal.TryAbort(in lease))
-                cleanup = new NearEndCleanupIntents(SpeakerCandidateRetirement.None, PendingTimerToDispose: null, RestoreDuckingLocked());
+                cleanup = new NearEndCleanupIntents(SpeakerCandidateSession.Retirement.None, PendingTimerToDispose: null, RestoreDuckingLocked());
         }
 
         ExecuteCleanup(in cleanup);
@@ -713,7 +741,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             _timeline.ClearUnowned();
             Volatile.Write(ref _cooldownArmed, 0);
             Volatile.Write(ref _cooldownStartTimestamp, 0);
-            ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement);
+            ClearCandidateAndAnchorLocked(out SpeakerCandidateSession.Retirement retirement);
             cleanup = new NearEndCleanupIntents(retirement, timerToDispose, restore);
         }
 
@@ -740,7 +768,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                     return;
             }
 
-            ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement);
+            ClearCandidateAndAnchorLocked(out SpeakerCandidateSession.Retirement retirement);
             PlaybackDuckingPolicy.Command restore = RestoreDuckingLocked();
             _timeline.Clear();
             _capture.ResetFeedWatermark();
@@ -845,7 +873,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             if (_speakerCandidate is not { Active: true, Authorized: true } sc ||
                 !sc.IsCurrent(generation) ||
                 _speakerSession is not { } ss ||
-                !ss.TryGetSnapshot(generation, out SpeakerCandidateSnapshot snapshot) ||
+                !ss.TryGetSnapshot(generation, out SpeakerCandidateSession.Snapshot snapshot) ||
                 _capture.ActiveTurnId != 0)
             {
                 _journal.LastCandidateOutcome = "skipped:candidate-state-mismatch";
@@ -928,7 +956,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         mainStartSample = -1;
         strongUpstreamEvidence = false;
         trigger = string.Empty;
-        SpeakerCandidateRetirement retirement = SpeakerCandidateRetirement.None;
+        SpeakerCandidateSession.Retirement retirement = SpeakerCandidateSession.Retirement.None;
         lock (_stateLock)
         {
             if (_runtime.IsStopping || _speakerCandidate is not { } sc || _speakerSession is not { } ss)
@@ -943,7 +971,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 return false;
 
             long maxEndSample = _options.PlaybackMaxCandidateMs > 0 ? NearEndCaptureState.SaturatingAdd(anchorSample, _options.MaxCandidateSamples) : 0;
-            var anchor = new SpeakerCandidateAnchor(
+            var anchor = new SpeakerCandidateSession.Anchor(
                 SpeakerVerificationPurpose.BargeInCommand,
                 decision.StreamEpoch,
                 anchorSample,
@@ -987,7 +1015,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             return false;
         }
 
-        SpeakerCandidateRetirement retirement = SpeakerCandidateRetirement.None;
+        SpeakerCandidateSession.Retirement retirement = SpeakerCandidateSession.Retirement.None;
         lock (_stateLock)
         {
             if (_runtime.IsStopping || _capture.ActiveTurnId != 0 || _capture.HasPendingCapture || _journal.HasQueued ||
@@ -997,7 +1025,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             }
 
             if (sc.Active && existingGeneration != 0 && sc.IsCurrent(existingGeneration) && !sc.Authorized &&
-                ss.TryGetSnapshot(existingGeneration, out SpeakerCandidateSnapshot existingSnap))
+                ss.TryGetSnapshot(existingGeneration, out SpeakerCandidateSession.Snapshot existingSnap))
             {
                 generation = existingGeneration;
                 ownerTurnId = existingSnap.OwnerTurnId;
@@ -1030,7 +1058,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             ownerTurnId = _conversation.CurrentTurnId;
             streamEpoch = decision.StreamEpoch;
             long maxEndSample = _options.PlaybackMaxCandidateMs > 0 ? NearEndCaptureState.SaturatingAdd(anchorSample, _options.MaxCandidateSamples) : 0;
-            var anchor = new SpeakerCandidateAnchor(
+            var anchor = new SpeakerCandidateSession.Anchor(
                 SpeakerVerificationPurpose.BargeInCommand,
                 streamEpoch,
                 anchorSample,
@@ -1073,7 +1101,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 !sc.IsCurrent(generation) ||
                 sc.Authorized ||
                 _speakerSession is not { } ss ||
-                !ss.TryGetSnapshot(generation, out SpeakerCandidateSnapshot snapshot))
+                !ss.TryGetSnapshot(generation, out SpeakerCandidateSession.Snapshot snapshot))
             {
                 return false;
             }
@@ -1106,7 +1134,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 !sc.IsCurrent(generation) ||
                 sc.Authorized ||
                 _speakerSession is not { } ss ||
-                !ss.TryGetSnapshot(generation, out SpeakerCandidateSnapshot snapshot))
+                !ss.TryGetSnapshot(generation, out SpeakerCandidateSession.Snapshot snapshot))
             {
                 return false;
             }
@@ -1116,7 +1144,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             candidateId = snapshot.CandidateId.Value;
             decision = sc.Decision;
             sc.RecordDeniedAnchor(snapshot.StreamEpoch, snapshot.StartSample, snapshot.EndSampleExclusive, in decision, in verdict);
-            ClearCandidatePreservingAnchorLocked(out SpeakerCandidateRetirement retirement);
+            ClearCandidatePreservingAnchorLocked(out SpeakerCandidateSession.Retirement retirement);
             cleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, RestoreDuckingLocked());
             return true;
         }
@@ -1135,7 +1163,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             if (_speakerCandidate is { Active: true })
                 _journal.LastCandidateOutcome = outcome;
 
-            ClearCandidatePreservingAnchorLocked(out SpeakerCandidateRetirement retirement);
+            ClearCandidatePreservingAnchorLocked(out SpeakerCandidateSession.Retirement retirement);
             cleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, RestoreDuckingLocked());
         }
 
@@ -1161,6 +1189,25 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
     private BargeInDecision GetRecentDecision()
         => _decisions.GetRecentDecision(_activeNearEndWindow, _options.MinDurationMs, _options.MinRms);
+
+    private static bool ComputePostStopSpeechActive(in DuplexAudioFrame frame, float configuredMinRms)
+    {
+        ReadOnlyMemory<float> audio = !frame.CaptureAfterAecValid.IsEmpty
+            ? frame.CaptureAfterAecValid
+            : !frame.CaptureBeforeAecValid.IsEmpty ? frame.CaptureBeforeAecValid : frame.CaptureRawValid;
+        ReadOnlySpan<float> samples = audio.Span;
+        if (samples.IsEmpty)
+            return false;
+
+        double sumSquares = 0;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            float sample = samples[i];
+            sumSquares += (double)sample * sample;
+        }
+        double threshold = configuredMinRms > 0f ? configuredMinRms : 1e-4;
+        return Math.Sqrt(sumSquares / samples.Length) >= threshold;
+    }
 
     private bool ObserveQueuedDuplexFrame(in DuplexAudioFrame frame, bool latestNearEndSpeech)
     {
@@ -1225,7 +1272,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                     PlaybackDuckingPolicy.Command restore = RestoreDuckingLocked();
                     if (_journal.TryDiscardPending(operationId))
                         _journal.LastCandidateOutcome = "failed:confirmation-overflow";
-                    rollbackCleanup = new NearEndCleanupIntents(SpeakerCandidateRetirement.None, PendingTimerToDispose: null, restore);
+                    rollbackCleanup = new NearEndCleanupIntents(SpeakerCandidateSession.Retirement.None, PendingTimerToDispose: null, restore);
                 }
                 ExecuteCleanup(in rollbackCleanup);
             }
@@ -1246,7 +1293,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                     sc.Clear();
                     sc.ClearDeniedAnchor();
                     bool cancelCandidate = prepared.SpeakerResult.Reason == SpeakerVerificationReason.SpeakerConditionedDtdFastConfirm;
-                    SpeakerCandidateRetirement retirement = _speakerSession!.ResetDeferred(cancelCandidate: cancelCandidate);
+                    SpeakerCandidateSession.Retirement retirement = _speakerSession!.ResetDeferred(cancelCandidate: cancelCandidate);
                     clearCleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, PlaybackRestore: default);
                 }
             }
@@ -1281,7 +1328,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             {
                 ITimer? strayTimer = _capture.TakePendingTimerForDispose();
                 if (strayTimer is not null)
-                    cleanup = new NearEndCleanupIntents(SpeakerCandidateRetirement.None, strayTimer, default);
+                    cleanup = new NearEndCleanupIntents(SpeakerCandidateSession.Retirement.None, strayTimer, default);
                 return false;
             }
 
@@ -1306,7 +1353,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
 
             if (!_capture.ActivatePending(intent.StreamEpoch, intent.StartSample, intent.SpeechDurationMs))
             {
-                cleanup = new NearEndCleanupIntents(SpeakerCandidateRetirement.None, _capture.TakePendingTimerForDispose(), default);
+                cleanup = new NearEndCleanupIntents(SpeakerCandidateSession.Retirement.None, _capture.TakePendingTimerForDispose(), default);
                 return false;
             }
 
@@ -1315,7 +1362,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 _capture.BeginDrain(intent.StreamEpoch, drainTargetSample, hasDiscontinuity: false, _options.DrainTimeoutSamples);
 
             turnId = pending.TurnId;
-            stepCleanup = new NearEndCleanupIntents(SpeakerCandidateRetirement.None, _capture.TakePendingTimerForDispose(), default);
+            stepCleanup = new NearEndCleanupIntents(SpeakerCandidateSession.Retirement.None, _capture.TakePendingTimerForDispose(), default);
         }
 
         cleanup = stepCleanup;
@@ -1370,7 +1417,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                     if (_capture.Pending)
                     {
                         _capture.ActivatePending(streamEpoch, mainEnd, speechDurationMs: 0);
-                        expiryCleanup = new NearEndCleanupIntents(SpeakerCandidateRetirement.None, _capture.TakePendingTimerForDispose(), default);
+                        expiryCleanup = new NearEndCleanupIntents(SpeakerCandidateSession.Retirement.None, _capture.TakePendingTimerForDispose(), default);
                     }
 
                     _timeline.ClearCandidate();
@@ -1507,7 +1554,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             _journal.Clear();
             _timeline.ClearCandidate();
             _timeline.ClearUnowned();
-            ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement);
+            ClearCandidateAndAnchorLocked(out SpeakerCandidateSession.Retirement retirement);
             if (startCooldown)
                 StartCooldown();
 
@@ -1557,7 +1604,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             cannotStartOutcome = "failed:missing-decision-timeline:terminal";
             logCannotStart = !string.Equals(_journal.LastCandidateOutcome, cannotStartOutcome, StringComparison.Ordinal);
             _journal.LastCandidateOutcome = cannotStartOutcome;
-            ClearCandidatePreservingAnchorLocked(out SpeakerCandidateRetirement retirement);
+            ClearCandidatePreservingAnchorLocked(out SpeakerCandidateSession.Retirement retirement);
             cleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, RestoreDuckingLocked());
             return false;
         }
@@ -1610,13 +1657,13 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         return anchorSample < frameEndSampleExclusive;
     }
 
-    private void ClearCandidatePreservingAnchorLocked(out SpeakerCandidateRetirement retirement)
+    private void ClearCandidatePreservingAnchorLocked(out SpeakerCandidateSession.Retirement retirement)
     {
         _speakerCandidate?.Clear();
-        retirement = _speakerSession?.ResetDeferred() ?? SpeakerCandidateRetirement.None;
+        retirement = _speakerSession?.ResetDeferred() ?? SpeakerCandidateSession.Retirement.None;
     }
 
-    private void ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement)
+    private void ClearCandidateAndAnchorLocked(out SpeakerCandidateSession.Retirement retirement)
     {
         ClearCandidatePreservingAnchorLocked(out retirement);
         _speakerCandidate?.ClearDeniedAnchor();

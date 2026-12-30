@@ -194,11 +194,7 @@ public sealed class VadSpeakerGateConcurrencyTests
                 .UseConversation(new FakeConversationSession())
                 .UseTts(new FakeTtsService())
                 .AddSpeakerVerification(speakerService)
-                .UseOptions(o =>
-                {
-                    o.Speaker.ProfilePath = profilePath;
-                    o.Speaker.Confirmation.Enable = true;
-                })
+                .UseOptions(o => o.Speaker.ProfilePath = profilePath)
                 .Build();
 
             var eventLock = new object();
@@ -328,11 +324,7 @@ public sealed class VadSpeakerGateConcurrencyTests
                 .UseConversation(new FakeConversationSession())
                 .UseTts(new FakeTtsService())
                 .AddSpeakerVerification(speakerService)
-                .UseOptions(o =>
-                {
-                    o.Speaker.ProfilePath = profilePath;
-                    o.Speaker.Confirmation.Enable = true;
-                })
+                .UseOptions(o => o.Speaker.ProfilePath = profilePath)
                 .Build();
 
             var orderedEvents = new List<string>();
@@ -414,18 +406,8 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         var options = new VoiceAssistantOptions
         {
-            Listening = new VoiceAssistantListeningOptions
-            {
-                MinDurationMs = 0,
-                MinRms = 0,
-            },
-            Speaker = new VoiceAssistantSpeakerOptions
-            {
-                Confirmation = new SpeakerConfirmationOptions
-                {
-                    Enable = true,
-                },
-            },
+            ListeningMinDurationMs = 0,
+            ListeningMinRms = 0,
         };
         var asr = new FakeAsrService
         {
@@ -443,7 +425,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         var audioFormat = new AssistantAudioFormat(frontend.Input, 16000, 1);
         var startupGuard = new PlaybackStartupGuard();
         var echoGuard = new PlaybackTextEchoGuard();
-        var journal = new BargeInDecisionJournal(options.Listening, audioFormat, NullLogger.Instance);
+        var journal = new BargeInDecisionJournal(options.ListeningMinDurationMs, options.ListeningMinRms, audioFormat, NullLogger.Instance);
         var conversation = new ConversationResponseAdapter(new FakeConversationSession(), 16000, 1);
         var bargeInDataPlane = new BargeInDataPlaneController(detector: null, mailbox, lifecycle);
         var candidates = new SpeechCandidateOwner(new BargeInDetector(180, 0.03f, 16000, 1), new BargeInConfirmationSettings(180, 0.03f), null, snapshots);
@@ -469,7 +451,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         var controllableVerifier = new ControllableSpeakerVerifier();
         var locator = new FixedTimelineLocator();
         var speakerGate = new VadSpeakerGate(controllableVerifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
-        var speechIngress = new SpeechBoundaryIngress(mailbox, snapshots, options.Listening, nearEnd: null, speakerGate);
+        var speechIngress = new SpeechBoundaryIngress(mailbox, snapshots, options.ListeningMinDurationMs, options.ListeningMinRms, nearEnd: null, speakerGate);
         var capturePipeline = new CaptureConversationPipeline(
             wakeup: null,
             gate,
@@ -715,26 +697,9 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         var options = new VoiceAssistantOptions
         {
-            Conversation = new VoiceAssistantConversationOptions
-            {
-                ContinuousConversationEnabled = false,
-            },
-            Listening = new VoiceAssistantListeningOptions
-            {
-                MinDurationMs = 0,
-                MinRms = 0,
-            },
-            Speaker = new VoiceAssistantSpeakerOptions
-            {
-                Confirmation = new SpeakerConfirmationOptions
-                {
-                    Enable = true,
-                },
-            },
-            Wakeup = new VoiceAssistantWakeupOptions
-            {
-                Enable = true,
-            },
+            ContinuousConversationEnabled = false,
+            ListeningMinDurationMs = 0,
+            ListeningMinRms = 0,
         };
         var asr = new FakeAsrService
         {
@@ -759,7 +724,7 @@ public sealed class VadSpeakerGateConcurrencyTests
             NullLogger.Instance);
         var startupGuard = new PlaybackStartupGuard();
         var echoGuard = new PlaybackTextEchoGuard();
-        var journal = new BargeInDecisionJournal(options.Listening, audioFormat, NullLogger.Instance);
+        var journal = new BargeInDecisionJournal(options.ListeningMinDurationMs, options.ListeningMinRms, audioFormat, NullLogger.Instance);
         var conversation = new ConversationResponseAdapter(new FakeConversationSession(), 16000, 1);
         var bargeInDataPlane = new BargeInDataPlaneController(detector: null, mailbox, lifecycle);
         var candidates = new SpeechCandidateOwner(new BargeInDetector(180, 0.03f, 16000, 1), new BargeInConfirmationSettings(180, 0.03f), null, snapshots);
@@ -785,7 +750,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         var controllableVerifier = new ControllableSpeakerVerifier();
         var locator = new FixedTimelineLocator();
         var speakerGate = new VadSpeakerGate(controllableVerifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
-        var speechIngress = new SpeechBoundaryIngress(mailbox, snapshots, options.Listening, nearEnd: null, speakerGate);
+        var speechIngress = new SpeechBoundaryIngress(mailbox, snapshots, options.ListeningMinDurationMs, options.ListeningMinRms, nearEnd: null, speakerGate);
         var capturePipeline = new CaptureConversationPipeline(
             wakeup,
             gate,
@@ -894,13 +859,12 @@ public sealed class VadSpeakerGateConcurrencyTests
             _waitEntered = waitEntered;
             using var service = new FakeSpeakerService();
             var options = new VoiceAssistantSpeakerOptions();
-            options.Confirmation.Enable = true;
-            Policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, true, true));
+            Policy = SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, true, true));
             Descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         }
 
         public SpeakerCaptureDescriptor Descriptor { get; }
-        public SpeakerVerificationPolicy Policy { get; }
+        public SpeakerDecisionPolicy Policy { get; }
         public SpeakerEvidenceQuery LastEvaluatedQuery { get; private set; }
         public void Start() { }
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -1141,8 +1105,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         {
             using var service = new FakeSpeakerService();
             var options = new VoiceAssistantSpeakerOptions();
-            options.Confirmation.Enable = true;
-            Policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
+            Policy = SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
             Descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         }
 
@@ -1156,7 +1119,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         public TaskCompletionSource<SpeakerVerificationStatus>? WaitDecisionGate { get; set; }
 
         public SpeakerCaptureDescriptor Descriptor { get; }
-        public SpeakerVerificationPolicy Policy { get; }
+        public SpeakerDecisionPolicy Policy { get; }
         public void Start() { }
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public void SetPlaybackActive(bool active) { }

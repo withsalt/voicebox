@@ -1,10 +1,17 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Composition.Wiring.Models;
 using Microsoft.Extensions.Logging.Abstractions;
+using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Composition.Configuration;
+using VoiceBox.Assistant.Composition.Exceptions;
+using VoiceBox.Assistant.Composition.Wiring.Models;
+using VoiceBox.Assistant.Configuration;
+using VoiceBox.Assistant.Conversation.Abstractions;
+using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
+using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.AudioService;
@@ -12,11 +19,6 @@ using VoiceBox.Core.Services.SpeakerService;
 using VoiceBox.Core.Services.TTSService;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.WakeupService;
-using VoiceBox.Assistant.Composition.Exceptions;
-using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Assistant.Composition.Configuration;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 
 namespace VoiceBox.Assistant.Composition.Builder;
 
@@ -38,6 +40,7 @@ public sealed class VoiceAssistantBuilder
     private IAcousticPathDelayEstimatorFactory? _acousticPathDelayEstimatorFactory;
     private ILoggerFactory? _loggerFactory;
     private VoiceAssistantOptions _options = new();
+    private AssistantInternalOptions _internalOptions = new();
     private bool _optionsSpecified;
     private bool _bargeInSpecified;
     private bool _configuring;
@@ -46,10 +49,7 @@ public sealed class VoiceAssistantBuilder
     {
     }
 
-    /// <summary>
-    /// 指定助手运行期及内部打断检测器使用的日志工厂。未配置时不输出日志。
-    /// 工厂由调用方管理生命周期, 不会随助手释放; 外部注册的服务与会话需自行配置日志。
-    /// </summary>
+    /// <summary>指定助手运行期及内部打断检测器使用的日志工厂。未配置时不输出日志。</summary>
     public VoiceAssistantBuilder UseLoggerFactory(ILoggerFactory loggerFactory)
     {
         _loggerFactory = SetOnce(_loggerFactory, loggerFactory, "LoggerFactory");
@@ -71,13 +71,9 @@ public sealed class VoiceAssistantBuilder
         EnsureAudioUnset();
 
         if (ReferenceEquals(record, playback) && record is IAudioDuplexService duplex)
-        {
             _duplexAudio = duplex;
-        }
         else
-        {
             _splitAudio = new SplitAudioRegistration(record, playback);
-        }
 
         return this;
     }
@@ -88,21 +84,12 @@ public sealed class VoiceAssistantBuilder
         return this;
     }
 
-    /// <summary>
-    /// Registers the streaming ASR provider. Once attached, <see cref="VoiceAssistant"/> claims
-    /// exclusive single-consumer ownership of <see cref="IStreamASRService.GetStreamResultAsync"/>
-    /// for every session it opens.
-    /// </summary>
     public VoiceAssistantBuilder UseAsr(IStreamASRService recognition)
     {
         _recognition = SetOnce(_recognition, recognition, "SpeechRecognition");
         return this;
     }
 
-    /// <summary>
-    /// 挂载调用方的业务会话。Assistant 借用该实例, 不转移所有权, 也不会调用它的 DisposeAsync;
-    /// 如果它实现 <see cref="IConversationLifecycle"/>, 运行期会调用 StartAsync/StopAsync。
-    /// </summary>
     public VoiceAssistantBuilder UseConversation(IConversationSession conversation)
     {
         _conversation = SetOnce(_conversation, conversation, "Conversation");
@@ -115,38 +102,46 @@ public sealed class VoiceAssistantBuilder
         return this;
     }
 
-    public VoiceAssistantBuilder AddWakeup(IWakeupService wakeup)
+    public VoiceAssistantBuilder AddWakeup(IWakeupService wakeup, int? preRollMs = null)
     {
+        EnsureNotConfiguring();
         _wakeup = SetOnce(_wakeup, wakeup, "WakeupGate");
+        if (preRollMs is { } value)
+            _options.WakeupPreRollMs = value;
         return this;
     }
 
-    /// <summary>
-    /// Installs the owner-speaker provider. Online verification is enabled by
-    /// <see cref="SpeakerConfirmationOptions.Enable"/> across installed wakeup, barge-in, and
-    /// continuous-listening scenes; when confirmation is off, the provider is not consulted at
-    /// runtime (standalone enrollment may still use it).
-    /// </summary>
-    public VoiceAssistantBuilder AddSpeakerVerification(ISpeakerService speaker)
+    /// <summary>注册并启用在线本人说话人验证（覆盖已安装的唤醒、播放期打断与连续对话单讲）。</summary>
+    public VoiceAssistantBuilder AddSpeakerVerification(ISpeakerService speaker, Action<VoiceAssistantSpeakerOptions>? configure = null)
     {
-        _speaker = SetOnce(_speaker, speaker, "SpeakerEvidence");
+        ArgumentNullException.ThrowIfNull(speaker);
+        EnsureNotConfiguring();
+        if (_speaker is not null)
+            throw new AssistantCompositionException("VBX-COMP-002", "SpeakerEvidence has already been registered for this builder.");
+
+        if (_options.Speaker is null)
+            throw new InvalidOperationException("VoiceAssistantOptions.Speaker cannot be null.");
+
+        VoiceAssistantSpeakerOptions options = SpeakerInternalOptions.ClonePublic(_options.Speaker);
+        if (configure is not null)
+        {
+            _configuring = true;
+            try { configure(options); }
+            finally { _configuring = false; }
+            options = SpeakerInternalOptions.ClonePublic(options);
+        }
+
+        _options.Speaker = options;
+        _speaker = speaker;
         return this;
     }
 
-    /// <summary>
-    /// Registers an optional acoustic-processing metrics source. Runtime reads its metrics,
-    /// including delay hints used for playback barge-in alignment. The audio frontend remains
-    /// responsible for running the processor; the caller retains ownership of the source.
-    /// </summary>
     public VoiceAssistantBuilder AddAcousticMetricsSource(IAcousticProcessingMetricsSource metricsSource)
     {
         _acousticMetricsSource = SetOnce(_acousticMetricsSource, metricsSource, "AcousticMetricsSource");
         return this;
     }
 
-    /// <summary>
-    /// Installs playback barge-in with the builder's current settings and applies any overrides before taking a snapshot.
-    /// </summary>
     public VoiceAssistantBuilder AddBargeIn(IAcousticPathDelayEstimatorFactory delayEstimatorFactory, Action<VoiceAssistantBargeInOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(delayEstimatorFactory);
@@ -154,100 +149,96 @@ public sealed class VoiceAssistantBuilder
         EnsureBargeInUnset();
 
         if (_options.BargeIn is null)
-            throw new ArgumentException("VoiceAssistantOptions.BargeIn cannot be null.", nameof(_options));
+            throw new InvalidOperationException("VoiceAssistantOptions.BargeIn cannot be null.");
 
-        VoiceAssistantBargeInOptions options = _options.BargeIn.Clone();
+        VoiceAssistantBargeInOptions options = BargeInInternalOptions.ClonePublic(_options.BargeIn);
         if (configure is not null)
         {
             _configuring = true;
-            try
-            {
-                configure(options);
-            }
-            finally
-            {
-                _configuring = false;
-            }
-            EnsureBargeInUnset();
-            options = options.Clone();
+            try { configure(options); }
+            finally { _configuring = false; }
+            options = BargeInInternalOptions.ClonePublic(options);
         }
 
-        options.Enable = true;
         _options.BargeIn = options;
         _acousticPathDelayEstimatorFactory = delayEstimatorFactory;
         _bargeInSpecified = true;
         return this;
     }
 
-    /// <summary>
-    /// Configures the assistant options regardless of optional-module registration order and takes an immutable snapshot when the callback returns.
-    /// </summary>
     public VoiceAssistantBuilder UseOptions(Action<VoiceAssistantOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
         EnsureNotConfiguring();
         EnsureOptionsUnset();
 
-        VoiceAssistantOptions options = _options.Clone();
+        VoiceAssistantOptions options = AssistantInternalOptions.ClonePublic(_options);
         _configuring = true;
-        try
-        {
-            configure(options);
-        }
-        finally
-        {
-            _configuring = false;
-        }
+        try { configure(options); }
+        finally { _configuring = false; }
         EnsureOptionsUnset();
-        _options = options.Clone();
+        _options = AssistantInternalOptions.ClonePublic(options);
         _optionsSpecified = true;
         return this;
     }
 
-    public VoiceAssistant Build()
-        => new(BuildContext());
+    internal VoiceAssistantBuilder UseInternalOptions(Action<AssistantInternalOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        EnsureNotConfiguring();
 
-    /// <summary>
-    /// Builds an assistant with deterministic clock and benchmark hooks while retaining the same
-    /// typed composition path as <see cref="Build"/>. This is intentionally internal: production
-    /// callers should use <see cref="Build"/> and the normal system clock.
-    /// </summary>
+        AssistantInternalOptions internalOptions = _internalOptions.Clone();
+        _configuring = true;
+        try { configure(internalOptions); }
+        finally { _configuring = false; }
+        _internalOptions = internalOptions.Clone();
+        return this;
+    }
+
+    public VoiceAssistant Build() => new(BuildContext());
+
     internal VoiceAssistant BuildForBenchmark(
         TimeProvider timeProvider,
         VoiceAssistantBenchmarkProbe benchmarkProbe,
         ILogger<VoiceAssistant>? logger = null,
         IPlaybackBargeInDetectorFactory? playbackBargeInDetectorFactory = null,
-        Modules.Speaker.Models.SpeakerPurposeSet? speakerPurposesOverride = null)
+        SpeakerPurposeSet? speakerPurposesOverride = null,
+        VoiceAssistantBenchmarkProbe.BenchmarkTuningOverrides? tuningOverrides = null)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(benchmarkProbe);
-        return new VoiceAssistant(BuildContext(timeProvider, benchmarkProbe, logger, playbackBargeInDetectorFactory, speakerPurposesOverride));
+        return new VoiceAssistant(BuildContext(timeProvider, benchmarkProbe, logger, playbackBargeInDetectorFactory, speakerPurposesOverride, tuningOverrides));
     }
 
-    /// <summary>Validates an options object with the same oracle used by every composition path.</summary>
     public static void ValidateOptions(VoiceAssistantOptions options)
-        => VoiceAssistantOptionsValidator.Validate(options, nameof(options));
+    {
+        VoiceAssistantValidator.ValidateOptions(options, nameof(options));
+        VoiceAssistantValidator.ValidateInternalOptions(new AssistantInternalOptions(), options, nameof(options));
+    }
 
     private VoiceAssistantBuildContext BuildContext(
         TimeProvider? timeProvider = null,
         VoiceAssistantBenchmarkProbe? benchmarkProbe = null,
         ILogger<VoiceAssistant>? logger = null,
         IPlaybackBargeInDetectorFactory? playbackBargeInDetectorFactory = null,
-        Modules.Speaker.Models.SpeakerPurposeSet? speakerPurposesOverride = null)
+        SpeakerPurposeSet? speakerPurposesOverride = null,
+        VoiceAssistantBenchmarkProbe.BenchmarkTuningOverrides? tuningOverrides = null)
     {
         EnsureNotConfiguring();
-        IAssistantAudioFrontend audio = CreateAudioFrontend();
+        TimeProvider effectiveTimeProvider = timeProvider ?? TimeProvider.System;
+        IAssistantAudioFrontend audio = CreateAudioFrontend(effectiveTimeProvider);
         try
         {
             IVoiceActivityDetectService turnBoundary = Require(_turnBoundary, "VBX-COMP-001", "TurnBoundary");
             IStreamASRService recognition = Require(_recognition, "VBX-COMP-001", "SpeechRecognition");
             IConversationSession conversation = Require(_conversation, "VBX-COMP-001", "Conversation");
             IStreamTTSService synthesis = Require(_speechSynthesis, "VBX-COMP-001", "SpeechSynthesis");
-            VoiceAssistantOptions options = CloneOptions(_options);
-            if (options.Wakeup is not null)
-                options.Wakeup.Enable = _wakeup is not null;
-            if (options.BargeIn is not null)
-                options.BargeIn.Enable = _bargeInSpecified;
+            VoiceAssistantOptions options = AssistantInternalOptions.ClonePublic(_options);
+            AssistantInternalOptions internalOptions = _internalOptions.Clone();
+            internalOptions.WakeupEnabled = _wakeup is not null;
+            internalOptions.BargeInEnabled = _bargeInSpecified;
+            internalOptions.SpeakerVerificationEnabled = _speaker is not null;
+            tuningOverrides?.ApplyTo(internalOptions);
             return new VoiceAssistantBuildContext
             {
                 Audio = audio,
@@ -259,9 +250,10 @@ public sealed class VoiceAssistantBuilder
                 Speaker = _speaker,
                 AcousticDiagnostics = _acousticMetricsSource,
                 Options = options,
+                InternalOptions = internalOptions,
                 Logger = logger ?? _loggerFactory?.CreateLogger<VoiceAssistant>() ?? NullLogger<VoiceAssistant>.Instance,
                 DetectorLogger = _bargeInSpecified ? _loggerFactory?.CreateLogger<RenderAwarePlaybackBargeInDetector>() : null,
-                TimeProvider = timeProvider ?? TimeProvider.System,
+                TimeProvider = effectiveTimeProvider,
                 AcousticPathDelayEstimatorFactory = _acousticPathDelayEstimatorFactory,
                 PlaybackBargeInDetectorFactory = playbackBargeInDetectorFactory,
                 SpeakerPurposesOverride = speakerPurposesOverride,
@@ -275,24 +267,20 @@ public sealed class VoiceAssistantBuilder
         }
     }
 
-    private IAssistantAudioFrontend CreateAudioFrontend()
+    private IAssistantAudioFrontend CreateAudioFrontend(TimeProvider timeProvider)
     {
         if (_duplexAudio is not null)
             return new DuplexAssistantAudioFrontend(_duplexAudio, _acousticMetricsSource);
         if (_splitAudio is { } split)
-            return new SplitAssistantAudioFrontend(split.Record, split.Playback);
+            return new SplitAssistantAudioFrontend(split.Record, split.Playback, timeProvider);
 
-        throw new AssistantCompositionException(
-            "VBX-COMP-001",
-            "AudioCapture and AudioPlayback must be registered exactly once before Build.");
+        throw new AssistantCompositionException("VBX-COMP-001", "AudioCapture and AudioPlayback must be registered exactly once before Build.");
     }
 
     private void EnsureAudioUnset()
     {
         if (_duplexAudio is not null || _splitAudio is not null)
-        {
             throw new AssistantCompositionException("VBX-COMP-002", "Audio endpoint has already been registered for this builder.");
-        }
     }
 
     private void EnsureNotConfiguring()
@@ -310,28 +298,19 @@ public sealed class VoiceAssistantBuilder
     private void EnsureBargeInUnset()
     {
         if (_bargeInSpecified)
-        {
             throw new AssistantCompositionException("VBX-COMP-002", "BargeIn has already been registered for this builder.");
-        }
     }
 
-    private static T SetOnce<T>(T? existing, T value, string role)
-        where T : class
+    private static T SetOnce<T>(T? existing, T value, string role) where T : class
     {
         ArgumentNullException.ThrowIfNull(value);
         if (existing is not null)
-        {
             throw new AssistantCompositionException("VBX-COMP-002", $"{role} has already been registered for this builder.");
-        }
-
         return value;
     }
 
-    private static T Require<T>(T? value, string code, string role)
-        where T : class
+    private static T Require<T>(T? value, string code, string role) where T : class
         => value ?? throw new AssistantCompositionException(code, $"Required role '{role}' is missing before Build.");
-
-    private static VoiceAssistantOptions CloneOptions(VoiceAssistantOptions options) => options.Clone();
 
     private readonly record struct SplitAudioRegistration(IAudioRecordService Record, IAudioPlayService Playback);
 }

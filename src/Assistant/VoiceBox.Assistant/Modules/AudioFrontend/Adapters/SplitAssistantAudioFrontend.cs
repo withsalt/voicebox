@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
@@ -18,16 +17,18 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IDi
     private readonly IAudioPlayService _play;
     private readonly AudioRecordInputAdapter _input;
     private readonly AudioPlayOutputAdapter _output;
+    private readonly TimeProvider _timeProvider;
     private long _captureSequence;
     private long _captureSample;
     private int _disposed;
 
-    public SplitAssistantAudioFrontend(IAudioRecordService record, IAudioPlayService play)
+    public SplitAssistantAudioFrontend(IAudioRecordService record, IAudioPlayService play, TimeProvider? timeProvider = null)
     {
         _record = record ?? throw new ArgumentNullException(nameof(record));
         _play = play ?? throw new ArgumentNullException(nameof(play));
         _input = new AudioRecordInputAdapter(_record);
         _output = new AudioPlayOutputAdapter(_play);
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _record.OnDataAvailable += OnRecordDataAvailable;
     }
 
@@ -41,7 +42,7 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IDi
 
     public bool SupportsRenderReference => false;
 
-    public bool SupportsProcessedCaptureTimeline => false;
+    public bool SupportsProcessedCaptureTimeline => true;
 
     public bool SupportsSpeakerCaptureTimeline => false;
 
@@ -102,7 +103,7 @@ internal sealed class SplitAssistantAudioFrontend : IAssistantAudioFrontend, IDi
             EndSequenceNumber: sequence,
             StartSample: startSample,
             EndSampleExclusive: endSample,
-            TimestampTicks: Stopwatch.GetTimestamp());
+            TimestampTicks: _timeProvider.GetTimestamp());
         float[] buffer = ArrayPool<float>.Shared.Rent(audio.Length);
         try
         {

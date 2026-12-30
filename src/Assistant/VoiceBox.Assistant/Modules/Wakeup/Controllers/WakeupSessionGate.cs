@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
@@ -92,27 +93,29 @@ internal sealed class WakeupSessionGate : IDisposable
         VoiceAssistantOptions options,
         ISpeakerVerifier? speakerEvidence,
         TimeProvider timeProvider,
-        ILogger logger)
+        ILogger logger,
+        AssistantInternalOptions? internalOptions = null)
     {
         ArgumentNullException.ThrowIfNull(wakeup);
         ArgumentNullException.ThrowIfNull(audioFormat);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(logger);
-        int preRollSamples = options.Wakeup.PreRollMs <= 0
+        AssistantInternalOptions tuning = internalOptions ?? new AssistantInternalOptions();
+        int preRollSamples = options.WakeupPreRollMs <= 0
             ? 0
-            : audioFormat.SamplesFromMillisecondsToInt32(options.Wakeup.PreRollMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels);
+            : audioFormat.SamplesFromMillisecondsToInt32(options.WakeupPreRollMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels);
         return new WakeupSessionGate(
             wakeup,
             preRollSamples,
-            options.Conversation.ContinuousConversationIdleTimeout,
+            options.ContinuousConversationIdleTimeout,
             audioFormat.WakeupSampleRate,
             audioFormat.WakeupChannels,
-            options.Wakeup.ReplayLeadInMs,
+            tuning.WakeupReplayLeadInMs,
             speakerEvidence,
             timeProvider,
-            options.Speaker.WakeupStrongScoreMargin,
-            audioFormat.SamplesFromMillisecondsToInt32(options.Speaker.WakeupPostTriggerEvidenceMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels),
+            tuning.Speaker.WakeupStrongScoreMargin,
+            audioFormat.SamplesFromMillisecondsToInt32(tuning.Speaker.WakeupPostTriggerEvidenceMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels),
             logger);
     }
 
@@ -335,7 +338,7 @@ internal sealed class WakeupSessionGate : IDisposable
 
         WakeupEventArgs? wakeup;
         bool hasSpeakerAnchor = false;
-        SpeakerCandidateAnchor anchor = default;
+        SpeakerCandidateSession.Anchor anchor = default;
         SpeakerVerificationStatus precomputedStatus = SpeakerVerificationStatus.Match;
         SpeakerVerificationResult evidence = default;
 
@@ -368,7 +371,7 @@ internal sealed class WakeupSessionGate : IDisposable
         if (hasSpeakerAnchor && _speakerSession is not null)
         {
             long generation = _speakerSession.UpsertAnchored(in anchor);
-            if (_speakerSession.TryEvaluate(generation, out SpeakerCandidateEvaluation evaluation, enforceCompleteBudget: true))
+            if (_speakerSession.TryEvaluate(generation, out SpeakerCandidateSession.Evaluation evaluation, enforceCompleteBudget: true))
             {
                 evidence = evaluation.Result;
                 status = evaluation.Result.Status;
@@ -404,8 +407,7 @@ internal sealed class WakeupSessionGate : IDisposable
             {
                 _logger.LogDebug(
                     "唤醒词命中但未通过声纹门控: keyword={Keyword}, score={Score}, threshold={Threshold}, "
-                    + "speakerStatus={SpeakerStatus}, speakerReason={SpeakerReason}, observed={Observed}, matched={Matched}/{Required}, "
-                    + "invalid={Invalid}, missing={Missing}, mode={Mode}.",
+                    + "speakerStatus={SpeakerStatus}, speakerReason={SpeakerReason}, observed={Observed}, matched={Matched}/{Required}, mode={Mode}.",
                     wakeup.Keyword,
                     wakeup.Score,
                     wakeup.Threshold,
@@ -414,8 +416,6 @@ internal sealed class WakeupSessionGate : IDisposable
                     evidence.ObservedWindows,
                     evidence.MatchedWindows,
                     evidence.RequiredMatches,
-                    evidence.InvalidWindows,
-                    evidence.MissingWindows,
                     _modeState.Mode);
                 decision = RejectPendingWakeupLocked(captureEndSample);
                 resetSpeaker = true;
@@ -455,7 +455,7 @@ internal sealed class WakeupSessionGate : IDisposable
         return true;
     }
 
-    private bool TryBuildSpeakerAnchorLocked(WakeupEventArgs wakeup, long captureEndSample, out SpeakerCandidateAnchor anchor)
+    private bool TryBuildSpeakerAnchorLocked(WakeupEventArgs wakeup, long captureEndSample, out SpeakerCandidateSession.Anchor anchor)
     {
         anchor = default;
         long wakeStartSample;
@@ -487,7 +487,7 @@ internal sealed class WakeupSessionGate : IDisposable
         // A zero-duration KWS estimate carries no focus; windows then anchor on the candidate start.
         long focusEnd = Math.Min(wakeEndSample, captureEndSample);
         bool hasFocus = focusEnd > wakeStartSample;
-        anchor = new SpeakerCandidateAnchor(
+        anchor = new SpeakerCandidateSession.Anchor(
             SpeakerVerificationPurpose.Wakeup,
             _timeline.WakeDetectorStreamEpoch,
             candidateStart,

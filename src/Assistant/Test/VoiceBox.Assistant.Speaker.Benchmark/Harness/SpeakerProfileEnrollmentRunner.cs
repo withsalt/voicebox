@@ -233,8 +233,6 @@ internal static class SpeakerProfileEnrollmentRunner
         if (conditioningEmbedding.Length == 0)
             conditioningEmbedding = (float[])cleanBuild.Bank.Centroid.Clone();
 
-        float[]? deviceResidualPrior = ExtractDeviceResidualPrior(speaker, cleanBuild.Retained.Select(static s => s.ProcessedAudio).ToList(), out int deviceResidualFrames);
-
         var variant = new OwnerSpeakerProfileVariant(
             VariantId: $"bench-{owner.OwnerId}",
             FrontendFingerprint: descriptor.FrontendFingerprint,
@@ -248,10 +246,7 @@ internal static class SpeakerProfileEnrollmentRunner
                 PairwiseMedian: cleanBuild.MedianPairwise,
                 ConfirmationMinScore: cleanBuild.MedianPairwise,
                 WithinSpeakerSpread: spread),
-            ConditioningEmbedding: conditioningEmbedding,
-            DeviceResidualPrior: deviceResidualPrior,
-            CaptureDeviceId: descriptor.CaptureDeviceId,
-            DeviceResidualFrameCount: deviceResidualFrames);
+            ConditioningEmbedding: conditioningEmbedding);
 
         var profile = new OwnerSpeakerProfile(
             OwnerSpeakerProfile.OwnerSpeakerId,
@@ -542,31 +537,6 @@ internal static class SpeakerProfileEnrollmentRunner
         {
             // Skip degenerate slice
         }
-    }
-
-    private static float[]? ExtractDeviceResidualPrior(ISpeakerService speaker, List<float[]> processedSegments, out int totalFrames)
-    {
-        totalFrames = 0;
-        if (speaker is not IStreamSpeakerService encoder || encoder.FeatureDim <= 0)
-            return null;
-
-        var sum = new double[encoder.FeatureDim];
-        foreach (float[] audio in processedSegments)
-        {
-            if (audio is { Length: > 0 } && encoder.TryAccumulateDeviceResidual(audio, MinFrameRms, sum, out int count))
-                totalFrames += count;
-        }
-
-        if (totalFrames < 20)
-        {
-            totalFrames = 0;
-            return null;
-        }
-
-        var mean = new float[encoder.FeatureDim];
-        for (int d = 0; d < mean.Length; d++)
-            mean[d] = (float)(sum[d] / totalFrames);
-        return mean;
     }
 
     private static float[]? LoadOptionalAudio(string datasetRoot, string? relPath, BenchmarkTrialContext? context)

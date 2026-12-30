@@ -15,7 +15,10 @@ internal sealed class BoundedPlaybackWriter
     private readonly long? _ownerTurnId;
     private readonly Action<long>? _onPlaybackStarted;
     private readonly SpeechPlaybackRequest? _request;
+    private readonly PlaybackStartupGuard? _startupGuard;
+    private readonly int _startupGuardMs;
     private readonly TimeProvider _timeProvider;
+    private int _startupGuardActivated;
     private int _playbackStartedNotified;
 
     public BoundedPlaybackWriter(
@@ -24,7 +27,9 @@ internal sealed class BoundedPlaybackWriter
         long? ownerTurnId,
         Action<long>? onPlaybackStarted,
         SpeechPlaybackRequest? request = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        PlaybackStartupGuard? startupGuard = null,
+        int startupGuardMs = 0)
     {
         _playback = playback ?? throw new ArgumentNullException(nameof(playback));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -32,6 +37,8 @@ internal sealed class BoundedPlaybackWriter
         _onPlaybackStarted = onPlaybackStarted;
         _request = request;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _startupGuard = startupGuard;
+        _startupGuardMs = startupGuardMs;
     }
 
     public ValueTask EnqueueAsync(float[] buffer, int count, CancellationToken cancellationToken)
@@ -77,10 +84,7 @@ internal sealed class BoundedPlaybackWriter
                 if (_timeProvider.GetElapsedTime(lastLogTicks, nowTicks) >= TimeSpan.FromSeconds(1))
                 {
                     lastLogTicks = nowTicks;
-                    _logger.LogWarning(
-                        "播放队列已满, 等待消费后重试入队 ({QueueSize} queued, droppedAttempt={DroppedSamples}).",
-                        _playback.CurrentQueueSize,
-                        droppedSamples);
+                    _logger.LogWarning("播放队列已满, 等待消费后重试入队 ({QueueSize} queued, droppedAttempt={DroppedSamples}).", _playback.CurrentQueueSize, droppedSamples);
                 }
             }
 
@@ -105,9 +109,20 @@ internal sealed class BoundedPlaybackWriter
 
         bool enqueued = false;
         bool closedAfterWrite = false;
+        // Arm the startup guard synchronously BEFORE pushing the first PCM chunk into hardware so
+        // real-time capture/duplex callbacks cannot observe acoustic echo before the mailbox wakes.
+        bool armStartupGuard = _startupGuard is not null && _startupGuardMs > 0 && Volatile.Read(ref _startupGuardActivated) == 0;
         try
         {
+            if (armStartupGuard)
+                _startupGuard!.Start(_startupGuardMs);
             enqueued = _playback.TryEnqueue(samples, out droppedSamples);
+        }
+        catch
+        {
+            if (armStartupGuard)
+                _startupGuard!.Clear();
+            throw;
         }
         finally
         {
@@ -117,6 +132,8 @@ internal sealed class BoundedPlaybackWriter
 
         if (closedAfterWrite)
         {
+            if (armStartupGuard)
+                _startupGuard!.Clear();
             // Evict any samples that landed in the device queue concurrently with stop immediately
             // rather than leaving an audible burst until async pump unwind reaches ClearActiveAsync.
             if (enqueued)
@@ -129,10 +146,14 @@ internal sealed class BoundedPlaybackWriter
 
         if (enqueued)
         {
+            if (armStartupGuard)
+                Volatile.Write(ref _startupGuardActivated, 1);
             NotifyPlaybackStartedIfNeeded();
             return EnqueueAttemptResult.Enqueued;
         }
 
+        if (armStartupGuard)
+            _startupGuard!.Clear();
         return EnqueueAttemptResult.QueueFull;
     }
 

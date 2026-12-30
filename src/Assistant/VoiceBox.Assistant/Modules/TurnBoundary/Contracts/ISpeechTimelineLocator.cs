@@ -10,4 +10,13 @@ namespace VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 internal interface ISpeechTimelineLocator
 {
     bool TryLocate(ReadOnlySpan<float> audio, out long streamEpoch, out long startSample, out long endSample);
+
+    bool TryLocateExpected(
+        ReadOnlySpan<float> audio,
+        long expectedStreamEpoch,
+        long expectedStartSample,
+        out long streamEpoch,
+        out long startSample,
+        out long endSample)
+        => TryLocate(audio, out streamEpoch, out startSample, out endSample);
 }

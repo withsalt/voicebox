@@ -8,16 +8,32 @@ public sealed class ConversationAudio
     /// <summary>复制采样数据，调用方随后可以释放或复用输入缓冲区。</summary>
     public ConversationAudio(ReadOnlySpan<float> samples, int sampleRate, int channels = 1)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(channels);
-        if (samples.IsEmpty)
-            throw new ArgumentException("Audio samples must not be empty.", nameof(samples));
-        if (samples.Length % channels != 0)
-            throw new ArgumentException("Audio samples must contain complete interleaved frames.", nameof(samples));
-
+        Validate(samples.Length, sampleRate, channels);
         Samples = samples.ToArray();
         SampleRate = sampleRate;
         Channels = channels;
+    }
+
+    private ConversationAudio(ReadOnlyMemory<float> ownedSamples, int sampleRate, int channels)
+    {
+        Validate(ownedSamples.Length, sampleRate, channels);
+        Samples = ownedSamples;
+        SampleRate = sampleRate;
+        Channels = channels;
+    }
+
+    /// <summary>直接接管调用方不再修改的独立采样缓冲区，避免大音频二次复制。</summary>
+    public static ConversationAudio FromOwned(ReadOnlyMemory<float> samples, int sampleRate, int channels = 1)
+        => new(samples, sampleRate, channels);
+
+    private static void Validate(int sampleCount, int sampleRate, int channels)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(channels);
+        if (sampleCount == 0)
+            throw new ArgumentException("Audio samples must not be empty.", "samples");
+        if (sampleCount % channels != 0)
+            throw new ArgumentException("Audio samples must contain complete interleaved frames.", "samples");
     }
 
     /// <summary>Float32 PCM 采样；会话可以在请求结束后继续持有该快照。</summary>

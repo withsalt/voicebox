@@ -23,7 +23,6 @@ internal sealed class SpeakerAsNormCohort
     private const int MaxStackTopK = 256;
 
     private readonly float[] _vectors; // Flat [Count * EmbeddingSize], unit L2-normalized
-    private long _computeCount;
 
     private SpeakerAsNormCohort(
         string cohortId,
@@ -47,33 +46,13 @@ internal sealed class SpeakerAsNormCohort
     }
 
     public string CohortId { get; }
-
     public string ModelDigest { get; }
-
     public string CohortVersion { get; }
-
     public int Count { get; }
-
     public int EmbeddingSize { get; }
-
     public int DefaultTopK { get; }
-
-    /// <summary>
-    /// Calibrated 500ms-window background Top-K mean prior from the cohort header. When
-    /// <see cref="PriorStd"/> is positive, floors empirical <c>mean</c> under domain shift
-    /// (room reverb / microphone / APM) so same-room impostors cannot exploit clean-cohort mean collapse.
-    /// </summary>
     public float PriorMean { get; }
-
-    /// <summary>
-    /// Calibrated 500ms-window background Top-K std prior from the cohort header. When positive,
-    /// floors empirical <c>std</c> after fail-closed degeneracy validation so short or out-of-domain
-    /// windows cannot trigger denominator-collapse Z-score inflation.
-    /// </summary>
     public float PriorStd { get; }
-
-    /// <summary>Total number of cohort scans performed; used in tests to assert cache reuse without redundant scans.</summary>
-    public long ComputeCount => Volatile.Read(ref _computeCount);
 
     public static SpeakerAsNormCohort CreateFromVectors(
         string cohortId,
@@ -147,7 +126,7 @@ internal sealed class SpeakerAsNormCohort
         {
             throw new InvalidOperationException(
                 $"AS-Norm cohort is required for speaker verification, but '{speaker.GetType().Name}' provides no bundled CohortPath "
-                + "and Speaker.Scoring.AsNormCohortPath is not configured.");
+                + "and Speaker.AsNormCohortPath is not configured.");
         }
 
         if (!TryLoad(cohortPath, speaker.EmbeddingSize, speaker.ModelDigest, out SpeakerAsNormCohort? cohort, out string? error) || cohort is null)
@@ -159,18 +138,18 @@ internal sealed class SpeakerAsNormCohort
         return cohort;
     }
 
-    public Dictionary<SpeakerPurposeBank, SpeakerAsNormBankStats> ComputeRequiredBankStats(
+    public Dictionary<SpeakerPurposeBank, BankStats> ComputeRequiredBankStats(
         IReadOnlyDictionary<SpeakerPurposeBank, SpeakerPrototypeBank> banks,
         int topKOverride,
         float minStd)
     {
         ArgumentNullException.ThrowIfNull(banks);
-        var precomputed = new Dictionary<SpeakerPurposeBank, SpeakerAsNormBankStats>(banks.Count);
+        var precomputed = new Dictionary<SpeakerPurposeBank, BankStats>(banks.Count);
         foreach ((SpeakerPurposeBank kind, SpeakerPrototypeBank bank) in banks)
         {
             if (!bank.IsUsable)
                 continue;
-            if (!TryComputeBankStats(bank, topKOverride, minStd, out SpeakerAsNormBankStats? stats) || stats is null)
+            if (!TryComputeBankStats(bank, topKOverride, minStd, out BankStats? stats) || stats is null)
             {
                 throw new InvalidOperationException(
                     $"Failed to compute AS-Norm cohort statistics for bank '{kind}' against cohort '{CohortId}' (minStd={minStd}).");
@@ -227,16 +206,16 @@ internal sealed class SpeakerAsNormCohort
         File.WriteAllBytes(path, output);
     }
 
-    public bool TryComputeBankStats(SpeakerPrototypeBank bank, int topKOverride, float minStd, out SpeakerAsNormBankStats? bankStats)
+    public bool TryComputeBankStats(SpeakerPrototypeBank bank, int topKOverride, float minStd, out BankStats? bankStats)
     {
         bankStats = null;
         if (bank is null || !bank.IsUsable || bank.Centroid.Length != EmbeddingSize)
             return false;
 
-        if (!TryComputeStats(bank.Centroid, topKOverride, minStd, out SpeakerAsNormStats centroidStats))
+        if (!TryComputeStats(bank.Centroid, topKOverride, minStd, out Stats centroidStats))
             return false;
 
-        var protoStats = new SpeakerAsNormStats[bank.Prototypes.Count];
+        var protoStats = new Stats[bank.Prototypes.Count];
         for (int i = 0; i < bank.Prototypes.Count; i++)
         {
             float[] emb = bank.Prototypes[i].Embedding;
@@ -244,7 +223,7 @@ internal sealed class SpeakerAsNormCohort
                 return false;
         }
 
-        bankStats = new SpeakerAsNormBankStats(centroidStats, protoStats, CohortVersion);
+        bankStats = new BankStats(centroidStats, protoStats, CohortVersion);
         return true;
     }
 
@@ -252,7 +231,7 @@ internal sealed class SpeakerAsNormCohort
     /// Computes Top-K cohort mean and population standard deviation for one L2-normalized embedding
     /// with zero heap allocation (when Top-K &lt;= 256). Returns false when non-finite or below <paramref name="minStd"/>.
     /// </summary>
-    public bool TryComputeStats(ReadOnlySpan<float> unitEmbedding, int topKOverride, float minStd, out SpeakerAsNormStats stats)
+    public bool TryComputeStats(ReadOnlySpan<float> unitEmbedding, int topKOverride, float minStd, out Stats stats)
     {
         stats = default;
         if (unitEmbedding.Length != EmbeddingSize || !float.IsFinite(minStd) || minStd <= 0f)
@@ -268,8 +247,6 @@ internal sealed class SpeakerAsNormCohort
         float invNorm = Math.Abs(normSq - 1.0) <= 1e-4 ? 1f : (float)(1.0 / Math.Sqrt(normSq));
         if (!float.IsFinite(invNorm))
             return false;
-
-        Interlocked.Increment(ref _computeCount);
 
         Span<float> top = k <= MaxStackTopK ? stackalloc float[k] : new float[k];
         int filled = 0;
@@ -327,7 +304,7 @@ internal sealed class SpeakerAsNormCohort
         bool hasPrior = PriorStd > 0f;
         float effectiveMean = hasPrior ? Math.Max((float)mean, PriorMean) : (float)mean;
         float effectiveStd = hasPrior ? Math.Max((float)std, PriorStd) : (float)std;
-        stats = new SpeakerAsNormStats(effectiveMean, effectiveStd, CohortVersion);
+        stats = new Stats(effectiveMean, effectiveStd, CohortVersion);
         return true;
     }
 
@@ -481,5 +458,25 @@ internal sealed class SpeakerAsNormCohort
         string text = Encoding.UTF8.GetString(span.Slice(pos, len));
         pos += len;
         return text;
+    }
+
+    internal readonly record struct Stats(float Mean, float Std, string CohortVersion)
+    {
+        public bool IsValid => float.IsFinite(Mean) && float.IsFinite(Std) && Std > 0f && !string.IsNullOrEmpty(CohortVersion);
+    }
+
+    internal sealed class BankStats
+    {
+        public BankStats(Stats centroidStats, Stats[] prototypeStats, string cohortVersion)
+        {
+            CentroidStats = centroidStats;
+            PrototypeStats = prototypeStats ?? throw new ArgumentNullException(nameof(prototypeStats));
+            CohortVersion = cohortVersion ?? string.Empty;
+        }
+
+        public Stats CentroidStats { get; }
+        public Stats[] PrototypeStats { get; }
+        public string CohortVersion { get; }
+        public bool IsValid => CentroidStats.IsValid && PrototypeStats.Length >= SpeakerPrototypeBank.MinPrototypes && !string.IsNullOrEmpty(CohortVersion);
     }
 }

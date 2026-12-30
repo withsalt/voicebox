@@ -253,7 +253,7 @@ internal static class EndToEndMetrics
     /// <summary>
     /// Identity authorization budget. With KWS disabled the acoustic Interrupt stops playback at
     /// once; with KWS enabled the stop waits for the candidate's first scored speaker window
-    /// (<c>Speaker.Confirmation.MinimumSpeechMs</c> of speech plus inference). No recognition text
+    /// (<c>Speaker.MinimumSpeechMs</c> of speech plus inference). No recognition text
     /// and no timer are on the stop path any more.
     /// </summary>
     private const double IdentityAuthorizationBudgetMs = 1000;

@@ -8,7 +8,6 @@ using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
-using VoiceBox.Assistant.Runtime.Telemetry;
 using VoiceBox.Core.Services.WakeupService.Models;
 
 namespace VoiceBox.Assistant.Runtime.Control.Engine;
@@ -24,6 +23,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
     private readonly BargeInTurnFlow _bargeIn;
     private readonly ListeningTurnFlow _listening;
     private readonly ResponseTurnFlow _response;
+    private int _faultEventPublished;
 
     public TurnEngine(TurnEngineDependencies deps)
     {
@@ -70,7 +70,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
     public void HandleTerminalFault(AssistantFailure failure)
     {
         PublishFaultedOnce(failure);
-        _deps.Lifecycle.ConvergeFault(failure);
+        _deps.Lifecycle.ConvergeFault(failure, failure.Cause);
     }
 
     internal void ClearCandidateAuthorizationState() => _listening.ClearCandidateAuthorizationState();
@@ -88,7 +88,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
     internal bool CommitStateAndPublish(TurnState next, bool notifyWakeupActivity = false)
     {
         TurnState previous = CurrentState;
-        if (notifyWakeupActivity && _deps.Options.Conversation.ContinuousConversationEnabled)
+        if (notifyWakeupActivity && _deps.Options.ContinuousConversationEnabled)
             _deps.Wakeup?.MarkUserActivity();
 
         _deps.Lifecycle.RecordCommittedState(next.ConversationState);
@@ -104,7 +104,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
 
     internal void CommitStateOnly(TurnState next, bool notifyWakeupActivity = false)
     {
-        if (notifyWakeupActivity && _deps.Options.Conversation.ContinuousConversationEnabled)
+        if (notifyWakeupActivity && _deps.Options.ContinuousConversationEnabled)
             _deps.Wakeup?.MarkUserActivity();
 
         _deps.Lifecycle.RecordCommittedState(next.ConversationState);
@@ -141,14 +141,14 @@ internal sealed class TurnEngine : IControlMailboxHandler
         WakeupTimeoutDecision wakeDecision = default;
         if (!suppressWakeWordReturn && _deps.Wakeup is not null && CurrentState.ConversationState == AssistantState.Idle)
         {
-            if (endConversationRequested && isCurrentTurn && _deps.Options.Conversation.ContinuousConversationEnabled)
+            if (endConversationRequested && isCurrentTurn && _deps.Options.ContinuousConversationEnabled)
                 wakeDecision = _deps.Wakeup.ReturnToWakeWord();
-            else if (wasActiveTurn && !_deps.Options.Conversation.ContinuousConversationEnabled)
+            else if (wasActiveTurn && !_deps.Options.ContinuousConversationEnabled)
                 wakeDecision = _deps.Wakeup.ReturnToWakeWord();
         }
 
         if (wasActiveTurn && _deps.Logger.IsEnabled(LogLevel.Debug))
-            _deps.Logger.LogDebug(AssistantRuntimeEventIds.TurnCompleted, "Turn {TurnId} completed.", turnId);
+            _deps.Logger.LogDebug(new EventId(1100, "TurnCompleted"), "Turn {TurnId} completed.", turnId);
 
         if (wasActiveTurn && openInput && _deps.Lifecycle.CanOpenInput && IsIdleWithoutCandidate)
             _deps.Gate.Open();
@@ -230,10 +230,12 @@ internal sealed class TurnEngine : IControlMailboxHandler
     {
         if (_deps.Events.IsFaulted)
             return;
-        if (!_deps.BargeInDataPlane.TryClaim(out Exception? fatalException))
+        if (Interlocked.Exchange(ref _faultEventPublished, 1) != 0)
             return;
 
-        Exception exception = fatalException ?? new InvalidOperationException($"{failure.Code}:{failure.Component}:{failure.MessageKey}");
+        Exception exception = failure.Cause
+            ?? (failure.Code == "VBX-CTRL-006" ? _deps.BargeInDataPlane.FatalFault : null)
+            ?? new InvalidOperationException($"{failure.Code}:{failure.Component}:{failure.MessageKey}");
         try
         {
             _deps.Events.PublishFaulted(new AssistantFaultedEventArgs

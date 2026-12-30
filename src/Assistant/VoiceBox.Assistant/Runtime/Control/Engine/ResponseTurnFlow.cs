@@ -143,8 +143,7 @@ internal sealed class ResponseTurnFlow(TurnEngineDependencies deps, TurnEngine e
         bool operationAdmitted = true;
         try
         {
-            bool canEndContinuous = deps.Options.Conversation.ContinuousConversationEnabled &&
-                deps.Wakeup?.Mode == AssistantWakeMode.ContinuousConversation;
+            bool canEndContinuous = deps.Options.ContinuousConversationEnabled && deps.Wakeup?.Mode == AssistantWakeMode.ContinuousConversation;
             ResponseTurnResult result = await deps.Responses.RunRecognizedTextTurnAsync(
                 turnId,
                 text,

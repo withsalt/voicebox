@@ -14,6 +14,7 @@ internal sealed class SpeechCandidateOwner
     private readonly BargeInConfirmationSettings? _listeningGate;
     private readonly ITurnStateView _turnState;
     private SpeechCandidateKind _kind;
+    private volatile bool _isCandidateActive;
 
     public SpeechCandidateOwner(BargeInDetector detector, BargeInConfirmationSettings thinkingGate, BargeInConfirmationSettings? listeningGate, ITurnStateView turnState)
     {
@@ -23,10 +24,7 @@ internal sealed class SpeechCandidateOwner
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
     }
 
-    public bool IsCandidateActive
-    {
-        get { lock (_lock) return _detector.IsCandidateActive; }
-    }
+    public bool IsCandidateActive => _isCandidateActive;
 
     public bool IsAwaitingSpeaker
     {
@@ -106,6 +104,7 @@ internal sealed class SpeechCandidateOwner
         {
             List<float[]> chunks = _detector.TakePendingAudioAndClear();
             _kind = SpeechCandidateKind.None;
+            _isCandidateActive = false;
             return chunks;
         }
     }
@@ -173,11 +172,13 @@ internal sealed class SpeechCandidateOwner
         ClearLocked();
         _detector.BeginCandidate(_turnState.TurnId, settings);
         _kind = kind;
+        _isCandidateActive = _detector.IsCandidateActive;
     }
 
     private void ClearLocked()
     {
         _detector.Clear();
         _kind = SpeechCandidateKind.None;
+        _isCandidateActive = false;
     }
 }

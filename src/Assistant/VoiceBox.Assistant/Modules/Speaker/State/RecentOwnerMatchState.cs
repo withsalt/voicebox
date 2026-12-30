@@ -1,4 +1,5 @@
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Speaker.Policies;
 
 namespace VoiceBox.Assistant.Modules.Speaker.State;
 
@@ -51,7 +52,6 @@ internal sealed class RecentOwnerMatchState
         {
             if (!_active)
                 return;
-
             AdvanceObservedEpochLocked(streamEpoch);
         }
     }
@@ -65,7 +65,6 @@ internal sealed class RecentOwnerMatchState
         {
             if (!_active || !_hasMatch || _lastMatchEpoch != streamEpoch)
                 return;
-
             _playbackSamplesSinceMatch = checked(_playbackSamplesSinceMatch + sampleCount);
         }
     }
@@ -76,7 +75,6 @@ internal sealed class RecentOwnerMatchState
         {
             if (!_active)
                 return;
-
             _runGeneration++;
             ClearMatchLocked();
         }
@@ -89,28 +87,27 @@ internal sealed class RecentOwnerMatchState
 
         lock (_lock)
         {
-            if (!_active ||
-                _runGeneration != expectedRunGeneration ||
-                !_hasMatch ||
-                _lastMatchEpoch != streamEpoch ||
-                evidenceEndSampleExclusive < _lastMatchEvidenceEnd)
+            if (!_active
+                || _runGeneration != expectedRunGeneration
+                || !_hasMatch
+                || _lastMatchEpoch != streamEpoch
+                || evidenceEndSampleExclusive < _lastMatchEvidenceEnd)
             {
                 return;
             }
-
             ClearMatchLocked();
         }
     }
 
-    public RecentOwnerMatchSnapshot CaptureSnapshot(long currentTimelineEpoch)
+    public Snapshot CaptureSnapshot(long currentTimelineEpoch)
     {
         lock (_lock)
         {
             if (!_active)
-                return new RecentOwnerMatchSnapshot(_runGeneration, false, 0, 0, 0);
+                return new Snapshot(_runGeneration, false, 0, 0, 0);
 
             AdvanceObservedEpochLocked(currentTimelineEpoch);
-            return new RecentOwnerMatchSnapshot(_runGeneration, _hasMatch, _lastMatchEpoch, _lastMatchEvidenceEnd, _playbackSamplesSinceMatch);
+            return new Snapshot(_runGeneration, _hasMatch, _lastMatchEpoch, _lastMatchEvidenceEnd, _playbackSamplesSinceMatch);
         }
     }
 
@@ -165,5 +162,26 @@ internal sealed class RecentOwnerMatchState
         _lastMatchEpoch = 0;
         _lastMatchEvidenceEnd = 0;
         _playbackSamplesSinceMatch = 0;
+    }
+
+    internal readonly record struct Snapshot(
+        long RunGeneration,
+        bool HasMatch,
+        long LastMatchEpoch,
+        long LastMatchEvidenceEnd,
+        long PlaybackSamplesSinceMatch = 0)
+    {
+        public bool AppliesTo(in SpeakerEvidenceQuery query, SpeakerDecisionPolicy.PurposePolicy policy)
+        {
+            if (!HasMatch || policy.RecentOwnerPriorSamples <= 0 || query.StreamEpoch != LastMatchEpoch)
+                return false;
+            if (query.CandidateStartSample > LastMatchEvidenceEnd)
+            {
+                long elapsedSamples = query.CandidateStartSample - LastMatchEvidenceEnd;
+                long activeGap = Math.Max(0, elapsedSamples - Math.Max(0, PlaybackSamplesSinceMatch));
+                return activeGap <= policy.RecentOwnerPriorSamples;
+            }
+            return query.CandidateEndSampleExclusive >= LastMatchEvidenceEnd;
+        }
     }
 }

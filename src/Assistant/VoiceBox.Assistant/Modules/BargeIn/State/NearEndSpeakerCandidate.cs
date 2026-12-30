@@ -129,8 +129,8 @@ internal sealed class NearEndSpeakerCandidate
     private static long ComputeDeniedAnchorFloor(in BargeInDecision decision, in SpeakerVerificationResult verdict, long deniedAnchor, long deniedEnd)
     {
         long floor = deniedAnchor >= 0 ? checked(deniedAnchor + 1) : 0;
-        if (verdict.LatestEvaluatedWindowStartSample >= 0)
-            floor = Math.Max(floor, checked(verdict.LatestEvaluatedWindowStartSample + 1));
+        if (verdict.ObservedWindows > 0 && verdict.EvidenceStartSample >= 0)
+            floor = Math.Max(floor, checked(verdict.EvidenceStartSample + 1));
         else if (decision.StartSample > 0)
             floor = Math.Max(floor, decision.StartSample);
 

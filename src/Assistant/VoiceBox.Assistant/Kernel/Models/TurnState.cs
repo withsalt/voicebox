@@ -23,6 +23,9 @@ internal sealed record TurnState
     /// <summary>Per-turn bitmask enforcing EO-18 (at most once per stage per turn).</summary>
     public TurnOnceFlags CompletedFlags { get; init; } = TurnOnceFlags.None;
 
+    public bool IsAuthorizationDenied
+        => Authorization is TurnAuthorizationStatus.DeniedMismatch or TurnAuthorizationStatus.DeniedInsufficientEvidence or TurnAuthorizationStatus.DeniedUnavailable;
+
     public bool AllowsSpeakingPreview(long turnId)
         => turnId > 0 &&
            TurnId == turnId &&

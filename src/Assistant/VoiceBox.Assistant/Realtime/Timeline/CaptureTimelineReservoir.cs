@@ -70,6 +70,47 @@ namespace VoiceBox.Assistant.Realtime.Timeline
         }
 
         /// <summary>
+        /// Checks the expected contiguous position first in O(audio.Length) so interior silence or
+        /// constant chunks bind to their exact timeline slot instead of jumping to a silent tail,
+        /// falling back to <see cref="TryLocate"/> only when the expected slot does not match.
+        /// </summary>
+        public bool TryLocateExpected(
+            ReadOnlySpan<float> audio,
+            long expectedStreamEpoch,
+            long expectedStartSample,
+            out long streamEpoch,
+            out long startSample,
+            out long endSample)
+        {
+            if (!audio.IsEmpty && _hasTimeline && _buffer.Length > 0 && expectedStreamEpoch == _streamEpoch)
+            {
+                long retainedStart = _endSample - _count;
+                long expectedEnd = expectedStartSample + audio.Length;
+                if (expectedStartSample >= retainedStart && expectedEnd <= _endSample)
+                {
+                    ReadOnlySpan<int> needle = MemoryMarshal.Cast<float, int>(audio);
+                    int oldestIndex = (_writeIndex - _count + _buffer.Length) % _buffer.Length;
+                    int offset = checked((int)(expectedStartSample - retainedStart));
+                    int startIndex = (oldestIndex + offset) % _buffer.Length;
+                    int firstLen = Math.Min(audio.Length, _buffer.Length - startIndex);
+                    bool matched = MemoryMarshal.Cast<float, int>(_buffer.AsSpan(startIndex, firstLen)).SequenceEqual(needle.Slice(0, firstLen));
+                    if (matched && firstLen < audio.Length)
+                        matched = MemoryMarshal.Cast<float, int>(_buffer.AsSpan(0, audio.Length - firstLen)).SequenceEqual(needle.Slice(firstLen));
+
+                    if (matched)
+                    {
+                        streamEpoch = _streamEpoch;
+                        startSample = expectedStartSample;
+                        endSample = expectedEnd;
+                        return true;
+                    }
+                }
+            }
+
+            return TryLocate(audio, out streamEpoch, out startSample, out endSample);
+        }
+
+        /// <summary>
         /// Locates an unchanged VAD output chunk in the retained main stream. VAD can
         /// emit pre-roll or an internal frame before the end of the current Predict call,
         /// so assuming every notification is the current reservoir tail is not aligned.
@@ -225,7 +266,25 @@ namespace VoiceBox.Assistant.Realtime.Timeline
             if (needle.Length == 1)
                 return haystack.LastIndexOf(needle[0]);
 
-            int anchorIdx = needle[0] != 0 ? 0 : (needle[^1] != 0 ? needle.Length - 1 : needle.Length >> 1);
+            int anchorIdx = 0;
+            if (needle[0] == 0)
+            {
+                if (needle[^1] != 0)
+                {
+                    anchorIdx = needle.Length - 1;
+                }
+                else
+                {
+                    for (int i = 1; i < needle.Length - 1; i++)
+                    {
+                        if (needle[i] != 0)
+                        {
+                            anchorIdx = i;
+                            break;
+                        }
+                    }
+                }
+            }
             int anchorVal = needle[anchorIdx];
             int limit = haystack.Length - needle.Length + 1;
             while (limit > 0)

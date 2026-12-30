@@ -2,7 +2,6 @@ using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Kernel;
-using VoiceBox.Assistant.Kernel.Extensions;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
@@ -158,7 +157,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
         if (decision.Kind == SpeakingDecisionKind.ConfirmedBargeIn && decision.OldState == AssistantState.Thinking)
         {
-            RecognitionSession? session = bargeIn.HandleThinkingBargeIn(decision, BargeInTriggerSource.Vad);
+            RecognitionSession? session = bargeIn.HandleThinkingBargeIn(decision);
             if (session is not null)
             {
                 if (verdict.PendingSpeechEnd is { } duration)
@@ -224,7 +223,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             return new ControlVerdict(Accepted: true, StateChanged: false);
         }
 
-        if (state.Authorization.IsDenied())
+        if (state.IsAuthorizationDenied)
         {
             CompleteTurnWithoutResponse(turnId);
             return new ControlVerdict(Accepted: true, StateChanged: true);
@@ -389,7 +388,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                         deps.SpeakerGate.Reset();
                     }
 
-                    if (preResolved is { } preAuth && preAuth.IsDenied())
+                    if (preResolved is TurnAuthorizationStatus.DeniedMismatch or TurnAuthorizationStatus.DeniedInsufficientEvidence or TurnAuthorizationStatus.DeniedUnavailable)
                     {
                         deps.Candidates.Clear();
                         deps.SpeakerGate.Reset();
@@ -404,7 +403,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                 case SpeakingDecisionKind.ConfirmedBargeIn when decision.OldState == AssistantState.Thinking:
                     _candidateSingleTalkAuthorization = null;
                     deps.SpeakerGate.Reset();
-                    if (bargeIn.HandleThinkingBargeIn(decision, BargeInTriggerSource.Vad) is { } bargeInSession)
+                    if (bargeIn.HandleThinkingBargeIn(decision) is { } bargeInSession)
                         _ = deps.SpeechIngress.AttachDirectSession(bargeInSession, _currentAdmissionEpoch, _currentUtteranceId);
                     return;
             }

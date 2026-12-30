@@ -3,6 +3,7 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Composition.Exceptions;
 using VoiceBox.Assistant.Composition.Wiring.Models;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
@@ -48,6 +49,7 @@ internal static class AssistantRuntimeFactory
         ArgumentNullException.ThrowIfNull(eventSender);
 
         VoiceAssistantOptions options = context.Options;
+        AssistantInternalOptions internalOptions = context.InternalOptions;
         ILogger logger = context.Logger;
         TimeProvider timeProvider = context.TimeProvider;
 
@@ -59,9 +61,9 @@ internal static class AssistantRuntimeFactory
 
         try
         {
-            SpeakerPurposeSet effectivePurposes = VoiceAssistantCompositionValidator.Validate(context);
+            SpeakerPurposeSet effectivePurposes = VoiceAssistantValidator.ValidateComposition(context);
             var audioFormat = new AssistantAudioFormat(context.Audio.Input, context.SpeechSynthesis.OutputSampleRate, context.SpeechSynthesis.OutputChannels);
-            detector = CreateBargeInDetector(context, options, effectivePurposes, logger, timeProvider);
+            detector = CreateBargeInDetector(context, options, internalOptions, effectivePurposes, logger, timeProvider);
             if (effectivePurposes.Any)
             {
                 SpeakerCaptureDescriptor identityTap = context.Audio.SpeakerCapture
@@ -75,12 +77,13 @@ internal static class AssistantRuntimeFactory
                     audioFormat.AudioChannels,
                     logger,
                     timeProvider,
-                    options.Wakeup.PreRollMs);
+                    options.WakeupPreRollMs,
+                    internalOptions.Speaker);
                 ConfigureSpeakerConditionedDtd(detector, speaker, logger);
             }
 
             if (context.Wakeup is not null)
-                wakeup = WakeupSessionGate.Create(context.Wakeup, audioFormat, options, speaker, timeProvider, logger);
+                wakeup = WakeupSessionGate.Create(context.Wakeup, audioFormat, options, speaker, timeProvider, logger, internalOptions);
 
             return WireRuntime(context, eventSender, audioFormat, wakeup, speaker, detector, ownedResources, out eventsForCleanup);
         }
@@ -100,22 +103,24 @@ internal static class AssistantRuntimeFactory
     private static IPlaybackBargeInDetector? CreateBargeInDetector(
         VoiceAssistantBuildContext context,
         VoiceAssistantOptions options,
+        AssistantInternalOptions internalOptions,
         SpeakerPurposeSet effectivePurposes,
         ILogger logger,
         TimeProvider timeProvider)
     {
         IPlaybackBargeInDetectorFactory? detectorFactory = context.PlaybackBargeInDetectorFactory;
-        if (detectorFactory is null && options.BargeIn.Enable)
+        if (detectorFactory is null && internalOptions.BargeInEnabled)
         {
             bool enableSpeakerConditioning = effectivePurposes.BargeInCommand;
-            bool enableLinearAecForSpeaker = effectivePurposes.BargeInCommand && options.BargeIn.Dtd.EnableLinearAecForSpeakerVerification;
+            bool enableLinearAecForSpeaker = effectivePurposes.BargeInCommand && internalOptions.BargeIn.EnableLinearAecForSpeakerVerification;
             detectorFactory = new RenderAwarePlaybackBargeInDetectorFactory(
                 options.BargeIn,
                 context.AcousticPathDelayEstimatorFactory!,
                 context.DetectorLogger ?? logger,
                 timeProvider,
                 enableSpeakerConditioning,
-                enableLinearAecForSpeaker);
+                enableLinearAecForSpeaker,
+                internalOptions.BargeIn);
         }
 
         if (detectorFactory is null)
@@ -166,22 +171,12 @@ internal static class AssistantRuntimeFactory
                 $"but active speaker service reports '{speaker.OwnerConditioningModelDigest ?? "unknown"}'.");
         }
 
-        if (detector.ExpectedEnrollmentWindowMs is { } expectedWindowMs && expectedWindowMs > 0
-            && Math.Abs(speaker.OwnerConditioningWindowMs - expectedWindowMs) > 25)
-        {
-            throw new AssistantCompositionException(
-                "VBX-COMP-014",
-                $"Speaker-conditioned DTD expects ~{expectedWindowMs}ms conditioning windows, " +
-                $"but active speaker service uses {speaker.OwnerConditioningWindowMs}ms windows.");
-        }
-
         detector.SetSpeakerEmbedding(ownerEmbedding.Span);
         logger.LogDebug(
-            "Speaker-conditioned render-aware DTD activated ({EmbeddingDim}-dim owner, encoder={EncoderId}, sha256={EncoderSha256}, windowMs={WindowMs}).",
+            "Speaker-conditioned render-aware DTD activated ({EmbeddingDim}-dim owner, encoder={EncoderId}, sha256={EncoderSha256}).",
             ownerEmbedding.Length,
             speaker.OwnerConditioningModelId ?? "unspecified",
-            detector.ExpectedSpeakerEncoderSha256 ?? "unspecified",
-            speaker.OwnerConditioningWindowMs);
+            detector.ExpectedSpeakerEncoderSha256 ?? "unspecified");
     }
 
     private static VoiceAssistantCompositionServices WireRuntime(
@@ -196,8 +191,9 @@ internal static class AssistantRuntimeFactory
     {
         eventsForCleanup = null;
         VoiceAssistantOptions options = context.Options;
+        AssistantInternalOptions internalOptions = context.InternalOptions;
         VoiceAssistantBargeInOptions bargeInOptions = options.BargeIn;
-        VoiceAssistantListeningOptions listeningOptions = options.Listening;
+        BargeInInternalOptions bargeInInternal = internalOptions.BargeIn;
         ILogger logger = context.Logger;
         TimeProvider timeProvider = context.TimeProvider;
 
@@ -207,7 +203,7 @@ internal static class AssistantRuntimeFactory
         InputGate inputGate = new();
         ControlMailbox mailbox = new();
         ownedResources.Add(mailbox);
-        context.BenchmarkProbe?.AttachInterruptionAdmissionView(mailbox);
+        context.BenchmarkProbe?.AttachInterruptionAdmissionCheck(() => mailbox.HasSettledAllInterruptionAdmissions);
         TurnSlots turnSlots = new();
         ownedResources.Add(turnSlots);
         TurnStateStore snapshots = new();
@@ -217,18 +213,18 @@ internal static class AssistantRuntimeFactory
         // --- Shared value objects and playback/diagnostics collaborators. --------------------------
         PlaybackStartupGuard startupGuard = new(timeProvider);
         PlaybackTextEchoGuard echoGuard = new();
-        BargeInDecisionJournal journal = new(listeningOptions, audioFormat, logger);
+        BargeInDecisionJournal journal = new(options.ListeningMinDurationMs, options.ListeningMinRms, audioFormat, logger);
         AecMetricsSampler aecMetrics = new(context.AcousticDiagnostics, logger, timeProvider);
         ConversationResponseAdapter conversation = new(context.Conversation, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
         BargeInDataPlaneController bargeInDataPlane = new(detector, mailbox, lifecycle);
 
         // --- Turn observation owners & capability modules. -----------------------------------------
-        int bargeInMinDurationMs = VoiceAssistantBargeInOptions.NormalizeMinDurationMs(bargeInOptions.MinDurationMs);
+        int bargeInMinDurationMs = BargeInInternalOptions.NormalizeMinDurationMs(bargeInOptions.MinDurationMs);
         BargeInDetector candidateDetector = new(bargeInMinDurationMs, bargeInOptions.MinRms, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
         BargeInConfirmationSettings thinkingGate = new(bargeInMinDurationMs, bargeInOptions.MinRms);
         BargeInConfirmationSettings? listeningGate =
-            listeningOptions.MinDurationMs > 0 || listeningOptions.MinRms > 0
-                ? new BargeInConfirmationSettings(listeningOptions.MinDurationMs, listeningOptions.MinRms)
+            options.ListeningMinDurationMs > 0 || options.ListeningMinRms > 0
+                ? new BargeInConfirmationSettings(options.ListeningMinDurationMs, options.ListeningMinRms)
                 : null;
 
         SpeechCandidateOwner candidates = new(candidateDetector, thinkingGate, listeningGate, snapshots);
@@ -275,6 +271,7 @@ internal static class AssistantRuntimeFactory
                 : null;
 
         // --- Data-plane near-end & speaker-gate collaborators. -------------------------------------
+        int minIdentityCandidateMs = speaker is not null ? Math.Max(options.Speaker.MinimumSpeechMs, internalOptions.Speaker.HalfSplitMinSpeechMs) : 0;
         NearEndCoordinator? nearEnd = detector is null
             ? null
             : NearEndCoordinator.Create(
@@ -289,17 +286,20 @@ internal static class AssistantRuntimeFactory
                 logger,
                 speaker,
                 timeProvider,
-                tasks);
+                tasks,
+                minIdentityCandidateMs,
+                bargeInInternal);
 
         bool singleTalkEffective = speaker is not null && speaker.Policy.IsEnabled(SpeakerVerificationPurpose.SingleTalk);
+        int standaloneRetentionMs = Math.Max(internalOptions.Speaker.AudioRetentionMs, options.Speaker.MinimumSpeechMs);
         ProcessedSpeechTimelineLocator? standaloneSpeechTimeline = detector is null && singleTalkEffective
             ? new ProcessedSpeechTimelineLocator(
-                audioFormat.SamplesFromMillisecondsToInt32(options.Speaker.AudioRetentionMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels))
+                audioFormat.SamplesFromMillisecondsToInt32(standaloneRetentionMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels))
             : null;
         ISpeechTimelineLocator? speechTimeline = (ISpeechTimelineLocator?)standaloneSpeechTimeline ?? nearEnd;
 
         VadSpeakerGate speakerGate = new(speaker, mailbox, tasks, lifecycle, speechTimeline, logger, timeProvider);
-        SpeechBoundaryIngress speechIngress = new(mailbox, snapshots, listeningOptions, nearEnd, speakerGate);
+        SpeechBoundaryIngress speechIngress = new(mailbox, snapshots, options.ListeningMinDurationMs, options.ListeningMinRms, nearEnd, speakerGate, startupGuard);
         CaptureConversationPipeline capturePipeline = new(
             wakeup,
             inputGate,
@@ -311,7 +311,8 @@ internal static class AssistantRuntimeFactory
             speechIngress,
             nearEnd,
             logger,
-            tasks);
+            tasks,
+            playbackSessions);
 
         // --- Control-plane engine (single consumer, pure TurnStateMachine). ------------------------
         TurnEngine engine = new(new TurnEngineDependencies
@@ -371,7 +372,8 @@ internal static class AssistantRuntimeFactory
                 playbackSessions,
                 bargeInDataPlane,
                 speaker,
-                timeProvider)]
+                timeProvider,
+                bargeInInternal)]
             : [];
         AudioFrameRouter router = new(captureSinks, renderSinks, speakerSinks, speakerFrames);
 

@@ -38,4 +38,16 @@ internal sealed class ProcessedSpeechTimelineLocator : IProcessedCaptureFrameSin
         lock (_lock)
             return _reservoir.TryLocate(audio, out streamEpoch, out startSample, out endSample);
     }
+
+    public bool TryLocateExpected(
+        ReadOnlySpan<float> audio,
+        long expectedStreamEpoch,
+        long expectedStartSample,
+        out long streamEpoch,
+        out long startSample,
+        out long endSample)
+    {
+        lock (_lock)
+            return _reservoir.TryLocateExpected(audio, expectedStreamEpoch, expectedStartSample, out streamEpoch, out startSample, out endSample);
+    }
 }

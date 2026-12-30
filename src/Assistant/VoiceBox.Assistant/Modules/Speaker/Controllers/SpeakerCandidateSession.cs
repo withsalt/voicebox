@@ -6,8 +6,8 @@ namespace VoiceBox.Assistant.Modules.Speaker.Controllers;
 /// <summary>
 /// Unified versioned owner-speaker candidate gate shared by wakeup, playback barge-in, and VAD
 /// (Thinking barge-in / SingleTalk) paths. Owns candidate ID lifecycle, monotonic interval growth,
-/// irreversible <c>InputComplete</c> sealing, serialized evaluation with per-window
-/// <see cref="BoundedInferenceDeadline"/> enforcement, and single-flight cancellable async waiting.
+/// irreversible <c>InputComplete</c> sealing, serialized evaluation with bounded inference deadline
+/// tracking, and single-flight cancellable async waiting.
 /// </summary>
 internal sealed class SpeakerCandidateSession
 {
@@ -30,7 +30,6 @@ internal sealed class SpeakerCandidateSession
     }
 
     public ISpeakerVerifier Verifier => _verifier;
-
     public bool IsActive => Volatile.Read(ref _activePurpose) >= 0;
 
     public SpeakerVerificationPurpose? ActivePurpose
@@ -42,33 +41,19 @@ internal sealed class SpeakerCandidateSession
         }
     }
 
-    public SpeakerCandidateId CandidateId
-    {
-        get { lock (_lock) return _state.CandidateId; }
-    }
+    public SpeakerCandidateId CandidateId { get { lock (_lock) return _state.CandidateId; } }
+    public long OwnerTurnId { get { lock (_lock) return _state.OwnerTurnId; } }
 
-    public long OwnerTurnId
-    {
-        get { lock (_lock) return _state.OwnerTurnId; }
-    }
-
-    /// <summary>Opens a deferred-anchor candidate whose capture interval is established on subsequent frames (e.g. VAD).</summary>
     public long Begin(SpeakerVerificationPurpose purpose, long ownerTurnId = 0)
     {
         SpeakerCandidateId candidateId = _verifier.NewCandidateId();
-        SpeakerCandidateRetirement retirement;
+        Retirement retirement;
         long generation;
         lock (_lock)
         {
             retirement = CaptureRetirementLocked(cancelCandidate: true);
             generation = _generation = checked(_generation + 1);
-            _state = new CandidateState
-            {
-                Active = true,
-                Purpose = purpose,
-                CandidateId = candidateId,
-                OwnerTurnId = ownerTurnId,
-            };
+            _state = new CandidateState { Active = true, Purpose = purpose, CandidateId = candidateId, OwnerTurnId = ownerTurnId };
             Volatile.Write(ref _activePurpose, (int)purpose);
         }
 
@@ -76,11 +61,7 @@ internal sealed class SpeakerCandidateSession
         return generation;
     }
 
-    /// <summary>
-    /// Opens an anchored candidate with a pre-allocated <paramref name="candidateId"/> and returns any prior
-    /// retirement intent without invoking external side effects. Safe to call while holding an outer state lock.
-    /// </summary>
-    public long BeginDeferred(SpeakerCandidateId candidateId, in SpeakerCandidateAnchor anchor, out SpeakerCandidateRetirement retirement)
+    public long BeginDeferred(SpeakerCandidateId candidateId, in Anchor anchor, out Retirement retirement)
     {
         lock (_lock)
         {
@@ -91,11 +72,7 @@ internal sealed class SpeakerCandidateSession
         }
     }
 
-    /// <summary>
-    /// Ensures an anchored candidate is active for <paramref name="anchor"/>. Reuses the current candidate ID and
-    /// deadline when the active candidate matches purpose and stream epoch; otherwise opens a fresh candidate.
-    /// </summary>
-    public long UpsertAnchored(in SpeakerCandidateAnchor anchor)
+    public long UpsertAnchored(in Anchor anchor)
     {
         lock (_lock)
         {
@@ -104,7 +81,7 @@ internal sealed class SpeakerCandidateSession
         }
 
         SpeakerCandidateId candidateId = _verifier.NewCandidateId();
-        SpeakerCandidateRetirement retirement;
+        Retirement retirement;
         long generation;
         lock (_lock)
         {
@@ -122,21 +99,15 @@ internal sealed class SpeakerCandidateSession
 
     public void Reset() => ResetDeferred(cancelCandidate: true).Execute(_verifier);
 
-    /// <summary>
-    /// Clears the active candidate and returns its retirement intent without invoking external side effects.
-    /// Pass <paramref name="cancelCandidate"/> = <see langword="false"/> when an authorized candidate is
-    /// accepted so only any lingering wait CTS is cancelled.
-    /// </summary>
-    public SpeakerCandidateRetirement ResetDeferred(bool cancelCandidate = true)
+    public Retirement ResetDeferred(bool cancelCandidate = true)
     {
         lock (_lock)
             return ClearStateLocked(cancelCandidate);
     }
 
-    /// <summary>Atomically closes the candidate if <paramref name="generation"/> is still current and retires it outside the lock.</summary>
     public bool TryCloseIfCurrent(long generation)
     {
-        SpeakerCandidateRetirement retirement;
+        Retirement retirement;
         lock (_lock)
         {
             if (!_state.Active || _generation != generation)
@@ -163,13 +134,12 @@ internal sealed class SpeakerCandidateSession
                 generation = 0;
                 return false;
             }
-
             generation = _generation;
             return true;
         }
     }
 
-    public bool TryGetSnapshot(long generation, out SpeakerCandidateSnapshot snapshot)
+    public bool TryGetSnapshot(long generation, out Snapshot snapshot)
     {
         lock (_lock)
         {
@@ -179,7 +149,7 @@ internal sealed class SpeakerCandidateSession
                 return false;
             }
 
-            snapshot = new SpeakerCandidateSnapshot(
+            snapshot = new Snapshot(
                 generation,
                 _state.CandidateId,
                 _state.OwnerTurnId,
@@ -191,7 +161,6 @@ internal sealed class SpeakerCandidateSession
         }
     }
 
-    /// <summary>Extends an anchored candidate's end sample while checking stream continuity (used by playback barge-in).</summary>
     public bool TryExtendRange(long generation, long streamEpoch, long endSampleExclusive, bool hasDiscontinuity, out bool invalidFrame)
     {
         lock (_lock)
@@ -209,7 +178,6 @@ internal sealed class SpeakerCandidateSession
         }
     }
 
-    /// <summary>Anchors or extends a contiguous capture interval on a deferred-anchor candidate (used by VAD). Preserves <c>InputComplete</c> once sealed.</summary>
     public bool TryExtendContiguousRange(long generation, long streamEpoch, long startSample, long endSampleExclusive, out bool rangeInvalid)
     {
         lock (_lock)
@@ -255,7 +223,6 @@ internal sealed class SpeakerCandidateSession
         }
     }
 
-    /// <summary>Seals an anchored candidate when endpoint VAD signals utterance end.</summary>
     public void TryMarkInputComplete(long streamEpoch, long endSampleExclusive)
     {
         lock (_lock)
@@ -269,7 +236,6 @@ internal sealed class SpeakerCandidateSession
         }
     }
 
-    /// <summary>Marks the active candidate's input as complete and returns its current query snapshot.</summary>
     public bool TryCompleteInput(out long generation, out SpeakerVerificationPurpose purpose, out bool hasRange, out SpeakerEvidenceQuery query)
     {
         lock (_lock)
@@ -291,11 +257,7 @@ internal sealed class SpeakerCandidateSession
         }
     }
 
-    /// <summary>
-    /// Evaluates the current candidate synchronously outside <see cref="_lock"/> (serialized via
-    /// <see cref="_evaluationGate"/>), applying <see cref="BoundedInferenceDeadline"/> and caching final verdicts.
-    /// </summary>
-    public bool TryEvaluate(long generation, out SpeakerCandidateEvaluation evaluation, bool enforceCompleteBudget = false)
+    public bool TryEvaluate(long generation, out Evaluation evaluation, bool enforceCompleteBudget = false)
     {
         evaluation = default;
         lock (_evaluationGate)
@@ -310,7 +272,7 @@ internal sealed class SpeakerCandidateSession
                 ownerTurnId = _state.OwnerTurnId;
                 if (_state.LastResult.IsFinal)
                 {
-                    evaluation = new SpeakerCandidateEvaluation(generation, ownerTurnId, query, _state.LastResult, Timeout.InfiniteTimeSpan);
+                    evaluation = new Evaluation(generation, ownerTurnId, query, _state.LastResult, Timeout.InfiniteTimeSpan);
                     return true;
                 }
             }
@@ -326,30 +288,24 @@ internal sealed class SpeakerCandidateSession
 
                 if (_state.LastResult.IsFinal)
                 {
-                    evaluation = new SpeakerCandidateEvaluation(generation, ownerTurnId, query, _state.LastResult, Timeout.InfiniteTimeSpan);
+                    evaluation = new Evaluation(generation, ownerTurnId, query, _state.LastResult, Timeout.InfiniteTimeSpan);
                     return true;
                 }
 
                 result = ApplyPendingPolicyLocked(in query, result, now, budget, enforceCompleteBudget, out TimeSpan remaining);
                 _state.LastResult = result;
-                evaluation = new SpeakerCandidateEvaluation(generation, ownerTurnId, query, result, remaining);
+                evaluation = new Evaluation(generation, ownerTurnId, query, result, remaining);
                 return true;
             }
         }
     }
 
-    /// <summary>
-    /// Arms a single-flight background wait that re-evaluates a streaming candidate on every
-    /// <see cref="ISpeakerVerifier.EvidenceChanged"/> pulse (and bounded timeout) until a final verdict is reached
-    /// or the candidate is retired. Upgrades an existing infinite wait when a finite inference budget arrives,
-    /// cancelling any superseded wait outside <see cref="_lock"/>.
-    /// </summary>
     public bool TryStartStreamingWait(
         long generation,
         Task updateSignal,
         TimeSpan initialRemaining,
         CancellationToken linkedToken,
-        out Task<SpeakerCandidateEvaluation?> waitTask)
+        out Task<Evaluation?> waitTask)
     {
         ArgumentNullException.ThrowIfNull(updateSignal);
         bool hasFiniteTimeout = initialRemaining != Timeout.InfiniteTimeSpan;
@@ -376,16 +332,14 @@ internal sealed class SpeakerCandidateSession
             _waitHasFiniteTimeout = hasFiniteTimeout;
         }
 
-        SpeakerCandidateRetirement.CancelWait(staleToCancel);
+        Retirement.CancelWait(staleToCancel);
+        // Dispatch off the caller thread so a synchronously completed updateSignal or zero remaining
+        // timeout never executes ONNX pooling/verdict callbacks inline on the real-time duplex thread.
         waitTask = Task.Run(() => RunStreamingWaitAsync(generation, updateSignal, initialRemaining, created));
         return true;
     }
 
-    /// <summary>
-    /// Arms a single-flight completion wait for a sealed (<c>InputComplete</c>) candidate using the remaining
-    /// per-window inference budget and <see cref="ISpeakerVerifier.WaitForDecisionAsync"/>.
-    /// </summary>
-    public bool TryStartCompletionWait(long generation, CancellationToken linkedToken, out Task<SpeakerCandidateEvaluation?> waitTask)
+    public bool TryStartCompletionWait(long generation, CancellationToken linkedToken, out Task<Evaluation?> waitTask)
     {
         SpeakerEvidenceQuery query;
         long ownerTurnId;
@@ -401,18 +355,18 @@ internal sealed class SpeakerCandidateSession
 
             ownerTurnId = _state.OwnerTurnId;
             TimeSpan budget = _verifier.GetInferenceTimeout(query.Purpose);
-            waitTimeout = _state.InferenceDeadline.GetRemaining(_timeProvider, budget);
+            waitTimeout = _state.Deadline.GetRemaining(_timeProvider, budget);
             waitCts = linkedToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(linkedToken) : new CancellationTokenSource();
             _waitCts = waitCts;
             _waitGeneration = generation;
             _waitHasFiniteTimeout = true;
         }
 
-        waitTask = RunCompletionWaitAsync(generation, ownerTurnId, query, waitTimeout, waitCts, linkedToken);
+        waitTask = Task.Run(() => RunCompletionWaitAsync(generation, ownerTurnId, query, waitTimeout, waitCts, linkedToken));
         return true;
     }
 
-    private async Task<SpeakerCandidateEvaluation?> RunStreamingWaitAsync(long generation, Task updateSignal, TimeSpan remaining, CancellationTokenSource waitCts)
+    private async Task<Evaluation?> RunStreamingWaitAsync(long generation, Task updateSignal, TimeSpan remaining, CancellationTokenSource waitCts)
     {
         try
         {
@@ -423,7 +377,7 @@ internal sealed class SpeakerCandidateSession
                 catch (TimeoutException) { }
 
                 Task? nextUpdate = _verifier.EvidenceChanged;
-                if (!TryEvaluate(generation, out SpeakerCandidateEvaluation evaluation))
+                if (!TryEvaluate(generation, out Evaluation evaluation))
                     return null;
                 if (evaluation.Result.IsFinal)
                     return evaluation;
@@ -432,6 +386,11 @@ internal sealed class SpeakerCandidateSession
 
                 update = nextUpdate;
                 remaining = evaluation.RemainingInferenceBudget;
+                lock (_lock)
+                {
+                    if (ReferenceEquals(_waitCts, waitCts))
+                        _waitHasFiniteTimeout = remaining != Timeout.InfiniteTimeSpan;
+                }
             }
 
             return null;
@@ -446,7 +405,7 @@ internal sealed class SpeakerCandidateSession
         }
     }
 
-    private async Task<SpeakerCandidateEvaluation?> RunCompletionWaitAsync(
+    private async Task<Evaluation?> RunCompletionWaitAsync(
         long generation,
         long ownerTurnId,
         SpeakerEvidenceQuery query,
@@ -475,7 +434,7 @@ internal sealed class SpeakerCandidateSession
                     _state.LastResult = result;
             }
 
-            return new SpeakerCandidateEvaluation(generation, ownerTurnId, query, result, Timeout.InfiniteTimeSpan);
+            return new Evaluation(generation, ownerTurnId, query, result, Timeout.InfiniteTimeSpan);
         }
         catch (OperationCanceledException) when (linkedToken.IsCancellationRequested || waitCts.IsCancellationRequested)
         {
@@ -487,7 +446,7 @@ internal sealed class SpeakerCandidateSession
         }
     }
 
-    private bool TryUpdateMatchingAnchorLocked(in SpeakerCandidateAnchor anchor)
+    private bool TryUpdateMatchingAnchorLocked(in Anchor anchor)
     {
         if (!_state.Active || !_state.HasRange || _state.Purpose != anchor.Purpose || _state.StreamEpoch != anchor.StreamEpoch || _state.LastResult.IsFinal)
             return false;
@@ -503,7 +462,7 @@ internal sealed class SpeakerCandidateSession
         return true;
     }
 
-    private void ActivateAnchoredLocked(SpeakerCandidateId candidateId, in SpeakerCandidateAnchor anchor)
+    private void ActivateAnchoredLocked(SpeakerCandidateId candidateId, in Anchor anchor)
     {
         _state = new CandidateState
         {
@@ -524,16 +483,16 @@ internal sealed class SpeakerCandidateSession
         Volatile.Write(ref _activePurpose, (int)anchor.Purpose);
     }
 
-    private SpeakerCandidateRetirement ClearStateLocked(bool cancelCandidate)
+    private Retirement ClearStateLocked(bool cancelCandidate)
     {
-        SpeakerCandidateRetirement retirement = CaptureRetirementLocked(cancelCandidate);
+        Retirement retirement = CaptureRetirementLocked(cancelCandidate);
         _generation = checked(_generation + 1);
         _state = default;
         Volatile.Write(ref _activePurpose, -1);
         return retirement;
     }
 
-    private SpeakerCandidateRetirement CaptureRetirementLocked(bool cancelCandidate) => new(cancelCandidate ? _state.CandidateId : default, TakeWaitForCancelLocked());
+    private Retirement CaptureRetirementLocked(bool cancelCandidate) => new(cancelCandidate ? _state.CandidateId : default, TakeWaitForCancelLocked());
 
     private CancellationTokenSource? TakeWaitForCancelLocked()
     {
@@ -555,7 +514,6 @@ internal sealed class SpeakerCandidateSession
                 _waitHasFiniteTimeout = false;
             }
         }
-
         waitCts.Dispose();
     }
 
@@ -597,7 +555,7 @@ internal sealed class SpeakerCandidateSession
 
         if (query.Purpose == SpeakerVerificationPurpose.SingleTalk && !query.InputComplete)
         {
-            _state.InferenceDeadline.Reset();
+            _state.Deadline.Reset();
             return result.Status == SpeakerVerificationStatus.Unavailable
                 ? SpeakerVerificationResult.Pending(result.Threshold, in query, result.Reason)
                 : result;
@@ -605,28 +563,85 @@ internal sealed class SpeakerCandidateSession
 
         if (result.IsFinal)
         {
-            _state.InferenceDeadline.Reset();
+            _state.Deadline.Reset();
             return result;
         }
 
         if (result.Reason == SpeakerVerificationReason.WaitingForInference)
         {
-            return _state.InferenceDeadline.ObservePendingWindow(in result, nowTimestamp, _timeProvider, budget, out remaining)
+            return _state.Deadline.ObservePendingWindow(in result, nowTimestamp, _timeProvider, budget, out remaining)
                 ? result.WithInferenceTimeout()
                 : result;
         }
 
         if (enforceCompleteBudget && query.InputComplete)
         {
-            if (!_state.InferenceDeadline.IsWithinBudget(_timeProvider, budget))
+            if (!_state.Deadline.IsWithinBudget(_timeProvider, budget))
                 return result.WithInferenceTimeout();
 
-            remaining = _state.InferenceDeadline.GetRemaining(_timeProvider, budget);
+            remaining = _state.Deadline.GetRemaining(_timeProvider, budget);
             return result;
         }
 
-        _state.InferenceDeadline.Reset();
+        _state.Deadline.Reset();
         return result;
+    }
+
+    internal readonly record struct Anchor(
+        SpeakerVerificationPurpose Purpose,
+        long StreamEpoch,
+        long StartSample,
+        long EndSampleExclusive,
+        long MaxEndSampleExclusive = 0,
+        long FocusStartSample = 0,
+        long FocusEndSampleExclusive = 0,
+        bool StrongUpstreamEvidence = false,
+        bool InputComplete = false,
+        long OwnerTurnId = 0);
+
+    internal readonly record struct Snapshot(
+        long Generation,
+        SpeakerCandidateId CandidateId,
+        long OwnerTurnId,
+        long StreamEpoch,
+        long StartSample,
+        long EndSampleExclusive,
+        SpeakerVerificationResult LastResult)
+    {
+        public bool HasRange => StreamEpoch > 0 && EndSampleExclusive > StartSample;
+    }
+
+    internal readonly record struct Evaluation(
+        long Generation,
+        long OwnerTurnId,
+        SpeakerEvidenceQuery Query,
+        SpeakerVerificationResult Result,
+        TimeSpan RemainingInferenceBudget);
+
+    internal readonly struct Retirement(SpeakerCandidateId candidateId, CancellationTokenSource? waitCts)
+    {
+        public static Retirement None => default;
+
+        public SpeakerCandidateId CancelledCandidate => candidateId;
+
+        public CancellationTokenSource? WaitToCancel => waitCts;
+
+        public bool IsEmpty => candidateId.IsNone && waitCts is null;
+
+        public void Execute(ISpeakerVerifier? verifier)
+        {
+            if (!candidateId.IsNone)
+                verifier?.Cancel(candidateId);
+            CancelWait(waitCts);
+        }
+
+        public static void CancelWait(CancellationTokenSource? cts)
+        {
+            if (cts is null)
+                return;
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
     }
 
     private struct CandidateState
@@ -645,6 +660,63 @@ internal sealed class SpeakerCandidateSession
         public bool StrongUpstreamEvidence;
         public bool InputComplete;
         public SpeakerVerificationResult LastResult;
-        public BoundedInferenceDeadline InferenceDeadline;
+        public InferenceDeadline Deadline;
+    }
+
+    private struct InferenceDeadline
+    {
+        private bool _armed;
+        private long _startedAt;
+        private long _windowStart;
+        private long _windowEnd;
+
+        public void Reset()
+        {
+            _armed = false;
+            _startedAt = 0;
+            _windowStart = -1;
+            _windowEnd = -1;
+        }
+
+        public bool ObservePendingWindow(in SpeakerVerificationResult result, long now, TimeProvider clock, TimeSpan budget, out TimeSpan remaining)
+        {
+            bool hasWindow = result.PendingWindowStartSample >= 0 && result.PendingWindowEndSampleExclusive > result.PendingWindowStartSample;
+            if (!_armed || (hasWindow && (_windowStart != result.PendingWindowStartSample || _windowEnd != result.PendingWindowEndSampleExclusive)))
+            {
+                _armed = true;
+                _startedAt = now;
+                _windowStart = hasWindow ? result.PendingWindowStartSample : -1;
+                _windowEnd = hasWindow ? result.PendingWindowEndSampleExclusive : -1;
+            }
+
+            remaining = budget - clock.GetElapsedTime(_startedAt, now);
+            if (remaining <= TimeSpan.Zero)
+            {
+                remaining = TimeSpan.Zero;
+                return true;
+            }
+            return false;
+        }
+
+        public bool IsWithinBudget(TimeProvider clock, TimeSpan budget)
+        {
+            if (!_armed)
+            {
+                _armed = true;
+                _startedAt = clock.GetTimestamp();
+                _windowStart = -1;
+                _windowEnd = -1;
+                return budget > TimeSpan.Zero;
+            }
+            return clock.GetElapsedTime(_startedAt) < budget;
+        }
+
+        public TimeSpan GetRemaining(TimeProvider clock, TimeSpan budget)
+        {
+            if (!_armed)
+                return budget;
+            TimeSpan remaining = budget - clock.GetElapsedTime(_startedAt);
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
     }
 }

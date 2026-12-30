@@ -35,6 +35,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
     private readonly ControlMailbox _mailbox;
     private readonly SpeechBoundaryIngress _speechIngress;
     private readonly NearEndCoordinator? _nearEnd;
+    private readonly SpeechPlaybackCoordinator? _playback;
     private readonly IRuntimeTaskTracker? _tasks;
     private readonly ILogger _logger;
     private readonly object _stateLock = new();
@@ -64,7 +65,8 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         SpeechBoundaryIngress speechIngress,
         NearEndCoordinator? nearEnd,
         ILogger logger,
-        IRuntimeTaskTracker? tasks = null)
+        IRuntimeTaskTracker? tasks = null,
+        SpeechPlaybackCoordinator? playback = null)
     {
         _wakeup = wakeup;
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
@@ -77,6 +79,7 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
         _nearEnd = nearEnd;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _tasks = tasks;
+        _playback = playback;
     }
 
     public void OnProcessedCapture(in ProcessedCaptureFrame frame)
@@ -89,7 +92,10 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
 
         try
         {
-            if (_wakeup is not null)
+            // Suppress wakeup detection during active playback startup guard or unowned host speech so
+            // TTS echo cannot falsely trigger wake words; still route live frame for timeline tracking.
+            bool suppressWakeup = _playbackStartupGuard.IsActive || _playback?.IsUnownedPlaybackActive == true;
+            if (_wakeup is not null && !suppressWakeup)
             {
                 // 超时只在"真正空闲" (Idle 且无语音候选) 时判定: 回合进行中或候选累积期间
                 // 切回待唤醒会把用户语音掐断在半截 (模式切换后音频只进 KWS, VAD 冻在 mid-speech)。
@@ -539,17 +545,31 @@ internal sealed class CaptureConversationPipeline : IProcessedCaptureFrameSink
             return;
         }
 
-        if (_playbackStartupGuard.IsActive)
+        bool suppressedByStartupGuard = _playbackStartupGuard.IsActive;
+        bool suppressedByUnownedPlayback = _playback?.IsUnownedPlaybackActive == true;
+        if (suppressedByStartupGuard || suppressedByUnownedPlayback)
         {
             if (frame.HasDiscontinuity)
+            {
                 ResetVadForDiscontinuity();
-            else
+            }
+            else if (_hasVadTimeline)
+            {
+                // Reset VAD when entering suppression so stale RNN/pre-roll state never bridges the skipped gap.
+                _nearEnd?.ObserveEndpointVadReset();
+                _vad.Reset();
                 _hasVadTimeline = false;
+                _lastVadStreamEpoch = 0;
+                _lastVadEndSample = 0;
+            }
 
-            // The startup guard suppresses authorization only. Keep the main-AEC
-            // timeline continuous so speech that starts during the guard remains
-            // available as recognition pre-roll once barge-in is confirmed.
-            _ = _nearEnd?.ObserveRecognitionAudio(in frame);
+            if (_nearEnd is not null)
+            {
+                MainAudioObservation observation = _nearEnd.ObserveRecognitionAudio(in frame);
+                // Keep feeding an already-active barge-in capture so ASR is not starved if unowned speech overlaps.
+                if (suppressedByUnownedPlayback && !suppressedByStartupGuard && _nearEnd.HasActiveCapture)
+                    _nearEnd.FeedFromRecognitionAudio(raw, observation);
+            }
             return;
         }
 

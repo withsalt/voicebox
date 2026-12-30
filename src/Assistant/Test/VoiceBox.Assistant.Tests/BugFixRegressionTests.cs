@@ -6,6 +6,7 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
@@ -46,10 +47,8 @@ public sealed class BugFixRegressionTests
     {
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
         service.SetCaptureEmbedding([1f, 0f, 0f, 0f]);
-        var options = new VoiceAssistantSpeakerOptions();
-        options.Confirmation.Enable = true;
-        options.Confirmation.MinimumSpeechMs = 400;
-        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
+        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400 };
+        SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
 
@@ -167,8 +166,8 @@ public sealed class BugFixRegressionTests
                 o.MinSentenceChars = 1;
                 o.PlaybackPrerollMs = 0;
                 o.PlaybackTailBufferMs = 0;
-                o.Listening.MinDurationMs = 0;
-                o.Listening.MinRms = 0;
+                o.ListeningMinDurationMs = 0;
+                o.ListeningMinRms = 0;
             })
             .Build();
 
@@ -280,7 +279,7 @@ public sealed class BugFixRegressionTests
         }
 
         using var dtd = new FixedEchoDtdService();
-        using var detector = new RenderAwarePlaybackBargeInDetector(new VoiceAssistantRenderAwareDtdOptions(), new VoiceAssistantRenderAlignmentOptions(), dtd);
+        using var detector = new RenderAwarePlaybackBargeInDetector(new VoiceAssistantBargeInOptions(), dtd);
         for (int f = 0; f < 10; f++)
         {
             long ticks = (f + 1) * TimeSpan.TicksPerMillisecond * 20;
@@ -318,10 +317,8 @@ public sealed class BugFixRegressionTests
     {
         var clock = new SteppingClock();
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
-        var options = new VoiceAssistantSpeakerOptions();
-        options.Confirmation.Enable = true;
-        options.Confirmation.MinimumSpeechMs = 500;
-        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
+        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 500 };
+        SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
 
@@ -430,11 +427,15 @@ public sealed class BugFixRegressionTests
     {
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
         service.SetCaptureEmbedding([1f, 0f, 0f, 0f]);
-        var options = new VoiceAssistantSpeakerOptions();
-        options.Confirmation.Enable = true;
-        options.Confirmation.MinimumSpeechMs = 500;
-        options.Confirmation.EarlyExitMinSpeechMs = 280;
-        SpeakerVerificationPolicy policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
+        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 500 };
+        var internalOptions = new SpeakerInternalOptions { EarlyExitMinSpeechMs = 280 };
+        SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(
+            service,
+            options,
+            16000,
+            1,
+            new SpeakerPurposeSet(false, false, true),
+            internalOptions: internalOptions);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
 
@@ -1015,13 +1016,12 @@ public sealed class BugFixRegressionTests
             _evaluate = evaluate;
             using var service = new FakeSpeakerService();
             var options = new VoiceAssistantSpeakerOptions();
-            options.Confirmation.Enable = true;
-            Policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(true, false, false));
+            Policy = SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(true, false, false));
             Descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         }
 
         public SpeakerCaptureDescriptor Descriptor { get; }
-        public SpeakerVerificationPolicy Policy { get; }
+        public SpeakerDecisionPolicy Policy { get; }
         public void Start() { }
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public void OnSpeakerCapture(in SpeakerCaptureFrame frame) { }

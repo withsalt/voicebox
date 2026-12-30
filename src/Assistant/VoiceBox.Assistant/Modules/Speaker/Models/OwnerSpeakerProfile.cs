@@ -4,14 +4,13 @@ namespace VoiceBox.Assistant.Modules.Speaker.Models;
 /// owner-speaker-profile-v4: one owner, one causal streaming speaker provider geometry, one variant
 /// per acoustic front-end fingerprint, and per-purpose prototype banks inside each variant.
 /// </summary>
-public sealed record OwnerSpeakerProfile(
+internal sealed record OwnerSpeakerProfile(
     string SpeakerId,
     DateTimeOffset CreatedAt,
     SpeakerProfileProvider Provider,
     IReadOnlyList<OwnerSpeakerProfileVariant> Variants)
 {
     public const string OwnerSpeakerId = "owner";
-
     public const int MaxVariants = 8;
 
     /// <summary>Finds the variant whose fingerprint equals the current tap fingerprint exactly.</summary>
@@ -22,15 +21,16 @@ public sealed record OwnerSpeakerProfile(
             if (string.Equals(variant.FrontendFingerprint, frontendFingerprint, StringComparison.Ordinal))
                 return variant;
         }
-
         return null;
     }
 
     /// <summary>
-    /// Returns a copy where the variant carrying <paramref name="variant"/>'s fingerprint is replaced
-    /// and every other variant is kept untouched.
+    /// Merges <paramref name="variant"/> into this profile: matching fingerprints merge banks by
+    /// <see cref="SpeakerPurposeBank"/> (preserving previously enrolled banks not present in the new
+    /// update) and refresh provider metadata; overflow beyond <see cref="MaxVariants"/> LRU-evicts
+    /// the oldest variant by <see cref="OwnerSpeakerProfileVariant.CreatedAt"/>.
     /// </summary>
-    public OwnerSpeakerProfile WithVariant(OwnerSpeakerProfileVariant variant)
+    public OwnerSpeakerProfile WithVariant(OwnerSpeakerProfileVariant variant, SpeakerProfileProvider? updatedProvider = null)
     {
         ArgumentNullException.ThrowIfNull(variant);
         var variants = new List<OwnerSpeakerProfileVariant>(Variants.Count + 1);
@@ -41,7 +41,7 @@ public sealed record OwnerSpeakerProfile(
             {
                 if (!replaced)
                 {
-                    variants.Add(variant);
+                    variants.Add(MergeVariant(existing, variant));
                     replaced = true;
                 }
             }
@@ -53,11 +53,36 @@ public sealed record OwnerSpeakerProfile(
 
         if (!replaced)
             variants.Add(variant);
-        if (variants.Count > MaxVariants)
+
+        while (variants.Count > MaxVariants)
         {
-            throw new InvalidOperationException($"Owner speaker profile cannot hold more than {MaxVariants} front-end variants.");
+            int oldestIndex = 0;
+            for (int i = 1; i < variants.Count; i++)
+            {
+                if (variants[i].CreatedAt < variants[oldestIndex].CreatedAt)
+                    oldestIndex = i;
+            }
+            variants.RemoveAt(oldestIndex);
         }
 
-        return this with { Variants = variants.AsReadOnly() };
+        return this with
+        {
+            CreatedAt = DateTimeOffset.UtcNow,
+            Provider = updatedProvider ?? Provider,
+            Variants = variants.AsReadOnly(),
+        };
+    }
+
+    private static OwnerSpeakerProfileVariant MergeVariant(OwnerSpeakerProfileVariant existing, OwnerSpeakerProfileVariant incoming)
+    {
+        var mergedBanks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>(existing.Banks);
+        foreach ((SpeakerPurposeBank kind, SpeakerPrototypeBank bank) in incoming.Banks)
+            mergedBanks[kind] = bank;
+
+        return incoming with
+        {
+            Banks = mergedBanks,
+            ConditioningEmbedding = incoming.ConditioningEmbedding ?? existing.ConditioningEmbedding,
+        };
     }
 }

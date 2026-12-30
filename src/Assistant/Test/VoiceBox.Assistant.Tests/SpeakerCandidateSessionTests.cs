@@ -28,29 +28,29 @@ public sealed class SpeakerCandidateSessionTests
 
         // 1. Same purpose + stream epoch reuses candidate ID and generation; pending window deadline does not extend on repeat polls.
         verifier.NextResult = q => PendingWithWindow(q, windowStart: 0, windowEnd: 4000);
-        long gen1 = session.UpsertAnchored(new SpeakerCandidateAnchor(SpeakerVerificationPurpose.Wakeup, StreamEpoch: 1, StartSample: 0, EndSampleExclusive: 4000));
+        long gen1 = session.UpsertAnchored(new SpeakerCandidateSession.Anchor(SpeakerVerificationPurpose.Wakeup, StreamEpoch: 1, StartSample: 0, EndSampleExclusive: 4000));
         SpeakerCandidateId cid1 = session.CandidateId;
-        Assert.True(session.TryEvaluate(gen1, out SpeakerCandidateEvaluation eval1, enforceCompleteBudget: true));
+        Assert.True(session.TryEvaluate(gen1, out SpeakerCandidateSession.Evaluation eval1, enforceCompleteBudget: true));
         Assert.Equal(SpeakerVerificationStatus.Pending, eval1.Result.Status);
 
         clock.Advance(TimeSpan.FromMilliseconds(200));
-        long gen2 = session.UpsertAnchored(new SpeakerCandidateAnchor(SpeakerVerificationPurpose.Wakeup, StreamEpoch: 1, StartSample: 0, EndSampleExclusive: 5600));
+        long gen2 = session.UpsertAnchored(new SpeakerCandidateSession.Anchor(SpeakerVerificationPurpose.Wakeup, StreamEpoch: 1, StartSample: 0, EndSampleExclusive: 5600));
         Assert.Equal(gen1, gen2);
         Assert.Equal(cid1, session.CandidateId);
-        Assert.True(session.TryEvaluate(gen2, out SpeakerCandidateEvaluation eval2, enforceCompleteBudget: true));
+        Assert.True(session.TryEvaluate(gen2, out SpeakerCandidateSession.Evaluation eval2, enforceCompleteBudget: true));
         Assert.Equal(SpeakerVerificationStatus.Pending, eval2.Result.Status);
         Assert.Equal(TimeSpan.FromMilliseconds(100), eval2.RemainingInferenceBudget);
 
         // 2. Advancing to a different pending window refreshes the per-window budget.
         verifier.NextResult = q => PendingWithWindow(q, windowStart: 2000, windowEnd: 6000);
         clock.Advance(TimeSpan.FromMilliseconds(200));
-        Assert.True(session.TryEvaluate(gen2, out SpeakerCandidateEvaluation evalNewWindow, enforceCompleteBudget: true));
+        Assert.True(session.TryEvaluate(gen2, out SpeakerCandidateSession.Evaluation evalNewWindow, enforceCompleteBudget: true));
         Assert.Equal(SpeakerVerificationStatus.Pending, evalNewWindow.Result.Status);
         Assert.Equal(TimeSpan.FromMilliseconds(300), evalNewWindow.RemainingInferenceBudget);
 
         // 3. Exceeding the new window's budget turns Pending into Unavailable(InferenceTimeout).
         clock.Advance(TimeSpan.FromMilliseconds(300));
-        Assert.True(session.TryEvaluate(gen2, out SpeakerCandidateEvaluation evalTimeout, enforceCompleteBudget: true));
+        Assert.True(session.TryEvaluate(gen2, out SpeakerCandidateSession.Evaluation evalTimeout, enforceCompleteBudget: true));
         Assert.Equal(SpeakerVerificationStatus.Unavailable, evalTimeout.Result.Status);
         Assert.Equal(SpeakerVerificationReason.InferenceTimeout, evalTimeout.Result.Reason);
 
@@ -59,12 +59,12 @@ public sealed class SpeakerCandidateSessionTests
 
         // 4. Non-WaitingForInference Pending on a sealed candidate with enforceCompleteBudget=true still expires after budget.
         verifier.NextResult = q => SpeakerVerificationResult.Pending(0.65f, in q, SpeakerVerificationReason.WaitingForEvidence);
-        long gen3 = session.UpsertAnchored(new SpeakerCandidateAnchor(SpeakerVerificationPurpose.Wakeup, StreamEpoch: 1, StartSample: 0, EndSampleExclusive: 6400, InputComplete: true));
-        Assert.True(session.TryEvaluate(gen3, out SpeakerCandidateEvaluation sealedWait1, enforceCompleteBudget: true));
+        long gen3 = session.UpsertAnchored(new SpeakerCandidateSession.Anchor(SpeakerVerificationPurpose.Wakeup, StreamEpoch: 1, StartSample: 0, EndSampleExclusive: 6400, InputComplete: true));
+        Assert.True(session.TryEvaluate(gen3, out SpeakerCandidateSession.Evaluation sealedWait1, enforceCompleteBudget: true));
         Assert.Equal(SpeakerVerificationStatus.Pending, sealedWait1.Result.Status);
 
         clock.Advance(TimeSpan.FromMilliseconds(300));
-        Assert.True(session.TryEvaluate(gen3, out SpeakerCandidateEvaluation sealedTimeout, enforceCompleteBudget: true));
+        Assert.True(session.TryEvaluate(gen3, out SpeakerCandidateSession.Evaluation sealedTimeout, enforceCompleteBudget: true));
         Assert.Equal(SpeakerVerificationStatus.Unavailable, sealedTimeout.Result.Status);
         Assert.Equal(SpeakerVerificationReason.InferenceTimeout, sealedTimeout.Result.Reason);
     }
@@ -82,15 +82,15 @@ public sealed class SpeakerCandidateSessionTests
 
         // Transient Unavailable before InputComplete folds to Pending.
         verifier.NextResult = q => SpeakerVerificationResult.Unavailable(0.65f, in q, SpeakerVerificationReason.WaitingForEvidence);
-        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation evalUnavail));
+        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation evalUnavail));
         Assert.Equal(SpeakerVerificationStatus.Pending, evalUnavail.Result.Status);
 
         // WaitingForInference before InputComplete never times out.
         verifier.NextResult = q => PendingWithWindow(q, windowStart: 0, windowEnd: 4000);
-        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation evalPending1));
+        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation evalPending1));
         Assert.Equal(SpeakerVerificationStatus.Pending, evalPending1.Result.Status);
         clock.Advance(TimeSpan.FromSeconds(10));
-        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation evalPending2));
+        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation evalPending2));
         Assert.Equal(SpeakerVerificationStatus.Pending, evalPending2.Result.Status);
 
         // Once sealed (InputComplete=true), per-window inference timeout applies normally.
@@ -100,10 +100,10 @@ public sealed class SpeakerCandidateSessionTests
         Assert.True(hasRange);
         Assert.True(sealedQuery.InputComplete);
 
-        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation sealedPending));
+        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation sealedPending));
         Assert.Equal(SpeakerVerificationStatus.Pending, sealedPending.Result.Status);
         clock.Advance(TimeSpan.FromMilliseconds(200));
-        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation sealedTimeout));
+        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation sealedTimeout));
         Assert.Equal(SpeakerVerificationStatus.Unavailable, sealedTimeout.Result.Status);
         Assert.Equal(SpeakerVerificationReason.InferenceTimeout, sealedTimeout.Result.Reason);
     }
@@ -116,22 +116,22 @@ public sealed class SpeakerCandidateSessionTests
         var session = new SpeakerCandidateSession(verifier, clock);
 
         SpeakerCandidateId cid = verifier.NewCandidateId();
-        var anchor = new SpeakerCandidateAnchor(
+        var anchor = new SpeakerCandidateSession.Anchor(
             SpeakerVerificationPurpose.BargeInCommand,
             StreamEpoch: 1,
             StartSample: 0,
             EndSampleExclusive: 3200,
             MaxEndSampleExclusive: 32000,
             OwnerTurnId: 7);
-        long gen = session.BeginDeferred(cid, in anchor, out SpeakerCandidateRetirement initialRetirement);
+        long gen = session.BeginDeferred(cid, in anchor, out SpeakerCandidateSession.Retirement initialRetirement);
         Assert.True(initialRetirement.IsEmpty);
 
         // Step 1: Pending(WaitingForEvidence) arms an infinite wait; duplicate infinite arm is rejected (single-flight).
         verifier.NextResult = q => SpeakerVerificationResult.Pending(0.65f, in q, SpeakerVerificationReason.WaitingForEvidence);
         Task signal1 = verifier.EvidenceChanged!;
-        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation eval1));
+        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation eval1));
         Assert.Equal(Timeout.InfiniteTimeSpan, eval1.RemainingInferenceBudget);
-        Assert.True(session.TryStartStreamingWait(gen, signal1, eval1.RemainingInferenceBudget, CancellationToken.None, out Task<SpeakerCandidateEvaluation?> infiniteWait));
+        Assert.True(session.TryStartStreamingWait(gen, signal1, eval1.RemainingInferenceBudget, CancellationToken.None, out Task<SpeakerCandidateSession.Evaluation?> infiniteWait));
         Assert.False(session.TryStartStreamingWait(gen, signal1, Timeout.InfiniteTimeSpan, CancellationToken.None, out _));
 
         // Step 2: Frame extends range and transitions to WaitingForInference (finite budget) -> upgrades wait and cancels infinite wait automatically.
@@ -139,17 +139,17 @@ public sealed class SpeakerCandidateSessionTests
         Assert.False(invalidFrame);
         verifier.NextResult = q => PendingWithWindow(q, windowStart: 0, windowEnd: 4000);
         Task signal2 = verifier.EvidenceChanged!;
-        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation eval2));
+        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation eval2));
         Assert.Equal(TimeSpan.FromMilliseconds(500), eval2.RemainingInferenceBudget);
 
-        Assert.True(session.TryStartStreamingWait(gen, signal2, eval2.RemainingInferenceBudget, CancellationToken.None, out Task<SpeakerCandidateEvaluation?> finiteWait));
+        Assert.True(session.TryStartStreamingWait(gen, signal2, eval2.RemainingInferenceBudget, CancellationToken.None, out Task<SpeakerCandidateSession.Evaluation?> finiteWait));
         Assert.Null(await infiniteWait.WaitAsync(TimeSpan.FromSeconds(2)));
 
         // Step 3: Pulse EvidenceChanged with Match -> finiteWait resolves with final Match.
         verifier.NextResult = q => new SpeakerVerificationResult(SpeakerVerificationStatus.Match, 0.91f, 0.65f, q.StreamEpoch, q.CandidateStartSample, q.CandidateEndSampleExclusive, SpeakerVerificationReason.HighConfidenceMatch, CandidateId: q.CandidateId);
         verifier.PulseEvidenceChanged();
 
-        SpeakerCandidateEvaluation? outcome = await finiteWait.WaitAsync(TimeSpan.FromSeconds(2));
+        SpeakerCandidateSession.Evaluation? outcome = await finiteWait.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.NotNull(outcome);
         Assert.Equal(gen, outcome.Value.Generation);
         Assert.Equal(7, outcome.Value.OwnerTurnId);
@@ -158,16 +158,16 @@ public sealed class SpeakerCandidateSessionTests
         // Step 4: Subsequent TryExtendRange does not mutate finalized candidate, and TryEvaluate returns cached final verdict without re-calling verifier.
         Assert.True(session.TryExtendRange(gen, streamEpoch: 1, endSampleExclusive: 9600, hasDiscontinuity: false, out bool afterFinalInvalid));
         Assert.False(afterFinalInvalid);
-        Assert.True(session.TryGetSnapshot(gen, out SpeakerCandidateSnapshot snap));
+        Assert.True(session.TryGetSnapshot(gen, out SpeakerCandidateSession.Snapshot snap));
         Assert.Equal(6400, snap.EndSampleExclusive);
 
         int callsBefore = verifier.EvaluateCallCount;
-        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation cachedEval));
+        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation cachedEval));
         Assert.Equal(SpeakerVerificationStatus.Match, cachedEval.Result.Status);
         Assert.Equal(callsBefore, verifier.EvaluateCallCount);
 
         // Step 5: ResetDeferred(cancelCandidate: false) clears accepted session without cancelling the authorized candidate ID.
-        SpeakerCandidateRetirement acceptRetirement = session.ResetDeferred(cancelCandidate: false);
+        SpeakerCandidateSession.Retirement acceptRetirement = session.ResetDeferred(cancelCandidate: false);
         Assert.True(acceptRetirement.CancelledCandidate.IsNone);
         acceptRetirement.Execute(verifier);
         Assert.DoesNotContain(cid, verifier.CancelledCandidates);
@@ -180,16 +180,16 @@ public sealed class SpeakerCandidateSessionTests
         var session = new SpeakerCandidateSession(verifier);
 
         SpeakerCandidateId cid = verifier.NewCandidateId();
-        var anchor = new SpeakerCandidateAnchor(SpeakerVerificationPurpose.BargeInCommand, StreamEpoch: 1, StartSample: 0, EndSampleExclusive: 4000, MaxEndSampleExclusive: 32000, OwnerTurnId: 3);
+        var anchor = new SpeakerCandidateSession.Anchor(SpeakerVerificationPurpose.BargeInCommand, StreamEpoch: 1, StartSample: 0, EndSampleExclusive: 4000, MaxEndSampleExclusive: 32000, OwnerTurnId: 3);
         long gen = session.BeginDeferred(cid, in anchor, out _);
 
         verifier.NextResult = q => PendingWithWindow(q, windowStart: 0, windowEnd: 4000);
         Task signal = verifier.EvidenceChanged!;
-        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation eval));
-        Assert.True(session.TryStartStreamingWait(gen, signal, eval.RemainingInferenceBudget, CancellationToken.None, out Task<SpeakerCandidateEvaluation?> waitTask));
+        Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation eval));
+        Assert.True(session.TryStartStreamingWait(gen, signal, eval.RemainingInferenceBudget, CancellationToken.None, out Task<SpeakerCandidateSession.Evaluation?> waitTask));
 
         // ResetDeferred captures retirement without executing external cancellation yet.
-        SpeakerCandidateRetirement retirement = session.ResetDeferred();
+        SpeakerCandidateSession.Retirement retirement = session.ResetDeferred();
         Assert.False(session.IsActive);
         Assert.Equal(cid, retirement.CancelledCandidate);
         Assert.NotNull(retirement.WaitToCancel);
@@ -316,8 +316,7 @@ public sealed class SpeakerCandidateSessionTests
             _inferenceTimeout = inferenceTimeout;
             using var service = new FakeSpeakerService();
             var options = new VoiceAssistantSpeakerOptions();
-            options.Confirmation.Enable = true;
-            Policy = SpeakerVerificationPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(true, true, true));
+            Policy = SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(true, true, true));
             Descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         }
 
@@ -325,7 +324,7 @@ public sealed class SpeakerCandidateSessionTests
         public ConcurrentBag<SpeakerCandidateId> CancelledCandidates { get; } = [];
         public int EvaluateCallCount => Volatile.Read(ref _evaluateCallCount);
         public SpeakerCaptureDescriptor Descriptor { get; }
-        public SpeakerVerificationPolicy Policy { get; }
+        public SpeakerDecisionPolicy Policy { get; }
 
         public Task? EvidenceChanged
         {

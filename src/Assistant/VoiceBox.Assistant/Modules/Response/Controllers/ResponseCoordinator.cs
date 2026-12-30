@@ -100,7 +100,7 @@ internal sealed class ResponseCoordinator : IDisposable
                 return new ResponseTurnResult(false);
             }
 
-            if (canEndContinuousConversation && AsrTextNormalizer.ContainsAnyPhrase(userText, _options.Conversation.EndConversationKeywords))
+            if (canEndContinuousConversation && AsrTextNormalizer.ContainsAnyPhrase(userText, _options.EndConversationKeywords))
             {
                 _bargeInDecisionReset.ResetDecisionState();
                 _logger.LogInformation("Detected continuous-conversation termination phrase; returning to wake-word mode.");

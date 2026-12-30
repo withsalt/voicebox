@@ -66,10 +66,6 @@ namespace VoiceBox.Assistant
             return _speechPlayback.EnqueueSpeechAsync(text, queuePosition, cancellationToken);
         }
 
-        /// <summary>Compatibility overload that appends to the queue.</summary>
-        public ValueTask<SpeechEnqueueResult> EnqueueSpeechAsync(string text, CancellationToken cancellationToken)
-            => EnqueueSpeechAsync(text, SpeechPlaybackQueuePosition.Tail, cancellationToken);
-
         /// <summary>
         /// Stops only the speech request currently playing. Pending requests remain queued and
         /// playback continues with the next request. Does nothing when no request is active.

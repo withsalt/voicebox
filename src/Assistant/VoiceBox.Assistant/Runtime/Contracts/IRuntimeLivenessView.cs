@@ -4,4 +4,6 @@ namespace VoiceBox.Assistant.Runtime.Contracts;
 internal interface IRuntimeLivenessView
 {
     bool IsStopping { get; }
+
+    CancellationToken Token => CancellationToken.None;
 }

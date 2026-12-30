@@ -114,7 +114,7 @@ public sealed class ControlMailboxAndLifecycleTests
         await inFlight.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         await barrierTask.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal([1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L], handledCriticalIds);
+        Assert.Equal(Enumerable.Range(1, ControlMailbox.CriticalCapacity).Select(static i => (long)i).ToArray(), handledCriticalIds);
     }
 
     [Fact]

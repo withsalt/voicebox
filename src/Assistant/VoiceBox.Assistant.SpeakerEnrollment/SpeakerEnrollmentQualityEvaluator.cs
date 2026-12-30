@@ -31,15 +31,15 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
             options.MaxDcOffset);
     }
 
-    public SpeakerEnrollmentSegmentQuality SummarizeQuality(SpeakerEnrollmentSegmentCapture capture)
+    public SpeakerEnrollmentSegmentQuality SummarizeQuality(SpeakerEnrollmentSegmentCollector.Capture capture)
     {
         ArgumentNullException.ThrowIfNull(capture);
         EvaluateRuns(capture, out SpeakerEnrollmentSegmentQuality quality, out _);
         return quality;
     }
 
-    public SpeakerEnrollmentSegmentEvaluation Evaluate(
-        SpeakerEnrollmentSegmentCapture capture,
+    public SpeakerEnrollmentCaptureSession.SegmentEvaluation Evaluate(
+        SpeakerEnrollmentSegmentCollector.Capture capture,
         SpeakerEnrollmentCondition condition,
         int segmentIndex,
         int requiredSpeechSamples)
@@ -86,7 +86,7 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
         return new(
             SpeakerEnrollmentReasonCode.SegmentAccepted,
             quality,
-            new SpeakerEnrollmentSegmentEmbedding(condition, segmentIndex, segmentEmbedding, consistencyEmbeddings.ToArray(), quality, capture.SpeechRuns));
+            new SpeakerProfileBuilder.SegmentEmbedding(condition, segmentIndex, segmentEmbedding, quality, capture.SpeechRuns));
     }
 
     private List<float[]> ExtractConsistencyEmbeddings(IReadOnlyList<float[]> speechRuns, out List<float[]> runEmbeddings, out int eligibleCount)
@@ -142,7 +142,7 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
         return SpeakerEmbeddingMath.TryNormalizeInPlace(embedding) ? embedding : null;
     }
 
-    private void EvaluateRuns(SpeakerEnrollmentSegmentCapture capture, out SpeakerEnrollmentSegmentQuality quality, out bool allFinite)
+    private void EvaluateRuns(SpeakerEnrollmentSegmentCollector.Capture capture, out SpeakerEnrollmentSegmentQuality quality, out bool allFinite)
     {
         int totalSamples = 0;
         double totalEnergy = 0;
@@ -189,7 +189,7 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
             0);
     }
 
-    private bool IsTooNoisy(SpeakerEnrollmentSegmentCapture capture, double speechRms)
+    private bool IsTooNoisy(SpeakerEnrollmentSegmentCollector.Capture capture, double speechRms)
     {
         if (capture.NonSpeechFrameCount < _options.MinNoiseFloorFrames)
             return false;

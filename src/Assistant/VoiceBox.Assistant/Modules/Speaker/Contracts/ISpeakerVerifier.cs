@@ -14,7 +14,7 @@ internal interface ISpeakerVerifier : ISpeakerCaptureFrameSink, IDisposable
 {
     SpeakerCaptureDescriptor Descriptor { get; }
 
-    SpeakerVerificationPolicy Policy { get; }
+    SpeakerDecisionPolicy Policy { get; }
 
     Task? EvidenceChanged => null;
 
@@ -23,8 +23,6 @@ internal interface ISpeakerVerifier : ISpeakerCaptureFrameSink, IDisposable
     string? OwnerConditioningModelId => null;
 
     string? OwnerConditioningModelDigest => null;
-
-    int OwnerConditioningWindowMs => 0;
 
     void Start();
 

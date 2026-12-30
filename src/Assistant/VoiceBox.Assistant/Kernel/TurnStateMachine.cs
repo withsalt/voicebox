@@ -1,6 +1,5 @@
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Kernel.Extensions;
 using VoiceBox.Assistant.Kernel.Models;
 
 namespace VoiceBox.Assistant.Kernel;
@@ -161,7 +160,7 @@ internal static class TurnStateMachine
             current.ConversationState is not (AssistantState.Listening or AssistantState.Recognizing) ||
             current.CompletedFlags.HasFlag(TurnOnceFlags.RecognitionCompleted) ||
             current.Authorization == TurnAuthorizationStatus.PendingSpeaker ||
-            current.Authorization.IsDenied())
+            current.IsAuthorizationDenied)
         {
             next = current;
             return false;

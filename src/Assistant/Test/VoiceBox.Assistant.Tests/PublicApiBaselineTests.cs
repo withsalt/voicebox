@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using Xunit;
 
@@ -10,16 +12,9 @@ public sealed class PublicApiBaselineTests
 
     private static readonly string[] PermanentPublicTypes =
     [
-        "VoiceBox.Assistant.Api.Configuration.SpeakerConfirmationOptions",
-        "VoiceBox.Assistant.Api.Configuration.SpeakerScoringOptions",
         "VoiceBox.Assistant.Api.Configuration.VoiceAssistantBargeInOptions",
-        "VoiceBox.Assistant.Api.Configuration.VoiceAssistantConversationOptions",
-        "VoiceBox.Assistant.Api.Configuration.VoiceAssistantListeningOptions",
         "VoiceBox.Assistant.Api.Configuration.VoiceAssistantOptions",
-        "VoiceBox.Assistant.Api.Configuration.VoiceAssistantRenderAlignmentOptions",
-        "VoiceBox.Assistant.Api.Configuration.VoiceAssistantRenderAwareDtdOptions",
         "VoiceBox.Assistant.Api.Configuration.VoiceAssistantSpeakerOptions",
-        "VoiceBox.Assistant.Api.Configuration.VoiceAssistantWakeupOptions",
         "VoiceBox.Assistant.Api.Events.AssistantFaultedEventArgs",
         "VoiceBox.Assistant.Api.Events.AssistantReplyEventArgs",
         "VoiceBox.Assistant.Api.Events.AssistantResponseGeneratedEventArgs",
@@ -28,7 +23,6 @@ public sealed class PublicApiBaselineTests
         "VoiceBox.Assistant.Api.Events.AssistantWakeMode",
         "VoiceBox.Assistant.Api.Events.AssistantWakeModeChangedEventArgs",
         "VoiceBox.Assistant.Api.Events.AssistantWakeupDetectedEventArgs",
-        "VoiceBox.Assistant.Api.Events.BargeInTriggerSource",
         "VoiceBox.Assistant.Api.Events.BargeInValidationEventArgs",
         "VoiceBox.Assistant.Api.Events.BargeInValidationKind",
         "VoiceBox.Assistant.Api.Events.UserSpeakingEventArgs",
@@ -38,27 +32,11 @@ public sealed class PublicApiBaselineTests
         "VoiceBox.Assistant.Api.State.AssistantState",
         "VoiceBox.Assistant.Composition.Builder.VoiceAssistantBuilder",
         "VoiceBox.Assistant.Composition.Exceptions.AssistantCompositionException",
-        "VoiceBox.Assistant.Modules.AudioFrontend.Adapters.SpeakerCaptureFrameFactory",
-        "VoiceBox.Assistant.Modules.AudioFrontend.Models.SpeakerCaptureDescriptor",
-        "VoiceBox.Assistant.Modules.AudioFrontend.Models.SpeakerCaptureFrame",
-        "VoiceBox.Assistant.Modules.Speaker.Models.OwnerSpeakerProfile",
-        "VoiceBox.Assistant.Modules.Speaker.Models.OwnerSpeakerProfileQuality",
-        "VoiceBox.Assistant.Modules.Speaker.Models.OwnerSpeakerProfileVariant",
-        "VoiceBox.Assistant.Modules.Speaker.Models.SpeakerConfirmationEvaluation",
-        "VoiceBox.Assistant.Modules.Speaker.Models.SpeakerProfileProvider",
-        "VoiceBox.Assistant.Modules.Speaker.Models.SpeakerPrototype",
-        "VoiceBox.Assistant.Modules.Speaker.Models.SpeakerPrototypeBank",
-        "VoiceBox.Assistant.Modules.Speaker.Models.SpeakerPurposeBank",
-        "VoiceBox.Assistant.Modules.Speaker.Models.SpeakerWindowQuality",
-        "VoiceBox.Assistant.Modules.Speaker.Policies.SpeakerConfirmationEvaluator",
-        "VoiceBox.Assistant.Modules.Speaker.Policies.SpeakerEmbeddingMath",
-        "VoiceBox.Assistant.Modules.Speaker.Policies.SpeakerWindowQualityEvaluator",
-        "VoiceBox.Assistant.Modules.Speaker.Profiles.SpeakerProfileStore",
         "VoiceBox.Assistant.VoiceAssistant",
     ];
 
     [Fact]
-    public void ExportedTypes_MatchFrozenPublicApiBaseline()
+    public void ExportedTypes_MatchCleanPublicApiBaseline()
     {
         string[] actual = AssistantAssembly.GetExportedTypes().Select(static t => t.FullName!).OrderBy(static n => n, StringComparer.Ordinal).ToArray();
         string[] expected = PermanentPublicTypes.OrderBy(static n => n, StringComparer.Ordinal).ToArray();
@@ -66,12 +44,12 @@ public sealed class PublicApiBaselineTests
     }
 
     [Fact]
-    public void VoiceAssistant_PreservesReservedPublicCapabilitiesAndEvents()
+    public void VoiceAssistant_PreservesPublicCapabilitiesAndEvents()
     {
         Type facade = typeof(VoiceAssistant);
         MethodInfo[] enqueueMethods = facade.GetMethods(BindingFlags.Public | BindingFlags.Instance).Where(static m => m.Name == nameof(VoiceAssistant.EnqueueSpeechAsync)).ToArray();
 
-        Assert.Equal(2, enqueueMethods.Length);
+        Assert.Single(enqueueMethods);
         Assert.NotNull(facade.GetMethod(nameof(VoiceAssistant.StopCurrentSpeechPlayback), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.UserSpeaking), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(facade.GetEvent(nameof(VoiceAssistant.UserSpoke), BindingFlags.Public | BindingFlags.Instance));
@@ -86,5 +64,37 @@ public sealed class PublicApiBaselineTests
 
         Assert.True(Enum.IsDefined(BargeInValidationKind.Heard));
         Assert.True(Enum.IsDefined(BargeInValidationKind.Accepted));
+    }
+
+    [Theory]
+    [InlineData(typeof(VoiceAssistantOptions))]
+    [InlineData(typeof(VoiceAssistantBargeInOptions))]
+    [InlineData(typeof(VoiceAssistantSpeakerOptions))]
+    public void PublicConfigurationOptions_ExposeZeroInternalMembers(Type optionsType)
+    {
+        const BindingFlags nonPublicDeclared = BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        const BindingFlags publicDeclared = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+        PropertyInfo[] nonPublicProperties = optionsType.GetProperties(nonPublicDeclared);
+        PropertyInfo[] propertiesWithNonPublicAccessor = optionsType.GetProperties(publicDeclared)
+            .Where(static p => p.GetAccessors(nonPublic: true).Any(static a => !a.IsPublic))
+            .ToArray();
+        FieldInfo[] nonPublicFields = optionsType.GetFields(nonPublicDeclared)
+            .Where(static f => !f.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
+            .ToArray();
+        MethodInfo[] nonPublicMethods = optionsType.GetMethods(nonPublicDeclared)
+            .Where(static m => !m.IsSpecialName && !m.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
+            .ToArray();
+        ConstructorInfo[] nonPublicConstructors = optionsType.GetConstructors(nonPublicDeclared)
+            .Where(static c => !c.IsStatic)
+            .ToArray();
+        Type[] nonPublicNestedTypes = optionsType.GetNestedTypes(nonPublicDeclared);
+
+        Assert.Empty(nonPublicProperties);
+        Assert.Empty(propertiesWithNonPublicAccessor);
+        Assert.Empty(nonPublicFields);
+        Assert.Empty(nonPublicMethods);
+        Assert.Empty(nonPublicConstructors);
+        Assert.Empty(nonPublicNestedTypes);
     }
 }

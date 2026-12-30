@@ -8,7 +8,7 @@ namespace VoiceBox.Assistant.Modules.Speaker.Policies;
 /// Pure linear-algebra helpers for speaker embeddings: finite validation, cosine similarity,
 /// equal/weighted L2-normalized fusion, and regularized orthogonal subspace projection.
 /// </summary>
-public static class SpeakerEmbeddingMath
+internal static class SpeakerEmbeddingMath
 {
     public static bool IsFiniteNonZero(ReadOnlySpan<float> embedding)
     {
@@ -153,16 +153,6 @@ public static class SpeakerEmbeddingMath
         return FinalizeNormalized(accumulated);
     }
 
-    /// <summary>Quality-weighted L2-normalized embedding fusion across multiple observations.</summary>
-    public static float[] WeightedNormalizedMean(ReadOnlySpan<float[]> embeddings, ReadOnlySpan<float> weights)
-    {
-        int size = ResolveEmbeddingSize(embeddings, weights);
-        if (size <= 0)
-            return [];
-        var result = new float[size];
-        return TryWeightedNormalizedMean(embeddings, weights, result) ? result : [];
-    }
-
     /// <summary>Zero-allocation quality-weighted L2-normalized embedding fusion into <paramref name="destination"/>.</summary>
     internal static bool TryWeightedNormalizedMean(ReadOnlySpan<float[]> embeddings, ReadOnlySpan<float> weights, Span<float> destination)
     {
@@ -187,18 +177,6 @@ public static class SpeakerEmbeddingMath
             return false;
 
         return TryFinalizeNormalized(accumulated, destination);
-    }
-
-    private static int ResolveEmbeddingSize(ReadOnlySpan<float[]> embeddings, ReadOnlySpan<float> weights)
-    {
-        if (embeddings.IsEmpty || embeddings.Length != weights.Length)
-            return 0;
-        for (int idx = 0; idx < embeddings.Length; idx++)
-        {
-            if (embeddings[idx] is { Length: > 0 } first)
-                return first.Length;
-        }
-        return 0;
     }
 
     private static double SumOfSquares(ReadOnlySpan<float> values)

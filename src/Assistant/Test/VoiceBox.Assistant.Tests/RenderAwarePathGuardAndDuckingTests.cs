@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
@@ -174,12 +175,10 @@ public sealed class RenderAwarePathGuardAndDuckingTests
     public void RenderAwarePlaybackBargeInDetector_DuckRestoreDuringDoubleTalk_DoesNotWipeAccumulatedDecision()
     {
         const int hop = 320;
-        var options = new VoiceAssistantRenderAwareDtdOptions
-        {
-            AcousticPathChangeGuardMs = 500,
-        };
+        var options = new VoiceAssistantBargeInOptions();
+        var internalOptions = new BargeInInternalOptions { AcousticPathChangeGuardMs = 500 };
         using var dtd = new StubNearEndDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(options, new VoiceAssistantRenderAlignmentOptions(), dtd);
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, internalOptions: internalOptions);
 
         var render = new float[hop];
         var near = new float[hop];
@@ -231,7 +230,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
     {
         const int hop = 320;
         using var dtd = new StubNearEndDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(new VoiceAssistantRenderAwareDtdOptions(), new VoiceAssistantRenderAlignmentOptions(), dtd);
+        using var detector = new RenderAwarePlaybackBargeInDetector(new VoiceAssistantBargeInOptions(), dtd);
         float[] mic = Enumerable.Repeat(0.1f, hop).ToArray();
         float[] render = new float[hop];
 
@@ -260,10 +259,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         // At 16 kHz mono with zero holdback, frames 0..11 enqueue all 12 pre-reset observations covering [0, 3840);
         // Push(i=12) after ResetDecisionState() completes the first post-reset observation [3840, 4160).
         using var recoveryDtd = new StubNearEndDtd();
-        using var recoveryDetector = new RenderAwarePlaybackBargeInDetector(
-            new VoiceAssistantRenderAwareDtdOptions(),
-            new VoiceAssistantRenderAlignmentOptions(),
-            recoveryDtd);
+        using var recoveryDetector = new RenderAwarePlaybackBargeInDetector(new VoiceAssistantBargeInOptions(), recoveryDtd);
         for (int i = 0; i < 35; i++)
         {
             var raw = CreateSignalTimeline(i, hop);
@@ -290,10 +286,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
 
         // Verify delayed pre-reset echo frames still feed echo learning after ResetDecisionState while staying out of _decisions.
         using var echoDtd = new AlternatingEchoSpeechDtd(echoCount: 20);
-        using var learningDetector = new RenderAwarePlaybackBargeInDetector(
-            new VoiceAssistantRenderAwareDtdOptions(),
-            new VoiceAssistantRenderAlignmentOptions(),
-            echoDtd);
+        using var learningDetector = new RenderAwarePlaybackBargeInDetector(new VoiceAssistantBargeInOptions(), echoDtd);
         float[] echoRender = Enumerable.Range(0, hop).Select(static k => 0.2f * MathF.Sin(k * 0.065f)).ToArray();
         float[] cancelled = echoRender.Select(static s => 0.1f * s).ToArray();
         for (int i = 0; i < 20; i++)
@@ -316,12 +309,10 @@ public sealed class RenderAwarePathGuardAndDuckingTests
     public void RenderAwarePlaybackBargeInDetector_PlaybackGainChange_SuppressesDelayedPreGainPendingDecisions()
     {
         const int hop = 320;
-        var dtdOptions = new VoiceAssistantRenderAwareDtdOptions
-        {
-            AcousticPathChangeGuardMs = 400,
-        };
+        var options = new VoiceAssistantBargeInOptions();
+        var internalOptions = new BargeInInternalOptions { AcousticPathChangeGuardMs = 400 };
         using var dtd = new StubNearEndDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(dtdOptions, new VoiceAssistantRenderAlignmentOptions(), dtd);
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, internalOptions: internalOptions);
         float[] mic = Enumerable.Repeat(0.15f, hop).ToArray();
         float[] render = new float[hop];
 
@@ -341,7 +332,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
 
         // Verify post-guard enabled frames still recover cleanly after the 400 ms path-change guard without leaking pre-gain (< 6*hop) frames.
         using var recoveryDtd = new StubNearEndDtd();
-        using var recoveryDetector = new RenderAwarePlaybackBargeInDetector(dtdOptions, new VoiceAssistantRenderAlignmentOptions(), recoveryDtd);
+        using var recoveryDetector = new RenderAwarePlaybackBargeInDetector(options, recoveryDtd, internalOptions: internalOptions);
         for (int i = 0; i < 48; i++)
         {
             var raw = CreateSignalTimeline(i, hop);
@@ -370,7 +361,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         float[] cancelled = signal.Select(static s => 0.1f * s).ToArray();
 
         // 1. Delayed AEC (40 ms = 2 hops): echo on [0, 640), high-confidence near-end speech on [640, 2240).
-        using (var delayedDetector = new RenderAwarePlaybackBargeInDetector(new(), new(), new AlternatingEchoSpeechDtd(echoCount: 2)))
+        using (var delayedDetector = new RenderAwarePlaybackBargeInDetector(new(), new AlternatingEchoSpeechDtd(echoCount: 2)))
         {
             var drained = new List<ResolvedNearEndQuality>();
             var batch = new ResolvedNearEndQuality[16];
@@ -400,7 +391,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         }
 
         // 2. Zero-delay multi-hop callback (4 x 20 ms -> 4 complete hops in one Push) through RenderReferencePipeline -> ISpeakerVerifier.
-        using var multiDetector = new RenderAwarePlaybackBargeInDetector(new(), new(), new AlternatingEchoSpeechDtd(echoCount: 1));
+        using var multiDetector = new RenderAwarePlaybackBargeInDetector(new(), new AlternatingEchoSpeechDtd(echoCount: 1));
         var recordingSpeaker = new RecordingSpeakerVerifier();
         var record = new FakeAudioRecordService();
         var play = new FakeAudioPlayService
@@ -416,9 +407,8 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             PlaybackTailBufferMs = 0,
             BargeIn = new VoiceAssistantBargeInOptions
             {
-                Enable = true,
                 MinDurationMs = 0,
-                PlaybackStartupGuardMs = 0,
+                StartupGuardMs = 0,
             },
         };
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
@@ -580,7 +570,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
     public void RenderAwarePlaybackBargeInDetector_MinDurationMsZero_FallsBackToDefault180Ms()
     {
         using var dtd = new StubNearEndDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(new VoiceAssistantRenderAwareDtdOptions(), new VoiceAssistantRenderAlignmentOptions(), dtd);
+        using var detector = new RenderAwarePlaybackBargeInDetector(new VoiceAssistantBargeInOptions(), dtd);
         float[] mic = Enumerable.Repeat(0.2f, 320).ToArray();
         float[] render = new float[320];
         for (int i = 0; i < 3; i++)
@@ -693,12 +683,11 @@ public sealed class RenderAwarePathGuardAndDuckingTests
                 PlaybackTailBufferMs = 0,
                 BargeIn = new VoiceAssistantBargeInOptions
                 {
-                    Enable = true,
-                    PlaybackStartupGuardMs = 0,
-                    EnableSpeakerSpeculativeDucking = enableSpeculativeDucking,
-                    SpeakerSpeculativeDuckGain = 0.30f,
+                    StartupGuardMs = 0,
+                    EnableSpeculativeDucking = enableSpeculativeDucking,
                 },
             };
+            var bargeInInternal = new BargeInInternalOptions { SpeakerSpeculativeDuckGain = 0.30f };
             var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
             using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
             using var mailbox = new ControlMailbox();
@@ -722,7 +711,8 @@ public sealed class RenderAwarePathGuardAndDuckingTests
                 playback,
                 lifecycle,
                 NullLogger.Instance,
-                speaker);
+                speaker,
+                internalOptions: bargeInInternal);
 
             snapshots.Publish(TurnState.Initial with
             {
@@ -810,19 +800,14 @@ public sealed class RenderAwarePathGuardAndDuckingTests
     public void RenderAwarePlaybackBargeInDetector_PathChangeGuard_MarksResolvedQualitiesAsEchoMaskedAndNotNearEnd()
     {
         const int hop = 320;
-        var dtdOptions = new VoiceAssistantRenderAwareDtdOptions
-        {
-            AcousticPathChangeGuardMs = 400,
-        };
+        var options = new VoiceAssistantBargeInOptions();
+        var internalOptions = new BargeInInternalOptions { AcousticPathChangeGuardMs = 400 };
         float[] render = Enumerable.Range(0, hop).Select(static k => 0.2f * MathF.Sin(k * 0.065f)).ToArray();
         float[] cancelled = render.Select(static s => 0.05f * s).ToArray();
 
         // First 25 hops: clean cancelled echo to make RuntimeEchoProfile reliable;
         // subsequent hops: uncancelled coherent post-AEC echo break with high DTD probability.
-        using var detector = new RenderAwarePlaybackBargeInDetector(
-            dtdOptions,
-            new VoiceAssistantRenderAlignmentOptions(),
-            new AlternatingEchoSpeechDtd(echoCount: 25));
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, new AlternatingEchoSpeechDtd(echoCount: 25), internalOptions: internalOptions);
         var drained = new List<ResolvedNearEndQuality>();
         var batchBuffer = new ResolvedNearEndQuality[16];
         bool sawGuardBatch = false;
@@ -879,12 +864,11 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             PlaybackTailBufferMs = 0,
             BargeIn = new VoiceAssistantBargeInOptions
             {
-                Enable = true,
-                PlaybackStartupGuardMs = 0,
-                EnableSpeakerSpeculativeDucking = true,
-                SpeakerSpeculativeDuckGain = 0.30f,
+                StartupGuardMs = 0,
+                EnableSpeculativeDucking = true,
             },
         };
+        var bargeInInternal = new BargeInInternalOptions { SpeakerSpeculativeDuckGain = 0.30f };
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
         using var mailbox = new ControlMailbox();
@@ -908,7 +892,8 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             playback,
             lifecycle,
             NullLogger.Instance,
-            speaker);
+            speaker,
+            internalOptions: bargeInInternal);
 
         snapshots.Publish(TurnState.Initial with
         {
@@ -1174,7 +1159,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
     private sealed class RecordingSpeakerVerifier : ISpeakerVerifier
     {
         public SpeakerCaptureDescriptor Descriptor { get; } = new("test", 16000, 1, "none", "none", "none", "test");
-        public SpeakerVerificationPolicy Policy => throw new NotSupportedException();
+        public SpeakerDecisionPolicy Policy => throw new NotSupportedException();
         public List<SpeakerNearEndFrameQuality> Observed { get; } = new(32);
 
         public void OnSpeakerCapture(in SpeakerCaptureFrame frame) { }
@@ -1215,7 +1200,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         private long _nextCandidateId;
 
         public SpeakerCaptureDescriptor Descriptor { get; } = new("test", 16000, 1, "none", "none", "none", "test");
-        public SpeakerVerificationPolicy Policy => throw new NotSupportedException();
+        public SpeakerDecisionPolicy Policy => throw new NotSupportedException();
         public SpeakerVerificationResult NextResult { get; set; }
 
         public List<SpeakerCandidateId> CancelledCandidates { get; } = [];

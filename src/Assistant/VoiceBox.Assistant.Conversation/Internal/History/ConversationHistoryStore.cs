@@ -17,17 +17,15 @@ internal sealed class ConversationHistoryStore
     private readonly string _systemPrompt;
     private readonly List<ChatMessage> _history = new();
     private readonly List<ConversationTurnRecord> _turnRecords = new();
+    private readonly List<ToolAuditRecord> _toolAuditTrail = new();
     private readonly Dictionary<long, ChatMessage> _turnUserMessages = new();
     private readonly HashSet<long> _committedResponseTurnIds = new();
     private readonly int _maxHistoryTurns;
+    private readonly int _maxAuditRecords;
     private readonly int _toolTranscriptRetentionTurns;
     private readonly int _maxPersistedToolResultBytes;
 
-    public ConversationHistoryStore(
-        string systemPrompt,
-        int maxHistoryTurns,
-        int toolTranscriptRetentionTurns = 0,
-        int maxPersistedToolResultBytes = 8 * 1024)
+    public ConversationHistoryStore(string systemPrompt, int maxHistoryTurns, int toolTranscriptRetentionTurns = 0, int maxPersistedToolResultBytes = 8 * 1024)
     {
         if (maxHistoryTurns < 1)
             throw new ArgumentOutOfRangeException(nameof(maxHistoryTurns), "Max history turns must be >= 1.");
@@ -42,6 +40,7 @@ internal sealed class ConversationHistoryStore
 
         _systemPrompt = systemPrompt ?? string.Empty;
         _maxHistoryTurns = maxHistoryTurns;
+        _maxAuditRecords = Math.Max(64, maxHistoryTurns * 16);
         _toolTranscriptRetentionTurns = toolTranscriptRetentionTurns;
         _maxPersistedToolResultBytes = maxPersistedToolResultBytes;
         _history.Add(ChatMessage.System(_systemPrompt));
@@ -171,12 +170,16 @@ internal sealed class ConversationHistoryStore
         ArgumentException.ThrowIfNullOrWhiteSpace(callId);
         lock (_lock)
         {
+            var entry = new ToolAuditRecord(turnId, callId, toolId, kind);
             int index = FindLastTurnRecordIndexLocked(turnId);
             if (index < 0)
+            {
+                // Update the independent audit trail even if a cancelled or trimmed turn record was already removed.
+                RecordToolAuditEntryLocked(entry);
                 return;
+            }
 
             ConversationTurnRecord record = _turnRecords[index];
-            var entry = new ToolAuditRecord(turnId, callId, toolId, kind);
             IReadOnlyList<ToolAuditRecord> existingList = record.ToolActivity;
             int existing = -1;
             for (int i = 0; i < existingList.Count; i++)
@@ -211,7 +214,26 @@ internal sealed class ConversationHistoryStore
             }
 
             _turnRecords[index] = record with { ToolActivity = updated };
+            RecordToolAuditEntryLocked(entry);
         }
+    }
+
+    private void RecordToolAuditEntryLocked(ToolAuditRecord entry)
+    {
+        for (int i = _toolAuditTrail.Count - 1; i >= 0; i--)
+        {
+            ToolAuditRecord existing = _toolAuditTrail[i];
+            if (existing.TurnId == entry.TurnId && string.Equals(existing.CallId, entry.CallId, StringComparison.Ordinal))
+            {
+                if (entry.ResultKind != ConversationToolResultKind.Accepted || existing.ResultKind == ConversationToolResultKind.Accepted)
+                    _toolAuditTrail[i] = entry;
+                return;
+            }
+        }
+
+        _toolAuditTrail.Add(entry);
+        if (_toolAuditTrail.Count > _maxAuditRecords)
+            _toolAuditTrail.RemoveRange(0, _toolAuditTrail.Count - _maxAuditRecords);
     }
 
     /// <summary>
@@ -422,7 +444,7 @@ internal sealed class ConversationHistoryStore
     public ToolAuditRecord[] GetToolAuditTrailSnapshot()
     {
         lock (_lock)
-            return _turnRecords.SelectMany(static record => record.ToolActivity).ToArray();
+            return _toolAuditTrail.ToArray();
     }
 
     /// <summary>
@@ -512,7 +534,7 @@ internal sealed class ConversationHistoryStore
             int dropIndex = -1;
             for (int i = 0; i < _turnRecords.Count; i++)
             {
-                if (!_turnUserMessages.ContainsKey(_turnRecords[i].TurnId))
+                if (_committedResponseTurnIds.Contains(_turnRecords[i].TurnId))
                 {
                     dropIndex = i;
                     break;
@@ -579,14 +601,8 @@ internal sealed class ConversationHistoryStore
             if (!ReferenceEquals(record.UserMessage, userMessage))
                 continue;
 
-            if (record.ToolMessages.Count > 0)
-            {
-                record = record with { ToolMessages = Array.Empty<ChatMessage>() };
-                _turnRecords[index] = record;
-            }
-
-            if (record.ToolActivity.Count > 0 || record.BackgroundAssistantMessages.Count > 0)
-                continue;
+            // Tool audit records are preserved in _toolAuditTrail independently so cancelled turns
+            // never stay pinned as zombie entries inside _turnRecords.
             _turnRecords.RemoveAt(index);
         }
     }
