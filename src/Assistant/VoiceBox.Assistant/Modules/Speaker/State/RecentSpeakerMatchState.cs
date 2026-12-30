@@ -4,12 +4,13 @@ using VoiceBox.Assistant.Modules.Speaker.Policies;
 namespace VoiceBox.Assistant.Modules.Speaker.State;
 
 /// <summary>
-/// Owns the recent owner-match prior and its lifecycle/concurrency invariants. Cleared on Start,
-/// Stop, and explicit non-echo impostor mismatches; invalidated on stream epoch changes; pauses
-/// sample decay while TTS playback is active so long assistant replies do not prematurely expire
-/// session continuity; and guarded by run generation so late concurrent queries cannot restore stale state.
+/// Owns the multi-user recent-speaker match prior and its lifecycle/concurrency invariants.
+/// Tracks <see cref="Snapshot.LastMatchedUserId"/> so short-utterance relaxation only benefits the
+/// same speaker when they already lead in raw 1:N scoring, switches cleanly when another enrolled
+/// user speaks, clears on explicit non-echo impostor/conflict rejections, invalidates on stream
+/// epoch changes, and pauses sample decay during active TTS playback.
 /// </summary>
-internal sealed class RecentOwnerMatchState
+internal sealed class RecentSpeakerMatchState
 {
     private readonly object _lock = new();
     private long _runGeneration;
@@ -18,6 +19,7 @@ internal sealed class RecentOwnerMatchState
     private long _observedStreamEpoch;
     private int _hasMatchVolatile;
     private bool _hasMatch;
+    private string? _lastMatchedUserId;
     private long _lastMatchEpoch;
     private long _lastMatchEvidenceEnd;
     private long _playbackSamplesSinceMatch;
@@ -104,16 +106,16 @@ internal sealed class RecentOwnerMatchState
         lock (_lock)
         {
             if (!_active)
-                return new Snapshot(_runGeneration, false, 0, 0, 0);
+                return new Snapshot(_runGeneration, false, null, 0, 0, 0);
 
             AdvanceObservedEpochLocked(currentTimelineEpoch);
-            return new Snapshot(_runGeneration, _hasMatch, _lastMatchEpoch, _lastMatchEvidenceEnd, _playbackSamplesSinceMatch);
+            return new Snapshot(_runGeneration, _hasMatch, _lastMatchedUserId, _lastMatchEpoch, _lastMatchEvidenceEnd, _playbackSamplesSinceMatch);
         }
     }
 
-    public bool TryRecordMatch(long expectedRunGeneration, long streamEpoch, long evidenceEndSampleExclusive)
+    public bool TryRecordMatch(long expectedRunGeneration, string userId, long streamEpoch, long evidenceEndSampleExclusive)
     {
-        if (evidenceEndSampleExclusive <= 0)
+        if (string.IsNullOrWhiteSpace(userId) || evidenceEndSampleExclusive <= 0)
             return false;
 
         lock (_lock)
@@ -123,11 +125,15 @@ internal sealed class RecentOwnerMatchState
             if (_hasObservedEpoch && _observedStreamEpoch != streamEpoch)
                 return false;
 
-            if (!_hasMatch || _lastMatchEpoch != streamEpoch)
+            if (!_hasMatch || _lastMatchEpoch != streamEpoch || !string.Equals(_lastMatchedUserId, userId, StringComparison.Ordinal))
             {
+                if (_hasMatch && _lastMatchEpoch == streamEpoch && evidenceEndSampleExclusive <= _lastMatchEvidenceEnd)
+                    return false;
+
                 _hasObservedEpoch = true;
                 _observedStreamEpoch = streamEpoch;
                 _hasMatch = true;
+                _lastMatchedUserId = userId;
                 Volatile.Write(ref _hasMatchVolatile, 1);
                 _lastMatchEpoch = streamEpoch;
                 _lastMatchEvidenceEnd = evidenceEndSampleExclusive;
@@ -158,6 +164,7 @@ internal sealed class RecentOwnerMatchState
     private void ClearMatchLocked()
     {
         _hasMatch = false;
+        _lastMatchedUserId = null;
         Volatile.Write(ref _hasMatchVolatile, 0);
         _lastMatchEpoch = 0;
         _lastMatchEvidenceEnd = 0;
@@ -167,19 +174,26 @@ internal sealed class RecentOwnerMatchState
     internal readonly record struct Snapshot(
         long RunGeneration,
         bool HasMatch,
+        string? LastMatchedUserId,
         long LastMatchEpoch,
         long LastMatchEvidenceEnd,
         long PlaybackSamplesSinceMatch = 0)
     {
-        public bool AppliesTo(in SpeakerEvidenceQuery query, SpeakerDecisionPolicy.PurposePolicy policy)
+        public bool AppliesTo(string? candidateUserId, in SpeakerEvidenceQuery query, SpeakerDecisionPolicy.PurposePolicy policy)
         {
-            if (!HasMatch || policy.RecentOwnerPriorSamples <= 0 || query.StreamEpoch != LastMatchEpoch)
+            if (!HasMatch
+                || string.IsNullOrEmpty(LastMatchedUserId)
+                || !string.Equals(LastMatchedUserId, candidateUserId, StringComparison.Ordinal)
+                || policy.RecentSpeakerPriorSamples <= 0
+                || query.StreamEpoch != LastMatchEpoch)
+            {
                 return false;
+            }
             if (query.CandidateStartSample > LastMatchEvidenceEnd)
             {
                 long elapsedSamples = query.CandidateStartSample - LastMatchEvidenceEnd;
                 long activeGap = Math.Max(0, elapsedSamples - Math.Max(0, PlaybackSamplesSinceMatch));
-                return activeGap <= policy.RecentOwnerPriorSamples;
+                return activeGap <= policy.RecentSpeakerPriorSamples;
             }
             return query.CandidateEndSampleExclusive >= LastMatchEvidenceEnd;
         }

@@ -1,10 +1,12 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Kernel;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
+using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -47,7 +49,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
             ControlMessageKind.WakeupObserved => HandleWakeupObserved((WakeupAudioDecision)message.Payload!, message.OperationId),
             ControlMessageKind.BargeInConfirmed => _bargeIn.HandleNearEndConfirmation(message.OperationId),
             ControlMessageKind.PlaybackTransportStarted => _bargeIn.HandlePlaybackTransportStarted(message.TurnId),
-            ControlMessageKind.SpeechStarted => _listening.HandleSpeechStarted(message.Flag, message.Value, message.Flag2, message.OperationId),
+            ControlMessageKind.SpeechStarted => _listening.HandleSpeechStarted(message.Flag, message.Value, message.Flag2, message.OperationId, message.Text),
             ControlMessageKind.SpeechAudioAvailable => _listening.HandleSpeechAudioAvailable(),
             ControlMessageKind.SpeechEnded =>
                 _listening.HandleSpeechEnded(TimeSpan.FromTicks(message.DurationTicks), message.Flag, message.Value, message.OperationId),
@@ -58,7 +60,7 @@ internal sealed class TurnEngine : IControlMailboxHandler
             ControlMessageKind.RecognitionCompleted =>
                 _listening.HandleRecognitionCompleted(message.TurnId, message.Text ?? string.Empty, TimeSpan.FromTicks(message.DurationTicks)),
             ControlMessageKind.RecognitionFailed => _listening.HandleRecognitionFailed(message.TurnId),
-            ControlMessageKind.BackgroundResponseStarted => _response.HandleBackgroundResponseStarted(message.TurnId),
+            ControlMessageKind.BackgroundResponseStarted => _response.HandleBackgroundResponseStarted(message.TurnId, message.Text, message.Flag),
             ControlMessageKind.ResponseSpeakableStarted => _response.HandleResponseSpeakableStarted(message.TurnId),
             ControlMessageKind.ResponseGenerated => _response.HandleResponseGenerated(message.TurnId, message.Text ?? string.Empty),
             ControlMessageKind.PlaybackCompleted =>
@@ -112,15 +114,52 @@ internal sealed class TurnEngine : IControlMailboxHandler
         _deps.StateStore.Publish(next);
     }
 
-    internal void CompleteTurn(long turnId, bool endConversationRequested, bool wasActiveTurn, bool suppressWakeWordReturn = false, bool openInput = true)
+    internal bool CommitStateWithUserChangeAndPublish(
+        TurnState next,
+        ActiveUserChangeReason reason,
+        bool notifyWakeupActivity = false)
     {
-        WakeupTimeoutDecision wakeDecision = CompleteTurnState(turnId, endConversationRequested, wasActiveTurn, suppressWakeWordReturn, openInput);
+        TurnState previous = CurrentState;
+        CommitStateOnly(next, notifyWakeupActivity);
+        PublishActiveUserChangedIfNeeded(previous.SessionFocusUserId, next.SessionFocusUserId, reason);
+        if (previous.ConversationState != next.ConversationState)
+        {
+            _deps.Events.PublishStateChanged(previous.ConversationState, next.ConversationState);
+            return true;
+        }
+        return false;
+    }
+
+    internal void CompleteTurn(
+        long turnId,
+        bool endConversationRequested,
+        bool wasActiveTurn,
+        bool suppressWakeWordReturn = false,
+        bool openInput = true,
+        bool suppressBackgroundDrain = false)
+    {
+        WakeupTimeoutDecision wakeDecision = CompleteTurnState(
+            turnId,
+            endConversationRequested,
+            wasActiveTurn,
+            suppressWakeWordReturn,
+            openInput,
+            suppressBackgroundDrain);
         PublishTurnCompletionWakeMode(wakeDecision);
     }
 
-    internal void CompleteTurnAndPublishIdle(long turnId, AssistantState previousState, bool endConversationRequested, bool wasActiveTurn)
+    internal void CompleteTurnAndPublishIdle(
+        long turnId,
+        AssistantState previousState,
+        bool endConversationRequested,
+        bool wasActiveTurn,
+        bool suppressBackgroundDrain = false)
     {
-        WakeupTimeoutDecision wakeDecision = CompleteTurnState(turnId, endConversationRequested, wasActiveTurn);
+        WakeupTimeoutDecision wakeDecision = CompleteTurnState(
+            turnId,
+            endConversationRequested,
+            wasActiveTurn,
+            suppressBackgroundDrain: suppressBackgroundDrain);
         if (previousState != AssistantState.Idle)
             _deps.Events.PublishStateChanged(previousState, AssistantState.Idle);
         PublishTurnCompletionWakeMode(wakeDecision);
@@ -131,7 +170,8 @@ internal sealed class TurnEngine : IControlMailboxHandler
         bool endConversationRequested,
         bool wasActiveTurn,
         bool suppressWakeWordReturn = false,
-        bool openInput = true)
+        bool openInput = true,
+        bool suppressBackgroundDrain = false)
     {
         bool isCurrentTurn = CurrentState.TurnId == turnId;
         if (wasActiveTurn)
@@ -154,6 +194,15 @@ internal sealed class TurnEngine : IControlMailboxHandler
         if (wasActiveTurn && openInput && _deps.Lifecycle.CanOpenInput && IsIdleWithoutCandidate)
             _deps.Gate.Open();
 
+        if (!suppressBackgroundDrain
+            && openInput
+            && !wakeDecision.ModeChanged
+            && CurrentState.ConversationState == AssistantState.Idle
+            && CurrentState.SessionFocusUserId is { } focusedUserId)
+        {
+            _deps.UserSlots.NotifyUserFocused(focusedUserId);
+        }
+
         return wakeDecision;
     }
 
@@ -165,12 +214,48 @@ internal sealed class TurnEngine : IControlMailboxHandler
 
     internal void ApplyWakeModeChanged(AssistantWakeMode fromMode, AssistantWakeMode toMode)
     {
-        if (TurnStateMachine.TryWakeModeChanged(CurrentState, toMode, out TurnState next))
+        TurnState previous = CurrentState;
+        bool clearFocus = _deps.IdentityRequired && toMode == AssistantWakeMode.WaitingForWakeWord;
+        if (TurnStateMachine.TryWakeModeChanged(previous, toMode, out TurnState next, clearSessionFocus: clearFocus))
         {
             CommitStateOnly(next);
             _deps.Events.PublishWakeModeChanged(fromMode, toMode);
+            if (clearFocus && previous.SessionFocusUserId is not null)
+                PublishActiveUserChangedIfNeeded(previous.SessionFocusUserId, null, ActiveUserChangeReason.IdleReset);
         }
     }
+
+    internal void PublishActiveUserChangedIfNeeded(string? previousFocusUserId, string? newFocusUserId, ActiveUserChangeReason reason)
+    {
+        if (string.Equals(previousFocusUserId, newFocusUserId, StringComparison.Ordinal))
+            return;
+
+        _deps.Events.PublishActiveUserChanged(new ActiveUserChangedEventArgs
+        {
+            PreviousUser = previousFocusUserId is null ? null : _deps.UserSlots.ResolveSpeakerInfo(previousFocusUserId),
+            CurrentUser = newFocusUserId is null ? null : _deps.UserSlots.ResolveSpeakerInfo(newFocusUserId),
+            Reason = reason,
+        });
+    }
+
+    internal void PublishSpeakerRejected(SpeakerRejectionStage stage, SpeakerVerificationStatus status, SpeakerVerificationReason reason)
+    {
+        _deps.Events.PublishSpeakerRejected(new SpeakerRejectedEventArgs
+        {
+            Stage = stage,
+            Reason = MapRejectionReason(status, reason),
+        });
+    }
+
+    internal static SpeakerRejectionReason MapRejectionReason(SpeakerVerificationStatus status, SpeakerVerificationReason reason)
+        => reason switch
+        {
+            SpeakerVerificationReason.AmbiguousSpeakerConflict => SpeakerRejectionReason.AmbiguousSpeakerConflict,
+            SpeakerVerificationReason.EchoDominatedMismatch => SpeakerRejectionReason.EchoDominated,
+            SpeakerVerificationReason.InsufficientSpeech or SpeakerVerificationReason.AmbiguousEvidence => SpeakerRejectionReason.InsufficientSpeech,
+            _ when status == SpeakerVerificationStatus.Unavailable => SpeakerRejectionReason.Unavailable,
+            _ => SpeakerRejectionReason.UnknownSpeaker,
+        };
 
     internal RecognitionSession? StartRecognitionTurn(long turnId, AudioSegment initialSegment = default, long expectedTrackGeneration = 0)
     {
@@ -219,29 +304,47 @@ internal sealed class TurnEngine : IControlMailboxHandler
     private ControlVerdict HandleWakeModeChanged(AssistantWakeMode fromMode, AssistantWakeMode toMode)
     {
         TurnState current = CurrentState;
-        if (!TurnStateMachine.TryWakeModeChanged(current, fromMode, toMode, out TurnState next))
+        bool clearFocus = _deps.IdentityRequired && toMode == AssistantWakeMode.WaitingForWakeWord;
+        if (!TurnStateMachine.TryWakeModeChanged(current, fromMode, toMode, out TurnState next, clearSessionFocus: clearFocus))
             return ControlVerdict.Rejected;
 
         CommitStateOnly(next);
         _deps.Events.PublishWakeModeChanged(fromMode, toMode);
+        if (clearFocus && current.SessionFocusUserId is not null)
+            PublishActiveUserChangedIfNeeded(current.SessionFocusUserId, null, ActiveUserChangeReason.IdleReset);
         return new ControlVerdict(Accepted: true, StateChanged: false);
     }
 
     private ControlVerdict HandleWakeupObserved(WakeupAudioDecision decision, long wakeupSequence)
     {
         TurnState current = CurrentState;
+        string? previousFocus = current.SessionFocusUserId;
         bool modeChanged = decision.OldMode != decision.NewMode;
-        if (modeChanged && TurnStateMachine.TryWakeModeChanged(current, decision.NewMode, out TurnState nextMode))
+        bool clearFocus = _deps.IdentityRequired && decision.NewMode == AssistantWakeMode.WaitingForWakeWord && decision.Wakeup is null;
+        if (modeChanged && TurnStateMachine.TryWakeModeChanged(current, decision.NewMode, out TurnState nextMode, clearSessionFocus: clearFocus))
         {
             CommitStateOnly(nextMode);
             _deps.Events.PublishWakeModeChanged(decision.OldMode, decision.NewMode);
+            if (clearFocus && previousFocus is not null)
+                PublishActiveUserChangedIfNeeded(previousFocus, null, ActiveUserChangeReason.IdleReset);
         }
 
+        string? wakeupUserId = decision.Wakeup is null
+            ? null
+            : (_deps.IdentityRequired ? decision.MatchedUserId : _deps.UserSlots.DefaultUserId);
         if (decision.Wakeup is { } wakeup)
         {
+            if (wakeupUserId is not null && TurnStateMachine.TrySetSessionFocus(CurrentState, wakeupUserId, out TurnState focused))
+            {
+                string? prev = CurrentState.SessionFocusUserId;
+                CommitStateOnly(focused);
+                PublishActiveUserChangedIfNeeded(prev, wakeupUserId, ActiveUserChangeReason.Wakeup);
+            }
+
             _deps.Events.PublishWakeupDetected(new AssistantWakeupDetectedEventArgs
             {
                 Wakeup = new WakeupEventArgs(wakeup.Keyword, wakeup.Score, wakeup.Threshold, wakeup.DurationMs, wakeup.StartTimeMs),
+                Speaker = _deps.UserSlots.ResolveSpeakerInfo(wakeupUserId),
             });
         }
 
@@ -249,6 +352,9 @@ internal sealed class TurnEngine : IControlMailboxHandler
             _bargeIn.HandleInSessionWakeupInterrupt(decision, wakeupSequence);
         else if (wakeupSequence > 0)
             _deps.CapturePipeline.CancelPendingInSessionWakeup(wakeupSequence);
+
+        if (decision.TriggerKind == WakeupTriggerKind.InitialWakeup && wakeupUserId is not null && !decision.ReplaySegment.IsNonEmpty)
+            _deps.UserSlots.NotifyUserFocused(wakeupUserId);
 
         return new ControlVerdict(Accepted: true, StateChanged: false);
     }

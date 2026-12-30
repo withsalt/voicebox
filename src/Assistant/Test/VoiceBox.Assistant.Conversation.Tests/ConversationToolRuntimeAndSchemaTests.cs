@@ -19,7 +19,12 @@ public sealed class ConversationToolRuntimeAndSchemaTests
         string schemaV1 = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"],\"additionalProperties\":false}";
         string schemaV2 = "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"}},\"required\":[\"keyword\"],\"additionalProperties\":false}";
         var provider = new DynamicSchemaToolProvider("srv", "search", schemaV1);
-        await using var runtime = new ConversationToolRuntime([], [provider], approvalPolicy: null, validateArguments: true, NullLogger.Instance);
+        await using var runtime = new ConversationToolRuntime(
+            [],
+            [new ToolProviderRegistration(provider, Owned: true)],
+            approvalPolicy: null,
+            validateArguments: true,
+            NullLogger.Instance);
 
         ToolCatalogSnapshot catalog1 = await runtime.StartAsync(CancellationToken.None);
         ToolCatalogEntry entry1 = Assert.Single(catalog1.Tools);

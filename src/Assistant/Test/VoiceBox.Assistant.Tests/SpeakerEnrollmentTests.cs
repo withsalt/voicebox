@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
@@ -59,7 +60,7 @@ public sealed class SpeakerEnrollmentTests
                 new SpeakerPrototype("clean-1", FakeSpeakerService.Normalize([0.99f, 0.14f, 0f, 0f]), 0.95f),
                 new SpeakerPrototype("clean-2", FakeSpeakerService.Normalize([0.99f, -0.14f, 0f, 0f]), 0.95f),
             ]);
-        var variant = new OwnerSpeakerProfileVariant(
+        var variant = new SpeakerProfileVariant(
             "variant-1",
             descriptor.FrontendFingerprint,
             descriptor.TapId,
@@ -68,21 +69,21 @@ public sealed class SpeakerEnrollmentTests
             {
                 [SpeakerPurposeBank.CleanNearEnd] = cleanBank,
             },
-            OwnerSpeakerProfileQuality.Empty);
-        var profile = new OwnerSpeakerProfile(
-            OwnerSpeakerProfile.OwnerSpeakerId,
+            SpeakerProfileQuality.Empty);
+        var profile = new SpeakerProfile(
+            "owner",
             DateTimeOffset.UtcNow,
             SpeakerProfileStore.DescribeProvider(service),
             [variant]);
 
-        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-test-{Guid.NewGuid():N}");
+        string tempDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-spk-test-{Guid.NewGuid():N}");
         string profilePath = Path.Combine(tempDir, "owner-profile.json");
         try
         {
             await SpeakerProfileStore.SaveAsync(service, profilePath, profile);
-            OwnerSpeakerProfile loaded = SpeakerProfileStore.Load(service, profilePath);
+            SpeakerProfile loaded = SpeakerProfileStore.Load(service, profilePath, expectedSpeakerId: "owner");
 
-            OwnerSpeakerProfileVariant matched = SpeakerProfileStore.RequireVariant(loaded, descriptor, [SpeakerPurposeBank.CleanNearEnd], profilePath);
+            SpeakerProfileVariant matched = SpeakerProfileStore.RequireVariant(loaded, descriptor, [SpeakerPurposeBank.CleanNearEnd], profilePath);
             Assert.Equal(variant.VariantId, matched.VariantId);
 
             // Missing DoubleTalk bank fails closed.
@@ -109,21 +110,28 @@ public sealed class SpeakerEnrollmentTests
         var options = new SpeakerEnrollmentOptions();
         var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Threshold = new(0.65f) }, NullLogger.Instance);
 
-        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-null-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        string nullVariantPath = Path.Combine(tempDir, "null-variant.json");
-        string nullBankPath = Path.Combine(tempDir, "null-bank.json");
+        string tempDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-spk-null-{Guid.NewGuid():N}");
+        string nullVariantDir = Path.Combine(tempDir, "null-variant");
+        string nullBankDir = Path.Combine(tempDir, "null-bank");
+        string nullVariantPath = SpeakerRegistryStore.ResolveUserProfilePath(nullVariantDir, "owner");
+        string nullBankPath = SpeakerRegistryStore.ResolveUserProfilePath(nullBankDir, "owner");
+        Directory.CreateDirectory(Path.GetDirectoryName(nullVariantPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(nullBankPath)!);
         try
         {
+            const string registryJson = "{\"formatVersion\":1,\"schema\":\"speaker-registry-v1\",\"users\":[{\"userId\":\"owner\",\"displayName\":\"Owner\",\"enabled\":true}]}";
+            await File.WriteAllTextAsync(SpeakerRegistryStore.ResolveRegistryFilePath(nullVariantDir), registryJson);
+            await File.WriteAllTextAsync(SpeakerRegistryStore.ResolveRegistryFilePath(nullBankDir), registryJson);
+
             string providerJson =
                 $"{{\"serviceId\":\"FakeSpeakerService\",\"serviceType\":\"{service.GetType().FullName}\",\"sampleRate\":16000,\"embeddingSize\":4,\"chunkSamples\":1280,\"stepSamples\":320}}";
-            await File.WriteAllTextAsync(nullVariantPath, $"{{\"formatVersion\":8,\"schema\":\"owner-speaker-profile-v4\",\"speakerId\":\"owner\",\"provider\":{providerJson},\"variants\":[null]}}");
-            await File.WriteAllTextAsync(nullBankPath, $"{{\"formatVersion\":8,\"schema\":\"owner-speaker-profile-v4\",\"speakerId\":\"owner\",\"provider\":{providerJson},\"variants\":[{{\"variantId\":\"v1\",\"frontendFingerprint\":\"fp\",\"tapId\":\"t\",\"banks\":{{\"cleanNearEnd\":null}}}}]}}");
+            await File.WriteAllTextAsync(nullVariantPath, $"{{\"formatVersion\":9,\"schema\":\"speaker-profile-v4\",\"speakerId\":\"owner\",\"provider\":{providerJson},\"variants\":[null]}}");
+            await File.WriteAllTextAsync(nullBankPath, $"{{\"formatVersion\":9,\"schema\":\"speaker-profile-v4\",\"speakerId\":\"owner\",\"provider\":{providerJson},\"variants\":[{{\"variantId\":\"v1\",\"frontendFingerprint\":\"fp\",\"tapId\":\"t\",\"banks\":{{\"cleanNearEnd\":null}}}}]}}");
 
-            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, nullVariantPath));
-            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, nullBankPath));
-            Assert.False(builder.HasUsableProfile(nullVariantPath, requireDoubleTalkBank: false));
-            Assert.False(builder.HasUsableProfile(nullBankPath, requireDoubleTalkBank: false));
+            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, nullVariantPath, expectedSpeakerId: "owner"));
+            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, nullBankPath, expectedSpeakerId: "owner"));
+            Assert.False(builder.HasUsableProfile(nullVariantDir, "owner", requireDoubleTalkBank: false));
+            Assert.False(builder.HasUsableProfile(nullBankDir, "owner", requireDoubleTalkBank: false));
         }
         finally
         {
@@ -140,30 +148,35 @@ public sealed class SpeakerEnrollmentTests
         var options = new SpeakerEnrollmentOptions();
         var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Threshold = new(0.65f) }, NullLogger.Instance);
 
-        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-overflow-{Guid.NewGuid():N}");
+        string tempDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-spk-overflow-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
-            (string FileName, int EmbeddingSize, string CentroidBase64)[] cases =
+            (string CaseName, int EmbeddingSize, string CentroidBase64)[] cases =
             [
-                ("overflow-4b.json", 0x40000001, "AAAAAA=="),
-                ("overflow-0b.json", 0x40000000, ""),
-                ("negative.json", -1, ""),
-                ("zero.json", 0, ""),
+                ("overflow-4b", 0x40000001, "AAAAAA=="),
+                ("overflow-0b", 0x40000000, ""),
+                ("negative", -1, ""),
+                ("zero", 0, ""),
             ];
 
-            foreach ((string fileName, int embeddingSize, string centroid) in cases)
+            foreach ((string caseName, int embeddingSize, string centroid) in cases)
             {
-                string path = Path.Combine(tempDir, fileName);
+                string caseDir = Path.Combine(tempDir, caseName);
+                string path = SpeakerRegistryStore.ResolveUserProfilePath(caseDir, "owner");
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                await File.WriteAllTextAsync(
+                    SpeakerRegistryStore.ResolveRegistryFilePath(caseDir),
+                    "{\"formatVersion\":1,\"schema\":\"speaker-registry-v1\",\"users\":[{\"userId\":\"owner\",\"displayName\":\"Owner\",\"enabled\":true}]}");
                 string providerJson = $"{{\"serviceId\":\"FakeSpeakerService\",\"serviceType\":\"{service.GetType().FullName}\","
                     + $"\"sampleRate\":16000,\"embeddingSize\":{embeddingSize},\"chunkSamples\":1280,\"stepSamples\":320}}";
-                string docJson = $"{{\"formatVersion\":8,\"schema\":\"owner-speaker-profile-v4\",\"speakerId\":\"owner\",\"provider\":{providerJson},"
+                string docJson = $"{{\"formatVersion\":9,\"schema\":\"speaker-profile-v4\",\"speakerId\":\"owner\",\"provider\":{providerJson},"
                     + $"\"variants\":[{{\"variantId\":\"v1\",\"frontendFingerprint\":\"fp\",\"tapId\":\"t\","
                     + $"\"banks\":{{\"cleanNearEnd\":{{\"centroid\":\"{centroid}\",\"prototypes\":[]}}}}}}]}}";
                 await File.WriteAllTextAsync(path, docJson);
 
-                Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, path));
-                Assert.False(builder.HasUsableProfile(path, requireDoubleTalkBank: false));
+                Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, path, expectedSpeakerId: "owner"));
+                Assert.False(builder.HasUsableProfile(caseDir, "owner", requireDoubleTalkBank: false));
             }
         }
         finally
@@ -206,36 +219,37 @@ public sealed class SpeakerEnrollmentTests
         SpeakerProfileBuilder.BankBuildResult bankBDt = BuildClean([0.00f, 0.98f, 0.20f, 0.00f], [0.12f, 0.98f, 0.16f, 0.00f], [-0.12f, 0.98f, 0.16f, 0.00f]);
         SpeakerProfileBuilder.BankBuildResult bankA2 = BuildClean([0.00f, 0.00f, 1.00f, 0.00f], [0.00f, 0.14f, 0.99f, 0.00f], [0.00f, -0.14f, 0.99f, 0.00f]);
 
-        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-variants-{Guid.NewGuid():N}");
-        string profilePath = Path.Combine(tempDir, "owner-profile.json");
+        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-spk-variants-{Guid.NewGuid():N}");
+        string profilePath = SpeakerRegistryStore.ResolveUserProfilePath(registryDir, "owner");
+        var owner = new AssistantUserProfile("owner", "Owner");
         try
         {
-            SpeakerEnrollmentResult resA1 = await builderA.SaveProfileAsync(profilePath, bankA1, null, 0.90, 0, 0, CancellationToken.None);
-            SpeakerEnrollmentResult resB = await builderB.SaveProfileAsync(profilePath, bankB, bankBDt, 0.88, 0.82, 0, CancellationToken.None);
+            SpeakerEnrollmentResult resA1 = await builderA.SaveProfileAsync(registryDir, owner, bankA1, null, 0.90, 0, 0, CancellationToken.None);
+            SpeakerEnrollmentResult resB = await builderB.SaveProfileAsync(registryDir, owner, bankB, bankBDt, 0.88, 0.82, 0, CancellationToken.None);
 
-            OwnerSpeakerProfile afterTwo = SpeakerProfileStore.Load(service, profilePath);
+            SpeakerProfile afterTwo = SpeakerProfileStore.Load(service, profilePath, expectedSpeakerId: "owner");
             Assert.Equal(2, afterTwo.Variants.Count);
-            OwnerSpeakerProfileVariant loadedA1 = SpeakerProfileStore.RequireVariant(afterTwo, descriptorA, [SpeakerPurposeBank.CleanNearEnd], profilePath);
-            OwnerSpeakerProfileVariant loadedB1 = SpeakerProfileStore.RequireVariant(
+            SpeakerProfileVariant loadedA1 = SpeakerProfileStore.RequireVariant(afterTwo, descriptorA, [SpeakerPurposeBank.CleanNearEnd], profilePath);
+            SpeakerProfileVariant loadedB1 = SpeakerProfileStore.RequireVariant(
                 afterTwo, descriptorB, [SpeakerPurposeBank.CleanNearEnd, SpeakerPurposeBank.DoubleTalkNearEnd], profilePath);
             Assert.Equal(resA1.VariantId, loadedA1.VariantId);
             Assert.Equal(resB.VariantId, loadedB1.VariantId);
 
-            SpeakerEnrollmentResult resA2 = await builderA.SaveProfileAsync(profilePath, bankA2, null, 0.92, 0, 0, CancellationToken.None);
+            SpeakerEnrollmentResult resA2 = await builderA.SaveProfileAsync(registryDir, owner, bankA2, null, 0.92, 0, 0, CancellationToken.None);
             Assert.NotEqual(resA1.VariantId, resA2.VariantId);
 
-            OwnerSpeakerProfile afterReenroll = SpeakerProfileStore.Load(service, profilePath);
+            SpeakerProfile afterReenroll = SpeakerProfileStore.Load(service, profilePath, expectedSpeakerId: "owner");
             Assert.Equal(2, afterReenroll.Variants.Count);
-            OwnerSpeakerProfileVariant loadedA2 = SpeakerProfileStore.RequireVariant(afterReenroll, descriptorA, [SpeakerPurposeBank.CleanNearEnd], profilePath);
-            OwnerSpeakerProfileVariant loadedB2 = SpeakerProfileStore.RequireVariant(
+            SpeakerProfileVariant loadedA2 = SpeakerProfileStore.RequireVariant(afterReenroll, descriptorA, [SpeakerPurposeBank.CleanNearEnd], profilePath);
+            SpeakerProfileVariant loadedB2 = SpeakerProfileStore.RequireVariant(
                 afterReenroll, descriptorB, [SpeakerPurposeBank.CleanNearEnd, SpeakerPurposeBank.DoubleTalkNearEnd], profilePath);
             Assert.Equal(resA2.VariantId, loadedA2.VariantId);
             Assert.Equal(resB.VariantId, loadedB2.VariantId);
         }
         finally
         {
-            if (Directory.Exists(tempDir))
-                Directory.Delete(tempDir, recursive: true);
+            if (Directory.Exists(registryDir))
+                Directory.Delete(registryDir, recursive: true);
         }
     }
 
@@ -745,8 +759,8 @@ public sealed class SpeakerEnrollmentTests
     public async Task Coordinator_TargetedOutlierSupplement_PreservesGoodSegmentsAndCompletes5Plus2Plus1()
     {
         const int sampleRate = 16000;
-        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-enroll-supp-{Guid.NewGuid():N}");
-        string profilePath = Path.Combine(tempDir, "owner-profile.json");
+        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-enroll-supp-{Guid.NewGuid():N}");
+        var owner = new AssistantUserProfile("owner", "Owner");
         try
         {
             using var audio = new FakeAudioDuplexService();
@@ -755,7 +769,7 @@ public sealed class SpeakerEnrollmentTests
             var stimulus = new FakeStimulusPlayer();
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
-                ProfilePath = profilePath,
+                RegistryDirectory = registryDir,
                 Threshold = new(1.60f),
                 MinimumSpeechMs = 400,
             };
@@ -821,7 +835,8 @@ public sealed class SpeakerEnrollmentTests
                 });
             };
 
-            SpeakerEnrollmentResult result = await coordinator.EnrollAsync();
+            SpeakerEnrollmentResult result = await coordinator.EnrollAsync(owner);
+            Assert.Equal("owner", result.UserId);
             Assert.Equal(7, cleanRecorded); // 5 initial - 2 outliers + 2 targeted supplements (3 good segments kept!)
             Assert.Equal(3, wakeupRecorded);
             Assert.Equal(2, dtRecorded);
@@ -832,12 +847,13 @@ public sealed class SpeakerEnrollmentTests
             Assert.Equal(2, result.DoubleTalkSegmentsRetained);
             Assert.Equal(2, stimulus.StartCount);
             Assert.True(stimulus.StopCount >= 2);
-            Assert.True(coordinator.HasUsableProfile(requireDoubleTalkBank: true));
+            Assert.True(coordinator.HasUsableProfile("owner", requireDoubleTalkBank: true));
+            Assert.True(coordinator.HasAnyUsableProfile(requireDoubleTalkBank: true));
         }
         finally
         {
-            if (Directory.Exists(tempDir))
-                Directory.Delete(tempDir, recursive: true);
+            if (Directory.Exists(registryDir))
+                Directory.Delete(registryDir, recursive: true);
         }
     }
 
@@ -845,15 +861,15 @@ public sealed class SpeakerEnrollmentTests
     public async Task Coordinator_CancellationDuringDoubleTalk_StopsStimulusAndDetachesSubscriptions()
     {
         const int sampleRate = 16000;
-        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-enroll-cancel-{Guid.NewGuid():N}");
-        string profilePath = Path.Combine(tempDir, "owner-profile.json");
+        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-enroll-cancel-{Guid.NewGuid():N}");
+        var owner = new AssistantUserProfile("owner", "Owner");
         try
         {
             using var audio = new FakeAudioDuplexService();
             using var vad = new FireRedFrameProbabilityVad(sampleRate, frameLengthSamples: 400, frameShiftSamples: 160, energyThreshold: 0.02f);
             using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
             var stimulus = new FakeStimulusPlayer();
-            var speakerOptions = new VoiceAssistantSpeakerOptions { ProfilePath = profilePath };
+            var speakerOptions = new VoiceAssistantSpeakerOptions { RegistryDirectory = registryDir };
             var enrollOptions = new SpeakerEnrollmentOptions
             {
                 CleanSegmentCount = 2,
@@ -891,7 +907,7 @@ public sealed class SpeakerEnrollmentTests
                 });
             };
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => coordinator.EnrollAsync(cts.Token));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => coordinator.EnrollAsync(owner, cts.Token));
             Assert.False(audio.IsRecording);
             Assert.False(stimulus.IsPlaying);
             Assert.True(stimulus.StopCount >= 1);
@@ -903,8 +919,8 @@ public sealed class SpeakerEnrollmentTests
         }
         finally
         {
-            if (Directory.Exists(tempDir))
-                Directory.Delete(tempDir, recursive: true);
+            if (Directory.Exists(registryDir))
+                Directory.Delete(registryDir, recursive: true);
         }
     }
 
@@ -946,7 +962,7 @@ public sealed class SpeakerEnrollmentTests
                 new SpeakerPrototype("clean-1", FakeSpeakerService.Normalize([0.85f, 0.52f, 0f, 0f]), 0.95f),
                 new SpeakerPrototype("clean-2", FakeSpeakerService.Normalize([0.75f, 0.66f, 0f, 0f]), 0.95f),
             ]);
-        var variant = new OwnerSpeakerProfileVariant(
+        var variant = new SpeakerProfileVariant(
             "variant-iso",
             descriptor.FrontendFingerprint,
             descriptor.TapId,
@@ -955,39 +971,39 @@ public sealed class SpeakerEnrollmentTests
             {
                 [SpeakerPurposeBank.CleanNearEnd] = cleanBank,
             },
-            OwnerSpeakerProfileQuality.Empty,
+            SpeakerProfileQuality.Empty,
             ConditioningEmbedding: isolatedConditioning);
-        var profile = new OwnerSpeakerProfile(
-            OwnerSpeakerProfile.OwnerSpeakerId,
+        var profile = new SpeakerProfile(
+            "owner",
             DateTimeOffset.UtcNow,
             SpeakerProfileStore.DescribeProvider(service),
             [variant]);
 
-        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-v3-{Guid.NewGuid():N}");
+        string tempDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-spk-v4-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         string profilePath = Path.Combine(tempDir, "owner-speaker.json");
         try
         {
-            // Retired v2/v3 profiles must fail closed.
+            // Retired legacy profiles must fail closed.
             string legacyV3Path = Path.Combine(tempDir, "legacy-v3.json");
-            await File.WriteAllTextAsync(legacyV3Path, "{\"formatVersion\":7,\"schema\":\"owner-speaker-profile-v3\",\"speakerId\":\"owner\"}");
-            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, legacyV3Path));
+            await File.WriteAllTextAsync(legacyV3Path, "{\"formatVersion\":8,\"schema\":\"owner-speaker-profile-v4\",\"speakerId\":\"owner\"}");
+            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, legacyV3Path, expectedSpeakerId: "owner"));
 
-            // Seed an unknown higher-version v5/format-9 file first.
-            const string v5Content = "{\"formatVersion\":9,\"schema\":\"owner-speaker-profile-v5\",\"speakerId\":\"owner\"}";
+            // Seed an unknown higher-version v5/format-10 file first.
+            const string v5Content = "{\"formatVersion\":10,\"schema\":\"speaker-profile-v5\",\"speakerId\":\"owner\"}";
             await File.WriteAllTextAsync(profilePath, v5Content);
-            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, profilePath));
+            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, profilePath, expectedSpeakerId: "owner"));
 
-            // Saving v4 must preserve a .v9.bak copy of the unknown higher-version file before overwriting.
+            // Saving format-9 must preserve a .v10.bak copy of the unknown higher-version file before overwriting.
             await SpeakerProfileStore.SaveAsync(service, profilePath, profile);
-            string backupPath = $"{profilePath}.v9.bak";
+            string backupPath = $"{profilePath}.v10.bak";
             Assert.True(File.Exists(backupPath));
             Assert.Equal(v5Content, await File.ReadAllTextAsync(backupPath));
 
             // Reloading verifies real ModelDigest and isolated ConditioningEmbedding decoupled from CleanNearEnd.Centroid.
-            OwnerSpeakerProfile loaded = SpeakerProfileStore.Load(service, profilePath);
+            SpeakerProfile loaded = SpeakerProfileStore.Load(service, profilePath, expectedSpeakerId: "owner");
             Assert.Equal(service.ModelDigest, loaded.Provider.ModelDigest);
-            OwnerSpeakerProfileVariant loadedVariant = SpeakerProfileStore.RequireVariant(loaded, descriptor, [SpeakerPurposeBank.CleanNearEnd], profilePath);
+            SpeakerProfileVariant loadedVariant = SpeakerProfileStore.RequireVariant(loaded, descriptor, [SpeakerPurposeBank.CleanNearEnd], profilePath);
             Assert.NotNull(loadedVariant.ConditioningEmbedding);
             Assert.True(SpeakerEmbeddingMath.CosineSimilarity(isolatedConditioning, loadedVariant.ConditioningEmbedding!) > 0.99999f);
             Assert.True(SpeakerEmbeddingMath.CosineSimilarity(cleanCentroid, loadedVariant.ConditioningEmbedding!) < 0.90f);
@@ -998,7 +1014,7 @@ public sealed class SpeakerEnrollmentTests
                 ModelId = "voicebox_stream_sv_fl12m_v1",
                 ModelDigest = "0000000000000000000000000000000000000000000000000000000000000000",
             };
-            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(otherModel, profilePath));
+            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(otherModel, profilePath, expectedSpeakerId: "owner"));
 
             // Corrupted conditioningEmbedding must fail closed.
             string corruptedJson = (await File.ReadAllTextAsync(profilePath)).Replace(
@@ -1007,7 +1023,7 @@ public sealed class SpeakerEnrollmentTests
                 StringComparison.Ordinal);
             string corruptPath = Path.Combine(tempDir, "corrupt-cond.json");
             await File.WriteAllTextAsync(corruptPath, corruptedJson);
-            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, corruptPath));
+            Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, corruptPath, expectedSpeakerId: "owner"));
         }
         finally
         {
@@ -1024,8 +1040,8 @@ public sealed class SpeakerEnrollmentTests
         Assert.Equal(3, defaults.WakeupPhraseSegmentCount);
         Assert.Equal(TimeSpan.FromMilliseconds(550), defaults.WakeupPhraseSpeech);
 
-        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-enroll-wk550-{Guid.NewGuid():N}");
-        string profilePath = Path.Combine(tempDir, "owner-wk.json");
+        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-enroll-wk550-{Guid.NewGuid():N}");
+        var owner = new AssistantUserProfile("owner", "Owner");
         try
         {
             using var audio = new FakeAudioDuplexService();
@@ -1033,7 +1049,7 @@ public sealed class SpeakerEnrollmentTests
             using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
-                ProfilePath = profilePath,
+                RegistryDirectory = registryDir,
                 Threshold = new(1.60f),
                 MinimumSpeechMs = 400,
             };
@@ -1079,14 +1095,16 @@ public sealed class SpeakerEnrollmentTests
                 });
             };
 
-            SpeakerEnrollmentResult result = await coordinator.EnrollAsync();
+            SpeakerEnrollmentResult result = await coordinator.EnrollAsync(owner);
+            Assert.Equal("owner", result.UserId);
             Assert.Equal(3, wakeupCount);
             Assert.Equal(3, result.WakeupPhraseSegmentsRetained);
             Assert.True(result.WakeupPhrasePrototypeCount >= 2);
             Assert.Equal(speakerOptions.Threshold, result.Threshold);
 
-            OwnerSpeakerProfile loaded = SpeakerProfileStore.Load(speaker, profilePath);
-            OwnerSpeakerProfileVariant variant = loaded.Variants[0];
+            string profilePath = SpeakerRegistryStore.ResolveUserProfilePath(registryDir, "owner");
+            SpeakerProfile loaded = SpeakerProfileStore.Load(speaker, profilePath, expectedSpeakerId: "owner");
+            SpeakerProfileVariant variant = loaded.Variants[0];
             Assert.True(variant.TryGetBank(SpeakerPurposeBank.WakeupPhrase, out SpeakerPrototypeBank? wakeupBank));
             Assert.True(wakeupBank!.IsUsable);
             Assert.NotNull(variant.ConditioningEmbedding);
@@ -1094,8 +1112,8 @@ public sealed class SpeakerEnrollmentTests
         }
         finally
         {
-            if (Directory.Exists(tempDir))
-                Directory.Delete(tempDir, recursive: true);
+            if (Directory.Exists(registryDir))
+                Directory.Delete(registryDir, recursive: true);
         }
     }
 

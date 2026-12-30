@@ -14,7 +14,7 @@ internal static class TestSpeakerCohort
     private const int DefaultTopK = 8;
 
     private static readonly ConcurrentDictionary<(int Dim, string Digest), Lazy<(SpeakerAsNormCohort Cohort, string Path)>> Cache = new();
-    private static readonly string CacheDirectory = Path.Combine(Path.GetTempPath(), "voicebox-test-cohorts", Environment.ProcessId.ToString());
+    private static readonly string CacheDirectory = Path.Combine(AppContext.BaseDirectory, "tmp-tests", "cohorts", Environment.ProcessId.ToString());
 
     public static SpeakerAsNormCohort GetOrCreate(int embeddingSize, string? modelDigest = null) => GetOrCreateEntry(embeddingSize, modelDigest).Cohort;
 

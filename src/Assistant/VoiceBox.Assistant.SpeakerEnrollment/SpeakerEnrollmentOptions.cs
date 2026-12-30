@@ -87,6 +87,18 @@ public sealed class SpeakerEnrollmentOptions
     /// <summary>AEC convergence period counted from actual detected render activity; early user speech opens collection immediately. Default 600ms.</summary>
     public TimeSpan DoubleTalkAecConvergenceDelay { get; set; } = TimeSpan.FromMilliseconds(600);
 
+    /// <summary>注册新用户时是否与同目录内其他已注册用户做跨用户声纹碰撞检测，防止同一人多号或声线高度重叠。默认 true。</summary>
+    public bool EnableCrossUserCollisionCheck { get; set; } = true;
+
+    /// <summary>
+    /// 跨用户碰撞拦截线相对单讲阈值的偏移量（拦截线 = max(1.5, SingleTalkThreshold - offset)）。
+    /// 交叉 AS-Norm Z-score 大于等于拦截线时直接拒绝注册。默认 0.50。
+    /// </summary>
+    public float CollisionBlockOffsetBelowThreshold { get; set; } = 0.50f;
+
+    /// <summary>跨用户碰撞警戒带宽（警戒线 = 拦截线 - margin），落在警戒带内允许注册但在结果中输出碰撞警告。默认 0.75。</summary>
+    public float CollisionWarningMarginZ { get; set; } = 0.75f;
+
     internal void Validate(string paramName = "enrollmentOptions")
     {
         if (CleanSegmentCount < 1)
@@ -125,5 +137,10 @@ public sealed class SpeakerEnrollmentOptions
             throw new ArgumentException("Similarity thresholds must be finite and within [-1, 1].", paramName);
         if (!double.IsFinite(OutlierMadMultiplier) || OutlierMadMultiplier < 0 || !double.IsFinite(OutlierMadFloor) || OutlierMadFloor < 0)
             throw new ArgumentException("OutlierMadMultiplier and OutlierMadFloor must be finite and >= 0.", paramName);
+        if (!float.IsFinite(CollisionBlockOffsetBelowThreshold) || CollisionBlockOffsetBelowThreshold < 0f
+            || !float.IsFinite(CollisionWarningMarginZ) || CollisionWarningMarginZ < 0f)
+        {
+            throw new ArgumentException("Collision check margins must be finite and >= 0.", paramName);
+        }
     }
 }

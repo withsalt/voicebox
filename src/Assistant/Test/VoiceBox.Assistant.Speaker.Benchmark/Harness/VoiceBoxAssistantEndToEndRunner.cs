@@ -42,7 +42,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
         SpeakerBenchmarkOptions options,
         string datasetRoot,
         SpeakerOwnerEntry owner,
-        string profilePath,
+        string registryDirectory,
         SpeakerTrialCase trial,
         BenchmarkTrialContext? context = null,
         CancellationToken cancellationToken = default)
@@ -103,7 +103,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
         using var asr = new BenchmarkStubAsrService();
         using var llm = new BenchmarkStubLlmService();
         using var tts = new BenchmarkStubTtsService(holdPlayback: isBargeIn);
-        await using IConversationSession conversation = new ConversationBuilder(llm).Build();
+        IConversationSessionFactory conversationFactory = new UserConversationSessionFactory(llm, injectUserIdentity: false);
 
         IWakeupService? kws = isWakeup ? TryCreateRealKws(options) : null;
         bool realKwsEnabled = kws is not null;
@@ -119,7 +119,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
         bool wantSpeakerCondDtd = isBargeIn
             && options.EnableSpeakerConditionedDtd
             && VoiceBoxSpeakerVerifierRunner.IsSpeakerConditionedDtdContractCompatible(streamingEncoder);
-        VoiceAssistantSpeakerOptions speakerOpts = VoiceBoxSpeakerVerifierRunner.CreateSpeakerOptions(options, profilePath);
+        VoiceAssistantSpeakerOptions speakerOpts = VoiceBoxSpeakerVerifierRunner.CreateSpeakerOptions(options, registryDirectory);
         SpeakerTuning speakerTuning = VoiceBoxSpeakerVerifierRunner.CreateSpeakerTuning(options);
 
         var purposes = new SpeakerPurposeSet(Wakeup: isWakeup, BargeInCommand: isBargeIn, SingleTalk: purpose == SpeakerVerificationPurpose.SingleTalk);
@@ -147,18 +147,18 @@ internal static class VoiceBoxAssistantEndToEndRunner
                     o.ListeningMinDurationMs = 0;
                     o.ListeningMinRms = 0;
                 }
-                o.Speaker.ProfilePath = profilePath;
+                o.Speaker.RegistryDirectory = registryDirectory;
                 o.Speaker.Threshold = speakerOpts.Threshold;
                 if (options.MinimumSpeechMsOverride is > 0)
                     o.Speaker.MinimumSpeechMs = options.MinimumSpeechMsOverride.Value;
                 if (options.DisableRecentOwnerPrior)
-                    o.Speaker.RecentOwnerPriorMs = 0;
+                    o.Speaker.RecentSpeakerPriorMs = 0;
                 o.Speaker.AsNormCohortPath = options.CohortPath;
             })
             .UseAudio(ingress)
             .UseVad(vad)
             .UseAsr(asr)
-            .UseConversation(conversation)
+            .UseConversationFactory(conversationFactory)
             .UseTts(tts)
             .AddAcousticMetricsSource(clockedAec)
             .AddSpeakerVerification(speaker);

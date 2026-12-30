@@ -1,23 +1,23 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Assistant.Runtime.Control.Controllers;
 
 namespace VoiceBox.Assistant.Modules.Response.Adapters;
 
 /// <summary>
-/// Consumes results the conversation produces after a request's foreground stream ended and hands
-/// each text to the background playback scheduler (which publishes text strictly after Speaking
-/// transition). It never writes history or calls the model itself.
+/// Consumes results one user conversation produces after a request's foreground stream ended,
+/// awaits its foreground boundary, and hands the message to the user slot delivery callback
+/// (which enforces multi-user background privacy gating before playback).
 /// </summary>
 internal sealed class ConversationBackgroundBridge(
     IConversationBackgroundOutput output,
     ConversationResponseAdapter conversation,
-    BackgroundResponsePlayback playback,
+    Func<ConversationBackgroundMessage, CancellationToken, Task> deliverAsync,
     ILogger logger)
 {
     private readonly IConversationBackgroundOutput _output = output ?? throw new ArgumentNullException(nameof(output));
     private readonly ConversationResponseAdapter _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
-    private readonly BackgroundResponsePlayback _playback = playback ?? throw new ArgumentNullException(nameof(playback));
+    private readonly Func<ConversationBackgroundMessage, CancellationToken, Task> _deliverAsync =
+        deliverAsync ?? throw new ArgumentNullException(nameof(deliverAsync));
     private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -45,7 +45,7 @@ internal sealed class ConversationBackgroundBridge(
                     await _conversation.WaitForForegroundBoundaryAsync(
                         message.OriginatingRequestId,
                         cancellationToken).ConfigureAwait(false);
-                    await _playback.PlayAsync(message.Text, cancellationToken).ConfigureAwait(false);
+                    await _deliverAsync(message, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -55,8 +55,9 @@ internal sealed class ConversationBackgroundBridge(
                 {
                     _logger.LogError(
                         exception,
-                        "Background conversation playback failed for request {RequestId}.",
-                        message.OriginatingRequestId);
+                        "Background conversation delivery failed for request {RequestId} (user={UserId}).",
+                        message.OriginatingRequestId,
+                        message.UserId);
                 }
             }
         }

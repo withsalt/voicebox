@@ -156,7 +156,7 @@ internal sealed class CaptureConversationPipeline
                     if (!_gate.IsOpen)
                         return;
 
-                    RunOrEnqueueInitialWakeup(decision.ReplaySegment, decision.WakeAnchor);
+                    RunOrEnqueueInitialWakeup(decision.ReplaySegment, decision.WakeAnchor, decision.MatchedUserId);
                     return;
                 }
             }
@@ -196,7 +196,12 @@ internal sealed class CaptureConversationPipeline
             ScheduleBackgroundDrain();
     }
 
-    public void CompleteInSessionWakeup(long wakeupSequence, AudioSegment replaySegment, AudioSegment wakeAnchor, long replayToken = 0)
+    public void CompleteInSessionWakeup(
+        long wakeupSequence,
+        AudioSegment replaySegment,
+        AudioSegment wakeAnchor,
+        long replayToken = 0,
+        string? wakeupUserId = null)
     {
         if (wakeupSequence <= 0)
         {
@@ -227,7 +232,7 @@ internal sealed class CaptureConversationPipeline
                 }
                 else
                 {
-                    _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(replaySegment, effectiveAnchor, replayToken));
+                    _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(replaySegment, effectiveAnchor, replayToken, wakeupUserId));
                     while (_deferredAfterWakeup.TryDequeue(out DeferredLiveSegment deferred))
                     {
                         _deferredAfterWakeupSamples -= deferred.Segment.Length;
@@ -367,7 +372,7 @@ internal sealed class CaptureConversationPipeline
         }
     }
 
-    private void RunOrEnqueueInitialWakeup(AudioSegment replaySegment, AudioSegment wakeAnchor)
+    private void RunOrEnqueueInitialWakeup(AudioSegment replaySegment, AudioSegment wakeAnchor, string? wakeupUserId)
     {
         bool runHere;
         lock (_stateLock)
@@ -381,7 +386,7 @@ internal sealed class CaptureConversationPipeline
 
             if (_vadOwnerActive)
             {
-                _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(replaySegment, wakeAnchor, replayToken: 0));
+                _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(replaySegment, wakeAnchor, replayToken: 0, wakeupUserId));
                 return;
             }
 
@@ -393,7 +398,7 @@ internal sealed class CaptureConversationPipeline
         {
             try
             {
-                ExecuteWakeupReplay(replaySegment, wakeAnchor, replayToken: 0);
+                ExecuteWakeupReplay(replaySegment, wakeAnchor, replayToken: 0, wakeupUserId);
             }
             finally
             {
@@ -481,7 +486,7 @@ internal sealed class CaptureConversationPipeline
                         ExecuteResetOnly();
                         break;
                     case VadWorkKind.WakeupReplay:
-                        ExecuteWakeupReplay(item.ReplaySegment, item.WakeAnchor, item.ReplayToken);
+                        ExecuteWakeupReplay(item.ReplaySegment, item.WakeAnchor, item.ReplayToken, item.WakeupUserId);
                         break;
                     case VadWorkKind.LiveSegment:
                         DeferredLiveSegment liveSegment = item.LiveSegment;
@@ -513,7 +518,7 @@ internal sealed class CaptureConversationPipeline
         _lastVadEndSample = 0;
     }
 
-    private void ExecuteWakeupReplay(AudioSegment replaySegment, AudioSegment wakeAnchor, long replayToken)
+    private void ExecuteWakeupReplay(AudioSegment replaySegment, AudioSegment wakeAnchor, long replayToken, string? wakeupUserId)
     {
         if (_runtime.IsStopping)
         {
@@ -556,7 +561,7 @@ internal sealed class CaptureConversationPipeline
         }
 
         bool hasReplayAudio = effectiveReplay.IsNonEmpty;
-        if (!_speechIngress.TryBeginWakeupReplay(replayToken, authorizeReplay: hasReplayAudio))
+        if (!_speechIngress.TryBeginWakeupReplay(replayToken, authorizeReplay: hasReplayAudio, wakeupUserId))
             return;
 
         bool replayCompleted = false;
@@ -855,12 +860,13 @@ internal sealed class CaptureConversationPipeline
         AudioSegment ReplaySegment,
         AudioSegment WakeAnchor,
         long ReplayToken,
-        DeferredLiveSegment LiveSegment)
+        DeferredLiveSegment LiveSegment,
+        string? WakeupUserId = null)
     {
         public static VadWorkItem ForResetOnly() => new(VadWorkKind.ResetOnly, AudioSegment.Empty, AudioSegment.Empty, 0, default);
 
-        public static VadWorkItem ForWakeupReplay(AudioSegment replaySegment, AudioSegment wakeAnchor, long replayToken)
-            => new(VadWorkKind.WakeupReplay, replaySegment, wakeAnchor, replayToken, default);
+        public static VadWorkItem ForWakeupReplay(AudioSegment replaySegment, AudioSegment wakeAnchor, long replayToken, string? wakeupUserId = null)
+            => new(VadWorkKind.WakeupReplay, replaySegment, wakeAnchor, replayToken, default, wakeupUserId);
 
         public static VadWorkItem ForLiveSegment(DeferredLiveSegment liveSegment)
             => new(VadWorkKind.LiveSegment, AudioSegment.Empty, AudioSegment.Empty, 0, liveSegment);

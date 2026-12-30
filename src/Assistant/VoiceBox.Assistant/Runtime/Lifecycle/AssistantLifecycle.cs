@@ -24,6 +24,7 @@ using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Lifecycle.Models;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Runtime.Users;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;
@@ -161,8 +162,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
                 Volatile.Write(ref _lifecycleState, (int)AssistantRuntimeLifecycleState.Running);
             }
 
-            if (runtime.BackgroundBridge is not null)
-                _ = _tasks.Track(runtime.BackgroundBridge.RunAsync(runCts.Token), "conversation.background-output", ownerTurnId: null);
+            runtime.UserSlots.StartBackgroundBridgesIfReady();
             runtime.Gate.Open();
             _logger.LogInformation(new EventId(1000, "Started"), "VoiceAssistant started.");
             startupCompletion.TrySetResult();
@@ -413,6 +413,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
     private void DisposeRuntimeResources(RuntimeBindings runtime)
     {
         try { runtime.Responses.Dispose(); } catch { }
+        try { runtime.UserSlots.Dispose(); } catch { }
         try { runtime.Playback.Dispose(); } catch { }
         try { runtime.SpeechIngress.ClearDirectSession(); } catch { }
         try { Interlocked.Exchange(ref _runCts, null)?.Dispose(); } catch { }
@@ -652,8 +653,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
 
     private static IEnumerable<Participant> GetStartOrder(RuntimeBindings runtime)
     {
-        if (runtime.ConversationSession is IConversationLifecycle)
-            yield return Participant.ResponseGeneration;
+        yield return Participant.ResponseGeneration;
         if (runtime.Speaker is not null)
             yield return Participant.SpeakerEvidence;
         if (runtime.Wakeup is not null)
@@ -680,7 +680,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
                 runtime.BargeInDetector!.ResetStream();
                 break;
             case Participant.ResponseGeneration:
-                await ((IConversationLifecycle)runtime.ConversationSession!).StartAsync(ct).ConfigureAwait(false);
+                await runtime.UserSlots.StartAsync(ct).ConfigureAwait(false);
                 break;
         }
     }
@@ -704,8 +704,7 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
                     runtime.BargeInDetector!.ResetStream();
                     break;
                 case Participant.ResponseGeneration:
-                    if (runtime.ConversationSession is IConversationLifecycle lifecycle)
-                        await lifecycle.StopAsync().ConfigureAwait(false);
+                    await runtime.UserSlots.StopAsync().ConfigureAwait(false);
                     break;
             }
         }
@@ -773,7 +772,6 @@ internal sealed class AssistantLifecycle : IRuntimeLivenessView, IDisposable, IA
         public WakeupSessionGate? Wakeup { get; init; }
         public ISpeakerVerifier? Speaker { get; init; }
         public IPlaybackBargeInDetector? BargeInDetector { get; init; }
-        public IConversationSession? ConversationSession { get; init; }
-        public ConversationBackgroundBridge? BackgroundBridge { get; init; }
+        public required UserSlotManager UserSlots { get; init; }
     }
 }

@@ -28,12 +28,12 @@ internal static class VoiceBoxSpeakerVerifierRunner
     private const int EvalStrideCallbacks = 4; // 4 * 16ms = 64ms streaming evaluation cadence
     private const long PureEchoAlarmRefractorySamples = SampleRate * 2; // 2.0s refractory between independent FA alarm events
 
-    public static VoiceAssistantSpeakerOptions CreateSpeakerOptions(SpeakerBenchmarkOptions benchmarkOptions, string profilePath)
+    public static VoiceAssistantSpeakerOptions CreateSpeakerOptions(SpeakerBenchmarkOptions benchmarkOptions, string registryDirectory)
     {
         float baseThreshold = benchmarkOptions.ThresholdOverride ?? VoiceAssistantSpeakerOptions.DefaultThreshold;
         var opts = new VoiceAssistantSpeakerOptions
         {
-            ProfilePath = profilePath,
+            RegistryDirectory = registryDirectory,
             Threshold = new VoiceAssistantSpeakerThresholds(
                 benchmarkOptions.WakeupThresholdOverride ?? baseThreshold,
                 benchmarkOptions.BargeInThresholdOverride ?? baseThreshold,
@@ -43,7 +43,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
         if (benchmarkOptions.MinimumSpeechMsOverride is > 0)
             opts.MinimumSpeechMs = benchmarkOptions.MinimumSpeechMsOverride.Value;
         if (benchmarkOptions.DisableRecentOwnerPrior)
-            opts.RecentOwnerPriorMs = 0;
+            opts.RecentSpeakerPriorMs = 0;
         return opts;
     }
 
@@ -59,7 +59,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
         SpeakerBenchmarkOptions options,
         string datasetRoot,
         SpeakerOwnerEntry owner,
-        string profilePath,
+        string registryDirectory,
         SpeakerTrialCase trial,
         BenchmarkTrialContext? context = null,
         CancellationToken cancellationToken = default)
@@ -101,7 +101,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
             ? "WASAPI:benchmark-3dspeaker-cross-device"
             : SpeakerProfileEnrollmentRunner.DefaultCaptureDeviceId;
         SpeakerCaptureDescriptor descriptor = SpeakerProfileEnrollmentRunner.CreateBenchmarkDescriptor(captureDeviceId);
-        VoiceAssistantSpeakerOptions speakerOptions = CreateSpeakerOptions(options, profilePath);
+        VoiceAssistantSpeakerOptions speakerOptions = CreateSpeakerOptions(options, registryDirectory);
         SpeakerTuning speakerTuning = CreateSpeakerTuning(options);
 
         var purposes = new SpeakerPurposeSet(
@@ -144,9 +144,13 @@ internal static class VoiceBoxSpeakerVerifierRunner
                     enableSpeakerConditioning: wantCond,
                     enableLinearAecForSpeaker: options.EnableLinearAecForSpeaker);
                 detector = detectorFactory.Create();
-                if (wantCond && detector.SupportsSpeakerConditioning && verifier.OwnerConditioningEmbedding.Length == detector.SpeakerEmbeddingDimension)
+                if (wantCond
+                    && detector.SupportsSpeakerConditioning
+                    && verifier.EnrolledUsers.Count > 0
+                    && verifier.TryGetConditioningEmbedding(verifier.EnrolledUsers[0].UserId, out ReadOnlyMemory<float> conditioningEmbedding)
+                    && conditioningEmbedding.Length == detector.SpeakerEmbeddingDimension)
                 {
-                    detector.SetSpeakerEmbedding(verifier.OwnerConditioningEmbedding.Span);
+                    detector.SetSpeakerEmbedding(conditioningEmbedding.Span);
                     speakerCondActive = true;
                 }
             }
@@ -537,7 +541,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
                 RejectedWindows: finalResult.RejectedWindows,
                 AmbiguousWindows: finalResult.AmbiguousWindows,
                 HighConfidenceMatch: finalResult.HighConfidenceMatch,
-                UsedRecentOwnerPrior: finalResult.UsedRecentOwnerPrior,
+                UsedRecentOwnerPrior: finalResult.UsedRecentSpeakerPrior,
                 UsedStrongUpstreamEvidence: finalResult.UsedStrongUpstreamEvidence,
                 OracleSpeechOnsetMs: scene.OracleSpeechOnsetSample * 1000.0 / SampleRate,
                 ActiveSpeechDurationMs: scene.ActiveSpeechDurationMs,

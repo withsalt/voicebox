@@ -245,7 +245,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
                 }
 
                 ToolOutcome[] outcomes = await _batches
-                    .ExecuteAsync(context.TurnId, calls, blocklist, cancellationToken)
+                    .ExecuteAsync(context.TurnId, context.User, calls, blocklist, cancellationToken)
                     .ConfigureAwait(false);
                 toolTranscript.Add(callMessage ?? CreateToolCallMessage(calls));
                 // 当轮续推受 MaxInTurnToolResultBytes 与 MaxContextTokens 双重约束；持久副本保留原始结果交历史层独立截断，避免双层嵌套。
@@ -367,7 +367,8 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
             text = CreateBackgroundOutcomeAnnouncement(allCalls, outcomes);
 
         // Commit the structured exchange and summary together before publishing the result.
-        _context.RecordBackgroundResult(context.TurnId, text, backgroundToolTranscript);
+        if (_context.RecordBackgroundResult(context.TurnId, text, backgroundToolTranscript))
+            _backgroundOutput.MarkHistoryDirty();
         if (cancellationToken.IsCancellationRequested)
             return;
 
@@ -376,7 +377,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
         try { await precedingPublication.ConfigureAwait(false); } catch { }
         cancellationToken.ThrowIfCancellationRequested();
         await _backgroundOutput.PublishAsync(
-            new ConversationBackgroundMessage(Guid.NewGuid(), context.ConversationId, context.RequestId, text),
+            new ConversationBackgroundMessage(Guid.NewGuid(), context.ConversationId, context.RequestId, text, context.User.UserId),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -402,7 +403,7 @@ internal sealed class ToolTurnExecutor : ITurnExecutor
         {
             if (round > 0)
                 allCalls.AddRange(batch);
-            ToolOutcome[] results = await _batches.ExecuteAsync(context.TurnId, batch, blocklist, cancellationToken).ConfigureAwait(false);
+            ToolOutcome[] results = await _batches.ExecuteAsync(context.TurnId, context.User, batch, blocklist, cancellationToken).ConfigureAwait(false);
             // Persist a batch only once every call has a result. An approval failure must not
             // leave an unmatched call in the history used by later model requests.
             toolTranscript.Add(CreateToolCallMessage(batch));

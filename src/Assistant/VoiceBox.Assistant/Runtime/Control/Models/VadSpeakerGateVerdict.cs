@@ -8,4 +8,6 @@ internal sealed record VadSpeakerGateVerdict(
     BargeInSpeakerGateStatus Status,
     SpeakerVerificationStatus VerificationStatus,
     TimeSpan? PendingSpeechEnd,
-    long Generation = 0);
+    long Generation = 0,
+    string? MatchedUserId = null,
+    SpeakerVerificationReason Reason = SpeakerVerificationReason.None);

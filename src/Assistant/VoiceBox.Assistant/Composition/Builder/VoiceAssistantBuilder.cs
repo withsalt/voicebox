@@ -32,6 +32,7 @@ public sealed class VoiceAssistantBuilder
     private IVoiceActivityDetectService? _turnBoundary;
     private IStreamASRService? _recognition;
     private IConversationSession? _conversation;
+    private IConversationSessionFactory? _conversationFactory;
     private IStreamTTSService? _speechSynthesis;
     private IWakeupService? _wakeup;
     private ISpeakerService? _speaker;
@@ -89,9 +90,27 @@ public sealed class VoiceAssistantBuilder
         return this;
     }
 
+    /// <summary>
+    /// 注册未开启声纹认证时默认用户槽使用的单会话实例（借用模式，不转移释放所有权）。
+    /// 开启声纹认证后禁止使用单会话实例，必须改用 <see cref="UseConversationFactory"/> 以保证多用户上下文隔离。
+    /// </summary>
     public VoiceAssistantBuilder UseConversation(IConversationSession conversation)
     {
-        _conversation = SetOnce(_conversation, conversation, "Conversation");
+        ArgumentNullException.ThrowIfNull(conversation);
+        EnsureConversationUnset();
+        _conversation = conversation;
+        return this;
+    }
+
+    /// <summary>
+    /// 注册按用户槽创建独占 <see cref="IConversationSession"/> 的会话工厂。
+    /// 开启声纹认证时为必需；未开启声纹认证时亦可使用该工厂创建默认用户槽会话。
+    /// </summary>
+    public VoiceAssistantBuilder UseConversationFactory(IConversationSessionFactory factory)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        EnsureConversationUnset();
+        _conversationFactory = factory;
         return this;
     }
 
@@ -223,7 +242,8 @@ public sealed class VoiceAssistantBuilder
         {
             IVoiceActivityDetectService turnBoundary = Require(_turnBoundary, "VBX-COMP-001", "TurnBoundary");
             IStreamASRService recognition = Require(_recognition, "VBX-COMP-001", "SpeechRecognition");
-            IConversationSession conversation = Require(_conversation, "VBX-COMP-001", "Conversation");
+            if (_conversation is null && _conversationFactory is null)
+                throw new AssistantCompositionException("VBX-COMP-001", "Required role 'Conversation' is missing before Build.");
             IStreamTTSService synthesis = Require(_speechSynthesis, "VBX-COMP-001", "SpeechSynthesis");
             VoiceAssistantOptions options = VoiceAssistantOptionsCloner.Clone(_options);
             return new VoiceAssistantBuildContext
@@ -231,7 +251,8 @@ public sealed class VoiceAssistantBuilder
                 Audio = audio,
                 TurnBoundary = turnBoundary,
                 Recognition = recognition,
-                Conversation = conversation,
+                Conversation = _conversation,
+                ConversationFactory = _conversationFactory,
                 SpeechSynthesis = synthesis,
                 Wakeup = _wakeup,
                 Speaker = _speaker,
@@ -269,6 +290,12 @@ public sealed class VoiceAssistantBuilder
     {
         if (_duplexAudio is not null || _splitAudio is not null)
             throw new AssistantCompositionException("VBX-COMP-002", "Audio endpoint has already been registered for this builder.");
+    }
+
+    private void EnsureConversationUnset()
+    {
+        if (_conversation is not null || _conversationFactory is not null)
+            throw new AssistantCompositionException("VBX-COMP-002", "Conversation has already been registered for this builder.");
     }
 
     private void EnsureNotConfiguring()

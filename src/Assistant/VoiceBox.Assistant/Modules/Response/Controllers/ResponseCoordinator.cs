@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Api.Users;
+using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
@@ -17,6 +19,8 @@ using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Runtime.Users;
+using VoiceBox.Core.Services.TTSService.Models;
 
 namespace VoiceBox.Assistant.Modules.Response.Controllers;
 
@@ -29,7 +33,7 @@ internal sealed class ResponseCoordinator : IDisposable
 {
     private readonly VoiceAssistantOptions _options;
     private readonly bool _bargeInInstalled;
-    private readonly ConversationResponseAdapter _conversation;
+    private readonly UserSlotManager _userSlots;
     private readonly SpeechPlaybackCoordinator _playbackSessions;
     private readonly ControlMailbox _mailbox;
     private readonly ITurnStateView _turnState;
@@ -48,7 +52,7 @@ internal sealed class ResponseCoordinator : IDisposable
     public ResponseCoordinator(
         VoiceAssistantOptions options,
         bool bargeInInstalled,
-        ConversationResponseAdapter conversation,
+        UserSlotManager userSlots,
         SpeechPlaybackCoordinator playbackSessions,
         ControlMailbox mailbox,
         ITurnStateView turnState,
@@ -63,7 +67,7 @@ internal sealed class ResponseCoordinator : IDisposable
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _bargeInInstalled = bargeInInstalled;
-        _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
+        _userSlots = userSlots ?? throw new ArgumentNullException(nameof(userSlots));
         _playbackSessions = playbackSessions ?? throw new ArgumentNullException(nameof(playbackSessions));
         _mailbox = mailbox ?? throw new ArgumentNullException(nameof(mailbox));
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
@@ -79,12 +83,14 @@ internal sealed class ResponseCoordinator : IDisposable
 
     public async Task<ResponseTurnResult> RunRecognizedTextTurnAsync(
         long turnId,
+        string userId,
         string userText,
         CancellationToken cancellationToken,
         long operationId,
         bool canEndContinuousConversation = false,
         CancellationToken runtimeCancellationToken = default,
-        ReadOnlyMemory<float> audio = default)
+        ReadOnlyMemory<float> audio = default,
+        ConversationTurnTriggerKind triggerKind = ConversationTurnTriggerKind.Normal)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (operationId <= 0)
@@ -111,7 +117,17 @@ internal sealed class ResponseCoordinator : IDisposable
             if (!IsCurrentOperation(operation))
                 throw new OperationCanceledException(ct);
 
-            await PlayAndPublishCompletionAsync(operation, ReadRecognizedSpeakableTextAsync(operation, userText, audio, ct), ct).ConfigureAwait(false);
+            AssistantSpeakerInfo speakerInfo = _userSlots.ResolveSpeakerInfo(userId);
+            ConversationUser conversationUser = _userSlots.ResolveConversationUser(userId);
+            TtsSynthesisOptions? ttsOptions = _userSlots.ResolveTtsOptions(userId);
+            using UserSlotLease slotLease = await _userSlots.AcquireAdapterLeaseAsync(userId, ct).ConfigureAwait(false);
+            var metadata = new ConversationTurnMetadata(triggerKind, TimestampUtc: DateTimeOffset.UtcNow);
+
+            await PlayAndPublishCompletionAsync(
+                operation,
+                ReadRecognizedSpeakableTextAsync(operation, slotLease.Adapter, conversationUser, speakerInfo, userText, audio, metadata, ct),
+                ttsOptions,
+                ct).ConfigureAwait(false);
             return new ResponseTurnResult(false);
         }
         catch (OperationCanceledException exception) when (IsOperationCancelled(operation, exception))
@@ -130,7 +146,7 @@ internal sealed class ResponseCoordinator : IDisposable
         }
     }
 
-    internal async Task RunBackgroundTextTurnAsync(long turnId, long operationId, string text, CancellationToken cancellationToken)
+    internal async Task RunBackgroundTextTurnAsync(long turnId, long operationId, string userId, string text, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ResponseOperation operation = BeginOperation(turnId, operationId, cancellationToken, _lifecycle.Token);
@@ -139,7 +155,14 @@ internal sealed class ResponseCoordinator : IDisposable
         {
             if (!IsCurrentOperation(operation))
                 throw new OperationCanceledException(ct);
-            await PlayAndPublishCompletionAsync(operation, ReadBackgroundSpeakableTextAsync(operation, text, ct), ct).ConfigureAwait(false);
+
+            AssistantSpeakerInfo speakerInfo = _userSlots.ResolveSpeakerInfo(userId);
+            TtsSynthesisOptions? ttsOptions = _userSlots.ResolveTtsOptions(userId);
+            await PlayAndPublishCompletionAsync(
+                operation,
+                ReadBackgroundSpeakableTextAsync(operation, speakerInfo, text, ct),
+                ttsOptions,
+                ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException exception) when (IsOperationCancelled(operation, exception))
         {
@@ -208,14 +231,18 @@ internal sealed class ResponseCoordinator : IDisposable
         }
     }
 
-    private async Task PlayAndPublishCompletionAsync(ResponseOperation operation, IAsyncEnumerable<SpeakableTextDelta> speakableText, CancellationToken ct)
+    private async Task PlayAndPublishCompletionAsync(
+        ResponseOperation operation,
+        IAsyncEnumerable<SpeakableTextDelta> speakableText,
+        TtsSynthesisOptions? ttsOptions,
+        CancellationToken ct)
     {
         _playbackTextEchoGuard.BeginResponse(operation.TurnId);
         _playbackStartupGuard.Clear();
         OpenInputForBargeInIfEnabled(operation.TurnId);
 
         long roundStartTicks = Stopwatch.GetTimestamp();
-        string spokenText = await _playbackSessions.PlayAsync(operation.TurnId, speakableText, ct).ConfigureAwait(false);
+        string spokenText = await _playbackSessions.PlayAsync(operation.TurnId, speakableText, ct, ttsOptions).ConfigureAwait(false);
 
         if (!ct.IsCancellationRequested && IsCurrentOperation(operation))
         {
@@ -228,15 +255,19 @@ internal sealed class ResponseCoordinator : IDisposable
 
     private async IAsyncEnumerable<SpeakableTextDelta> ReadRecognizedSpeakableTextAsync(
         ResponseOperation operation,
+        ConversationResponseAdapter adapter,
+        ConversationUser conversationUser,
+        AssistantSpeakerInfo speakerInfo,
         string userText,
         ReadOnlyMemory<float> audio,
+        ConversationTurnMetadata metadata,
         [EnumeratorCancellation] CancellationToken streamCancellation = default)
     {
         bool transitionedToSpeaking = false;
         bool responseGenerated = false;
 
-        await foreach (ConversationTurnEvent update in _conversation
-            .StreamAsync(userText, audio, streamCancellation)
+        await foreach (ConversationTurnEvent update in adapter
+            .StreamAsync(userText, audio, streamCancellation, conversationUser, metadata)
             .WithCancellation(streamCancellation)
             .ConfigureAwait(false))
         {
@@ -249,6 +280,7 @@ internal sealed class ResponseCoordinator : IDisposable
                     {
                         Delta = thinkingDelta.Text,
                         IsThinking = true,
+                        Speaker = speakerInfo,
                     });
                     break;
                 case ConversationTurnText textDelta when !string.IsNullOrEmpty(textDelta.Text):
@@ -263,6 +295,7 @@ internal sealed class ResponseCoordinator : IDisposable
                     {
                         Delta = textDelta.Text,
                         IsThinking = false,
+                        Speaker = speakerInfo,
                     });
                     yield return new SpeakableTextDelta(
                         textDelta.Text,
@@ -281,7 +314,7 @@ internal sealed class ResponseCoordinator : IDisposable
                         }
                     }
 
-                    _conversation.ReleaseForegroundBoundary(completion.RequestId);
+                    adapter.ReleaseForegroundBoundary(completion.RequestId);
                     break;
             }
         }
@@ -289,6 +322,7 @@ internal sealed class ResponseCoordinator : IDisposable
 
     private async IAsyncEnumerable<SpeakableTextDelta> ReadBackgroundSpeakableTextAsync(
         ResponseOperation operation,
+        AssistantSpeakerInfo speakerInfo,
         string text,
         [EnumeratorCancellation] CancellationToken streamCancellation = default)
     {
@@ -298,6 +332,7 @@ internal sealed class ResponseCoordinator : IDisposable
         {
             Delta = text,
             IsThinking = false,
+            Speaker = speakerInfo,
         });
         yield return new SpeakableTextDelta(text);
     }

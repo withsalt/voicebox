@@ -1,11 +1,13 @@
+using VoiceBox.Assistant.Api.Users;
+
 namespace VoiceBox.Assistant.Api.Events;
 
 /// <summary>
 /// Real-time cumulative recognition snapshot emitted while the user is speaking.
 /// <see cref="Text"/> is a cumulative, revisable snapshot of the current utterance rather than an
 /// incremental delta; later events may revise earlier text and never trigger state transitions.
-/// When online owner-speaker confirmation is enabled, snapshots are withheld until owner
-/// authorization passes and discarded if authorization is denied.
+/// When online speaker verification is enabled, snapshots are withheld until speaker
+/// identification succeeds and discarded if rejected.
 /// The final confirmed utterance is delivered by <see cref="VoiceAssistant.UserSpoke"/>.
 /// </summary>
 public sealed class UserSpeakingEventArgs : EventArgs
@@ -21,4 +23,7 @@ public sealed class UserSpeakingEventArgs : EventArgs
 
     /// <summary>Optional provider-reported language tag, or an empty string when unspecified.</summary>
     public string Language { get; init; } = string.Empty;
+
+    /// <summary>本轮已确认归属的说话人身份。</summary>
+    public AssistantSpeakerInfo Speaker { get; init; } = AssistantSpeakerInfo.Default;
 }

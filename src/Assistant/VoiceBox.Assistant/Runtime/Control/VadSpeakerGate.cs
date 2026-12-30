@@ -27,6 +27,8 @@ internal sealed class VadSpeakerGate
     private long _activeGeneration;
     private long _highestSeenGeneration;
     private int _lastDeniedStatus = (int)SpeakerVerificationStatus.Unavailable;
+    private int _lastDeniedReason = (int)SpeakerVerificationReason.None;
+    private string? _lastMatchedUserId;
 
     public VadSpeakerGate(
         ISpeakerVerifier? speaker,
@@ -54,6 +56,10 @@ internal sealed class VadSpeakerGate
 
     public SpeakerVerificationStatus LastDeniedStatus => (SpeakerVerificationStatus)Volatile.Read(ref _lastDeniedStatus);
 
+    public SpeakerVerificationReason LastDeniedReason => (SpeakerVerificationReason)Volatile.Read(ref _lastDeniedReason);
+
+    public string? LastMatchedUserId => Volatile.Read(ref _lastMatchedUserId);
+
     public long BeginCandidate(SpeakerVerificationPurpose purpose)
     {
         if (_session is null)
@@ -66,6 +72,7 @@ internal sealed class VadSpeakerGate
         }
 
         long generation = _session.Begin(purpose);
+        Volatile.Write(ref _lastMatchedUserId, null);
         lock (_verdictLock)
         {
             if (generation > _highestSeenGeneration)
@@ -192,20 +199,30 @@ internal sealed class VadSpeakerGate
             return;
 
         BargeInSpeakerGateStatus status = result.Status == SpeakerVerificationStatus.Match ? BargeInSpeakerGateStatus.Match : BargeInSpeakerGateStatus.Rejected;
-        if (status == BargeInSpeakerGateStatus.Rejected)
+        if (status == BargeInSpeakerGateStatus.Match)
         {
+            Volatile.Write(ref _lastMatchedUserId, result.MatchedUserId);
+        }
+        else
+        {
+            Volatile.Write(ref _lastMatchedUserId, null);
             Volatile.Write(ref _lastDeniedStatus, (int)result.Status);
+            Volatile.Write(ref _lastDeniedReason, (int)result.Reason);
             LogCandidateDenied(in result, in query, hasQuery);
         }
 
-        var verdict = new VadSpeakerGateVerdict(purpose, status, result.Status, pendingSpeechEnd, generation);
+        var verdict = new VadSpeakerGateVerdict(purpose, status, result.Status, pendingSpeechEnd, generation, result.MatchedUserId, result.Reason);
         _ = _mailbox.TryEnqueueCritical(ControlMessage.SpeakerGateResolved(verdict));
     }
 
     private BargeInSpeakerGateStatus DenyUnavailable(long generation, SpeakerVerificationReason reason, long startSample = 0, long endSample = 0)
     {
         if (_session!.IsCurrent(generation))
+        {
+            Volatile.Write(ref _lastMatchedUserId, null);
             Volatile.Write(ref _lastDeniedStatus, (int)SpeakerVerificationStatus.Unavailable);
+            Volatile.Write(ref _lastDeniedReason, (int)reason);
+        }
 
         if (_logger.IsEnabled(LogLevel.Debug))
         {
@@ -225,12 +242,18 @@ internal sealed class VadSpeakerGate
         switch (result.Status)
         {
             case SpeakerVerificationStatus.Match:
+                if (_session!.IsCurrent(generation))
+                    Volatile.Write(ref _lastMatchedUserId, result.MatchedUserId);
                 return BargeInSpeakerGateStatus.Match;
             case SpeakerVerificationStatus.Pending:
                 return BargeInSpeakerGateStatus.Pending;
             default:
                 if (_session!.IsCurrent(generation))
+                {
+                    Volatile.Write(ref _lastMatchedUserId, null);
                     Volatile.Write(ref _lastDeniedStatus, (int)result.Status);
+                    Volatile.Write(ref _lastDeniedReason, (int)result.Reason);
+                }
                 LogCandidateDenied(in result, in query, hasQuery: true);
                 return BargeInSpeakerGateStatus.Rejected;
         }

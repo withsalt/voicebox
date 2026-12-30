@@ -76,7 +76,8 @@ internal sealed class NearEndCoordinator
         IRuntimeLivenessView runtime,
         TimeProvider timeProvider,
         IRuntimeTaskTracker? taskTracker,
-        ILogger logger)
+        ILogger logger,
+        Action<SpeakerVerificationResult>? onSpeakerRejected = null)
     {
         _options = options;
         _processedTrack = processedTrack;
@@ -101,7 +102,7 @@ internal sealed class NearEndCoordinator
         _speakerSession = identityRequired ? new SpeakerCandidateSession(speaker!, timeProvider) : null;
         _speakerCandidate = identityRequired ? new NearEndSpeakerCandidate() : null;
         _trigger = identityRequired
-            ? new SpeakerNearEndTrigger(this, _speakerSession!, _duckingExecutor, logger, taskTracker)
+            ? new SpeakerNearEndTrigger(this, _speakerSession!, _duckingExecutor, logger, taskTracker, onSpeakerRejected)
             : new AcousticNearEndTrigger(this, _duckingExecutor);
     }
 
@@ -121,7 +122,8 @@ internal sealed class NearEndCoordinator
         IRuntimeTaskTracker? taskTracker = null,
         int minIdentityCandidateMs = 0,
         BargeInTuning? tuning = null,
-        BargeInRuntimeOptions? runtimeOptions = null)
+        BargeInRuntimeOptions? runtimeOptions = null,
+        Action<SpeakerVerificationResult>? onSpeakerRejected = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(processedTrack);
@@ -153,7 +155,8 @@ internal sealed class NearEndCoordinator
             runtime,
             timeProvider ?? TimeProvider.System,
             taskTracker,
-            logger);
+            logger,
+            onSpeakerRejected);
     }
 
     internal BargeInRuntimeOptions RuntimeOptions => _options;
@@ -1021,6 +1024,11 @@ internal sealed class NearEndCoordinator
                 return false;
             }
 
+            string? fastConfirmUserId = _conversation.CurrentUserId
+                ?? (_speaker?.EnrolledUsers.Count == 1 ? _speaker.EnrolledUsers[0].UserId : null);
+            if (string.IsNullOrEmpty(fastConfirmUserId))
+                return false;
+
             if (sc.Active && existingGeneration != 0 && sc.IsCurrent(existingGeneration) && !sc.Authorized &&
                 ss.TryGetSnapshot(existingGeneration, out SpeakerCandidateSession.Snapshot existingSnap))
             {
@@ -1040,7 +1048,8 @@ internal sealed class NearEndCoordinator
                     RequiredMatches: 1,
                     HighConfidenceMatch: true,
                     UsedStrongUpstreamEvidence: true,
-                    CandidateId: existingSnap.CandidateId);
+                    CandidateId: existingSnap.CandidateId,
+                    MatchedUserId: fastConfirmUserId);
                 sc.Authorize(in decision, in verdict);
                 _journal.LastCandidateOutcome = "command-authorized-speaker-dtd";
                 return true;
@@ -1078,7 +1087,8 @@ internal sealed class NearEndCoordinator
                 RequiredMatches: 1,
                 HighConfidenceMatch: true,
                 UsedStrongUpstreamEvidence: true,
-                CandidateId: newCandidateId);
+                CandidateId: newCandidateId,
+                MatchedUserId: fastConfirmUserId);
             sc.Authorize(in decision, in verdict);
             _journal.LastCandidateOutcome = "command-authorized-speaker-dtd";
         }

@@ -121,7 +121,7 @@ internal static class EndToEndProgram
         bool enforceGates = false;
         bool streamRestartOnClear = false;
         string? speakerModelDir = null;
-        string? speakerProfilePath = null;
+        string? speakerRegistryDirectory = null;
         OnnxExecutionProvider provider = OnnxExecutionProvider.Cuda;
 
         for (int i = 0; i < args.Length; i++)
@@ -186,8 +186,8 @@ internal static class EndToEndProgram
                 case "--speaker-model-dir":
                     speakerModelDir = Required(args, ref i, argument);
                     break;
-                case "--speaker-profile":
-                    speakerProfilePath = Required(args, ref i, argument);
+                case "--speaker-registry":
+                    speakerRegistryDirectory = Required(args, ref i, argument);
                     break;
                 case "-h":
                 case "--help":
@@ -203,8 +203,8 @@ internal static class EndToEndProgram
             throw new ArgumentException("--asr-model or VOICEBOX_QWEN3_ASR_MODEL is required.");
         if (string.IsNullOrWhiteSpace(tts))
             throw new ArgumentException("--tts-model, VOICEBOX_VOXCPM_TTS_MODEL, or VOXCPM_MODEL is required.");
-        if (string.IsNullOrWhiteSpace(speakerModelDir) != string.IsNullOrWhiteSpace(speakerProfilePath))
-            throw new ArgumentException("--speaker-model-dir and --speaker-profile must be supplied together.");
+        if (string.IsNullOrWhiteSpace(speakerModelDir) != string.IsNullOrWhiteSpace(speakerRegistryDirectory))
+            throw new ArgumentException("--speaker-model-dir and --speaker-registry must be supplied together.");
         return new EndToEndOptions
         {
             DatasetRoot = dataset,
@@ -222,7 +222,7 @@ internal static class EndToEndProgram
             EnforceGates = enforceGates,
             StreamRestartOnClear = streamRestartOnClear,
             SpeakerModelDir = speakerModelDir,
-            SpeakerProfilePath = speakerProfilePath,
+            SpeakerRegistryDirectory = speakerRegistryDirectory,
         };
     }
 
@@ -331,7 +331,7 @@ internal static class EndToEndProgram
               --suite <name|all>          Manifest suite. Default: release-e2e.
               --vad-model-dir <path>      FireRed VAD model directory.
               --speaker-model-dir <path>  CAM++ model directory; enables identity verification.
-              --speaker-profile <path>    Owner profile for identity verification.
+              --speaker-registry <dir>    Speaker registry directory for identity verification.
               --stream-restart            Stress mode: model an AEC/capture reset on stop.
               --asr-timeout-seconds <N>   Harness wait timeout. Default: 120.
               --output <path>             JSON output; sibling .cases.csv is written.

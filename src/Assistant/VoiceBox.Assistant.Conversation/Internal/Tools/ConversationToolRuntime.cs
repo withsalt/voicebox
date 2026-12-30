@@ -12,8 +12,8 @@ internal sealed class ConversationToolRuntime : IAsyncDisposable
     private static readonly IReadOnlyDictionary<string, IConversationToolProvider> NoProviders =
         new Dictionary<string, IConversationToolProvider>(StringComparer.Ordinal);
 
-    private readonly IConversationTool[] _localTools;
-    private readonly IConversationToolProvider[] _providers;
+    private readonly ToolRegistration[] _localTools;
+    private readonly ToolProviderRegistration[] _providers;
     private readonly IConversationToolApprovalPolicy? _approvalPolicy;
     private readonly ToolArgumentValidator _argumentValidator;
     private readonly bool _strict;
@@ -25,8 +25,8 @@ internal sealed class ConversationToolRuntime : IAsyncDisposable
     private int _disposed;
 
     public ConversationToolRuntime(
-        IReadOnlyList<IConversationTool> localTools,
-        IReadOnlyList<IConversationToolProvider> providers,
+        IReadOnlyList<ToolRegistration> localTools,
+        IReadOnlyList<ToolProviderRegistration> providers,
         IConversationToolApprovalPolicy? approvalPolicy,
         bool validateArguments,
         ILogger logger,
@@ -40,7 +40,7 @@ internal sealed class ConversationToolRuntime : IAsyncDisposable
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
-    /// <summary>Starts every source and returns the catalog of this run.</summary>
+    /// <summary>Starts every owned source, discovers tools from owned and borrowed sources, and returns the catalog of this run.</summary>
     public async Task<ToolCatalogSnapshot> StartAsync(CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -51,14 +51,18 @@ internal sealed class ConversationToolRuntime : IAsyncDisposable
         var definitions = new List<ConversationToolDefinition>();
         try
         {
-            var local = new LocalToolProvider(_localTools);
+            var local = new LocalToolProvider(_localTools.Select(static entry => entry.Tool).ToArray());
             providersByAlias[LocalToolProvider.LocalServerAlias] = local;
             definitions.AddRange(await local.GetToolsAsync(cancellationToken).ConfigureAwait(false));
 
-            foreach (IConversationToolProvider provider in _providers)
+            foreach (ToolProviderRegistration entry in _providers)
             {
-                await provider.StartAsync(cancellationToken).ConfigureAwait(false);
-                _startedProviders.Add(provider);
+                IConversationToolProvider provider = entry.Provider;
+                if (entry.Owned)
+                {
+                    await provider.StartAsync(cancellationToken).ConfigureAwait(false);
+                    _startedProviders.Add(provider);
+                }
 
                 IReadOnlyList<ConversationToolDefinition> tools = await provider.GetToolsAsync(cancellationToken).ConfigureAwait(false)
                     ?? throw new InvalidOperationException("A tool provider returned a null tool catalog.");
@@ -120,21 +124,25 @@ internal sealed class ConversationToolRuntime : IAsyncDisposable
         await StopProvidersAsync().ConfigureAwait(false);
         for (int index = _providers.Length - 1; index >= 0; index--)
         {
+            if (!_providers[index].Owned)
+                continue;
             try
             {
-                await _providers[index].DisposeAsync().ConfigureAwait(false);
+                await _providers[index].Provider.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception exception)
             {
-                _logger.LogWarning(exception, "Disposing tool provider {Provider} failed.", _providers[index].GetType().Name);
+                _logger.LogWarning(exception, "Disposing tool provider {Provider} failed.", _providers[index].Provider.GetType().Name);
             }
         }
 
-        // Local tools are owned by the session from a successful Build on, and are released even if it never started.
+        // Owned local tools are released even if the session never started; borrowed tools belong to the host.
         var seen = new HashSet<IConversationTool>(ReferenceEqualityComparer.Instance);
         for (int index = _localTools.Length - 1; index >= 0; index--)
         {
-            IConversationTool tool = _localTools[index];
+            if (!_localTools[index].Owned)
+                continue;
+            IConversationTool tool = _localTools[index].Tool;
             if (!seen.Add(tool))
                 continue;
             try

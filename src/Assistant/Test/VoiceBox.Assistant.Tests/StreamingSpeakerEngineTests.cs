@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Composition.Builder;
 using VoiceBox.Assistant.Composition.Exceptions;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
@@ -98,7 +99,8 @@ public sealed class StreamingSpeakerEngineTests
         const int steps = 12;
         const float uniformFloor = 0.1f;
 
-        string headPath = Path.Combine(Path.GetTempPath(), $"vbx-head-test-{Guid.NewGuid():N}.bin");
+        string headPath = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-head-test-{Guid.NewGuid():N}.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(headPath)!);
         try
         {
             WriteSyntheticHeadBin(headPath, frameDim * 2, outDim, fbankDim);
@@ -214,7 +216,8 @@ public sealed class StreamingSpeakerEngineTests
     [Fact]
     public void StreamingSpeakerHeadProjector_InvalidOrTruncatedBinary_FailsClosed()
     {
-        string path = Path.Combine(Path.GetTempPath(), $"vbx-head-bad-{Guid.NewGuid():N}.bin");
+        string path = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-head-bad-{Guid.NewGuid():N}.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         try
         {
             File.WriteAllBytes(path, [1, 2, 3, 4]);
@@ -294,7 +297,7 @@ public sealed class StreamingSpeakerEngineTests
             RingCaughtUp: true,
             HasFocusInterval: false,
             StrongUpstreamEvidence: false,
-            HasRecentOwnerPrior: false,
+            HasRecentSpeakerPrior: false,
             EffectiveSpeechSamples: speechMs * SampleRate / 1000,
             TotalActiveSpeechSamples: speechMs * SampleRate / 1000,
             EchoMaskedSteps: 0,
@@ -330,7 +333,7 @@ public sealed class StreamingSpeakerEngineTests
             RingCaughtUp: true,
             HasFocusInterval: false,
             StrongUpstreamEvidence: false,
-            HasRecentOwnerPrior: false,
+            HasRecentSpeakerPrior: false,
             EffectiveSpeechSamples: 11200,
             TotalActiveSpeechSamples: 11200,
             EchoMaskedSteps: 0,
@@ -349,7 +352,7 @@ public sealed class StreamingSpeakerEngineTests
         Assert.Equal(SpeakerVerificationStatus.Mismatch, singleStatus);
         Assert.Equal(SpeakerVerificationReason.MajorityMismatch, singleReason);
 
-        SpeakerDecisionPolicy.DecisionInput priorInput = singleTalkSpliced with { HasRecentOwnerPrior = true };
+        SpeakerDecisionPolicy.DecisionInput priorInput = singleTalkSpliced with { HasRecentSpeakerPrior = true };
         SpeakerDecisionPolicy.DecideCore(in priorInput, policy, scoring, out SpeakerVerificationStatus priorStatus, out _, out _, out _, out _, out _);
         Assert.Equal(SpeakerVerificationStatus.Mismatch, priorStatus);
         SpeakerDecisionPolicy.DecisionInput kwsInput = singleTalkSpliced with { StrongUpstreamEvidence = true };
@@ -377,9 +380,14 @@ public sealed class StreamingSpeakerEngineTests
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
         var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400 };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, true, false));
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+        SpeakerProfileVariant variant = CreateVariant(descriptor);
 
-        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        using var verifier = new SpeakerVerifier(
+            service,
+            policy,
+            [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
+            descriptor,
+            NullLogger.Instance);
         verifier.Start();
         try
         {
@@ -426,9 +434,14 @@ public sealed class StreamingSpeakerEngineTests
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
         var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400 };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, true, false));
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+        SpeakerProfileVariant variant = CreateVariant(descriptor);
 
-        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        using var verifier = new SpeakerVerifier(
+            service,
+            policy,
+            [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
+            descriptor,
+            NullLogger.Instance);
         verifier.Start();
         try
         {
@@ -500,9 +513,15 @@ public sealed class StreamingSpeakerEngineTests
             1,
             new SpeakerPurposeSet(false, true, false),
             tuning: speakerTuning);
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+        SpeakerProfileVariant variant = CreateVariant(descriptor);
 
-        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance, fakeClock);
+        using var verifier = new SpeakerVerifier(
+            service,
+            policy,
+            [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
+            descriptor,
+            NullLogger.Instance,
+            fakeClock);
         verifier.Start();
         try
         {
@@ -546,9 +565,14 @@ public sealed class StreamingSpeakerEngineTests
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
         var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400 };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, true, false));
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+        SpeakerProfileVariant variant = CreateVariant(descriptor);
 
-        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        using var verifier = new SpeakerVerifier(
+            service,
+            policy,
+            [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
+            descriptor,
+            NullLogger.Instance);
         verifier.Start();
         try
         {
@@ -590,14 +614,14 @@ public sealed class StreamingSpeakerEngineTests
             ModelDigest = "abcdef0123456789abcdef0123456789",
         };
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, false, "TestAec");
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
-        var profile = new OwnerSpeakerProfile(
-            OwnerSpeakerProfile.OwnerSpeakerId,
+        SpeakerProfileVariant variant = CreateVariant(descriptor);
+        var profile = new SpeakerProfile(
+            "owner",
             DateTimeOffset.UtcNow,
             SpeakerProfileStore.DescribeProvider(service),
             [variant]);
 
-        string path = Path.Combine(Path.GetTempPath(), $"vbx-profile-sec-{Guid.NewGuid():N}.json");
+        string path = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-profile-sec-{Guid.NewGuid():N}.json");
         try
         {
             await SpeakerProfileStore.SaveAsync(service, path, profile);
@@ -607,8 +631,8 @@ public sealed class StreamingSpeakerEngineTests
             {
                 ModelDigest = service.ModelDigest,
             };
-            OwnerSpeakerProfile loaded = SpeakerProfileStore.Load(service120, path);
-            Assert.Equal(OwnerSpeakerProfile.OwnerSpeakerId, loaded.SpeakerId);
+            SpeakerProfile loaded = SpeakerProfileStore.Load(service120, path, expectedSpeakerId: "owner");
+            Assert.Equal("owner", loaded.SpeakerId);
 
             // 2. Tampering modelDigest to "unknown" MUST throw InvalidDataException.
             string tamperedJson = File.ReadAllText(path).Replace(service.ModelDigest!, "unknown", StringComparison.Ordinal);
@@ -770,6 +794,8 @@ public sealed class StreamingSpeakerEngineTests
             Threshold: 2.50f,
             HighConfidenceThreshold: 3.30f,
             IndeterminateScoreMargin: 0.45f,
+            CompetitorMargin: 0.75f,
+            HighConfidenceCompetitorMargin: 1.20f,
             MinimumSpeechSamples: 8000,
             EarlyExitMinSpeechSamples: 4480,
             EarlyExitShortDurationMarginZ: 0.70f,
@@ -779,13 +805,13 @@ public sealed class StreamingSpeakerEngineTests
             EarlyRejectMinSpeechSamples: 19200,
             HalfSplitFloorMarginZ: 0.80f,
             InferenceTimeout: TimeSpan.FromMilliseconds(150),
-            RecentOwnerPriorSamples: 480000,
+            RecentSpeakerPriorSamples: 480000,
             AllowStrongUpstreamOneVote: true);
 
     private static SpeakerDecisionPolicy.ScoringPolicy CreateScoringPolicy()
         => SpeakerDecisionPolicy.ScoringPolicy.CreateDefault();
 
-    private static OwnerSpeakerProfileVariant CreateVariant(SpeakerCaptureDescriptor descriptor)
+    private static SpeakerProfileVariant CreateVariant(SpeakerCaptureDescriptor descriptor)
     {
         var bank = new SpeakerPrototypeBank(OwnerEmb, [new SpeakerPrototype("p1", OwnerP1, 0.98f), new SpeakerPrototype("p2", OwnerP2, 0.98f)]);
         var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>
@@ -793,13 +819,13 @@ public sealed class StreamingSpeakerEngineTests
             [SpeakerPurposeBank.CleanNearEnd] = bank,
             [SpeakerPurposeBank.DoubleTalkNearEnd] = bank,
         };
-        return new OwnerSpeakerProfileVariant(
+        return new SpeakerProfileVariant(
             "v1",
             descriptor.FrontendFingerprint,
             descriptor.TapId,
             DateTimeOffset.UtcNow,
             banks,
-            OwnerSpeakerProfileQuality.Empty);
+            SpeakerProfileQuality.Empty);
     }
 
     private static float[] CreateSine(int count, float amplitude)

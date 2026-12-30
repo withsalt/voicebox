@@ -41,6 +41,7 @@ internal static class VoiceAssistantValidator
 
         ValidatePublicBargeIn(options.BargeIn, optionsParameterName);
         ValidatePublicSpeaker(options.Speaker, optionsParameterName);
+        ValidatePublicUsers(options.Users, optionsParameterName);
     }
 
     public static void ValidateTuning(AssistantTuning tuning, VoiceAssistantOptions publicOptions, string optionsParameterName)
@@ -103,13 +104,29 @@ internal static class VoiceAssistantValidator
     {
         if (speaker is null)
             throw new ArgumentException("Speaker must not be null.", optionsParameterName);
-        if (string.IsNullOrWhiteSpace(speaker.ProfilePath))
-            throw new ArgumentException("Speaker.ProfilePath cannot be null or empty.", optionsParameterName);
+        if (string.IsNullOrWhiteSpace(speaker.RegistryDirectory))
+            throw new ArgumentException("Speaker.RegistryDirectory cannot be null or empty.", optionsParameterName);
         SpeakerDecisionPolicy.ValidatePublicThresholds(speaker.Threshold, optionsParameterName);
+        if (!float.IsFinite(speaker.CompetitorMargin) || speaker.CompetitorMargin is < 0f or > 10f)
+            throw new ArgumentException("Speaker.CompetitorMargin must be finite and within [0, 10].", optionsParameterName);
         if (speaker.MinimumSpeechMs is < 240 or > 60000)
             throw new ArgumentException("Speaker.MinimumSpeechMs must be within [240, 60000].", optionsParameterName);
-        if (speaker.RecentOwnerPriorMs is < 0 or > 60000)
-            throw new ArgumentException("Speaker.RecentOwnerPriorMs must be within [0, 60000].", optionsParameterName);
+        if (speaker.RecentSpeakerPriorMs is < 0 or > 60000)
+            throw new ArgumentException("Speaker.RecentSpeakerPriorMs must be within [0, 60000].", optionsParameterName);
+    }
+
+    private static void ValidatePublicUsers(VoiceAssistantUserOptions users, string optionsParameterName)
+    {
+        if (users is null)
+            throw new ArgumentException("Users must not be null.", optionsParameterName);
+        if (users.DefaultUser is null)
+            throw new ArgumentException("Users.DefaultUser must not be null.", optionsParameterName);
+        if (users.MaxWarmUserSlots < 0)
+            throw new ArgumentException("Users.MaxWarmUserSlots must be >= 0.", optionsParameterName);
+        if (users.UserSlotIdleEvictTimeout < TimeSpan.Zero)
+            throw new ArgumentException("Users.UserSlotIdleEvictTimeout must be >= TimeSpan.Zero.", optionsParameterName);
+        if (users.PendingBackgroundInboxCapacity < 1)
+            throw new ArgumentException("Users.PendingBackgroundInboxCapacity must be >= 1.", optionsParameterName);
     }
 
     private static void ValidateSpeakerTuning(SpeakerTuning speakerTuning, VoiceAssistantSpeakerOptions publicSpeaker, string optionsParameterName)
@@ -152,6 +169,13 @@ internal static class VoiceAssistantValidator
         IAssistantAudioFrontend audio = context.Audio;
         if (context.SpeakerVerificationEnabled)
         {
+            if (context.ConversationFactory is null || context.Conversation is not null)
+            {
+                throw new AssistantCompositionException(
+                    "VBX-COMP-020",
+                    "Online multi-user speaker verification requires UseConversationFactory(...) so each enrolled user gets an isolated conversation session; "
+                    + "a single shared UseConversation(...) instance cannot be used with speaker verification.");
+            }
             if (context.Speaker is not IStreamSpeakerService streamingEncoder)
             {
                 string actual = context.Speaker?.GetType().FullName ?? "null";

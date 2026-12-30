@@ -49,6 +49,9 @@ public sealed class VoiceAssistantOptions
     /// <summary>可打断回复（barge-in）参数。是否启用由 <c>AddBargeIn(...)</c> 决定。</summary>
     public VoiceAssistantBargeInOptions BargeIn { get; set; } = new();
 
-    /// <summary>本人说话人验证参数。是否启用由 <c>AddSpeakerVerification(...)</c> 决定。</summary>
+    /// <summary>多用户说话人验证参数。是否启用由 <c>AddSpeakerVerification(...)</c> 决定。</summary>
     public VoiceAssistantSpeakerOptions Speaker { get; set; } = new();
+
+    /// <summary>多用户槽与上下文隔离参数。</summary>
+    public VoiceAssistantUserOptions Users { get; set; } = new();
 }

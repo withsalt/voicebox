@@ -1,3 +1,5 @@
+using VoiceBox.Assistant.Conversation.Abstractions;
+
 namespace VoiceBox.Assistant.Conversation.Internal.Execution;
 
 /// <summary>One executor event before the session finalizes and commits the turn.</summary>
@@ -19,5 +21,6 @@ internal sealed record TurnExecutionContext(
     Guid RequestId,
     string ConversationId,
     string UserText,
+    ConversationUser User,
     IReadOnlyList<VoiceBox.Core.Services.LLMService.Models.ChatMessage> Prompt,
     ModelGenerationOptions Options);

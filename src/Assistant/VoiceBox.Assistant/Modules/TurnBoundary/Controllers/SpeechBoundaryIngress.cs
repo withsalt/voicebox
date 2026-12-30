@@ -47,6 +47,7 @@ internal sealed class SpeechBoundaryIngress
     private int _captureDiscontinuityPending;
     private long _authorizedWakeupReplayEpoch = -1;
     private int _authorizedWakeupReplayThreadId;
+    private string? _authorizedWakeupReplayUserId;
     private long _nextWakeupReplayToken;
     private long _mutedUntilWakeupReplayToken;
 
@@ -72,7 +73,8 @@ internal sealed class SpeechBoundaryIngress
 
     public bool HasPendingListeningProjection => Volatile.Read(ref _pendingSpeechStartUtteranceId) > Volatile.Read(ref _settledSpeechStartUtteranceId);
 
-    public void BeginWakeupReplay() => _ = TryBeginWakeupReplay(expectedReplayToken: 0, authorizeReplay: true);
+    public void BeginWakeupReplay(string? wakeupReplayUserId = null)
+        => _ = TryBeginWakeupReplay(expectedReplayToken: 0, authorizeReplay: true, wakeupReplayUserId);
 
     public bool IsWakeupReplayTokenCurrent(long replayToken)
     {
@@ -83,7 +85,7 @@ internal sealed class SpeechBoundaryIngress
             return _mutedUntilWakeupReplayToken == replayToken;
     }
 
-    public bool TryBeginWakeupReplay(long expectedReplayToken, bool authorizeReplay)
+    public bool TryBeginWakeupReplay(long expectedReplayToken, bool authorizeReplay, string? wakeupReplayUserId = null)
     {
         lock (_lock)
         {
@@ -95,6 +97,7 @@ internal sealed class SpeechBoundaryIngress
             {
                 _authorizedWakeupReplayEpoch = _speechAdmissionEpoch;
                 _authorizedWakeupReplayThreadId = Environment.CurrentManagedThreadId;
+                _authorizedWakeupReplayUserId = wakeupReplayUserId;
             }
             return true;
         }
@@ -115,6 +118,7 @@ internal sealed class SpeechBoundaryIngress
         {
             _authorizedWakeupReplayEpoch = -1;
             _authorizedWakeupReplayThreadId = 0;
+            _authorizedWakeupReplayUserId = null;
         }
     }
 
@@ -127,6 +131,7 @@ internal sealed class SpeechBoundaryIngress
         long admissionEpoch;
         long utteranceId;
         bool wakeupReplayAuthorized;
+        string? wakeupReplayUserId = null;
         lock (_lock)
         {
             if (_mutedUntilWakeupReplayToken != 0)
@@ -139,8 +144,10 @@ internal sealed class SpeechBoundaryIngress
             wakeupReplayAuthorized = _authorizedWakeupReplayEpoch == admissionEpoch && _authorizedWakeupReplayThreadId == Environment.CurrentManagedThreadId;
             if (wakeupReplayAuthorized)
             {
+                wakeupReplayUserId = _authorizedWakeupReplayUserId;
                 _authorizedWakeupReplayEpoch = -1;
                 _authorizedWakeupReplayThreadId = 0;
+                _authorizedWakeupReplayUserId = null;
             }
 
             shouldProjectListening = currentState == AssistantState.Idle
@@ -156,7 +163,8 @@ internal sealed class SpeechBoundaryIngress
         if (currentState == AssistantState.Speaking || activeCapture)
             _nearEnd?.ObserveEndpointSpeechStarted(e.SpeechSegment);
 
-        bool accepted = _mailbox.TryEnqueueCritical(ControlMessage.SpeechStarted(activeCapture, admissionEpoch, wakeupReplayAuthorized, utteranceId));
+        bool accepted = _mailbox.TryEnqueueCritical(
+            ControlMessage.SpeechStarted(activeCapture, admissionEpoch, wakeupReplayAuthorized, utteranceId, wakeupReplayUserId));
         if (!accepted && shouldProjectListening)
             SettlePendingSpeechStart(utteranceId);
     }
@@ -368,6 +376,7 @@ internal sealed class SpeechBoundaryIngress
             ClearDeferredLocked();
             _authorizedWakeupReplayEpoch = -1;
             _authorizedWakeupReplayThreadId = 0;
+            _authorizedWakeupReplayUserId = null;
             AdvanceMonotonic(ref _settledSpeechStartUtteranceId, _utteranceId);
             Interlocked.Increment(ref _speechAdmissionEpoch);
             long token = ++_nextWakeupReplayToken;
@@ -390,6 +399,7 @@ internal sealed class SpeechBoundaryIngress
             ClearDeferredLocked();
             _authorizedWakeupReplayEpoch = -1;
             _authorizedWakeupReplayThreadId = 0;
+            _authorizedWakeupReplayUserId = null;
             AdvanceMonotonic(ref _settledSpeechStartUtteranceId, _utteranceId);
             Interlocked.Increment(ref _speechAdmissionEpoch);
         }

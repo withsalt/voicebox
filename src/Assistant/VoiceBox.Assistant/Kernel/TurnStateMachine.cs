@@ -6,12 +6,13 @@ namespace VoiceBox.Assistant.Kernel;
 
 /// <summary>
 /// Pure, stateless turn state machine. Enforces all legal conversation state transitions,
-/// single-talk authorization gating, single-step atomic playback barge-in, and EO-18 per-turn
-/// idempotency via <see cref="TurnOnceFlags"/>. Zero I/O, zero mutable state, zero runtime dependencies.
+/// single-talk authorization gating, single-step atomic playback barge-in, per-turn immutable
+/// user binding, and EO-18 per-turn idempotency via <see cref="TurnOnceFlags"/>.
+/// Zero I/O, zero mutable state, zero runtime dependencies.
 /// </summary>
 internal static class TurnStateMachine
 {
-    public static bool TryWakeModeChanged(TurnState current, AssistantWakeMode toMode, out TurnState next)
+    public static bool TryWakeModeChanged(TurnState current, AssistantWakeMode toMode, out TurnState next, bool clearSessionFocus = false)
     {
         ArgumentNullException.ThrowIfNull(current);
         if (current.WakeMode == toMode)
@@ -20,11 +21,20 @@ internal static class TurnStateMachine
             return false;
         }
 
-        next = current with { WakeMode = toMode };
+        next = current with
+        {
+            WakeMode = toMode,
+            SessionFocusUserId = clearSessionFocus ? null : current.SessionFocusUserId,
+        };
         return true;
     }
 
-    public static bool TryWakeModeChanged(TurnState current, AssistantWakeMode expectedFromMode, AssistantWakeMode toMode, out TurnState next)
+    public static bool TryWakeModeChanged(
+        TurnState current,
+        AssistantWakeMode expectedFromMode,
+        AssistantWakeMode toMode,
+        out TurnState next,
+        bool clearSessionFocus = false)
     {
         ArgumentNullException.ThrowIfNull(current);
         if (current.WakeMode != expectedFromMode || current.WakeMode == toMode)
@@ -33,11 +43,34 @@ internal static class TurnStateMachine
             return false;
         }
 
-        next = current with { WakeMode = toMode };
+        next = current with
+        {
+            WakeMode = toMode,
+            SessionFocusUserId = clearSessionFocus ? null : current.SessionFocusUserId,
+        };
         return true;
     }
 
-    public static bool TryStartListening(TurnState current, long turnId, TurnAuthorizationStatus authorization, out TurnState next)
+    public static bool TrySetSessionFocus(TurnState current, string? sessionFocusUserId, out TurnState next)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        if (string.Equals(current.SessionFocusUserId, sessionFocusUserId, StringComparison.Ordinal))
+        {
+            next = current;
+            return false;
+        }
+
+        next = current with { SessionFocusUserId = sessionFocusUserId };
+        return true;
+    }
+
+    public static bool TryStartListening(
+        TurnState current,
+        long turnId,
+        TurnAuthorizationStatus authorization,
+        out TurnState next,
+        string? activeUserId = null,
+        TurnUserAuthSource authSource = TurnUserAuthSource.None)
     {
         ArgumentNullException.ThrowIfNull(current);
         if (current.ConversationState != AssistantState.Idle ||
@@ -54,6 +87,9 @@ internal static class TurnStateMachine
             ConversationState = AssistantState.Listening,
             TurnId = turnId,
             NextTurnOrdinal = checked(turnId + 1),
+            ActiveUserId = activeUserId,
+            AuthSource = authSource,
+            SessionFocusUserId = activeUserId ?? current.SessionFocusUserId,
             Authorization = authorization,
             IsPlaybackBargeIn = false,
             CompletedFlags = TurnOnceFlags.None,
@@ -61,7 +97,13 @@ internal static class TurnStateMachine
         return true;
     }
 
-    public static bool TryInterruptThinking(TurnState current, long ownerTurnId, long newTurnId, out TurnState next)
+    public static bool TryInterruptThinking(
+        TurnState current,
+        long ownerTurnId,
+        long newTurnId,
+        out TurnState next,
+        string? activeUserId = null,
+        TurnUserAuthSource authSource = TurnUserAuthSource.None)
     {
         ArgumentNullException.ThrowIfNull(current);
         if (current.ConversationState != AssistantState.Thinking ||
@@ -79,6 +121,9 @@ internal static class TurnStateMachine
             ConversationState = AssistantState.Listening,
             TurnId = newTurnId,
             NextTurnOrdinal = checked(newTurnId + 1),
+            ActiveUserId = activeUserId,
+            AuthSource = authSource,
+            SessionFocusUserId = activeUserId ?? current.SessionFocusUserId,
             Authorization = TurnAuthorizationStatus.NotRequired,
             IsPlaybackBargeIn = false,
             CompletedFlags = TurnOnceFlags.None,
@@ -90,7 +135,13 @@ internal static class TurnStateMachine
     /// Single-step atomic playback barge-in transition: Speaking(ownerTurnId) -> Listening(newTurnId).
     /// Replaces the legacy 3-step ValidationTurn round-trip (EO-14 explicitly retired).
     /// </summary>
-    public static bool TryAcceptPlaybackBargeIn(TurnState current, long ownerTurnId, long newTurnId, out TurnState next)
+    public static bool TryAcceptPlaybackBargeIn(
+        TurnState current,
+        long ownerTurnId,
+        long newTurnId,
+        out TurnState next,
+        string? activeUserId = null,
+        TurnUserAuthSource authSource = TurnUserAuthSource.None)
     {
         ArgumentNullException.ThrowIfNull(current);
         if (current.ConversationState != AssistantState.Speaking ||
@@ -108,6 +159,9 @@ internal static class TurnStateMachine
             ConversationState = AssistantState.Listening,
             TurnId = newTurnId,
             NextTurnOrdinal = checked(newTurnId + 1),
+            ActiveUserId = activeUserId,
+            AuthSource = authSource,
+            SessionFocusUserId = activeUserId ?? current.SessionFocusUserId,
             Authorization = TurnAuthorizationStatus.NotRequired,
             IsPlaybackBargeIn = true,
             CompletedFlags = TurnOnceFlags.None,
@@ -134,7 +188,12 @@ internal static class TurnStateMachine
         return true;
     }
 
-    public static bool TryResolveSingleTalkAuthorization(TurnState current, long turnId, TurnAuthorizationStatus authorization, out TurnState next)
+    public static bool TryResolveSingleTalkAuthorization(
+        TurnState current,
+        long turnId,
+        TurnAuthorizationStatus authorization,
+        out TurnState next,
+        string? matchedUserId = null)
     {
         ArgumentNullException.ThrowIfNull(current);
         if (!IsCurrent(current, turnId) ||
@@ -149,7 +208,14 @@ internal static class TurnStateMachine
             return false;
         }
 
-        next = current with { Authorization = authorization };
+        bool authorized = authorization == TurnAuthorizationStatus.Authorized;
+        next = current with
+        {
+            Authorization = authorization,
+            ActiveUserId = authorized ? (matchedUserId ?? current.ActiveUserId) : null,
+            AuthSource = authorized ? TurnUserAuthSource.SingleTalkVoiceprint : current.AuthSource,
+            SessionFocusUserId = authorized && matchedUserId is not null ? matchedUserId : current.SessionFocusUserId,
+        };
         return true;
     }
 
@@ -175,7 +241,12 @@ internal static class TurnStateMachine
         return true;
     }
 
-    public static bool TryStartBackgroundResponse(TurnState current, long turnId, out TurnState next)
+    public static bool TryStartBackgroundResponse(
+        TurnState current,
+        long turnId,
+        out TurnState next,
+        string? userId = null,
+        bool requireOwnerFocus = false)
     {
         ArgumentNullException.ThrowIfNull(current);
         if (current.ConversationState != AssistantState.Idle || turnId <= 0 || turnId != current.NextTurnOrdinal)
@@ -184,11 +255,27 @@ internal static class TurnStateMachine
             return false;
         }
 
+        // EO-25 atomic privacy gate: a private background turn may only enter when its owning user
+        // is actively focused and the assistant has not returned to wake-word sleep.
+        if (requireOwnerFocus
+            && (current.WakeMode == AssistantWakeMode.WaitingForWakeWord
+                || !string.Equals(current.SessionFocusUserId, userId, StringComparison.Ordinal)))
+        {
+            next = current;
+            return false;
+        }
+
+        // Background playback is NOT voiceprint authentication: bind ActiveUserId for TTS/events
+        // while preserving SessionFocusUserId so a Public background turn can never hijack focus
+        // or unlock another user's held private inbox.
         next = current with
         {
             ConversationState = AssistantState.Thinking,
             TurnId = turnId,
             NextTurnOrdinal = checked(turnId + 1),
+            ActiveUserId = userId,
+            AuthSource = userId is not null ? TurnUserAuthSource.BackgroundOwner : TurnUserAuthSource.None,
+            SessionFocusUserId = current.SessionFocusUserId,
             Authorization = TurnAuthorizationStatus.NotRequired,
             IsPlaybackBargeIn = false,
             CompletedFlags = TurnOnceFlags.None,
@@ -247,6 +334,8 @@ internal static class TurnStateMachine
         next = current with
         {
             ConversationState = AssistantState.Idle,
+            ActiveUserId = null,
+            AuthSource = TurnUserAuthSource.None,
             Authorization = TurnAuthorizationStatus.NotRequired,
             IsPlaybackBargeIn = false,
             CompletedFlags = current.CompletedFlags | TurnOnceFlags.AssistantReplied | TurnOnceFlags.TurnCompleted,
@@ -268,6 +357,8 @@ internal static class TurnStateMachine
         next = current with
         {
             ConversationState = AssistantState.Idle,
+            ActiveUserId = null,
+            AuthSource = TurnUserAuthSource.None,
             Authorization = TurnAuthorizationStatus.NotRequired,
             IsPlaybackBargeIn = false,
             CompletedFlags = current.CompletedFlags | TurnOnceFlags.TurnCompleted,
@@ -292,6 +383,8 @@ internal static class TurnStateMachine
         next = current with
         {
             ConversationState = AssistantState.Idle,
+            ActiveUserId = null,
+            AuthSource = TurnUserAuthSource.None,
             NextTurnOrdinal = checked(nextTurnId + 1),
             Authorization = TurnAuthorizationStatus.NotRequired,
             IsPlaybackBargeIn = false,

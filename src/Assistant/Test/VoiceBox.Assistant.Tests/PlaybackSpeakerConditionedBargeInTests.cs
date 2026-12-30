@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Composition.Configuration;
@@ -187,7 +188,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
             tuning: speakerTuning);
         var cleanBank = new SpeakerPrototypeBank(ownerEmb, [new SpeakerPrototype("c1", ownerEmb, 1f), new SpeakerPrototype("c2", ownerEmb, 1f)]);
         var dtBank = new SpeakerPrototypeBank(ownerEmb, [new SpeakerPrototype("d1", ownerEmb, 1f), new SpeakerPrototype("d2", ownerEmb, 1f)]);
-        var variant = new OwnerSpeakerProfileVariant(
+        var variant = new SpeakerProfileVariant(
             "v1",
             descriptor.FrontendFingerprint,
             descriptor.TapId,
@@ -197,10 +198,16 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
                 [SpeakerPurposeBank.CleanNearEnd] = cleanBank,
                 [SpeakerPurposeBank.DoubleTalkNearEnd] = dtBank,
             },
-            OwnerSpeakerProfileQuality.Empty);
+            SpeakerProfileQuality.Empty);
 
-        using var verifier = new SpeakerVerifier(speakerService, policy, variant, descriptor, NullLogger.Instance);
-        Assert.Equal(4, verifier.OwnerConditioningEmbedding.Length);
+        using var verifier = new SpeakerVerifier(
+            speakerService,
+            policy,
+            [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
+            descriptor,
+            NullLogger.Instance);
+        Assert.True(verifier.TryGetConditioningEmbedding("owner", out ReadOnlyMemory<float> conditioningEmbedding));
+        Assert.Equal(4, conditioningEmbedding.Length);
 
         verifier.Start();
         try
@@ -461,6 +468,12 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
 
         public SpeakerCaptureDescriptor Descriptor { get; } = new("stub", 16000, 1, "aec", "none", "none", "fp");
         public SpeakerDecisionPolicy Policy { get; } = CreateStubPolicy();
+        public IReadOnlyList<AssistantUserProfile> EnrolledUsers { get; } = [new AssistantUserProfile("owner", "Owner")];
+        public bool TryGetConditioningEmbedding(string userId, out ReadOnlyMemory<float> embedding)
+        {
+            embedding = ReadOnlyMemory<float>.Empty;
+            return false;
+        }
         public void Start() { }
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public void SetPlaybackActive(bool active) { }
@@ -486,7 +499,8 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
                     MatchedWindows: 1,
                     RequiredMatches: 1,
                     HighConfidenceMatch: true,
-                    CandidateId: query.CandidateId);
+                    CandidateId: query.CandidateId,
+                    MatchedUserId: "owner");
             }
 
             return SpeakerVerificationResult.Pending(0.65f, in query, SpeakerVerificationReason.WaitingForEvidence);

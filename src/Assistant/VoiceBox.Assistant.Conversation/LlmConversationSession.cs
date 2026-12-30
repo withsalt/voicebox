@@ -27,10 +27,22 @@ public sealed class LlmConversationSession : IConversationSession, IConversation
         IConversationCompactor? compactor,
         ConversationSessionSnapshot? initialSnapshot,
         IStreamLLMService service,
-        ILogger logger)
+        ILogger logger,
+        string? boundUserId = null,
+        IConversationSnapshotStore? snapshotStore = null,
+        string? snapshotUserId = null)
     {
         var contextManager = new ConversationContextManager(conversationId, options, tokenEstimator, turnObservers, compactor, initialSnapshot, logger);
-        _core = new ConversationSessionCore(conversationId, contextManager, options, contextProviders, new TextOnlyTurnExecutor(service), logger);
+        _core = new ConversationSessionCore(
+            conversationId,
+            contextManager,
+            options,
+            contextProviders,
+            new TextOnlyTurnExecutor(service),
+            logger,
+            boundUserId,
+            snapshotStore,
+            snapshotUserId);
     }
 
     public string ConversationId => _core.ConversationId;

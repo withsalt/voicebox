@@ -14,11 +14,13 @@ public sealed class ConversationToolCall
     /// <param name="toolId">被调用工具的身份。</param>
     /// <param name="arguments">JSON 对象参数。构造时复制, 调用方可以随后释放原始 <see cref="JsonDocument"/>。</param>
     /// <param name="executionPreference">本次调用的前后台执行偏好。</param>
+    /// <param name="user">发起本轮调用的受信任用户身份；省略时视为 <see cref="ConversationUser.Default"/>。</param>
     public ConversationToolCall(
         string callId,
         ConversationToolId toolId,
         JsonElement arguments,
-        ConversationToolExecutionPreference executionPreference = ConversationToolExecutionPreference.Foreground)
+        ConversationToolExecutionPreference executionPreference = ConversationToolExecutionPreference.Foreground,
+        ConversationUser? user = null)
     {
         if (string.IsNullOrWhiteSpace(callId))
             throw new ArgumentException("Tool call id cannot be empty.", nameof(callId));
@@ -33,6 +35,7 @@ public sealed class ConversationToolCall
         ToolId = toolId;
         Arguments = arguments.Clone();
         ExecutionPreference = executionPreference;
+        User = user ?? ConversationUser.Default;
     }
 
     /// <summary>
@@ -42,8 +45,9 @@ public sealed class ConversationToolCall
         string callId,
         ConversationToolId toolId,
         string argumentsJson,
-        ConversationToolExecutionPreference executionPreference = ConversationToolExecutionPreference.Foreground)
-        : this(callId, toolId, ParseArguments(argumentsJson), executionPreference)
+        ConversationToolExecutionPreference executionPreference = ConversationToolExecutionPreference.Foreground,
+        ConversationUser? user = null)
+        : this(callId, toolId, ParseArguments(argumentsJson), executionPreference, user)
     {
     }
 
@@ -58,6 +62,9 @@ public sealed class ConversationToolCall
 
     /// <summary>本次调用的前后台执行偏好。</summary>
     public ConversationToolExecutionPreference ExecutionPreference { get; }
+
+    /// <summary>发起本次调用的受信任用户身份（由运行时注入，不来自模型参数）。</summary>
+    public ConversationUser User { get; }
 
     private static JsonElement ParseArguments(string argumentsJson)
     {

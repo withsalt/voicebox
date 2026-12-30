@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Threading.Channels;
 using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Modules.Recognition.Formatting;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Core.Services.ASRService;
@@ -676,7 +677,7 @@ internal sealed class RecognitionSession
             return;
 
         string text = AsrTextNormalizer.Sanitize(raw.Text);
-        if (string.IsNullOrEmpty(text) || !events.AllowsPublish(TurnId))
+        if (string.IsNullOrEmpty(text) || !events.TryResolvePreviewSpeaker(TurnId, out AssistantSpeakerInfo speaker))
             return;
 
         string? committed = raw.CommittedText is null ? null : AsrTextNormalizer.Sanitize(raw.CommittedText);
@@ -688,14 +689,15 @@ internal sealed class RecognitionSession
         _lastPublishedPreview = key;
         try
         {
-            // Strict EO-20: lock-free non-blocking enqueue onto AssistantEventPublisher's unbounded channel
-            // while holding RecognitionSession._previewLock.
+            // Strict EO-20 & EO-22: lock-free non-blocking enqueue onto AssistantEventPublisher's unbounded channel
+            // while holding RecognitionSession._previewLock, using the atomically resolved turn speaker.
             events.PublishUserSpeaking(new UserSpeakingEventArgs
             {
                 Text = text,
                 CommittedText = committed,
                 UncommittedText = uncommitted,
                 Language = raw.Language,
+                Speaker = speaker,
             });
         }
         catch (ObjectDisposedException) { }

@@ -20,7 +20,8 @@ internal sealed class VoiceAssistantBuildContext
     public required IAssistantAudioFrontend Audio { get; init; }
     public required IVoiceActivityDetectService TurnBoundary { get; init; }
     public required IStreamASRService Recognition { get; init; }
-    public required IConversationSession Conversation { get; init; }
+    public IConversationSession? Conversation { get; init; }
+    public IConversationSessionFactory? ConversationFactory { get; init; }
     public required IStreamTTSService SpeechSynthesis { get; init; }
     public IWakeupService? Wakeup { get; init; }
     public ISpeakerService? Speaker { get; init; }

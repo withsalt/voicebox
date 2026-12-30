@@ -12,4 +12,5 @@ internal readonly record struct WakeupAudioDecision(
     WakeupTriggerKind TriggerKind,
     AssistantWakeMode OldMode,
     AssistantWakeMode NewMode,
-    bool ModeChanged);
+    bool ModeChanged,
+    string? MatchedUserId = null);

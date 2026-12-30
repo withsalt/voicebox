@@ -2,7 +2,7 @@ namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 
 internal sealed record SpeakerEnrollmentOutcome(
     string OwnerId,
-    string? ProfilePath,
+    string? RegistryDirectory,
     bool Succeeded,
     bool StrictPassed,
     bool UsedFallback,

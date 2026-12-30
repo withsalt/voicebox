@@ -20,7 +20,7 @@ internal readonly record struct SpeakerVerificationResult(
     int AmbiguousWindows = 0,
     int RejectedWindows = 0,
     bool UsedStrongUpstreamEvidence = false,
-    bool UsedRecentOwnerPrior = false,
+    bool UsedRecentSpeakerPrior = false,
     long RequiredEvidenceEndSampleExclusive = 0,
     float CentroidScore = 0,
     float BestPrototypeScore = 0,
@@ -31,7 +31,11 @@ internal readonly record struct SpeakerVerificationResult(
     float LogLikelihoodRatio = 0f,
     float CompetitorScore = float.NaN,
     float OrthogonalOwnerScore = float.NaN,
-    float RawCosineScore = float.NaN)
+    float RawCosineScore = float.NaN,
+    string? MatchedUserId = null,
+    string? RunnerUpUserId = null,
+    float RunnerUpScore = float.NaN,
+    float MarginZ = float.NaN)
 {
     public bool IsFinal => Status != SpeakerVerificationStatus.Pending;
 

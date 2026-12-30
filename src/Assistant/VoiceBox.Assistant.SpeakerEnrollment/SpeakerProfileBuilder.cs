@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
@@ -173,23 +174,116 @@ internal sealed class SpeakerProfileBuilder
             spread);
     }
 
-    public bool HasUsableProfile(string profilePath, bool requireDoubleTalkBank)
+    public bool HasUsableProfile(string registryDirectory, string userId, bool requireDoubleTalkBank)
     {
         if (_descriptor is null)
             throw new InvalidOperationException("SpeakerCaptureDescriptor is required to check profile usability.");
         try
         {
-            OwnerSpeakerProfile profile = SpeakerProfileStore.Load(_speaker, profilePath);
+            IReadOnlyList<AssistantUserProfile> users = SpeakerRegistryStore.LoadUsers(registryDirectory);
+            if (!users.Any(u => u.Enabled && string.Equals(u.UserId, userId, StringComparison.Ordinal)))
+                return false;
+
+            string profilePath = SpeakerRegistryStore.ResolveUserProfilePath(registryDirectory, userId);
+            SpeakerProfile profile = SpeakerProfileStore.Load(_speaker, profilePath, expectedSpeakerId: userId);
             var banks = new List<SpeakerPurposeBank> { SpeakerPurposeBank.CleanNearEnd };
             if (requireDoubleTalkBank)
                 banks.Add(SpeakerPurposeBank.DoubleTalkNearEnd);
             _ = SpeakerProfileStore.RequireVariant(profile, _descriptor, banks, profilePath);
             return true;
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
         {
             return false;
         }
+    }
+
+    public bool HasAnyUsableProfile(string registryDirectory, bool requireDoubleTalkBank)
+    {
+        if (_descriptor is null)
+            throw new InvalidOperationException("SpeakerCaptureDescriptor is required to check profile usability.");
+        try
+        {
+            IReadOnlyList<AssistantUserProfile> users = SpeakerRegistryStore.LoadUsers(registryDirectory);
+            foreach (AssistantUserProfile user in users)
+            {
+                if (user.Enabled && HasUsableProfile(registryDirectory, user.UserId, requireDoubleTalkBank))
+                    return true;
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    public IReadOnlyList<AssistantUserProfile> ListRegisteredUsers(string registryDirectory) => SpeakerRegistryStore.LoadUsers(registryDirectory);
+
+    public Task<bool> RemoveUserAsync(string registryDirectory, string userId, CancellationToken ct)
+        => SpeakerRegistryStore.RemoveUserAsync(registryDirectory, userId, ct);
+
+    public IReadOnlyList<SpeakerCollisionWarning> CheckCrossUserCollisions(
+        string registryDirectory,
+        AssistantUserProfile user,
+        SpeakerPrototypeBank cleanBank,
+        SpeakerPrototypeBank? doubleTalkBank = null)
+    {
+        if (!_options.EnableCrossUserCollisionCheck || _descriptor is null || _speakerOptions is null)
+            return Array.Empty<SpeakerCollisionWarning>();
+
+        IReadOnlyList<EnrolledSpeakerRecord> peers = SpeakerRegistryStore.LoadCompatiblePeersForCollisionCheck(
+            registryDirectory, _speaker, _descriptor, excludedUserId: user.UserId);
+        if (peers.Count == 0)
+            return Array.Empty<SpeakerCollisionWarning>();
+
+        (_, _, float singleTalkThreshold) = SpeakerDecisionPolicy.ResolveThresholds(_speakerOptions.Threshold);
+        float blockThreshold = Math.Max(1.5f, singleTalkThreshold - _options.CollisionBlockOffsetBelowThreshold);
+        float warnThreshold = blockThreshold - _options.CollisionWarningMarginZ;
+
+        List<SpeakerCollisionWarning>? warnings = null;
+        foreach (EnrolledSpeakerRecord peer in peers)
+        {
+            float crossZ = float.NegativeInfinity;
+            if (peer.Variant.TryGetBank(SpeakerPurposeBank.CleanNearEnd, out SpeakerPrototypeBank? peerClean) && peerClean.IsUsable)
+            {
+                float cleanCrossZ = SpeakerDecisionPolicy.ComputeCrossSpeakerSimilarityZ(_speaker, cleanBank, peerClean, _speakerOptions);
+                if (float.IsFinite(cleanCrossZ))
+                    crossZ = Math.Max(crossZ, cleanCrossZ);
+            }
+
+            if (doubleTalkBank is { IsUsable: true }
+                && peer.Variant.TryGetBank(SpeakerPurposeBank.DoubleTalkNearEnd, out SpeakerPrototypeBank? peerDt)
+                && peerDt.IsUsable)
+            {
+                float dtCrossZ = SpeakerDecisionPolicy.ComputeCrossSpeakerSimilarityZ(_speaker, doubleTalkBank, peerDt, _speakerOptions);
+                if (float.IsFinite(dtCrossZ))
+                    crossZ = Math.Max(crossZ, dtCrossZ);
+            }
+
+            if (!float.IsFinite(crossZ))
+                continue;
+
+            if (crossZ >= blockThreshold)
+            {
+                throw new SpeakerEnrollmentException(
+                    SpeakerEnrollmentReasonCode.SpeakerCollisionWithExistingUser,
+                    $"用户 '{user.DisplayName}' ({user.UserId}) 的声纹与已注册用户 '{peer.User.DisplayName}' ({peer.User.UserId}) 过于接近 " +
+                    $"(crossZ={crossZ:F2} >= {blockThreshold:F2})，已拦截注册以防线上串户。",
+                    SpeakerEnrollmentStage.BuildingProfile,
+                    0);
+            }
+
+            if (crossZ >= warnThreshold)
+            {
+                _logger.LogWarning(
+                    "Cross-user voiceprint similarity warning: new={NewUserId}, peer={PeerUserId}, crossZ={CrossZ:F2}, warn={WarnZ:F2}, block={BlockZ:F2}.",
+                    user.UserId, peer.User.UserId, crossZ, warnThreshold, blockThreshold);
+                (warnings ??= []).Add(new SpeakerCollisionWarning(peer.User.UserId, peer.User.DisplayName, crossZ));
+            }
+        }
+
+        return warnings is null ? Array.Empty<SpeakerCollisionWarning>() : warnings.AsReadOnly();
     }
 
     public async Task<double> ConfirmBankAsync(
@@ -236,7 +330,8 @@ internal sealed class SpeakerProfileBuilder
     }
 
     public async Task<SpeakerEnrollmentResult> SaveProfileAsync(
-        string profilePath,
+        string registryDirectory,
+        AssistantUserProfile user,
         BankBuildResult cleanBank,
         BankBuildResult? doubleTalkBank,
         double cleanConfirmation,
@@ -245,6 +340,7 @@ internal sealed class SpeakerProfileBuilder
         CancellationToken ct,
         BankBuildResult? wakeupPhraseBank = null)
     {
+        ArgumentNullException.ThrowIfNull(user);
         SpeakerCaptureDescriptor descriptor = _descriptor ?? throw new InvalidOperationException("SpeakerCaptureDescriptor is required to save profile.");
         VoiceAssistantSpeakerOptions speakerOptions = _speakerOptions ?? throw new InvalidOperationException("VoiceAssistantSpeakerOptions is required to save profile.");
 
@@ -258,6 +354,7 @@ internal sealed class SpeakerProfileBuilder
             banks[SpeakerPurposeBank.WakeupPhrase] = wakeupPhraseBank.Bank;
 
         SpeakerDecisionPolicy.ValidateBanksForCohort(_speaker, banks, speakerOptions);
+        IReadOnlyList<SpeakerCollisionWarning> collisionWarnings = CheckCrossUserCollisions(registryDirectory, user, cleanBank.Bank, doubleTalkBank?.Bank);
 
         double confirmationMin = doubleTalkBank is null || !double.IsFinite(doubleTalkConfirmation)
             ? cleanConfirmation
@@ -267,13 +364,13 @@ internal sealed class SpeakerProfileBuilder
         int discardedTotal = cleanBank.Discarded.Count + (wakeupPhraseBank?.Discarded.Count ?? 0) + (doubleTalkBank?.Discarded.Count ?? 0);
 
         float[] isolatedConditioning = ComputeIsolatedConditioningEmbedding(cleanBank);
-        var variant = new OwnerSpeakerProfileVariant(
+        var variant = new SpeakerProfileVariant(
             Guid.NewGuid().ToString("N"),
             descriptor.FrontendFingerprint,
             descriptor.TapId,
             DateTimeOffset.UtcNow,
             banks,
-            new OwnerSpeakerProfileQuality(
+            new SpeakerProfileQuality(
                 retainedTotal,
                 doubleTalkBank is null ? 1 : 2,
                 cleanBank.PairwiseP10,
@@ -282,6 +379,7 @@ internal sealed class SpeakerProfileBuilder
                 maxSpread),
             ConditioningEmbedding: isolatedConditioning);
 
+        string profilePath = SpeakerRegistryStore.ResolveUserProfilePath(registryDirectory, user.UserId);
         if (SpeakerProfileStore.TryPeekProfileVersion(profilePath, out int existingFormat, out string? existingSchema)
             && existingFormat > SpeakerProfileStore.CurrentFormatVersion)
         {
@@ -291,19 +389,21 @@ internal sealed class SpeakerProfileBuilder
         }
 
         SpeakerProfileProvider currentProvider = SpeakerProfileStore.DescribeProvider(_speaker);
-        OwnerSpeakerProfile? existing = TryLoadCompatibleProfile(profilePath, out bool existingCorrupt);
-        OwnerSpeakerProfile profile = existing is not null
+        SpeakerProfile? existing = TryLoadCompatibleProfile(profilePath, user.UserId, out bool existingCorrupt);
+        SpeakerProfile profile = existing is not null
             ? existing.WithVariant(variant, currentProvider)
-            : new OwnerSpeakerProfile(OwnerSpeakerProfile.OwnerSpeakerId, DateTimeOffset.UtcNow, currentProvider, [variant]);
-        await SpeakerProfileStore.SaveAsync(_speaker, profilePath, profile, ct, forceCorruptBackup: existingCorrupt).ConfigureAwait(false);
+            : new SpeakerProfile(user.UserId, DateTimeOffset.UtcNow, currentProvider, [variant]);
+        await SpeakerRegistryStore.UpsertUserAsync(registryDirectory, _speaker, user, profile, ct, forceCorruptBackup: existingCorrupt).ConfigureAwait(false);
 
         _logger.LogInformation(
-            "Owner speaker profile saved: path={Path}, fingerprint={Fingerprint}, clean={Clean}, doubleTalk={DoubleTalk}, " +
-            "retried={Retried}, discarded={Discarded}, confirmationMin={ConfirmationMin:F4}.",
-            profilePath, descriptor.FrontendFingerprint, cleanBank.Bank.Prototypes.Count,
-            doubleTalkBank?.Bank.Prototypes.Count ?? 0, retriedSegments, discardedTotal, confirmationMin);
+            "User speaker profile saved: userId={UserId}, path={Path}, fingerprint={Fingerprint}, clean={Clean}, doubleTalk={DoubleTalk}, " +
+            "retried={Retried}, discarded={Discarded}, confirmationMin={ConfirmationMin:F4}, collisionWarnings={Warnings}.",
+            user.UserId, profilePath, descriptor.FrontendFingerprint, cleanBank.Bank.Prototypes.Count,
+            doubleTalkBank?.Bank.Prototypes.Count ?? 0, retriedSegments, discardedTotal, confirmationMin, collisionWarnings.Count);
 
         return new SpeakerEnrollmentResult(
+            user.UserId,
+            user.DisplayName,
             profilePath,
             variant.VariantId,
             descriptor.FrontendFingerprint,
@@ -319,7 +419,8 @@ internal sealed class SpeakerProfileBuilder
             maxSpread,
             speakerOptions.Threshold,
             wakeupPhraseBank?.Bank.Prototypes.Count ?? 0,
-            wakeupPhraseBank?.Retained.Count ?? 0);
+            wakeupPhraseBank?.Retained.Count ?? 0,
+            collisionWarnings);
     }
 
     private float ComputeLeaveOneOutSimilarity(IReadOnlyList<SegmentEmbedding> segments, int excludedIndex)
@@ -345,7 +446,7 @@ internal sealed class SpeakerProfileBuilder
         return (float[])cleanBank.Bank.Centroid.Clone();
     }
 
-    private OwnerSpeakerProfile? TryLoadCompatibleProfile(string profilePath, out bool existingCorrupt)
+    private SpeakerProfile? TryLoadCompatibleProfile(string profilePath, string expectedUserId, out bool existingCorrupt)
     {
         existingCorrupt = false;
         if (!File.Exists(profilePath))
@@ -353,7 +454,7 @@ internal sealed class SpeakerProfileBuilder
 
         try
         {
-            return SpeakerProfileStore.Load(_speaker, profilePath);
+            return SpeakerProfileStore.Load(_speaker, profilePath, expectedUserId);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
 using VoiceBox.Assistant.Conversation.Internal.Context;
 using VoiceBox.Assistant.Conversation.Internal.Tools;
@@ -46,6 +47,7 @@ internal sealed class ToolBatchExecutor
     /// </summary>
     public async Task<ToolOutcome[]> ExecuteAsync(
         long turnId,
+        ConversationUser user,
         IReadOnlyList<ToolCall> calls,
         UnknownOutcomeBlocklist blocklist,
         CancellationToken cancellationToken)
@@ -64,7 +66,7 @@ internal sealed class ToolBatchExecutor
                 continue;
             }
 
-            ConversationToolCall request = call.ToCall();
+            ConversationToolCall request = call.ToCall(user);
             if (!await _runtime.AuthorizeAsync(call, request, cancellationToken).ConfigureAwait(false))
             {
                 _logger.LogInformation("Tool {Tool} call {CallId} was not approved.", call.Tool.Id, call.CallId);

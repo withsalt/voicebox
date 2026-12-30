@@ -31,7 +31,9 @@ internal sealed class ConversationResponseAdapter
     public async IAsyncEnumerable<ConversationTurnEvent> StreamAsync(
         string text,
         ReadOnlyMemory<float> audio,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken,
+        ConversationUser? user = null,
+        ConversationTurnMetadata? metadata = null)
     {
         Guid requestId = Guid.NewGuid();
         var boundary = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -43,7 +45,7 @@ internal sealed class ConversationResponseAdapter
         {
             ConversationAudio? snapshot = audio.IsEmpty ? null : ConversationAudio.FromOwned(audio, _sampleRate, _channels);
             await foreach (ConversationEvent update in _conversation
-                .StreamAsync(new ConversationRequest(requestId, text, snapshot), cancellationToken)
+                .StreamAsync(new ConversationRequest(requestId, text, snapshot, user, metadata), cancellationToken)
                 .WithCancellation(cancellationToken)
                 .ConfigureAwait(false))
             {

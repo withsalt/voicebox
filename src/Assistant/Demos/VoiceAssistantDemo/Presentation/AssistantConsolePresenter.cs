@@ -2,6 +2,7 @@ using VoiceAssistantDemo.ConsoleUI;
 using VoiceBox.Assistant;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Api.Users;
 
 namespace VoiceAssistantDemo.Presentation;
 
@@ -29,16 +30,22 @@ internal sealed class AssistantConsolePresenter : IDisposable
         _assistant.AssistantText += OnAssistantText;
         _assistant.AssistantResponseGenerated += OnResponseCompleted;
         _assistant.AssistantReplied += OnResponseCompleted;
+        _assistant.ActiveUserChanged += OnActiveUserChanged;
+        _assistant.SpeakerRejected += OnSpeakerRejected;
         _assistant.Faulted += OnFaulted;
     }
 
     public void ShowReady()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        string usersSummary = _assistant.RegisteredUsers.Count > 0
+            ? $"    已加载用户: {string.Join(", ", _assistant.RegisteredUsers.Select(u => $"{u.DisplayName}({u.UserId})"))}"
+            : "    默认用户模式";
         _display.WriteLines(
             string.Empty,
             "  ────────────────────────────────────────────",
             "            语音助手已上线",
+            usersSummary,
             _assistant.WakeMode == AssistantWakeMode.Disabled
                 ? "    可以直接说话, 按 Q 退出"
                 : $"    说“{_wakeupWord}”唤醒, 按 Q 退出",
@@ -60,6 +67,8 @@ internal sealed class AssistantConsolePresenter : IDisposable
         _assistant.AssistantText -= OnAssistantText;
         _assistant.AssistantResponseGenerated -= OnResponseCompleted;
         _assistant.AssistantReplied -= OnResponseCompleted;
+        _assistant.ActiveUserChanged -= OnActiveUserChanged;
+        _assistant.SpeakerRejected -= OnSpeakerRejected;
         _assistant.Faulted -= OnFaulted;
     }
 
@@ -104,14 +113,43 @@ internal sealed class AssistantConsolePresenter : IDisposable
 
     private void OnWakeupDetected(object? sender, AssistantWakeupDetectedEventArgs e)
     {
-        if (!_disposed)
-            _display.WriteLines($"  [唤醒] {e.Wakeup.Keyword}");
+        if (_disposed)
+            return;
+        string speakerTag = e.Speaker.IsAuthenticated ? $" ({e.Speaker.DisplayName})" : string.Empty;
+        _display.WriteLines($"  [唤醒] {e.Wakeup.Keyword}{speakerTag}");
     }
 
     private void OnUserSpoke(object? sender, UserSpokeEventArgs e)
     {
-        if (!_disposed)
-            _display.WriteLines($"  我：{e.Text}");
+        if (_disposed)
+            return;
+        string label = e.Speaker.IsAuthenticated ? e.Speaker.DisplayName : "我";
+        _display.WriteLines($"  {label}：{e.Text}");
+    }
+
+    private void OnActiveUserChanged(object? sender, ActiveUserChangedEventArgs e)
+    {
+        if (_disposed)
+            return;
+        string previous = e.PreviousUser?.DisplayName ?? "无";
+        string current = e.CurrentUser?.DisplayName ?? "无";
+        _display.WriteLines($"  [用户切换] {previous} → {current} ({e.Reason})");
+    }
+
+    private void OnSpeakerRejected(object? sender, SpeakerRejectedEventArgs e)
+    {
+        if (_disposed)
+            return;
+        string reason = e.Reason switch
+        {
+            SpeakerRejectionReason.UnknownSpeaker => "未匹配已注册用户",
+            SpeakerRejectionReason.AmbiguousSpeakerConflict => "多用户声纹接近/冲突",
+            SpeakerRejectionReason.EchoDominated => "回声主导",
+            SpeakerRejectionReason.InsufficientSpeech => "语音时长或质量不足",
+            SpeakerRejectionReason.Unavailable => "声纹服务暂不可用",
+            _ => e.Reason.ToString(),
+        };
+        _display.WriteLines($"  [声纹拦截] 阶段={e.Stage}, 原因={reason}");
     }
 
     private void OnBargeInValidation(object? sender, BargeInValidationEventArgs e)

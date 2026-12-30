@@ -1,7 +1,7 @@
 namespace VoiceBox.Assistant.Modules.Speaker.Models;
 
 /// <summary>Enrollment statistics kept for diagnostics; never used for authorization.</summary>
-internal sealed record OwnerSpeakerProfileQuality(
+internal sealed record SpeakerProfileQuality(
     int SegmentCount,
     int ConfirmationCount,
     double PairwiseP10,
@@ -9,5 +9,5 @@ internal sealed record OwnerSpeakerProfileQuality(
     double ConfirmationMinScore,
     double WithinSpeakerSpread)
 {
-    public static OwnerSpeakerProfileQuality Empty { get; } = new(0, 0, 0, 0, 0, 0);
+    public static SpeakerProfileQuality Empty { get; } = new(0, 0, 0, 0, 0, 0);
 }

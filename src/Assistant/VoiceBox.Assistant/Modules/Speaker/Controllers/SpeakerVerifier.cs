@@ -1,6 +1,7 @@
 using System.Buffers;
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Diagnostics;
@@ -14,9 +15,9 @@ using VoiceBox.Core.Services.SpeakerService;
 namespace VoiceBox.Assistant.Modules.Speaker.Controllers;
 
 /// <summary>
-/// Native true causal streaming owner-speaker verifier imperative shell (pure AS-Norm, fail-closed
-/// on missing or mismatched cohort). Coordinates <see cref="StreamingSpeakerLane"/>,
-/// <see cref="SpeakerIntervalPooler"/>, <see cref="SpeakerScorer"/>, and <see cref="SpeakerDecisionPolicy"/>.
+/// Native true causal streaming open-set 1:N multi-speaker verifier imperative shell (pure AS-Norm,
+/// fail-closed on missing/mismatched cohort, Top-1/Top-2 competitor margin, H1/H2 same-speaker
+/// consistency). Reuses a single <see cref="StreamingSpeakerLane"/> across all enrolled users.
 /// </summary>
 internal sealed class SpeakerVerifier : ISpeakerVerifier
 {
@@ -27,16 +28,16 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     private readonly SpeakerDecisionPolicy _policy;
     private readonly ILogger _logger;
     private readonly TimeProvider _timeProvider;
-    private readonly IReadOnlyDictionary<SpeakerPurposeBank, SpeakerPrototypeBank> _banks;
-    private readonly IReadOnlyDictionary<SpeakerPurposeBank, SpeakerAsNormCohort.BankStats> _bankStats;
+    private readonly EnrolledUserSlot[] _enrolledSlots;
+    private readonly Dictionary<string, EnrolledUserSlot> _slotsByUserId;
+    private readonly IReadOnlyList<AssistantUserProfile> _enrolledUsers;
     private readonly SpeakerAsNormCohort _asNormCohort;
     private readonly SpeakerVerificationDiagnostics _diagnostics;
-    private readonly RecentOwnerMatchState _recentOwnerMatch;
+    private readonly RecentSpeakerMatchState _recentSpeakerMatch;
     private readonly SpeakerCompetitorBank _competitors;
     private readonly StreamingSpeakerLane _lane;
-    private readonly float[] _ownerConditioningEmbedding;
-    private readonly string? _ownerConditioningModelId;
-    private readonly string? _ownerConditioningModelDigest;
+    private readonly string? _conditioningModelId;
+    private readonly string? _conditioningModelDigest;
     private long _nextCandidateId;
     private long _lastEpoch;
     private volatile bool _playbackActive;
@@ -45,39 +46,65 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     public SpeakerVerifier(
         IStreamSpeakerService encoder,
         SpeakerDecisionPolicy policy,
-        OwnerSpeakerProfileVariant variant,
+        IReadOnlyList<EnrolledSpeakerRecord> enrolledSpeakers,
         SpeakerCaptureDescriptor descriptor,
         ILogger logger,
         TimeProvider? timeProvider = null)
     {
         _encoder = encoder ?? throw new ArgumentNullException(nameof(encoder));
         _policy = policy ?? throw new ArgumentNullException(nameof(policy));
-        ArgumentNullException.ThrowIfNull(variant);
+        ArgumentNullException.ThrowIfNull(enrolledSpeakers);
+        if (enrolledSpeakers.Count == 0)
+            throw new InvalidOperationException("SpeakerVerifier requires at least one enrolled speaker.");
         _descriptor = descriptor ?? throw new ArgumentNullException(nameof(descriptor));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _diagnostics = new SpeakerVerificationDiagnostics(logger);
 
-        Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank> banks = variant.Banks
-            .Where(static pair => pair.Value.IsUsable)
-            .ToDictionary(static pair => pair.Key, static pair => pair.Value);
-        if (banks.Count == 0)
-            throw new InvalidOperationException("Speaker profile variant has no usable prototype banks.");
-        _banks = banks;
-
         _asNormCohort = SpeakerAsNormCohort.LoadRequired(encoder, policy.Scoring.AsNormCohortPath);
-        _bankStats = _asNormCohort.ComputeRequiredBankStats(banks, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd);
+
+        var slots = new EnrolledUserSlot[enrolledSpeakers.Count];
+        var byUserId = new Dictionary<string, EnrolledUserSlot>(enrolledSpeakers.Count, StringComparer.OrdinalIgnoreCase);
+        var users = new AssistantUserProfile[enrolledSpeakers.Count];
+        for (int i = 0; i < enrolledSpeakers.Count; i++)
+        {
+            EnrolledSpeakerRecord record = enrolledSpeakers[i]
+                ?? throw new ArgumentException("Enrolled speakers cannot contain null.", nameof(enrolledSpeakers));
+            Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank> banks = record.Variant.Banks
+                .Where(static pair => pair.Value.IsUsable)
+                .ToDictionary(static pair => pair.Key, static pair => pair.Value);
+            if (banks.Count == 0)
+                throw new InvalidOperationException($"Speaker profile variant for user '{record.User.UserId}' has no usable prototype banks.");
+
+            IReadOnlyDictionary<SpeakerPurposeBank, SpeakerAsNormCohort.BankStats> bankStats =
+                _asNormCohort.ComputeRequiredBankStats(banks, policy.Scoring.AsNormTopK, policy.Scoring.AsNormMinStd);
+
+            float[]? cleanCentroid = banks.TryGetValue(SpeakerPurposeBank.CleanNearEnd, out SpeakerPrototypeBank? cleanBank)
+                ? cleanBank.Centroid
+                : banks.Values.FirstOrDefault()?.Centroid;
+            float[] conditioning = CreateNormalizedConditioningEmbedding(record.Variant.ConditioningEmbedding ?? cleanCentroid);
+
+            var slot = new EnrolledUserSlot(record.User, banks, bankStats, conditioning);
+            if (!byUserId.TryAdd(record.User.UserId, slot))
+                throw new InvalidOperationException($"Duplicate enrolled speaker userId '{record.User.UserId}'.");
+            slots[i] = slot;
+            users[i] = record.User;
+        }
+
+        _enrolledSlots = slots;
+        _slotsByUserId = byUserId;
+        _enrolledUsers = Array.AsReadOnly(users);
 
         logger.LogDebug(
-            "Streaming AS-Norm speaker verifier initialized: cohort={CohortId}, speakers={Count}, dim={Dim}, topK={TopK}, " +
-            "priorMean={PriorMean:F4}, priorStd={PriorStd:F4}, wakeupZ={WakeupZ:F2}/{WakeupHighZ:F2}, " +
+            "Streaming 1:N AS-Norm speaker verifier initialized: users={UserCount}, cohort={CohortId}, speakers={Count}, dim={Dim}, topK={TopK}, " +
+            "marginZ={MarginZ:F2}, wakeupZ={WakeupZ:F2}/{WakeupHighZ:F2}, " +
             "bargeInZ={BargeInZ:F2}/{BargeInHighZ:F2}, singleTalkZ={SingleTalkZ:F2}/{SingleTalkHighZ:F2}.",
+            _enrolledSlots.Length,
             _asNormCohort.CohortId,
             _asNormCohort.Count,
             _asNormCohort.EmbeddingSize,
             policy.Scoring.AsNormTopK > 0 ? policy.Scoring.AsNormTopK : _asNormCohort.DefaultTopK,
-            _asNormCohort.PriorMean,
-            _asNormCohort.PriorStd,
+            policy.SingleTalkConfirmation.CompetitorMargin,
             policy.WakeupConfirmation.Threshold,
             policy.WakeupConfirmation.HighConfidenceThreshold,
             policy.BargeInConfirmation.Threshold,
@@ -91,14 +118,9 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             policy.SampleRate / 2,
             policy.Scoring.RenderActiveRms);
         _lane = new StreamingSpeakerLane(encoder, policy, _competitors, _diagnostics, logger);
-        _recentOwnerMatch = new RecentOwnerMatchState();
-
-        float[]? cleanCentroid = banks.TryGetValue(SpeakerPurposeBank.CleanNearEnd, out SpeakerPrototypeBank? cleanBank)
-            ? cleanBank.Centroid
-            : banks.Values.FirstOrDefault()?.Centroid;
-        _ownerConditioningEmbedding = CreateNormalizedConditioningEmbedding(variant.ConditioningEmbedding ?? cleanCentroid);
-        _ownerConditioningModelId = encoder.ModelId;
-        _ownerConditioningModelDigest = encoder.ModelDigest;
+        _recentSpeakerMatch = new RecentSpeakerMatchState();
+        _conditioningModelId = encoder.ModelId;
+        _conditioningModelDigest = encoder.ModelDigest;
     }
 
     public static SpeakerVerifier Create(
@@ -134,10 +156,13 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
                 $"Identity tap format {descriptor.SampleRate}Hz/{descriptor.Channels}ch does not match the speaker encoder {policy.SampleRate}Hz/1ch.");
         }
 
-        string profilePath = options.ResolveProfilePath();
-        OwnerSpeakerProfile profile = SpeakerProfileStore.Load(encoder, profilePath);
-        OwnerSpeakerProfileVariant variant = SpeakerProfileStore.RequireVariant(profile, descriptor, policy.RequiredBanks, profilePath);
-        return new SpeakerVerifier(encoder, policy, variant, descriptor, logger, timeProvider);
+        string registryDirectory = options.ResolveRegistryDirectory();
+        IReadOnlyList<EnrolledSpeakerRecord> enrolled = SpeakerRegistryStore.LoadEnrolledSpeakers(
+            registryDirectory,
+            encoder,
+            descriptor,
+            policy.RequiredBanks);
+        return new SpeakerVerifier(encoder, policy, enrolled, descriptor, logger, timeProvider);
     }
 
     public SpeakerCaptureDescriptor Descriptor => _descriptor;
@@ -147,14 +172,29 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     public SpeakerCompetitorBank Competitors => _competitors;
     internal bool HasPendingBackgroundWork => _lane.HasPendingBackgroundWork;
     internal SpeakerAsNormCohort AsNormCohort => _asNormCohort;
-    public ReadOnlyMemory<float> OwnerConditioningEmbedding => _ownerConditioningEmbedding;
-    public string? OwnerConditioningModelId => _ownerConditioningModelId;
-    public string? OwnerConditioningModelDigest => _ownerConditioningModelDigest;
+    public IReadOnlyList<AssistantUserProfile> EnrolledUsers => _enrolledUsers;
+    public string? ConditioningModelId => _conditioningModelId;
+    public string? ConditioningModelDigest => _conditioningModelDigest;
+
+    public bool TryGetConditioningEmbedding(string userId, out ReadOnlyMemory<float> embedding)
+    {
+        if (!string.IsNullOrEmpty(userId)
+            && _slotsByUserId.TryGetValue(userId, out EnrolledUserSlot? slot)
+            && slot.ConditioningEmbedding.Length > 0)
+        {
+            embedding = slot.ConditioningEmbedding;
+            return true;
+        }
+        embedding = ReadOnlyMemory<float>.Empty;
+        return false;
+    }
+
+    public void ResetEchoCompetitors() => _competitors.Reset();
 
     public void Start()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        _recentOwnerMatch.ResetForStart();
+        _recentSpeakerMatch.ResetForStart();
         _competitors.Reset();
         _playbackActive = false;
         _lastEpoch = 0;
@@ -165,7 +205,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        _recentOwnerMatch.ResetForStop();
+        _recentSpeakerMatch.ResetForStop();
         _playbackActive = false;
         _lane.PlaybackActive = false;
         await _lane.StopAsync().ConfigureAwait(false);
@@ -181,7 +221,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         if (!_lane.AppendPrimaryFrame(in frame, out long epoch, out _, out bool timelineReset))
         {
             if (timelineReset)
-                _recentOwnerMatch.InvalidateCurrentStream();
+                _recentSpeakerMatch.InvalidateCurrentStream();
             return;
         }
 
@@ -189,16 +229,16 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             _competitors.ObserveRender(frame.SourceRange.StreamEpoch, frame.RenderAudio.Span, frame.RenderRms, _playbackActive, _lane);
 
         if (_playbackActive)
-            _recentOwnerMatch.ObservePlaybackSamples(frame.SourceRange.StreamEpoch, frame.SourceRange.Length);
+            _recentSpeakerMatch.ObservePlaybackSamples(frame.SourceRange.StreamEpoch, frame.SourceRange.Length);
 
         if (timelineReset)
         {
-            _recentOwnerMatch.InvalidateCurrentStream();
+            _recentSpeakerMatch.InvalidateCurrentStream();
             _lastEpoch = epoch;
         }
         else if (epoch != _lastEpoch)
         {
-            _recentOwnerMatch.ObserveStreamEpoch(epoch);
+            _recentSpeakerMatch.ObserveStreamEpoch(epoch);
             _lastEpoch = epoch;
         }
     }
@@ -301,7 +341,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _recentOwnerMatch.ResetForStop();
+        _recentSpeakerMatch.ResetForStop();
         _lane.Dispose();
     }
 
@@ -312,13 +352,8 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             return SpeakerVerificationResult.Unavailable(confirmation.Threshold, in query, SpeakerVerificationReason.NotReady, requiredMatches: 1);
 
         SpeakerPurposeBank primaryBankKind = SpeakerDecisionPolicy.GetBank(query.Purpose);
-        if (!_banks.TryGetValue(primaryBankKind, out SpeakerPrototypeBank? primaryBank)
-            || !primaryBank.IsUsable
-            || !_bankStats.TryGetValue(primaryBankKind, out SpeakerAsNormCohort.BankStats? primaryBankStats)
-            || !primaryBankStats.IsValid)
-        {
+        if (!HasAnyUsableBank(primaryBankKind))
             return SpeakerVerificationResult.Unavailable(confirmation.Threshold, in query, SpeakerVerificationReason.MissingPurposeBank, requiredMatches: 1);
-        }
 
         if (query.CandidateEndSampleExclusive <= query.CandidateStartSample)
             return SpeakerVerificationResult.Unavailable(confirmation.Threshold, in query, SpeakerVerificationReason.CandidateRangeInvalid, requiredMatches: 1);
@@ -332,7 +367,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         if (!bounds.HasStream)
             return SpeakerVerificationResult.Unavailable(confirmation.Threshold, in query, SpeakerVerificationReason.NotReady, requiredMatches: 1);
 
-        RecentOwnerMatchState.Snapshot prior = _recentOwnerMatch.CaptureSnapshot(bounds.StreamEpoch);
+        RecentSpeakerMatchState.Snapshot prior = _recentSpeakerMatch.CaptureSnapshot(bounds.StreamEpoch);
         if (query.StreamEpoch != bounds.StreamEpoch)
             return SpeakerVerificationResult.Unavailable(confirmation.Threshold, in query, SpeakerVerificationReason.StreamEpochMismatch, requiredMatches: 1);
         if (query.CandidateStartSample < bounds.RetainedStart)
@@ -382,9 +417,39 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             int effectiveSpeechSamples = pool.EffectiveSteps * _policy.StepSamples;
             int totalActiveSpeechSamples = pool.TotalActiveSteps * _policy.StepSamples;
             float speechSeconds = effectiveSpeechSamples / (float)_policy.SampleRate;
-            bool hasRecentPrior = prior.AppliesTo(in query, confirmation);
             SpeakerCompetitorBank.BankSnapshot competitors = _competitors.Snapshot;
             bool isDoubleTalkContext = useNearEndMask || pool.RenderActiveRatio >= 0.25f;
+
+            // Step 1: Unboosted open-set 1:N scoring across all enrolled speakers (single testStats computation).
+            MultiUserScoreResult fullEval = default;
+            SpeakerAsNormCohort.Stats fullTestStats = default;
+            bool hasFullTestStats = pool.HasEmbedding
+                && _asNormCohort.TryComputeStats(
+                    fullEmb.AsSpan(0, embDim),
+                    _policy.Scoring.AsNormTopK,
+                    _policy.Scoring.AsNormMinStd,
+                    out fullTestStats);
+            if (hasFullTestStats)
+            {
+                fullEval = ScoreAllUsers(
+                    fullEmb.AsSpan(0, embDim),
+                    in fullTestStats,
+                    query.Purpose,
+                    primaryBankKind,
+                    confirmation.Threshold,
+                    confirmation.Threshold,
+                    confirmation.IndeterminateScoreMargin,
+                    competitors,
+                    speechSeconds,
+                    pool.MeanNearEndProbability,
+                    isDoubleTalkContext);
+            }
+
+            // Anti-stickiness recent-speaker prior: only benefits the same speaker when they ALREADY lead raw 1:N scoring.
+            bool hasRecentPrior = fullEval.HasTop1
+                && prior.AppliesTo(fullEval.Top1UserId, in query, confirmation)
+                && (!fullEval.HasRunnerUp || fullEval.MarginZ >= SpeakerDecisionPolicy.RecentPriorMinLeadMarginZ);
+
             float effectiveMatchThreshold = ComputeEffectiveMatchThreshold(
                 confirmation.Threshold,
                 speechSeconds,
@@ -393,74 +458,71 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
                 competitors.IsUsable,
                 _policy.Scoring);
 
-            ResolveSecondaryBank(query.Purpose, out SpeakerPrototypeBank? secBank, out SpeakerAsNormCohort.BankStats? secStats);
-
-            bool hasFullScore = false;
-            SpeakerWindowScore fullScore = default;
-            if (pool.HasEmbedding
-                && _asNormCohort.TryComputeStats(fullEmb.AsSpan(0, embDim), _policy.Scoring.AsNormTopK, _policy.Scoring.AsNormMinStd, out SpeakerAsNormCohort.Stats fullTestStats))
+            SpeakerWindowScore fullScore = fullEval.Top1Score;
+            if (fullEval.HasTop1 && hasFullTestStats && effectiveMatchThreshold != confirmation.Threshold && fullEval.Top1Slot is not null)
             {
-                fullScore = SpeakerScorer.ScoreAcrossBanks(
+                // Re-calibrate LLR for Top-1 with relaxed short-utterance threshold reusing already-computed fullTestStats.
+                fullScore = ScoreSingleUser(
+                    fullEval.Top1Slot,
                     fullEmb.AsSpan(0, embDim),
                     in fullTestStats,
-                    primaryBank,
-                    primaryBankStats,
-                    secBank,
-                    secStats,
-                    _asNormCohort,
+                    query.Purpose,
+                    primaryBankKind,
                     confirmation.Threshold,
                     effectiveMatchThreshold,
                     confirmation.IndeterminateScoreMargin,
-                    _policy.Scoring,
                     competitors,
                     speechSeconds,
                     pool.MeanNearEndProbability,
                     isDoubleTalkContext);
-                hasFullScore = fullScore.IsFinite;
             }
 
+            // Step 2: 0%-overlap H1/H2 1:N half-split evaluation (catches mid-utterance speaker takeover).
             bool hasHalfSplit = false;
+            string? half1UserId = null;
+            string? half2UserId = null;
             SpeakerWindowScore half1Score = default;
             SpeakerWindowScore half2Score = default;
-            if (hasFullScore && pool.HasHalfSplit)
+            float half2MarginZ = float.PositiveInfinity;
+            if (fullEval.HasTop1 && pool.HasHalfSplit)
             {
                 float halfSec = speechSeconds * 0.5f;
                 if (_asNormCohort.TryComputeStats(half1Emb.AsSpan(0, embDim), _policy.Scoring.AsNormTopK, _policy.Scoring.AsNormMinStd, out SpeakerAsNormCohort.Stats h1Stats)
                     && _asNormCohort.TryComputeStats(half2Emb.AsSpan(0, embDim), _policy.Scoring.AsNormTopK, _policy.Scoring.AsNormMinStd, out SpeakerAsNormCohort.Stats h2Stats))
                 {
-                    half1Score = SpeakerScorer.ScoreAcrossBanks(
+                    MultiUserScoreResult h1Eval = ScoreAllUsers(
                         half1Emb.AsSpan(0, embDim),
                         in h1Stats,
-                        primaryBank,
-                        primaryBankStats,
-                        secBank,
-                        secStats,
-                        _asNormCohort,
+                        query.Purpose,
+                        primaryBankKind,
                         confirmation.Threshold,
                         effectiveMatchThreshold,
                         confirmation.IndeterminateScoreMargin,
-                        _policy.Scoring,
                         competitors,
                         halfSec,
                         pool.MeanNearEndProbability,
                         isDoubleTalkContext);
-                    half2Score = SpeakerScorer.ScoreAcrossBanks(
+                    MultiUserScoreResult h2Eval = ScoreAllUsers(
                         half2Emb.AsSpan(0, embDim),
                         in h2Stats,
-                        primaryBank,
-                        primaryBankStats,
-                        secBank,
-                        secStats,
-                        _asNormCohort,
+                        query.Purpose,
+                        primaryBankKind,
                         confirmation.Threshold,
                         effectiveMatchThreshold,
                         confirmation.IndeterminateScoreMargin,
-                        _policy.Scoring,
                         competitors,
                         halfSec,
                         pool.MeanNearEndProbability,
                         isDoubleTalkContext);
-                    hasHalfSplit = half1Score.IsFinite && half2Score.IsFinite;
+                    if (h1Eval.HasTop1 && h2Eval.HasTop1)
+                    {
+                        hasHalfSplit = true;
+                        half1UserId = h1Eval.Top1UserId;
+                        half1Score = h1Eval.Top1Score;
+                        half2UserId = h2Eval.Top1UserId;
+                        half2Score = h2Eval.Top1Score;
+                        half2MarginZ = h2Eval.MarginZ;
+                    }
                 }
             }
 
@@ -478,12 +540,20 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
                 pool.HasEvidenceRange,
                 pool.EvidenceStartSample,
                 pool.EvidenceEndSampleExclusive,
-                hasFullScore,
+                fullEval.HasTop1,
                 fullScore,
                 hasHalfSplit,
                 half1Score,
                 half2Score,
-                effectiveMatchThreshold);
+                effectiveMatchThreshold,
+                Top1UserId: fullEval.Top1UserId,
+                RunnerUpUserId: fullEval.RunnerUpUserId,
+                HasRunnerUp: fullEval.HasRunnerUp,
+                RunnerUpScore: fullEval.RunnerUpScore,
+                MarginZ: fullEval.MarginZ,
+                Half1UserId: half1UserId,
+                Half2UserId: half2UserId,
+                Half2MarginZ: half2MarginZ);
 
             int supportTail = _policy.StepSupportSamples - _policy.StepSamples;
             long requiredEnd = Math.Max(query.CandidateEndSampleExclusive, poolStart + confirmation.MinimumSpeechSamples + supportTail);
@@ -497,22 +567,24 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             SpeakerVerificationResult result = SpeakerDecisionPolicy.Decide(
                 in query, in input, confirmation, _policy.Scoring, requiredEnd, pendingStart, pendingEnd, out long priorEvidenceEnd);
 
-            if (result.Status == SpeakerVerificationStatus.Match)
+            if (result.Status == SpeakerVerificationStatus.Match && !string.IsNullOrEmpty(result.MatchedUserId))
             {
-                _recentOwnerMatch.TryRecordMatch(prior.RunGeneration, query.StreamEpoch, priorEvidenceEnd);
+                _recentSpeakerMatch.TryRecordMatch(prior.RunGeneration, result.MatchedUserId, query.StreamEpoch, priorEvidenceEnd);
                 if (_logger.IsEnabled(LogLevel.Trace))
                 {
                     _logger.LogTrace(
-                        "流式声纹验证通过: purpose={Purpose}, candidate={CandidateId}, reason={Reason}, scoreZ={Score:F3}/th={Threshold:F3}, " +
-                        "rawCos={RawCos:F4}, meanQ={MeanQ:F3}, effMs={EffMs}, linearAec={LinearAec}, halfSplit={HalfSplit}, epoch={Epoch}, evidence=[{Start},{End}).",
-                        query.Purpose, query.CandidateId, result.Reason, result.Score, result.Threshold, result.RawCosineScore,
-                        pool.MeanQualityQ, effectiveSpeechSamples * 1000 / _policy.SampleRate, pool.UsedLinearAec, hasHalfSplit,
-                        query.StreamEpoch, result.EvidenceStartSample, result.EvidenceEndSampleExclusive);
+                        "流式 1:N 声纹识别通过: user={UserId}, runnerUp={RunnerUp}, marginZ={MarginZ:F3}, purpose={Purpose}, candidate={CandidateId}, " +
+                        "reason={Reason}, scoreZ={Score:F3}/th={Threshold:F3}, rawCos={RawCos:F4}, " +
+                        "meanQ={MeanQ:F3}, effMs={EffMs}, linearAec={LinearAec}, halfSplit={HalfSplit}.",
+                        result.MatchedUserId, result.RunnerUpUserId ?? "-", result.MarginZ, query.Purpose, query.CandidateId,
+                        result.Reason, result.Score, result.Threshold, result.RawCosineScore, pool.MeanQualityQ,
+                        effectiveSpeechSamples * 1000 / _policy.SampleRate, pool.UsedLinearAec, hasHalfSplit);
                 }
             }
-            else if (result.Status == SpeakerVerificationStatus.Mismatch && result.Reason != SpeakerVerificationReason.EchoDominatedMismatch)
+            else if ((result.Status == SpeakerVerificationStatus.Mismatch && result.Reason != SpeakerVerificationReason.EchoDominatedMismatch)
+                || result.Reason == SpeakerVerificationReason.AmbiguousSpeakerConflict)
             {
-                _recentOwnerMatch.ClearMatch(prior.RunGeneration, query.StreamEpoch, query.CandidateEndSampleExclusive);
+                _recentSpeakerMatch.ClearMatch(prior.RunGeneration, query.StreamEpoch, query.CandidateEndSampleExclusive);
             }
 
             return result;
@@ -523,6 +595,158 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
             ArrayPool<float>.Shared.Return(half1Emb);
             ArrayPool<float>.Shared.Return(fullEmb);
         }
+    }
+
+    private MultiUserScoreResult ScoreAllUsers(
+        ReadOnlySpan<float> embedding,
+        in SpeakerAsNormCohort.Stats testStats,
+        SpeakerVerificationPurpose purpose,
+        SpeakerPurposeBank primaryBankKind,
+        float baseThreshold,
+        float effectiveMatchThreshold,
+        float indeterminateMargin,
+        SpeakerCompetitorBank.BankSnapshot competitors,
+        float speechSeconds,
+        float meanNearEndProbability,
+        bool isDoubleTalkContext)
+    {
+        EnrolledUserSlot? top1Slot = null;
+        SpeakerWindowScore top1Score = default;
+        bool hasTop1 = false;
+
+        string? runnerUpUserId = null;
+        SpeakerWindowScore runnerUpScore = default;
+        bool hasRunnerUp = false;
+
+        for (int i = 0; i < _enrolledSlots.Length; i++)
+        {
+            EnrolledUserSlot slot = _enrolledSlots[i];
+            SpeakerWindowScore score = ScoreSingleUser(
+                slot,
+                embedding,
+                in testStats,
+                purpose,
+                primaryBankKind,
+                baseThreshold,
+                effectiveMatchThreshold,
+                indeterminateMargin,
+                competitors,
+                speechSeconds,
+                meanNearEndProbability,
+                isDoubleTalkContext);
+            if (!score.IsFinite)
+                continue;
+
+            if (!hasTop1)
+            {
+                top1Slot = slot;
+                top1Score = score;
+                hasTop1 = true;
+                continue;
+            }
+
+            if (IsBetterCandidate(in score, in top1Score))
+            {
+                // Demote previous Top-1 to runner-up only if it is eligible alongside the new Top-1.
+                if (!hasRunnerUp || IsBetterCandidate(in top1Score, in runnerUpScore))
+                {
+                    runnerUpUserId = top1Slot!.User.UserId;
+                    runnerUpScore = top1Score;
+                    hasRunnerUp = true;
+                }
+
+                top1Slot = slot;
+                top1Score = score;
+            }
+            else if (!hasRunnerUp || IsBetterCandidate(in score, in runnerUpScore))
+            {
+                runnerUpUserId = slot.User.UserId;
+                runnerUpScore = score;
+                hasRunnerUp = true;
+            }
+        }
+
+        // Echo-dominated candidates cannot compete against a non-echo-dominated Top-1 speaker,
+        // otherwise a TTS-like enrolled voice would drag MarginZ negative and falsely reject the real speaker.
+        bool effectiveHasRunnerUp = hasRunnerUp && (top1Score.IsEchoDominated || !runnerUpScore.IsEchoDominated);
+        string? effectiveRunnerUpUserId = effectiveHasRunnerUp ? runnerUpUserId : null;
+        float effectiveRunnerUpReported = effectiveHasRunnerUp ? runnerUpScore.Reported : float.NaN;
+        float marginZ = hasTop1 && effectiveHasRunnerUp ? top1Score.Reported - effectiveRunnerUpReported : float.PositiveInfinity;
+        return new MultiUserScoreResult(
+            hasTop1,
+            top1Slot,
+            top1Slot?.User.UserId,
+            top1Score,
+            effectiveHasRunnerUp,
+            effectiveRunnerUpUserId,
+            effectiveRunnerUpReported,
+            marginZ);
+    }
+
+    private SpeakerWindowScore ScoreSingleUser(
+        EnrolledUserSlot slot,
+        ReadOnlySpan<float> embedding,
+        in SpeakerAsNormCohort.Stats testStats,
+        SpeakerVerificationPurpose purpose,
+        SpeakerPurposeBank primaryBankKind,
+        float baseThreshold,
+        float effectiveMatchThreshold,
+        float indeterminateMargin,
+        SpeakerCompetitorBank.BankSnapshot competitors,
+        float speechSeconds,
+        float meanNearEndProbability,
+        bool isDoubleTalkContext)
+    {
+        if (!slot.Banks.TryGetValue(primaryBankKind, out SpeakerPrototypeBank? primaryBank)
+            || !primaryBank.IsUsable
+            || !slot.BankStats.TryGetValue(primaryBankKind, out SpeakerAsNormCohort.BankStats? primaryStats)
+            || !primaryStats.IsValid)
+        {
+            return SpeakerWindowScore.Invalid;
+        }
+
+        ResolveSecondaryBank(slot, purpose, out SpeakerPrototypeBank? secBank, out SpeakerAsNormCohort.BankStats? secStats);
+        return SpeakerScorer.ScoreAcrossBanks(
+            embedding,
+            in testStats,
+            primaryBank,
+            primaryStats,
+            secBank,
+            secStats,
+            _asNormCohort,
+            baseThreshold,
+            effectiveMatchThreshold,
+            indeterminateMargin,
+            _policy.Scoring,
+            competitors,
+            speechSeconds,
+            meanNearEndProbability,
+            isDoubleTalkContext);
+    }
+
+    private bool HasAnyUsableBank(SpeakerPurposeBank primaryBankKind)
+    {
+        for (int i = 0; i < _enrolledSlots.Length; i++)
+        {
+            EnrolledUserSlot slot = _enrolledSlots[i];
+            if (slot.Banks.TryGetValue(primaryBankKind, out SpeakerPrototypeBank? bank)
+                && bank.IsUsable
+                && slot.BankStats.TryGetValue(primaryBankKind, out SpeakerAsNormCohort.BankStats? stats)
+                && stats.IsValid)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsBetterCandidate(in SpeakerWindowScore candidate, in SpeakerWindowScore currentBest)
+    {
+        if (currentBest.IsEchoDominated && !candidate.IsEchoDominated)
+            return true;
+        if (!currentBest.IsEchoDominated && candidate.IsEchoDominated)
+            return false;
+        return candidate.Reported > currentBest.Reported;
     }
 
     private long ResolvePoolStart(in SpeakerEvidenceQuery query, long targetEnd)
@@ -544,7 +768,11 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         return Math.Min(query.CandidateEndSampleExclusive, nextChunk);
     }
 
-    private void ResolveSecondaryBank(SpeakerVerificationPurpose purpose, out SpeakerPrototypeBank? secondaryBank, out SpeakerAsNormCohort.BankStats? secondaryStats)
+    private static void ResolveSecondaryBank(
+        EnrolledUserSlot slot,
+        SpeakerVerificationPurpose purpose,
+        out SpeakerPrototypeBank? secondaryBank,
+        out SpeakerAsNormCohort.BankStats? secondaryStats)
     {
         SpeakerPurposeBank? secondaryKind = purpose switch
         {
@@ -555,9 +783,9 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         secondaryBank = null;
         secondaryStats = null;
         if (secondaryKind is { } kind
-            && _banks.TryGetValue(kind, out SpeakerPrototypeBank? bank)
+            && slot.Banks.TryGetValue(kind, out SpeakerPrototypeBank? bank)
             && bank.IsUsable
-            && _bankStats.TryGetValue(kind, out SpeakerAsNormCohort.BankStats? stats)
+            && slot.BankStats.TryGetValue(kind, out SpeakerAsNormCohort.BankStats? stats)
             && stats.IsValid)
         {
             secondaryBank = bank;
@@ -568,13 +796,19 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     private static float ComputeEffectiveMatchThreshold(
         float baseThreshold,
         float speechSeconds,
-        bool hasRecentOwnerPrior,
+        bool hasRecentSpeakerPrior,
         bool isDoubleTalkContext,
         bool hasActiveCompetitors,
         SpeakerDecisionPolicy.ScoringPolicy scoring)
     {
-        if (!hasRecentOwnerPrior || isDoubleTalkContext || hasActiveCompetitors || !(scoring.ShortUtterancePriorThresholdRelaxation > 0f) || !float.IsFinite(speechSeconds))
+        if (!hasRecentSpeakerPrior
+            || isDoubleTalkContext
+            || hasActiveCompetitors
+            || !(scoring.ShortUtterancePriorThresholdRelaxation > 0f)
+            || !float.IsFinite(speechSeconds))
+        {
             return baseThreshold;
+        }
 
         float refSec = scoring.QmfDurationReferenceSeconds;
         if (speechSeconds >= refSec)
@@ -604,4 +838,20 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         source.CopyTo(copy, 0);
         return SpeakerEmbeddingMath.TryNormalizeInPlace(copy) ? copy : [];
     }
+
+    private sealed record EnrolledUserSlot(
+        AssistantUserProfile User,
+        IReadOnlyDictionary<SpeakerPurposeBank, SpeakerPrototypeBank> Banks,
+        IReadOnlyDictionary<SpeakerPurposeBank, SpeakerAsNormCohort.BankStats> BankStats,
+        float[] ConditioningEmbedding);
+
+    private readonly record struct MultiUserScoreResult(
+        bool HasTop1,
+        EnrolledUserSlot? Top1Slot,
+        string? Top1UserId,
+        SpeakerWindowScore Top1Score,
+        bool HasRunnerUp,
+        string? RunnerUpUserId,
+        float RunnerUpScore,
+        float MarginZ);
 }

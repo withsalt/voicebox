@@ -272,9 +272,9 @@ internal static class SpeakerBenchmarkEvaluator
         foreach (SpeakerOwnerEntry owner in owners)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string profilePath = Path.Combine(tempProfileDir, $"{owner.OwnerId}.json");
+            string registryDir = Path.Combine(tempProfileDir, owner.OwnerId);
             SpeakerEnrollmentOutcome outcome = await SpeakerProfileEnrollmentRunner
-                .EnrollOwnerAsync(speaker, datasetRoot, owner, profilePath, options, trialContext, cancellationToken)
+                .EnrollOwnerAsync(speaker, datasetRoot, owner, registryDir, options, trialContext, cancellationToken)
                 .ConfigureAwait(false);
             outcomes[owner.OwnerId] = outcome;
             if (!outcome.Succeeded)
@@ -333,7 +333,7 @@ internal static class SpeakerBenchmarkEvaluator
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 SpeakerTrialResult trialResult;
-                if (!enroll.Succeeded || string.IsNullOrWhiteSpace(enroll.ProfilePath))
+                if (!enroll.Succeeded || string.IsNullOrWhiteSpace(enroll.RegistryDirectory))
                 {
                     trialResult = CreateEnrollmentFailedResult(trial, enroll.DiagnosticReason ?? "EnrollmentFailed");
                 }
@@ -342,8 +342,8 @@ internal static class SpeakerBenchmarkEvaluator
                     try
                     {
                         (SpeakerTrialResult res, SpeakerAuthMetadata meta) = options.EvalLevel == SpeakerEvaluationLevel.EndToEnd
-                            ? await VoiceBoxAssistantEndToEndRunner.RunTrialAsync(speaker, options, datasetRoot, owner, enroll.ProfilePath, trial, trialContext, cancellationToken).ConfigureAwait(false)
-                            : await VoiceBoxSpeakerVerifierRunner.RunTrialAsync(speaker, options, datasetRoot, owner, enroll.ProfilePath, trial, trialContext, cancellationToken).ConfigureAwait(false);
+                            ? await VoiceBoxAssistantEndToEndRunner.RunTrialAsync(speaker, options, datasetRoot, owner, enroll.RegistryDirectory, trial, trialContext, cancellationToken).ConfigureAwait(false)
+                            : await VoiceBoxSpeakerVerifierRunner.RunTrialAsync(speaker, options, datasetRoot, owner, enroll.RegistryDirectory, trial, trialContext, cancellationToken).ConfigureAwait(false);
                         trialResult = res;
                         capturedMetadata ??= meta;
                         if (meta.SpeakerConditionedDtdEnabled)

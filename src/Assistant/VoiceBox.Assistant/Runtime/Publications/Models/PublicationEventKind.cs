@@ -12,5 +12,7 @@ internal enum PublicationEventKind
     AssistantText,
     AssistantResponseGenerated,
     AssistantReplied,
+    ActiveUserChanged,
+    SpeakerRejected,
     Drain,
 }

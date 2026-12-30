@@ -214,9 +214,9 @@ cd src/Assistant/Demos/VoiceAssistantDemo
 dotnet run -c Release
 ```
 
-首次启动按提示注册本人声纹；完成后说“**小云小云**”唤醒，按 Q 或 Esc 退出。更换 FSMN 模型后，实际唤醒词以其 `kws_meta.json` 为准，单独修改 `WakeupWord` 只会改变 Demo 提示与助手名称。
+首次启动按提示注册声纹用户（支持多用户注册与管理）；完成后说“**小云小云**”唤醒，按 Q 或 Esc 退出。更换 FSMN 模型后，实际唤醒词以其 `kws_meta.json` 为准，单独修改 `WakeupWord` 只会改变 Demo 提示与助手名称。
 
-声纹保存在当前目录的 `tmp/owner-speaker-v4.json`。Demo 默认将送入 ASR 的音频保存到 `tmp/asr-audio/`，可在启动前设置 `$env:VOICEBOX_ASR_AUDIO_DIR = "off"` 关闭。
+多用户声纹注册表保存在当前目录的 `tmp/speakers/`（`registry.json` 与 `profiles/{userId}.speaker.v4.json`），各用户会话快照保存在 `tmp/conversations/`。Demo 默认将送入 ASR 的音频保存到 `tmp/asr-audio/`，可在启动前设置 `$env:VOICEBOX_ASR_AUDIO_DIR = "off"` 关闭。
 
 Demo 还提供以下组合，在 `Program.cs` 中切换 `Plan*.Buid(...)`：
 

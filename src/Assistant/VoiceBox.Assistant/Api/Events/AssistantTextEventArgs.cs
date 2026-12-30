@@ -1,3 +1,5 @@
+using VoiceBox.Assistant.Api.Users;
+
 namespace VoiceBox.Assistant.Api.Events;
 
 /// <summary>
@@ -12,4 +14,6 @@ public sealed class AssistantTextEventArgs : EventArgs
     /// true 表示本增量是模型思考过程; false 表示正式回答文本。
     /// </summary>
     public required bool IsThinking { get; init; }
+
+    public AssistantSpeakerInfo Speaker { get; init; } = AssistantSpeakerInfo.Default;
 }

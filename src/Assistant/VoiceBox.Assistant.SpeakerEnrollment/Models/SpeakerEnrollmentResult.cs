@@ -3,6 +3,8 @@ using VoiceBox.Assistant.Api.Configuration;
 namespace VoiceBox.Assistant.SpeakerEnrollment;
 
 public sealed record SpeakerEnrollmentResult(
+    string UserId,
+    string DisplayName,
     string ProfilePath,
     string VariantId,
     string FrontendFingerprint,
@@ -18,4 +20,8 @@ public sealed record SpeakerEnrollmentResult(
     double WithinSpeakerSpread,
     VoiceAssistantSpeakerThresholds Threshold,
     int WakeupPhrasePrototypeCount = 0,
-    int WakeupPhraseSegmentsRetained = 0);
+    int WakeupPhraseSegmentsRetained = 0,
+    IReadOnlyList<SpeakerCollisionWarning>? CollisionWarnings = null)
+{
+    public IReadOnlyList<SpeakerCollisionWarning> CollisionWarnings { get; init; } = CollisionWarnings ?? Array.Empty<SpeakerCollisionWarning>();
+}

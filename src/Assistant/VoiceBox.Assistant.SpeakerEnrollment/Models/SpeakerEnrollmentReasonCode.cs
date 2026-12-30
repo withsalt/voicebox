@@ -20,4 +20,5 @@ public enum SpeakerEnrollmentReasonCode
     ConfirmationFailed,
     NoSpeechDetected,
     TooNoisy,
+    SpeakerCollisionWithExistingUser,
 }

@@ -1,5 +1,6 @@
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Modules.Playback.Models;
+using VoiceBox.Core.Services.TTSService.Models;
 
 namespace VoiceBox.Assistant.Modules.Playback.Buffering;
 
@@ -44,7 +45,8 @@ internal sealed class BoundedPlaybackQueue : IDisposable
         IAsyncEnumerable<SpeakableTextDelta> text,
         CancellationToken callerCancellation,
         CancellationToken runCancellation,
-        SpeechPlaybackQueuePosition queuePosition)
+        SpeechPlaybackQueuePosition queuePosition,
+        TtsSynthesisOptions? ttsOptions = null)
     {
         SpeechPlaybackRequest request;
         lock (_lock)
@@ -55,7 +57,8 @@ internal sealed class BoundedPlaybackQueue : IDisposable
             if (ownerTurnId is > 0 && !_admittedTurnIds.Add(ownerTurnId.Value))
                 throw new InvalidOperationException($"Playback operation for turn '{ownerTurnId.Value}' is already queued or active.");
 
-            request = new SpeechPlaybackRequest(Interlocked.Increment(ref _nextRequestId), ownerTurnId, text, callerCancellation, runCancellation);
+            request = new SpeechPlaybackRequest(
+                Interlocked.Increment(ref _nextRequestId), ownerTurnId, text, callerCancellation, runCancellation, ttsOptions);
         }
 
         bool slotReserved = false;

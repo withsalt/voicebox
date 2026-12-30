@@ -4,6 +4,7 @@ using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Runtime.Users;
 
 namespace VoiceBox.Assistant.Composition.Wiring.Models;
 
@@ -19,4 +20,5 @@ internal sealed class VoiceAssistantCompositionServices
     public required SpeechBoundaryIngress SpeechBoundary { get; init; }
     public WakeupSessionGate? Wakeup { get; init; }
     public required SpeechPlaybackCoordinator SpeechPlayback { get; init; }
+    public required UserSlotManager UserSlots { get; init; }
 }

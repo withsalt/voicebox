@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Api.Users;
+using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Kernel;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
@@ -16,14 +18,18 @@ using VoiceBox.Core.Models.Buffering;
 namespace VoiceBox.Assistant.Runtime.Control.Engine;
 
 /// <summary>
-/// Owns speech boundary handling, single-talk speaker gating, ASR session lifecycle,
+/// Owns speech boundary handling, single-talk 1:N speaker gating, ASR session lifecycle,
 /// playback barge-in utterance filtering (5-line filler/echo filter), and EO-14 migrated
 /// ASR-start-failure wake-word recovery.
 /// </summary>
 internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine engine, BargeInTurnFlow bargeIn, ResponseTurnFlow response)
 {
     private bool _skipSingleTalkForWakeupReplay;
+    private string? _wakeupReplayUserId;
     private TurnAuthorizationStatus? _candidateSingleTalkAuthorization;
+    private string? _candidateSingleTalkUserId;
+    private SpeakerVerificationStatus _candidateDeniedStatus = SpeakerVerificationStatus.Unavailable;
+    private SpeakerVerificationReason _candidateDeniedReason = SpeakerVerificationReason.None;
     private ParkedRecognition? _parkedSingleTalk;
     private long _currentAdmissionEpoch;
     private long _currentUtteranceId;
@@ -32,12 +38,21 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
     {
         _parkedSingleTalk = null;
         _skipSingleTalkForWakeupReplay = false;
+        _wakeupReplayUserId = null;
         _candidateSingleTalkAuthorization = null;
+        _candidateSingleTalkUserId = null;
+        _candidateDeniedStatus = SpeakerVerificationStatus.Unavailable;
+        _candidateDeniedReason = SpeakerVerificationReason.None;
         _currentAdmissionEpoch = 0;
         _currentUtteranceId = 0;
     }
 
-    public ControlVerdict HandleSpeechStarted(bool endpointObservationApplied, long admissionEpoch, bool wakeupReplayAuthorized, long utteranceId)
+    public ControlVerdict HandleSpeechStarted(
+        bool endpointObservationApplied,
+        long admissionEpoch,
+        bool wakeupReplayAuthorized,
+        long utteranceId,
+        string? wakeupReplayUserId = null)
     {
         if (!deps.SpeechIngress.IsCurrentAdmissionEpoch(admissionEpoch))
         {
@@ -47,7 +62,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
         _currentAdmissionEpoch = admissionEpoch;
         _currentUtteranceId = utteranceId;
-        HandleSpeechStartedCore(endpointObservationApplied, wakeupReplayAuthorized, admissionEpoch, utteranceId);
+        HandleSpeechStartedCore(endpointObservationApplied, wakeupReplayAuthorized, wakeupReplayUserId, admissionEpoch, utteranceId);
         deps.SpeechIngress.SettlePendingSpeechStart(utteranceId);
         DrainSpeechIngressAudio(utteranceId);
         return new ControlVerdict(Accepted: true, StateChanged: false);
@@ -85,7 +100,11 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
     public void ClearCandidateAuthorizationState()
     {
         _candidateSingleTalkAuthorization = null;
+        _candidateSingleTalkUserId = null;
+        _candidateDeniedStatus = SpeakerVerificationStatus.Unavailable;
+        _candidateDeniedReason = SpeakerVerificationReason.None;
         _skipSingleTalkForWakeupReplay = false;
+        _wakeupReplayUserId = null;
     }
 
     public ControlVerdict HandleCaptureDiscontinuity()
@@ -145,20 +164,33 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
         if (verdict.Purpose == SpeakerVerificationPurpose.SingleTalk)
         {
-            bool stateChanged = ApplySingleTalkVerdict(verdict.Status, verdict.VerificationStatus, resetGate: false);
+            bool stateChanged = ApplySingleTalkVerdict(verdict.Status, verdict.VerificationStatus, verdict.MatchedUserId, verdict.Reason, resetGate: false);
             return new ControlVerdict(Accepted: true, StateChanged: stateChanged);
         }
 
         SpeakingDecision decision = deps.Candidates.ResolveSpeakerGate(verdict.Status, engine.CurrentState.NextTurnOrdinal);
         if (decision.Kind == SpeakingDecisionKind.RejectedBySpeaker)
         {
-            deps.Logger.LogDebug("barge-in 候选未通过本人说话人验证，保持当前回复: state={State}, samples={Samples}.", decision.OldState, decision.CandidateSamples);
+            deps.Logger.LogDebug("barge-in 候选未通过说话人验证，保持当前回复: state={State}, samples={Samples}.", decision.OldState, decision.CandidateSamples);
+            engine.PublishSpeakerRejected(SpeakerRejectionStage.BargeIn, verdict.VerificationStatus, verdict.Reason);
             return ControlVerdict.Rejected;
         }
 
         if (decision.Kind == SpeakingDecisionKind.ConfirmedBargeIn && decision.OldState == AssistantState.Thinking)
         {
-            RecognitionSession? session = bargeIn.HandleThinkingBargeIn(decision);
+            string? bargeInUserId = deps.IdentityRequired ? verdict.MatchedUserId : deps.UserSlots.DefaultUserId;
+            if (deps.IdentityRequired && !deps.UserSlots.ContainsUser(bargeInUserId))
+            {
+                engine.PublishSpeakerRejected(SpeakerRejectionStage.BargeIn, SpeakerVerificationStatus.Unavailable, SpeakerVerificationReason.NotReady);
+                return ControlVerdict.Rejected;
+            }
+            if (deps.IdentityRequired && !IsContinuousConversationUserAllowed(engine.CurrentState, bargeInUserId))
+            {
+                engine.PublishSpeakerRejected(SpeakerRejectionStage.BargeIn, SpeakerVerificationStatus.Mismatch, SpeakerVerificationReason.MajorityMismatch);
+                return ControlVerdict.Rejected;
+            }
+            TurnUserAuthSource authSource = deps.IdentityRequired ? TurnUserAuthSource.BargeInVoiceprint : TurnUserAuthSource.DefaultSlot;
+            RecognitionSession? session = bargeIn.HandleThinkingBargeIn(decision, bargeInUserId, authSource);
             if (session is not null)
             {
                 if (verdict.PendingSpeechEnd is { } duration)
@@ -286,8 +318,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
         deps.Candidates.Clear();
         deps.SpeakerGate.Reset();
-        _candidateSingleTalkAuthorization = null;
-        _skipSingleTalkForWakeupReplay = false;
+        ClearCandidateAuthorizationState();
 
         if (wasActive)
             engine.CompleteTurnAndPublishIdle(turnId, previousState, endConversationRequested: false, wasActiveTurn: true);
@@ -295,7 +326,12 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         return new ControlVerdict(Accepted: true, StateChanged: stateChanged);
     }
 
-    private void HandleSpeechStartedCore(bool endpointObservationApplied, bool wakeupReplayAuthorized, long admissionEpoch, long utteranceId)
+    private void HandleSpeechStartedCore(
+        bool endpointObservationApplied,
+        bool wakeupReplayAuthorized,
+        string? wakeupReplayUserId,
+        long admissionEpoch,
+        long utteranceId)
     {
         if (endpointObservationApplied || deps.NearEnd?.HasActiveCapture == true)
             return;
@@ -307,16 +343,21 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             return;
 
         ClearCandidateAuthorizationState();
+        string? resolvedWakeupUser = wakeupReplayAuthorized
+            ? (deps.IdentityRequired ? wakeupReplayUserId : deps.UserSlots.DefaultUserId)
+            : null;
+        bool effectiveWakeupReplayAuthorized = wakeupReplayAuthorized && (!deps.IdentityRequired || deps.UserSlots.ContainsUser(resolvedWakeupUser));
 
         SpeechStartedDecision decision = deps.Candidates.ObserveSpeechStarted(deps.NearEnd is not null, state.NextTurnOrdinal);
         switch (decision.Kind)
         {
             case SpeechStartedDecisionKind.ListeningCandidate:
-                if (wakeupReplayAuthorized)
+                if (effectiveWakeupReplayAuthorized)
                 {
                     _skipSingleTalkForWakeupReplay = true;
+                    _wakeupReplayUserId = resolvedWakeupUser;
                     if (deps.Logger.IsEnabled(LogLevel.Debug))
-                        deps.Logger.LogDebug("初次唤醒回放已通过 Wakeup 声纹认证，跳过 SingleTalk 身份复核: turnId={TurnId}。", decision.TurnId);
+                        deps.Logger.LogDebug("唤醒回放已通过 Wakeup 声纹认证，跳过 SingleTalk 身份复核: turnId={TurnId}, user={UserId}。", decision.TurnId, resolvedWakeupUser);
                 }
                 else
                 {
@@ -333,11 +374,51 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
             case SpeechStartedDecisionKind.StartListening:
                 TurnAuthorizationStatus startAuth = decision.OldState == AssistantState.Idle
-                    ? EnsureSingleTalkCandidate(wakeupReplayAuthorized)
+                    ? EnsureSingleTalkCandidate(effectiveWakeupReplayAuthorized)
                     : TurnAuthorizationStatus.NotRequired;
+                string? activeUserId;
+                TurnUserAuthSource authSource;
+                if (startAuth == TurnAuthorizationStatus.PendingSpeaker)
+                {
+                    activeUserId = null;
+                    authSource = TurnUserAuthSource.None;
+                }
+                else if (effectiveWakeupReplayAuthorized)
+                {
+                    activeUserId = resolvedWakeupUser;
+                    authSource = deps.IdentityRequired ? TurnUserAuthSource.WakeupVoiceprint : TurnUserAuthSource.DefaultSlot;
+                }
+                else
+                {
+                    activeUserId = ResolveNonSingleTalkUserId();
+                    if (deps.IdentityRequired && !deps.UserSlots.ContainsUser(activeUserId))
+                    {
+                        deps.Candidates.Clear();
+                        deps.SpeakerGate.Reset();
+                        engine.PublishSpeakerRejected(
+                            SpeakerRejectionStage.SingleTalk,
+                            SpeakerVerificationStatus.Unavailable,
+                            SpeakerVerificationReason.NotReady);
+                        return;
+                    }
+                    authSource = deps.IdentityRequired ? TurnUserAuthSource.SingleTalkVoiceprint : TurnUserAuthSource.DefaultSlot;
+                }
                 if (deps.Logger.IsEnabled(LogLevel.Debug))
-                    deps.Logger.LogDebug("VAD 监听到用户说话: turnId={TurnId}, 直接进入 Listening 并启动 ASR。", decision.TurnId);
-                StartListeningTurn(decision.TurnId, startAuth, clearCandidates: true, AudioSegment.Empty, admissionEpoch, utteranceId);
+                {
+                    deps.Logger.LogDebug(
+                        "VAD 监听到用户说话: turnId={TurnId}, user={UserId}, 直接进入 Listening 并启动 ASR。",
+                        decision.TurnId,
+                        activeUserId ?? "pending");
+                }
+                StartListeningTurn(
+                    decision.TurnId,
+                    startAuth,
+                    activeUserId,
+                    authSource,
+                    clearCandidates: true,
+                    AudioSegment.Empty,
+                    admissionEpoch,
+                    utteranceId);
                 return;
         }
     }
@@ -356,16 +437,17 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             return;
 
         BargeInSpeakerGateStatus speakerStatus = deps.SpeakerGate.Evaluate(in segment);
+        string? gateMatchedUserId = deps.SpeakerGate.LastMatchedUserId;
+        SpeakerVerificationStatus gateDeniedStatus = deps.SpeakerGate.LastDeniedStatus;
+        SpeakerVerificationReason gateDeniedReason = deps.SpeakerGate.LastDeniedReason;
         bool singleTalkVerdictReady = false;
         BargeInSpeakerGateStatus singleTalkStatus = BargeInSpeakerGateStatus.Pending;
-        SpeakerVerificationStatus singleTalkDeniedStatus = SpeakerVerificationStatus.Unavailable;
         if (deps.SpeakerGate.ActivePurpose == SpeakerVerificationPurpose.SingleTalk)
         {
             if (speakerStatus != BargeInSpeakerGateStatus.Pending)
             {
                 singleTalkVerdictReady = true;
                 singleTalkStatus = speakerStatus;
-                singleTalkDeniedStatus = deps.SpeakerGate.LastDeniedStatus;
             }
             speakerStatus = BargeInSpeakerGateStatus.Match;
         }
@@ -376,35 +458,116 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             switch (decision.Kind)
             {
                 case SpeakingDecisionKind.RejectedBySpeaker:
-                    _candidateSingleTalkAuthorization = null;
+                    ClearCandidateAuthorizationState();
                     deps.SpeakerGate.Reset();
+                    engine.PublishSpeakerRejected(SpeakerRejectionStage.BargeIn, gateDeniedStatus, gateDeniedReason);
                     return;
 
                 case SpeakingDecisionKind.ConfirmedListening:
                     TurnAuthorizationStatus? preResolved = _candidateSingleTalkAuthorization;
-                    _candidateSingleTalkAuthorization = null;
+                    string? preResolvedUserId = _candidateSingleTalkUserId;
+                    SpeakerVerificationStatus deniedStatus = _candidateDeniedStatus;
+                    SpeakerVerificationReason deniedReason = _candidateDeniedReason;
+                    bool wakeupReplay = _skipSingleTalkForWakeupReplay;
+                    string? wakeupUserId = _wakeupReplayUserId;
+                    ClearCandidateAuthorizationState();
+
                     if (singleTalkVerdictReady)
                     {
-                        preResolved = MapSingleTalkStatus(singleTalkStatus, singleTalkDeniedStatus);
+                        preResolved = MapSingleTalkStatus(singleTalkStatus, gateDeniedStatus);
+                        preResolvedUserId = singleTalkStatus == BargeInSpeakerGateStatus.Match ? gateMatchedUserId : null;
+                        deniedStatus = gateDeniedStatus;
+                        deniedReason = gateDeniedReason;
                         deps.SpeakerGate.Reset();
+                    }
+
+                    if (preResolved == TurnAuthorizationStatus.Authorized
+                        && !IsContinuousConversationUserAllowed(state, preResolvedUserId))
+                    {
+                        preResolved = TurnAuthorizationStatus.DeniedMismatch;
+                        preResolvedUserId = null;
+                        deniedStatus = SpeakerVerificationStatus.Mismatch;
+                        deniedReason = SpeakerVerificationReason.MajorityMismatch;
                     }
 
                     if (preResolved is TurnAuthorizationStatus.DeniedMismatch or TurnAuthorizationStatus.DeniedInsufficientEvidence or TurnAuthorizationStatus.DeniedUnavailable)
                     {
                         deps.Candidates.Clear();
                         deps.SpeakerGate.Reset();
+                        engine.PublishSpeakerRejected(SpeakerRejectionStage.SingleTalk, deniedStatus, deniedReason);
                         return;
                     }
 
                     AudioSegment initialSegment = deps.Candidates.TakePendingSegmentAndClear();
-                    TurnAuthorizationStatus startAuth = preResolved ?? EnsureSingleTalkCandidate(wakeupReplayAuthorized: false);
-                    StartListeningTurn(decision.TurnId, startAuth, clearCandidates: false, initialSegment, _currentAdmissionEpoch, _currentUtteranceId);
+                    TurnAuthorizationStatus startAuth = preResolved ?? EnsureSingleTalkCandidate(wakeupReplay);
+                    string? activeUserId;
+                    TurnUserAuthSource authSource;
+                    if (startAuth == TurnAuthorizationStatus.PendingSpeaker)
+                    {
+                        activeUserId = null;
+                        authSource = TurnUserAuthSource.None;
+                    }
+                    else if (!deps.IdentityRequired)
+                    {
+                        activeUserId = deps.UserSlots.DefaultUserId;
+                        authSource = TurnUserAuthSource.DefaultSlot;
+                    }
+                    else if (preResolved == TurnAuthorizationStatus.Authorized)
+                    {
+                        activeUserId = preResolvedUserId;
+                        authSource = TurnUserAuthSource.SingleTalkVoiceprint;
+                    }
+                    else if (wakeupReplay && deps.UserSlots.ContainsUser(wakeupUserId))
+                    {
+                        activeUserId = wakeupUserId;
+                        authSource = TurnUserAuthSource.WakeupVoiceprint;
+                    }
+                    else
+                    {
+                        activeUserId = ResolveNonSingleTalkUserId();
+                        if (!deps.UserSlots.ContainsUser(activeUserId))
+                        {
+                            deps.Candidates.Clear();
+                            deps.SpeakerGate.Reset();
+                            engine.PublishSpeakerRejected(
+                                SpeakerRejectionStage.SingleTalk,
+                                SpeakerVerificationStatus.Unavailable,
+                                SpeakerVerificationReason.NotReady);
+                            return;
+                        }
+                        authSource = TurnUserAuthSource.SingleTalkVoiceprint;
+                    }
+
+                    StartListeningTurn(
+                        decision.TurnId,
+                        startAuth,
+                        activeUserId,
+                        authSource,
+                        clearCandidates: false,
+                        initialSegment,
+                        _currentAdmissionEpoch,
+                        _currentUtteranceId);
                     return;
 
                 case SpeakingDecisionKind.ConfirmedBargeIn when decision.OldState == AssistantState.Thinking:
-                    _candidateSingleTalkAuthorization = null;
+                    ClearCandidateAuthorizationState();
                     deps.SpeakerGate.Reset();
-                    if (bargeIn.HandleThinkingBargeIn(decision) is { } bargeInSession)
+                    string? bargeInUserId = deps.IdentityRequired ? gateMatchedUserId : deps.UserSlots.DefaultUserId;
+                    if (deps.IdentityRequired && !deps.UserSlots.ContainsUser(bargeInUserId))
+                    {
+                        engine.PublishSpeakerRejected(
+                            SpeakerRejectionStage.BargeIn,
+                            SpeakerVerificationStatus.Unavailable,
+                            SpeakerVerificationReason.NotReady);
+                        return;
+                    }
+                    if (deps.IdentityRequired && !IsContinuousConversationUserAllowed(state, bargeInUserId))
+                    {
+                        engine.PublishSpeakerRejected(SpeakerRejectionStage.BargeIn, SpeakerVerificationStatus.Mismatch, SpeakerVerificationReason.MajorityMismatch);
+                        return;
+                    }
+                    TurnUserAuthSource bargeInAuth = deps.IdentityRequired ? TurnUserAuthSource.BargeInVoiceprint : TurnUserAuthSource.DefaultSlot;
+                    if (bargeIn.HandleThinkingBargeIn(decision, bargeInUserId, bargeInAuth) is { } bargeInSession)
                         _ = deps.SpeechIngress.AttachDirectSession(bargeInSession, _currentAdmissionEpoch, _currentUtteranceId);
                     return;
             }
@@ -422,20 +585,22 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         {
             if (engine.CurrentState.ConversationState == AssistantState.Idle && deps.Candidates.IsCandidateActive)
             {
-                _candidateSingleTalkAuthorization = MapSingleTalkStatus(singleTalkStatus, singleTalkDeniedStatus);
+                _candidateSingleTalkAuthorization = MapSingleTalkStatus(singleTalkStatus, gateDeniedStatus);
+                _candidateSingleTalkUserId = singleTalkStatus == BargeInSpeakerGateStatus.Match ? gateMatchedUserId : null;
+                _candidateDeniedStatus = gateDeniedStatus;
+                _candidateDeniedReason = gateDeniedReason;
                 deps.SpeakerGate.Reset();
             }
             else
             {
-                _ = ApplySingleTalkVerdict(singleTalkStatus, singleTalkDeniedStatus, resetGate: true);
+                _ = ApplySingleTalkVerdict(singleTalkStatus, gateDeniedStatus, gateMatchedUserId, gateDeniedReason, resetGate: true);
             }
         }
     }
 
     private void HandleSpeechEndedEntry(TimeSpan duration, bool endpointObservationApplied)
     {
-        _skipSingleTalkForWakeupReplay = false;
-        _candidateSingleTalkAuthorization = null;
+        ClearCandidateAuthorizationState();
         if (endpointObservationApplied)
         {
             deps.SpeakerGate.Reset();
@@ -561,22 +726,38 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
     private void StartListeningTurn(
         long turnId,
         TurnAuthorizationStatus authorization,
+        string? activeUserId,
+        TurnUserAuthSource authSource,
         bool clearCandidates,
         AudioSegment initialSegment,
         long admissionEpoch,
         long utteranceId)
     {
-        if (!TurnStateMachine.TryStartListening(engine.CurrentState, turnId, authorization, out TurnState listening))
+        TurnState previous = engine.CurrentState;
+        if (!TurnStateMachine.TryStartListening(previous, turnId, authorization, out TurnState listening, activeUserId, authSource))
             return;
 
         bool speakerResolved = authorization != TurnAuthorizationStatus.PendingSpeaker;
         deps.Slots.BeginTurn(turnId);
-        _ = engine.CommitStateAndPublish(listening, notifyWakeupActivity: speakerResolved);
+        if (activeUserId is not null)
+        {
+            ActiveUserChangeReason reason = authSource switch
+            {
+                TurnUserAuthSource.WakeupVoiceprint => ActiveUserChangeReason.Wakeup,
+                TurnUserAuthSource.SingleTalkVoiceprint => ActiveUserChangeReason.SingleTalk,
+                _ => ActiveUserChangeReason.Initialized,
+            };
+            _ = engine.CommitStateWithUserChangeAndPublish(listening, reason, notifyWakeupActivity: speakerResolved);
+        }
+        else
+        {
+            _ = engine.CommitStateAndPublish(listening, notifyWakeupActivity: speakerResolved);
+        }
         if (clearCandidates)
         {
             deps.Gate.Open();
             deps.Candidates.Clear();
-            _skipSingleTalkForWakeupReplay = false;
+            ClearCandidateAuthorizationState();
         }
 
         RecognitionSession? session = engine.StartRecognitionTurn(turnId, initialSegment);
@@ -587,44 +768,87 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
     private ControlVerdict CommitRecognizedTurn(long turnId, string text, TimeSpan speechDuration)
     {
         TurnState previous = engine.CurrentState;
+        string? userId = deps.IdentityRequired ? previous.ActiveUserId : (previous.ActiveUserId ?? deps.UserSlots.DefaultUserId);
+        if (deps.IdentityRequired && !deps.UserSlots.ContainsUser(userId))
+        {
+            engine.PublishSpeakerRejected(SpeakerRejectionStage.SingleTalk, SpeakerVerificationStatus.Unavailable, SpeakerVerificationReason.NotReady);
+            CompleteTurnWithoutResponse(turnId);
+            return new ControlVerdict(Accepted: true, StateChanged: true);
+        }
+
+        string effectiveUserId = userId ?? deps.UserSlots.DefaultUserId;
+        ConversationTurnTriggerKind triggerKind =
+            previous.IsPlaybackBargeIn || previous.AuthSource is TurnUserAuthSource.BargeInFastDtd or TurnUserAuthSource.BargeInVoiceprint
+                ? ConversationTurnTriggerKind.BargeIn
+                : previous.AuthSource == TurnUserAuthSource.WakeupVoiceprint
+                    ? ConversationTurnTriggerKind.Wakeup
+                    : ConversationTurnTriggerKind.Normal;
+
         if (!TurnStateMachine.TryRecognitionCompleted(previous, turnId, out TurnState thinking))
             return ControlVerdict.Rejected;
 
         engine.CommitStateOnly(thinking);
         // EO-03 & EO-06: UserSpoke strictly precedes StateChanged(Recognizing/Listening -> Thinking).
-        PublishUserSpoke(text, speechDuration);
+        PublishUserSpoke(effectiveUserId, text, speechDuration);
         deps.Events.PublishStateChanged(previous.ConversationState, AssistantState.Thinking);
-        response.StartResponse(turnId, text);
+        response.StartResponse(turnId, effectiveUserId, text, triggerKind);
         return new ControlVerdict(Accepted: true, StateChanged: true);
     }
 
-    private void PublishUserSpoke(string text, TimeSpan speechDuration)
+    private string? ResolveNonSingleTalkUserId()
+    {
+        if (!deps.IdentityRequired)
+            return deps.UserSlots.DefaultUserId;
+        // Benchmark speaker-purpose overrides may disable SingleTalk for synthetic bootstrap turns
+        // when exactly one enrolled speaker exists; never fall back to the nonexistent "default" slot.
+        if (!deps.SpeakerGate.IsSingleTalkEffective && deps.UserSlots.RegisteredUsers.Count == 1)
+            return deps.UserSlots.RegisteredUsers[0].UserId;
+        return null;
+    }
+
+    private void PublishUserSpoke(string userId, string text, TimeSpan speechDuration)
     {
         deps.Events.PublishUserSpoke(new UserSpokeEventArgs
         {
             Text = text,
             SpeechDuration = speechDuration,
+            Speaker = deps.UserSlots.ResolveSpeakerInfo(userId),
         });
     }
 
-    private bool ApplySingleTalkVerdict(BargeInSpeakerGateStatus status, SpeakerVerificationStatus verificationStatus, bool resetGate)
+    private bool ApplySingleTalkVerdict(
+        BargeInSpeakerGateStatus status,
+        SpeakerVerificationStatus verificationStatus,
+        string? matchedUserId,
+        SpeakerVerificationReason reason,
+        bool resetGate)
     {
         if (status == BargeInSpeakerGateStatus.Pending)
             return false;
 
         TurnState current = engine.CurrentState;
         TurnAuthorizationStatus resolved = MapSingleTalkStatus(status, verificationStatus);
+        if (resolved == TurnAuthorizationStatus.Authorized && !IsContinuousConversationUserAllowed(current, matchedUserId))
+        {
+            resolved = TurnAuthorizationStatus.DeniedMismatch;
+            verificationStatus = SpeakerVerificationStatus.Mismatch;
+            reason = SpeakerVerificationReason.MajorityMismatch;
+            matchedUserId = null;
+        }
 
         if (resetGate)
             deps.SpeakerGate.Reset();
 
-        if (!TurnStateMachine.TryResolveSingleTalkAuthorization(current, current.TurnId, resolved, out TurnState next))
+        if (!TurnStateMachine.TryResolveSingleTalkAuthorization(current, current.TurnId, resolved, out TurnState next, matchedUserId))
             return false;
 
         engine.CommitStateOnly(next, notifyWakeupActivity: resolved == TurnAuthorizationStatus.Authorized);
 
         if (resolved == TurnAuthorizationStatus.Authorized)
         {
+            // EO-23: ActiveUserChanged strictly precedes UserSpeaking / UserSpoke for the newly identified speaker.
+            engine.PublishActiveUserChangedIfNeeded(current.SessionFocusUserId, next.SessionFocusUserId, ActiveUserChangeReason.SingleTalk);
+
             if (next.ConversationState is (AssistantState.Listening or AssistantState.Recognizing) &&
                 deps.Recognition.GetActiveSession(current.TurnId) is { IsClosing: false } activeSession)
             {
@@ -645,6 +869,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         if (_parkedSingleTalk is { } deniedParked && deniedParked.TurnId == current.TurnId)
             _parkedSingleTalk = null;
 
+        engine.PublishSpeakerRejected(SpeakerRejectionStage.SingleTalk, verificationStatus, reason);
+
         deps.SpeechIngress.ClearDirectSession(current.TurnId);
         string? abandonedAsr = deps.Recognition.AbandonTurn(current.TurnId);
         if (abandonedAsr is not null)
@@ -659,6 +885,23 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         }
 
         return stateChanged;
+    }
+
+    private bool IsContinuousConversationUserAllowed(TurnState state, string? candidateUserId)
+    {
+        if (!deps.IdentityRequired)
+            return true;
+        if (!deps.UserSlots.ContainsUser(candidateUserId))
+            return false;
+        if (deps.Options.Users.AllowContinuousConversationUserSwitch)
+            return true;
+        if (state.WakeMode == AssistantWakeMode.ContinuousConversation
+            && !string.IsNullOrEmpty(state.SessionFocusUserId)
+            && !string.Equals(state.SessionFocusUserId, candidateUserId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        return true;
     }
 
     private static TurnAuthorizationStatus MapSingleTalkStatus(BargeInSpeakerGateStatus status, SpeakerVerificationStatus verificationStatus)

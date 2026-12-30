@@ -44,16 +44,16 @@ namespace VoiceAssistantDemo
                 $"  [TTS] 已加载, 输出 {tts.OutputSampleRate}Hz/{tts.OutputChannels}ch, 使用音色: {ttsVoiceName}",
                 $"  [TTS] 可选音色: {string.Join(", ", availableVoices.Select(v => v.Name))}");
 
-            // 注册并启用唤醒、播放期打断与单讲的在线本人确认（全链路 AS-Norm Z-score）。
+            // 注册并启用唤醒、播放期打断与单讲的在线多用户声纹确认（全链路 AS-Norm Z-score）。
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
-                ProfilePath = Path.Combine("tmp", "owner-speaker-v4.json"),
+                RegistryDirectory = Path.Combine("tmp", "speakers"),
                 MinimumSpeechMs = 500,
             };
             {
                 using var calibrationStimulus = new TtsCalibrationStimulusPlayer(services.Audio, tts, ttsVoiceName, AudioDefaults.TtsSpeed);
 
-                // 注册使用与在线验证相同的 identity tap 和前端指纹，包含受控双讲校准。
+                // 注册使用与在线验证相同的 identity tap 和前端指纹，包含受控双讲校准与跨用户碰撞检测。
                 var enrollment = new SpeakerEnrollmentCoordinator(
                     services.Audio,
                     services.Vad,
@@ -79,21 +79,29 @@ namespace VoiceAssistantDemo
                     AudioDefaults.ChannelCount,
                     loggerFactory.CreateLogger<RecognitionAudioRecordingService>());
 
-            // 语音助手自己的会话配置: 朗读/ASR 纠错等语音策略属于 Demo 的业务提示词, 不注入通用会话。
-            await using IConversationSession conversation = new ConversationBuilder(services.Llm)
-                .UseLoggerFactory(loggerFactory)
-                .UseOptions(o =>
+            // 多用户隔离会话工厂：每个已认证用户槽按需创建独立会话、自动注入安全的用户身份提示卡，
+            // 并通过按 userId 隔离的本地快照存储持久化各自历史；无状态工具以 borrowed(owned:false) 共享。
+            var dateTimeTool = new CurrentDateTimeTool();
+            var weatherTool = new CurrentWeatherTool();
+            var snapshotStore = new FileConversationSnapshotStore(Path.Combine("tmp", "conversations"));
+            IConversationSessionFactory conversationFactory = new UserConversationSessionFactory(
+                services.Llm,
+                (_, conv) =>
                 {
-                    o.SystemPrompt = AudioDefaults.DefaultAssistantPrompt;
-                    o.MaxHistoryTurns = 20;
-                    o.EnableThinking = AudioDefaults.IsEnableThinking;
-                })
-                .UseTools(tools =>
-                {
-                    tools.AddTool(new CurrentDateTimeTool());
-                    tools.AddTool(new CurrentWeatherTool());
-                })
-                .Build();
+                    conv.UseOptions(o =>
+                    {
+                        o.SystemPrompt = AudioDefaults.DefaultAssistantPrompt;
+                        o.MaxHistoryTurns = 20;
+                        o.EnableThinking = AudioDefaults.IsEnableThinking;
+                    });
+                    conv.UseTools(tools =>
+                    {
+                        tools.AddTool(dateTimeTool, owned: false);
+                        tools.AddTool(weatherTool, owned: false);
+                    });
+                },
+                snapshotStore,
+                loggerFactory);
 
             VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
                 .UseLoggerFactory(loggerFactory)
@@ -118,7 +126,7 @@ namespace VoiceAssistantDemo
                 .UseVad(services.Vad)
                 .UseAsr(asrRecording ?? services.Asr)
                 .UseTts(services.Tts)
-                .UseConversation(conversation)
+                .UseConversationFactory(conversationFactory)
                 .AddWakeup(services.Wakeup)
                 .AddSpeakerVerification(services.Speaker)
                 .AddBargeIn(new WebRtcAec3DelayEstimatorFactory())

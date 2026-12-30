@@ -1,3 +1,5 @@
+using VoiceBox.Assistant.Api.Users;
+
 namespace VoiceBox.Assistant.Api.Events;
 
 /// <summary>
@@ -7,4 +9,5 @@ public sealed class AssistantReplyEventArgs : EventArgs
 {
     public required string Text { get; init; }
     public required TimeSpan Elapsed { get; init; }
+    public AssistantSpeakerInfo Speaker { get; init; } = AssistantSpeakerInfo.Default;
 }

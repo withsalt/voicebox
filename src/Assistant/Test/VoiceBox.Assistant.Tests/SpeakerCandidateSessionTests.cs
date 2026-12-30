@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
@@ -325,6 +326,12 @@ public sealed class SpeakerCandidateSessionTests
         public int EvaluateCallCount => Volatile.Read(ref _evaluateCallCount);
         public SpeakerCaptureDescriptor Descriptor { get; }
         public SpeakerDecisionPolicy Policy { get; }
+        public IReadOnlyList<AssistantUserProfile> EnrolledUsers { get; } = [new AssistantUserProfile("owner", "Owner")];
+        public bool TryGetConditioningEmbedding(string userId, out ReadOnlyMemory<float> embedding)
+        {
+            embedding = ReadOnlyMemory<float>.Empty;
+            return false;
+        }
 
         public Task? EvidenceChanged
         {

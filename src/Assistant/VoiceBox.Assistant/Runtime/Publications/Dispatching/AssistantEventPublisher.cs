@@ -2,6 +2,8 @@ using Microsoft.Extensions.Logging;
 using System.Threading.Channels;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Api.Users;
+using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
@@ -20,6 +22,7 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     private readonly ITurnStateView _turnState;
     private readonly ILogger _logger;
     private readonly ControlMailbox? _faults;
+    private readonly Func<string?, AssistantSpeakerInfo>? _speakerResolver;
     private readonly Channel<PublicationEvent> _channel = Channel.CreateUnbounded<PublicationEvent>(new UnboundedChannelOptions
     {
         SingleReader = true,
@@ -35,12 +38,19 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     private int _faulted;
     private int _dispatchThreadId;
 
-    public AssistantEventPublisher(object sender, ITurnStateView turnState, ILogger logger, ControlMailbox? faults = null, bool startWorker = false)
+    public AssistantEventPublisher(
+        object sender,
+        ITurnStateView turnState,
+        ILogger logger,
+        ControlMailbox? faults = null,
+        bool startWorker = false,
+        Func<string?, AssistantSpeakerInfo>? speakerResolver = null)
     {
         _sender = sender ?? throw new ArgumentNullException(nameof(sender));
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _faults = faults;
+        _speakerResolver = speakerResolver;
         if (startWorker)
             Start();
     }
@@ -55,6 +65,8 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     public event EventHandler<AssistantTextEventArgs>? AssistantText;
     public event EventHandler<AssistantResponseGeneratedEventArgs>? AssistantResponseGenerated;
     public event EventHandler<AssistantReplyEventArgs>? AssistantReplied;
+    public event EventHandler<ActiveUserChangedEventArgs>? ActiveUserChanged;
+    public event EventHandler<SpeakerRejectedEventArgs>? SpeakerRejected;
 
     public bool IsStarted
     {
@@ -112,7 +124,38 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
     public void PublishAssistantReplied(AssistantReplyEventArgs args)
         => Enqueue(new PublicationEvent(PublicationEventKind.AssistantReplied, args ?? throw new ArgumentNullException(nameof(args))));
 
-    public bool AllowsPublish(long turnId) => _turnState.Snapshot.AllowsSpeakingPreview(turnId);
+    public void PublishActiveUserChanged(ActiveUserChangedEventArgs args)
+        => Enqueue(new PublicationEvent(PublicationEventKind.ActiveUserChanged, args ?? throw new ArgumentNullException(nameof(args))));
+
+    public void PublishSpeakerRejected(SpeakerRejectedEventArgs args)
+        => Enqueue(new PublicationEvent(PublicationEventKind.SpeakerRejected, args ?? throw new ArgumentNullException(nameof(args))));
+
+    /// <summary>
+    /// Atomically verifies preview eligibility and resolves the turn's speaker from a SINGLE
+    /// <see cref="TurnState"/> snapshot so EO-22 can never emit a stale <see cref="AssistantSpeakerInfo.Default"/>
+    /// across a concurrent turn completion or user switch.
+    /// </summary>
+    public bool TryResolvePreviewSpeaker(long turnId, out AssistantSpeakerInfo speaker)
+    {
+        TurnState snapshot = _turnState.Snapshot;
+        if (!snapshot.AllowsSpeakingPreview(turnId))
+        {
+            speaker = AssistantSpeakerInfo.Default;
+            return false;
+        }
+
+        string? userId = snapshot.ActiveUserId;
+        if (userId is null && _speakerResolver is not null)
+        {
+            // When speaker resolution is wired, a valid preview turn always has an active user
+            // (either the default slot user or an authenticated voiceprint user).
+            speaker = _speakerResolver(null);
+            return !speaker.IsAuthenticated && string.Equals(speaker.UserId, AssistantSpeakerInfo.Default.UserId, StringComparison.Ordinal);
+        }
+
+        speaker = _speakerResolver is not null ? _speakerResolver(userId) : AssistantSpeakerInfo.Default;
+        return true;
+    }
 
     public async Task DrainAsync(CancellationToken cancellationToken = default)
     {
@@ -265,6 +308,12 @@ internal sealed class AssistantEventPublisher : IAsyncDisposable
                 break;
             case PublicationEventKind.AssistantReplied:
                 Raise(AssistantReplied, (AssistantReplyEventArgs)item.Payload!, nameof(AssistantReplied));
+                break;
+            case PublicationEventKind.ActiveUserChanged:
+                Raise(ActiveUserChanged, (ActiveUserChangedEventArgs)item.Payload!, nameof(ActiveUserChanged));
+                break;
+            case PublicationEventKind.SpeakerRejected:
+                Raise(SpeakerRejected, (SpeakerRejectedEventArgs)item.Payload!, nameof(SpeakerRejected));
                 break;
             case PublicationEventKind.Drain:
                 item.DrainCompletion?.TrySetResult();

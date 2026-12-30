@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
@@ -13,10 +14,11 @@ using VoiceBox.Core.Services.VadService;
 namespace VoiceBox.Assistant.SpeakerEnrollment;
 
 /// <summary>
-/// Owner enrollment on the identity tap (after the capture processor / AEC / APM, before any
-/// independent DNR) — the same tap and fingerprint the online verifier uses. Records clean,
-/// wakeup-phrase, and optional controlled double-talk segments, performs targeted outlier
-/// replacement, runs independent confirmation, and writes the profile atomically.
+/// Multi-user speaker enrollment on the identity tap (after the capture processor / AEC / APM,
+/// before any independent DNR) — the same tap and fingerprint the online 1:N verifier uses.
+/// Records clean, wakeup-phrase, and optional controlled double-talk segments, performs targeted
+/// outlier replacement, runs independent confirmation and cross-user collision screening, and
+/// persists to the directory-based <c>speaker-registry-v1</c> store atomically.
 /// </summary>
 public sealed class SpeakerEnrollmentCoordinator
 {
@@ -32,6 +34,8 @@ public sealed class SpeakerEnrollmentCoordinator
     private readonly SpeakerEnrollmentQualityEvaluator _quality;
     private readonly SpeakerProfileBuilder _builder;
     private int _running;
+    private string? _activeUserId;
+    private string? _pendingUserId;
     private SpeakerEnrollmentCheckpoint? _pending;
 
     public SpeakerEnrollmentCoordinator(
@@ -51,7 +55,7 @@ public sealed class SpeakerEnrollmentCoordinator
         _options = enrollmentOptions ?? new SpeakerEnrollmentOptions();
         _stimulus = stimulusPlayer;
         _logger = logger ?? NullLogger<SpeakerEnrollmentCoordinator>.Instance;
-        _ = _speakerOptions.ResolveProfilePath();
+        _ = _speakerOptions.ResolveRegistryDirectory();
         _options.Validate(nameof(enrollmentOptions));
         _descriptor = SpeakerCaptureDescriptor.FromDuplexService(_audio, acousticDiagnostics);
         ValidateAudioFormat();
@@ -64,30 +68,50 @@ public sealed class SpeakerEnrollmentCoordinator
 
     public event EventHandler<SpeakerEnrollmentProgressEventArgs>? ProgressChanged;
 
-    public string ProfilePath => _speakerOptions.ResolveProfilePath();
+    public string RegistryDirectory => _speakerOptions.ResolveRegistryDirectory();
 
     public string FrontendFingerprint => _descriptor.FrontendFingerprint;
 
     public SpeakerEnrollmentResumeInfo? PendingResume => _pending?.ToResumeInfo();
+
+    public string? PendingUserId => _pendingUserId;
 
     public void DiscardPendingEnrollment()
     {
         if (Volatile.Read(ref _running) != 0)
             throw new InvalidOperationException("Cannot discard a pending enrollment while enrollment is running.");
         _pending = null;
+        _pendingUserId = null;
     }
 
-    public bool HasUsableProfile(bool requireDoubleTalkBank = false) => _builder.HasUsableProfile(ProfilePath, requireDoubleTalkBank);
+    public IReadOnlyList<AssistantUserProfile> ListRegisteredUsers() => _builder.ListRegisteredUsers(RegistryDirectory);
 
-    public Task<SpeakerEnrollmentResult> EnrollAsync(CancellationToken ct = default) => EnrollCoreAsync(pacer: null, ct);
+    public bool HasUsableProfile(string userId, bool requireDoubleTalkBank = false)
+        => _builder.HasUsableProfile(RegistryDirectory, userId, requireDoubleTalkBank);
 
-    public Task<SpeakerEnrollmentResult> EnrollAsync(ISpeakerEnrollmentPacer pacer, CancellationToken ct = default)
+    public bool HasAnyUsableProfile(bool requireDoubleTalkBank = false) => _builder.HasAnyUsableProfile(RegistryDirectory, requireDoubleTalkBank);
+
+    public Task<bool> RemoveUserAsync(string userId, CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(pacer);
-        return EnrollCoreAsync(pacer, ct);
+        if (Volatile.Read(ref _running) != 0)
+            throw new InvalidOperationException("Cannot remove a user while enrollment is running.");
+        return _builder.RemoveUserAsync(RegistryDirectory, userId, ct);
     }
 
-    private async Task<SpeakerEnrollmentResult> EnrollCoreAsync(ISpeakerEnrollmentPacer? pacer, CancellationToken ct)
+    public Task<SpeakerEnrollmentResult> EnrollAsync(AssistantUserProfile user, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        return EnrollCoreAsync(user, pacer: null, ct);
+    }
+
+    public Task<SpeakerEnrollmentResult> EnrollAsync(AssistantUserProfile user, ISpeakerEnrollmentPacer pacer, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(pacer);
+        return EnrollCoreAsync(user, pacer, ct);
+    }
+
+    private async Task<SpeakerEnrollmentResult> EnrollCoreAsync(AssistantUserProfile user, ISpeakerEnrollmentPacer? pacer, CancellationToken ct)
     {
         if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
             throw new InvalidOperationException("Speaker enrollment is already running.");
@@ -117,16 +141,25 @@ public sealed class SpeakerEnrollmentCoordinator
         captureSession.ProgressChanged += OnSessionProgress;
         captureSession.AttachSubscriptions();
 
-        bool resuming = _pending is not null;
-        SpeakerEnrollmentCheckpoint session = (_pending ?? new SpeakerEnrollmentCheckpoint()).Clone();
+        bool resuming = _pending is not null && string.Equals(_pendingUserId, user.UserId, StringComparison.Ordinal);
+        if (!resuming)
+        {
+            // Never retain another user's incomplete checkpoint across a user switch.
+            _pending = null;
+            _pendingUserId = null;
+        }
+
+        SpeakerEnrollmentCheckpoint session = (resuming ? _pending! : new SpeakerEnrollmentCheckpoint()).Clone();
+        _activeUserId = user.UserId;
         try
         {
+            ct.ThrowIfCancellationRequested();
             RaiseProgress(new SpeakerEnrollmentProgressEventArgs { Stage = SpeakerEnrollmentStage.PreparingFrontend });
             if (resuming)
             {
                 _logger.LogInformation(
-                    "Resuming owner enrollment from {Stage} segment {Index} (kept clean={Clean}, doubleTalk={DoubleTalk}).",
-                    session.NextStage, session.NextIndex + 1, session.Clean.Count, session.DoubleTalk.Count);
+                    "Resuming speaker enrollment for user '{UserId}' from {Stage} segment {Index} (kept clean={Clean}, doubleTalk={DoubleTalk}).",
+                    user.UserId, session.NextStage, session.NextIndex + 1, session.Clean.Count, session.DoubleTalk.Count);
                 RaiseProgress(new SpeakerEnrollmentProgressEventArgs
                 {
                     Kind = SpeakerEnrollmentProgressKind.Resumed,
@@ -230,8 +263,16 @@ public sealed class SpeakerEnrollmentCoordinator
             try
             {
                 result = await _builder.SaveProfileAsync(
-                    ProfilePath, cleanBank, doubleTalkBank, cleanConfirmation, doubleTalkConfirmation,
+                    RegistryDirectory, user, cleanBank, doubleTalkBank, cleanConfirmation, doubleTalkConfirmation,
                     session.RetriedSegments, ct, wakeupBank).ConfigureAwait(false);
+            }
+            catch (SpeakerEnrollmentException ex) when (ex.Reason == SpeakerEnrollmentReasonCode.SpeakerCollisionWithExistingUser)
+            {
+                // Cross-user voiceprint collision cannot be resolved by re-saving the same recordings;
+                // clear the checkpoint so a retry starts cleanly with fresh speech.
+                _pending = null;
+                _pendingUserId = null;
+                throw;
             }
             catch
             {
@@ -240,6 +281,7 @@ public sealed class SpeakerEnrollmentCoordinator
             }
 
             _pending = null;
+            _pendingUserId = null;
             RaiseProgress(new SpeakerEnrollmentProgressEventArgs { Stage = SpeakerEnrollmentStage.Completed });
             return result;
         }
@@ -261,6 +303,7 @@ public sealed class SpeakerEnrollmentCoordinator
             }
             finally
             {
+                _activeUserId = null;
                 Interlocked.Exchange(ref _running, 0);
             }
         }
@@ -423,6 +466,7 @@ public sealed class SpeakerEnrollmentCoordinator
     {
         for (int index = startIndex; index < count; index++)
         {
+            ct.ThrowIfCancellationRequested();
             Persist(session, stage, index);
             SpeakerEnrollmentCaptureSession.SegmentEvaluation evaluation = default;
             for (int attempt = 1; attempt <= _options.MaxAttemptsPerSegment; attempt++)
@@ -477,6 +521,7 @@ public sealed class SpeakerEnrollmentCoordinator
         session.NextStage = stage;
         session.NextIndex = index;
         _pending = session.Clone();
+        _pendingUserId = _activeUserId;
     }
 
     private static SpeakerEnrollmentException Failure(

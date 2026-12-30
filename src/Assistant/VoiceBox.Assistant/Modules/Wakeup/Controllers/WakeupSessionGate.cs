@@ -36,6 +36,7 @@ internal sealed class WakeupSessionGate : IDisposable
     private readonly int _channels;
     private readonly int _wakeupStrongScoreMargin;
     private readonly int _postTriggerEvidenceSamples;
+    private readonly Action<SpeakerVerificationResult>? _onSpeakerRejected;
     private readonly ILogger _logger;
     private readonly object _lock = new();
 
@@ -59,7 +60,8 @@ internal sealed class WakeupSessionGate : IDisposable
         TimeProvider? timeProvider = null,
         int wakeupStrongScoreMargin = DefaultStrongScoreMargin,
         int postTriggerEvidenceSamples = 0,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        Action<SpeakerVerificationResult>? onSpeakerRejected = null)
     {
         ArgumentNullException.ThrowIfNull(wakeup);
         if (preRollSamples < 0)
@@ -83,6 +85,7 @@ internal sealed class WakeupSessionGate : IDisposable
         _channels = channels;
         _wakeupStrongScoreMargin = wakeupStrongScoreMargin;
         _postTriggerEvidenceSamples = postTriggerEvidenceSamples;
+        _onSpeakerRejected = onSpeakerRejected;
         _logger = logger ?? NullLogger<WakeupSessionGate>.Instance;
         _modeState = new WakeupModeState(clock);
         _timeline = new WakeupPreRollTimeline(preRollSamples, sampleRate, channels, replayLeadInMs);
@@ -97,7 +100,8 @@ internal sealed class WakeupSessionGate : IDisposable
         VoiceAssistantOptions options,
         ISpeakerVerifier? speakerEvidence,
         TimeProvider timeProvider,
-        ILogger logger)
+        ILogger logger,
+        Action<SpeakerVerificationResult>? onSpeakerRejected = null)
     {
         ArgumentNullException.ThrowIfNull(wakeup);
         ArgumentNullException.ThrowIfNull(audioFormat);
@@ -118,7 +122,8 @@ internal sealed class WakeupSessionGate : IDisposable
             timeProvider,
             DefaultStrongScoreMargin,
             audioFormat.SamplesFromMillisecondsToInt32(DefaultPostTriggerEvidenceMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels),
-            logger);
+            logger,
+            onSpeakerRejected);
     }
 
     public AssistantWakeMode Mode
@@ -408,6 +413,7 @@ internal sealed class WakeupSessionGate : IDisposable
         }
 
         bool resetSpeaker = false;
+        bool speakerRejected = false;
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -444,15 +450,18 @@ internal sealed class WakeupSessionGate : IDisposable
                     _modeState.Mode);
                 decision = RejectPendingWakeupLocked(captureEndSample);
                 resetSpeaker = true;
+                speakerRejected = _speakerSession is not null;
             }
             else
             {
                 _logger.LogDebug(
-                    "唤醒词命中并通过唤醒门: keyword={Keyword}, score={Score}, threshold={Threshold}, speakerAuthorization={SpeakerAuthorization}, mode={Mode}.",
+                    "唤醒词命中并通过唤醒门: keyword={Keyword}, score={Score}, threshold={Threshold}, " +
+                    "speakerAuthorization={SpeakerAuthorization}, user={UserId}, mode={Mode}.",
                     wakeup.Keyword,
                     wakeup.Score,
                     wakeup.Threshold,
                     _speakerSession is null ? "disabled" : "authorized",
+                    evidence.MatchedUserId ?? "default",
                     _modeState.Mode);
                 AssistantWakeMode currentMode = _modeState.Mode;
                 WakeupTriggerKind triggerKind = currentMode == AssistantWakeMode.WaitingForWakeWord
@@ -473,7 +482,8 @@ internal sealed class WakeupSessionGate : IDisposable
                     triggerKind,
                     oldMode,
                     _modeState.Mode,
-                    oldMode != _modeState.Mode));
+                    oldMode != _modeState.Mode,
+                    _speakerSession is null ? null : evidence.MatchedUserId));
                 resetSpeaker = true;
             }
 
@@ -482,6 +492,8 @@ internal sealed class WakeupSessionGate : IDisposable
 
         if (resetSpeaker)
             _speakerSession?.Reset();
+        if (speakerRejected)
+            _onSpeakerRejected?.Invoke(evidence);
         return true;
     }
 

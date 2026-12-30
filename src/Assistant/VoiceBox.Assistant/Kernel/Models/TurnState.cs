@@ -14,6 +14,15 @@ internal sealed record TurnState
     public long TurnId { get; init; }
     public long NextTurnOrdinal { get; init; } = 1;
 
+    /// <summary>本轮已确定的用户槽 ID；单讲待声纹裁决（PendingSpeaker）期间为 null。</summary>
+    public string? ActiveUserId { get; init; }
+
+    /// <summary>本轮用户身份绑定的来源。</summary>
+    public TurnUserAuthSource AuthSource { get; init; }
+
+    /// <summary>当前会话焦点用户 ID（最近一次已认证/激活的用户；开启声纹回到待唤醒时清空以保护私密后台消息）。</summary>
+    public string? SessionFocusUserId { get; init; }
+
     /// <summary>Single-talk parallel speaker authorization status (NotRequired when disabled or already authorized).</summary>
     public TurnAuthorizationStatus Authorization { get; init; } = TurnAuthorizationStatus.NotRequired;
 

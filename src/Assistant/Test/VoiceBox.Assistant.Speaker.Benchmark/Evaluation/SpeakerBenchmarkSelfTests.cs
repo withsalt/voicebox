@@ -142,11 +142,11 @@ internal static class SpeakerBenchmarkSelfTests
             using AudioServiceManager manager = SpeakerBenchmarkEvaluator.BuildSpeakerServiceManager(options);
             using var sharedCtx = new BenchmarkTrialContext();
             ISpeakerService speaker = manager.GetSpeakerServiceInstance();
-            string profilePath = Path.Combine(tempDir, "owner.json");
+            string registryDir = Path.Combine(tempDir, "speaker-registry");
             SpeakerEnrollmentOutcome enroll = await SpeakerProfileEnrollmentRunner
-                .EnrollOwnerAsync(speaker, tempDir, owner, profilePath, options, sharedCtx, cancellationToken)
+                .EnrollOwnerAsync(speaker, tempDir, owner, registryDir, options, sharedCtx, cancellationToken)
                 .ConfigureAwait(false);
-            if (!enroll.Succeeded || string.IsNullOrWhiteSpace(enroll.ProfilePath))
+            if (!enroll.Succeeded || string.IsNullOrWhiteSpace(enroll.RegistryDirectory))
                 throw new InvalidOperationException($"Self-test enrollment failed: {enroll.DiagnosticReason}.");
 
             var dtTrialA = new SpeakerTrialCase(
@@ -162,13 +162,13 @@ internal static class SpeakerBenchmarkSelfTests
 
             // Order-invariance test: run B alone, then run A followed by B — scores & inferences MUST be bit-for-bit identical!
             (SpeakerTrialResult bAlone, SpeakerAuthMetadata meta) = await VoiceBoxSpeakerVerifierRunner
-                .RunTrialAsync(speaker, options, tempDir, owner, enroll.ProfilePath, dtTrialB, sharedCtx, cancellationToken)
+                .RunTrialAsync(speaker, options, tempDir, owner, enroll.RegistryDirectory, dtTrialB, sharedCtx, cancellationToken)
                 .ConfigureAwait(false);
             _ = await VoiceBoxSpeakerVerifierRunner
-                .RunTrialAsync(speaker, options, tempDir, owner, enroll.ProfilePath, dtTrialA, sharedCtx, cancellationToken)
+                .RunTrialAsync(speaker, options, tempDir, owner, enroll.RegistryDirectory, dtTrialA, sharedCtx, cancellationToken)
                 .ConfigureAwait(false);
             (SpeakerTrialResult bAfterA, _) = await VoiceBoxSpeakerVerifierRunner
-                .RunTrialAsync(speaker, options, tempDir, owner, enroll.ProfilePath, dtTrialB, sharedCtx, cancellationToken)
+                .RunTrialAsync(speaker, options, tempDir, owner, enroll.RegistryDirectory, dtTrialB, sharedCtx, cancellationToken)
                 .ConfigureAwait(false);
 
             if (!string.IsNullOrWhiteSpace(bAlone.Error) || !string.IsNullOrWhiteSpace(bAfterA.Error))

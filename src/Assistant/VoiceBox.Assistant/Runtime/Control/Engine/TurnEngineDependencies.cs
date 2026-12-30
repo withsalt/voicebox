@@ -15,6 +15,7 @@ using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Runtime.Users;
 
 namespace VoiceBox.Assistant.Runtime.Control.Engine;
 
@@ -27,6 +28,7 @@ internal sealed class TurnEngineDependencies
     public required AssistantLifecycle Lifecycle { get; init; }
     public required AssistantTaskSupervisor Tasks { get; init; }
     public required AssistantEventPublisher Events { get; init; }
+    public required UserSlotManager UserSlots { get; init; }
     public required InputGate Gate { get; init; }
     public required RecognitionPipeline Recognition { get; init; }
     public required ResponseCoordinator Responses { get; init; }

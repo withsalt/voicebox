@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Controllers;
@@ -27,6 +28,7 @@ using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Runtime.Users;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Models.Buffering;
@@ -169,12 +171,12 @@ public sealed class VadSpeakerGateConcurrencyTests
     [Fact]
     public async Task SingleTalkSpeakerGate_NonOwnerPreviews_AreWithheldAndDiscarded_ThenOwnerTurnSucceeds()
     {
-        string profilePath = Path.Combine(Path.GetTempPath(), $"voicebox-issue13-nonowner-{Guid.NewGuid():N}.json");
+        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"voicebox-issue13-nonowner-{Guid.NewGuid():N}");
         try
         {
             using var speakerService = new FakeSpeakerService();
             var duplex = new IdentityCapableDuplexService();
-            await SaveSyntheticOwnerProfileAsync(speakerService, duplex, profilePath);
+            await SaveSyntheticOwnerProfileAsync(speakerService, duplex, registryDir);
 
             speakerService.SetCaptureEmbedding([0f, 1f, 0f, 0f]);
             var vad = new FakeVadService();
@@ -193,10 +195,10 @@ public sealed class VadSpeakerGateConcurrencyTests
                 .UseAudio(duplex)
                 .UseVad(vad)
                 .UseAsr(asr)
-                .UseConversation(new FakeConversationSession())
+                .UseConversationFactory(new FakeConversationSessionFactory())
                 .UseTts(new FakeTtsService())
                 .AddSpeakerVerification(speakerService)
-                .UseOptions(o => o.Speaker.ProfilePath = profilePath)
+                .UseOptions(o => o.Speaker.RegistryDirectory = registryDir)
                 .Build();
 
             var eventLock = new object();
@@ -293,21 +295,21 @@ public sealed class VadSpeakerGateConcurrencyTests
         }
         finally
         {
-            TryDeleteFile(profilePath);
+            TryDeleteDirectory(registryDir);
         }
     }
 
     [Fact]
     public async Task SingleTalkSpeakerGate_OwnerPreviews_BufferedWhilePending_FlushedOnAuthorizeAndOrderedBeforeUserSpoke()
     {
-        string profilePath = Path.Combine(Path.GetTempPath(), $"voicebox-issue13-owner-{Guid.NewGuid():N}.json");
+        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"voicebox-issue13-owner-{Guid.NewGuid():N}");
         try
         {
             var extractEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseExtract = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var speakerService = new GatedFakeSpeakerService(extractEntered, releaseExtract);
             var duplex = new IdentityCapableDuplexService();
-            await SaveSyntheticOwnerProfileAsync(speakerService, duplex, profilePath);
+            await SaveSyntheticOwnerProfileAsync(speakerService, duplex, registryDir);
 
             var vad = new FakeVadService();
             var previewEmitted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -325,10 +327,10 @@ public sealed class VadSpeakerGateConcurrencyTests
                 .UseAudio(duplex)
                 .UseVad(vad)
                 .UseAsr(asr)
-                .UseConversation(new FakeConversationSession())
+                .UseConversationFactory(new FakeConversationSessionFactory())
                 .UseTts(new FakeTtsService())
                 .AddSpeakerVerification(speakerService)
-                .UseOptions(o => o.Speaker.ProfilePath = profilePath)
+                .UseOptions(o => o.Speaker.RegistryDirectory = registryDir)
                 .Build();
 
             var orderedEvents = new List<string>();
@@ -395,7 +397,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         }
         finally
         {
-            TryDeleteFile(profilePath);
+            TryDeleteDirectory(registryDir);
         }
     }
 
@@ -432,7 +434,17 @@ public sealed class VadSpeakerGateConcurrencyTests
         var startupGuard = new PlaybackStartupGuard();
         var echoGuard = new PlaybackTextEchoGuard();
         var journal = new BargeInDecisionJournal(options.ListeningMinDurationMs, options.ListeningMinRms, audioFormat, NullLogger.Instance);
-        var conversation = new ConversationResponseAdapter(new FakeConversationSession(), 16000, 1);
+        using var userSlots = new UserSlotManager(
+            options,
+            voiceprintMode: true,
+            [new AssistantUserProfile("owner", "Owner")],
+            borrowedDefaultSession: null,
+            sessionFactory: new FakeConversationSessionFactory(),
+            16000,
+            1,
+            snapshots,
+            tasks,
+            NullLogger.Instance);
         var bargeInDataPlane = new BargeInDataPlaneController(detector: null, mailbox, lifecycle);
         var audioBuffer = new AudioBuffer(16000 * 35);
         long trackCursor = 0;
@@ -455,7 +467,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         using var responses = new ResponseCoordinator(
             options,
             bargeInInstalled: false,
-            conversation,
+            userSlots,
             playback,
             mailbox,
             snapshots,
@@ -497,6 +509,7 @@ public sealed class VadSpeakerGateConcurrencyTests
             Gate = gate,
             Recognition = recognition,
             Responses = responses,
+            UserSlots = userSlots,
             Playback = playback,
             StartupGuard = startupGuard,
             EchoGuard = echoGuard,
@@ -759,7 +772,17 @@ public sealed class VadSpeakerGateConcurrencyTests
         var startupGuard = new PlaybackStartupGuard();
         var echoGuard = new PlaybackTextEchoGuard();
         var journal = new BargeInDecisionJournal(options.ListeningMinDurationMs, options.ListeningMinRms, audioFormat, NullLogger.Instance);
-        var conversation = new ConversationResponseAdapter(new FakeConversationSession(), 16000, 1);
+        using var userSlots = new UserSlotManager(
+            options,
+            voiceprintMode: true,
+            [new AssistantUserProfile("owner", "Owner")],
+            borrowedDefaultSession: null,
+            sessionFactory: new FakeConversationSessionFactory(),
+            16000,
+            1,
+            snapshots,
+            tasks,
+            NullLogger.Instance);
         var bargeInDataPlane = new BargeInDataPlaneController(detector: null, mailbox, lifecycle);
         var audioBuffer = new AudioBuffer(16000 * 35);
         var candidates = new SpeechCandidateOwner(
@@ -773,7 +796,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         using var responses = new ResponseCoordinator(
             options,
             bargeInInstalled: false,
-            conversation,
+            userSlots,
             playback,
             mailbox,
             snapshots,
@@ -815,6 +838,7 @@ public sealed class VadSpeakerGateConcurrencyTests
             Gate = gate,
             Recognition = recognition,
             Responses = responses,
+            UserSlots = userSlots,
             Playback = playback,
             StartupGuard = startupGuard,
             EchoGuard = echoGuard,
@@ -898,6 +922,12 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         public SpeakerCaptureDescriptor Descriptor { get; }
         public SpeakerDecisionPolicy Policy { get; }
+        public IReadOnlyList<AssistantUserProfile> EnrolledUsers { get; } = [new AssistantUserProfile("owner", "Owner")];
+        public bool TryGetConditioningEmbedding(string userId, out ReadOnlyMemory<float> embedding)
+        {
+            embedding = ReadOnlyMemory<float>.Empty;
+            return false;
+        }
         public SpeakerEvidenceQuery LastEvaluatedQuery { get; private set; }
         public void Start() { }
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -913,7 +943,7 @@ public sealed class VadSpeakerGateConcurrencyTests
             LastEvaluatedQuery = query;
             return _syncStatus == SpeakerVerificationStatus.Pending
                 ? SpeakerVerificationResult.Pending(0.65f, in query, SpeakerVerificationReason.WaitingForInference)
-                : new SpeakerVerificationResult(_syncStatus, 0.9f, 0.65f, query.StreamEpoch, query.CandidateStartSample, query.CandidateEndSampleExclusive, SpeakerVerificationReason.None);
+                : new SpeakerVerificationResult(_syncStatus, 0.9f, 0.65f, query.StreamEpoch, query.CandidateStartSample, query.CandidateEndSampleExclusive, SpeakerVerificationReason.None, MatchedUserId: _syncStatus == SpeakerVerificationStatus.Match ? "owner" : null);
         }
 
         public async Task<SpeakerVerificationResult> WaitForDecisionAsync(
@@ -931,13 +961,14 @@ public sealed class VadSpeakerGateConcurrencyTests
                 query.StreamEpoch,
                 query.CandidateStartSample,
                 query.CandidateEndSampleExclusive,
-                SpeakerVerificationReason.None);
+                SpeakerVerificationReason.None,
+                MatchedUserId: "owner");
         }
     }
 
     private static float[] CreateSpeechWave(int length) => Enumerable.Range(0, length).Select(static i => 0.2f * MathF.Sin(i * 0.06f)).ToArray();
 
-    private static async Task SaveSyntheticOwnerProfileAsync(ISpeakerService service, IAudioDuplexService duplex, string filePath)
+    private static async Task SaveSyntheticOwnerProfileAsync(ISpeakerService service, IAudioDuplexService duplex, string registryDirectory)
     {
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.FromDuplexService(duplex, acousticDiagnostics: null);
         var bank = new SpeakerPrototypeBank(
@@ -946,7 +977,7 @@ public sealed class VadSpeakerGateConcurrencyTests
                 new SpeakerPrototype("A", FakeSpeakerService.Normalize([0.99f, 0.14f, 0f, 0f]), 0.95f),
                 new SpeakerPrototype("B", FakeSpeakerService.Normalize([0.99f, -0.14f, 0f, 0f]), 0.95f),
             ]);
-        var variant = new OwnerSpeakerProfileVariant(
+        var variant = new SpeakerProfileVariant(
             "test",
             descriptor.FrontendFingerprint,
             descriptor.TapId,
@@ -955,21 +986,21 @@ public sealed class VadSpeakerGateConcurrencyTests
             {
                 [SpeakerPurposeBank.CleanNearEnd] = bank,
             },
-            OwnerSpeakerProfileQuality.Empty);
-        var profile = new OwnerSpeakerProfile(
-            OwnerSpeakerProfile.OwnerSpeakerId,
+            SpeakerProfileQuality.Empty);
+        var profile = new SpeakerProfile(
+            "owner",
             DateTimeOffset.UtcNow,
             SpeakerProfileStore.DescribeProvider(service),
             [variant]);
-        await SpeakerProfileStore.SaveAsync(service, filePath, profile);
+        await SpeakerRegistryStore.UpsertUserAsync(registryDirectory, service, new AssistantUserProfile("owner", "Owner"), profile);
     }
 
-    private static void TryDeleteFile(string path)
+    private static void TryDeleteDirectory(string path)
     {
         try
         {
-            if (File.Exists(path))
-                File.Delete(path);
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
         }
         catch
         {
@@ -1154,6 +1185,12 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         public SpeakerCaptureDescriptor Descriptor { get; }
         public SpeakerDecisionPolicy Policy { get; }
+        public IReadOnlyList<AssistantUserProfile> EnrolledUsers { get; } = [new AssistantUserProfile("owner", "Owner")];
+        public bool TryGetConditioningEmbedding(string userId, out ReadOnlyMemory<float> embedding)
+        {
+            embedding = ReadOnlyMemory<float>.Empty;
+            return false;
+        }
         public void Start() { }
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public void SetPlaybackActive(bool active) { }
@@ -1194,6 +1231,7 @@ public sealed class VadSpeakerGateConcurrencyTests
                     query.StreamEpoch,
                     query.CandidateStartSample,
                     query.CandidateEndSampleExclusive,
-                    SpeakerVerificationReason.None);
+                    SpeakerVerificationReason.None,
+                    MatchedUserId: status == SpeakerVerificationStatus.Match ? "owner" : null);
     }
 }

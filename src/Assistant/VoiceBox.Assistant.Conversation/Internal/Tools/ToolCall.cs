@@ -1,4 +1,5 @@
 using System.Text.Json;
+using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Conversation.Abstractions.Tools;
 
 namespace VoiceBox.Assistant.Conversation.Internal.Tools;
@@ -39,5 +40,5 @@ internal sealed class ToolCall
     public string ArgumentsHash => _argumentsHash ??= ModelJson.StableHash(ArgumentsJson);
 
     /// <summary>The public call handed to the approval policy and the tool. Requires validated object arguments.</summary>
-    public ConversationToolCall ToCall() => new(CallId, Tool.Id, Arguments, ExecutionPreference);
+    public ConversationToolCall ToCall(ConversationUser? user = null) => new(CallId, Tool.Id, Arguments, ExecutionPreference, user);
 }

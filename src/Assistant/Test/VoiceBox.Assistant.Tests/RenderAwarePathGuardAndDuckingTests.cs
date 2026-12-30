@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
@@ -967,10 +968,11 @@ public sealed class RenderAwarePathGuardAndDuckingTests
                 1,
                 0,
                 3 * hop,
-                SpeakerVerificationReason.RecentOwnerPriorMatch,
+                SpeakerVerificationReason.RecentSpeakerPriorMatch,
                 1,
                 1,
-                1);
+                1,
+                MatchedUserId: "owner");
             detector.CurrentDecision = CreateDecision(acceptedFrames: 0, acceptedMs: 0, endSample: 3 * hop) with
             {
                 LatestFrameAccepted = false,
@@ -1178,6 +1180,12 @@ public sealed class RenderAwarePathGuardAndDuckingTests
     {
         public SpeakerCaptureDescriptor Descriptor { get; } = new("test", 16000, 1, "none", "none", "none", "test");
         public SpeakerDecisionPolicy Policy => throw new NotSupportedException();
+        public IReadOnlyList<AssistantUserProfile> EnrolledUsers { get; } = [new AssistantUserProfile("owner", "Owner")];
+        public bool TryGetConditioningEmbedding(string userId, out ReadOnlyMemory<float> embedding)
+        {
+            embedding = ReadOnlyMemory<float>.Empty;
+            return false;
+        }
         public List<SpeakerNearEndFrameQuality> Observed { get; } = new(32);
 
         public void OnSpeakerCapture(in SpeakerCaptureFrame frame) { }
@@ -1219,6 +1227,12 @@ public sealed class RenderAwarePathGuardAndDuckingTests
 
         public SpeakerCaptureDescriptor Descriptor { get; } = new("test", 16000, 1, "none", "none", "none", "test");
         public SpeakerDecisionPolicy Policy => throw new NotSupportedException();
+        public IReadOnlyList<AssistantUserProfile> EnrolledUsers { get; } = [new AssistantUserProfile("owner", "Owner")];
+        public bool TryGetConditioningEmbedding(string userId, out ReadOnlyMemory<float> embedding)
+        {
+            embedding = ReadOnlyMemory<float>.Empty;
+            return false;
+        }
         public SpeakerVerificationResult NextResult { get; set; }
 
         public List<SpeakerCandidateId> CancelledCandidates { get; } = [];

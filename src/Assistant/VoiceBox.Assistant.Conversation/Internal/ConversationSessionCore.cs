@@ -22,9 +22,13 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
     private readonly IConversationContextProvider[] _contextProviders;
     private readonly ITurnExecutor _executor;
     private readonly ILogger _logger;
+    private readonly string? _boundUserId;
+    private readonly IConversationSnapshotStore? _snapshotStore;
+    private readonly string? _snapshotUserId;
     private readonly object _runLock = new();
     private CancellationTokenSource? _activeRun;
     private long _turnOrdinal;
+    private int _snapshotDirty;
     private int _disposed;
 
     public ConversationSessionCore(
@@ -33,7 +37,10 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
         LlmConversationOptions options,
         IReadOnlyList<IConversationContextProvider> contextProviders,
         ITurnExecutor executor,
-        ILogger logger)
+        ILogger logger,
+        string? boundUserId = null,
+        IConversationSnapshotStore? snapshotStore = null,
+        string? snapshotUserId = null)
     {
         if (string.IsNullOrWhiteSpace(conversationId))
             throw new ArgumentException("Conversation id cannot be empty.", nameof(conversationId));
@@ -43,13 +50,21 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
         _contextProviders = contextProviders.ToArray();
         _executor = executor ?? throw new ArgumentNullException(nameof(executor));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _boundUserId = boundUserId;
+        _snapshotStore = snapshotStore;
+        _snapshotUserId = snapshotStore is null ? null : (snapshotUserId ?? boundUserId ?? ConversationUser.DefaultUserId);
         _lifetimeToken = _lifetimeCancellation.Token;
         _turnOrdinal = contextManager.InitialTurnOrdinal;
     }
 
     public string ConversationId { get; }
 
+    public string? BoundUserId => _boundUserId;
+
     public ConversationSessionSnapshot ExportSnapshot() => _contextManager.ExportSnapshot(Volatile.Read(ref _turnOrdinal));
+
+    /// <summary>Marks the snapshot dirty when background results mutate committed history.</summary>
+    internal void MarkSnapshotDirty() => Volatile.Write(ref _snapshotDirty, 1);
 
     /// <summary>Starts a lifecycle run for sessions that expose Start/Stop.</summary>
     internal void BeginRun()
@@ -66,7 +81,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
 
     /// <summary>
     /// Ends the lifecycle run: cancels an in-flight turn, waits for its rollback, pauses background
-    /// compaction, and releases the run token before the owning session stops its providers.
+    /// compaction, persists any dirty snapshot, and releases the run token before the owning session stops its providers.
     /// </summary>
     internal async Task EndRunAsync()
     {
@@ -83,14 +98,22 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
         try { await run.CancelAsync().ConfigureAwait(false); } catch { }
         await WaitForTurnToFinishAsync().ConfigureAwait(false);
         await _contextManager.PauseBackgroundWorkAsync().ConfigureAwait(false);
+        await PersistSnapshotIfDirtyAsync().ConfigureAwait(false);
         run.Dispose();
     }
+
+    internal Task FlushSnapshotAsync() => PersistSnapshotIfDirtyAsync();
 
     public IAsyncEnumerable<ConversationEvent> StreamAsync(ConversationRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Text);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (_boundUserId is not null && !string.Equals(request.User.UserId, _boundUserId, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Conversation session '{ConversationId}' is bound to user '{_boundUserId}' and cannot accept a request for user '{request.User.UserId}'.");
+        }
 
         CancellationToken runToken;
         lock (_runLock)
@@ -134,6 +157,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
                 request.RequestId,
                 ConversationId,
                 request.Text,
+                request.User,
                 prompt,
                 new ModelGenerationOptions(_options.MaxResponseTokens, _options.EnableThinking));
 
@@ -169,6 +193,7 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
                         if (!_contextManager.CommitTurn(turnId, answer, finishedUpdate.Usage))
                             throw new InvalidOperationException("The conversation turn was not pending when it completed.");
                         committed = true;
+                        Volatile.Write(ref _snapshotDirty, 1);
                         // Background work is released only after the foreground history commit and
                         // before ConversationCompleted becomes observable.
                         commitGate?.Commit();
@@ -322,6 +347,17 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
 
         try
         {
+            await _contextManager.PauseBackgroundWorkAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Pausing conversation {ConversationId} background compaction failed.", ConversationId);
+        }
+
+        await PersistSnapshotIfDirtyAsync().ConfigureAwait(false);
+
+        try
+        {
             await _executor.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception exception)
@@ -341,5 +377,24 @@ internal sealed class ConversationSessionCore : IAsyncDisposable
         // The semaphore is deliberately not disposed: a queued request may still be unwinding
         // from its cancellation and could otherwise observe ObjectDisposedException from Release.
         _lifetimeCancellation.Dispose();
+    }
+
+    private async Task PersistSnapshotIfDirtyAsync()
+    {
+        if (_snapshotStore is null || _snapshotUserId is null)
+            return;
+        if (Interlocked.Exchange(ref _snapshotDirty, 0) == 0)
+            return;
+
+        try
+        {
+            ConversationSessionSnapshot snapshot = ExportSnapshot();
+            await _snapshotStore.SaveAsync(_snapshotUserId, snapshot, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            Volatile.Write(ref _snapshotDirty, 1);
+            _logger.LogWarning(exception, "Persisting conversation snapshot for user '{UserId}' ({ConversationId}) failed.", _snapshotUserId, ConversationId);
+        }
     }
 }

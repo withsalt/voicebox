@@ -42,4 +42,11 @@ internal sealed class ConsoleInput
             }
         }
     }
+
+    public async Task<string?> ReadLineAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        FlushPendingKeys();
+        return await _input.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+    }
 }

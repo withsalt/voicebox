@@ -33,7 +33,10 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
     private float[] _resampleScratch = new float[4096];
     private readonly Action<long>? _onPlaybackStarted;
     private readonly Action<long, string>? _onSpeechScheduled;
+    private readonly Action<string?>? _onTtsVoiceChanged;
     private readonly TimeProvider _timeProvider;
+    private string? _lastEffectiveTtsVoice;
+    private bool _hasObservedTtsVoice;
     private CancellationTokenSource? _runCancellation;
     private Task? _worker;
     private SpeechPlaybackRequest? _active;
@@ -54,7 +57,8 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         int targetChannels,
         Action<long>? onPlaybackStarted = null,
         Action<long, string>? onSpeechScheduled = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Action<string?>? onTtsVoiceChanged = null)
     {
         _tts = tts ?? throw new ArgumentNullException(nameof(tts));
         _audioOutput = audioOutput ?? throw new ArgumentNullException(nameof(audioOutput));
@@ -80,6 +84,7 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         });
         _onPlaybackStarted = onPlaybackStarted;
         _onSpeechScheduled = onSpeechScheduled;
+        _onTtsVoiceChanged = onTtsVoiceChanged;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -112,13 +117,22 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         }
     }
 
-    public async Task<string> PlayAsync(long turnId, IAsyncEnumerable<SpeakableTextDelta> text, CancellationToken cancellationToken)
+    public async Task<string> PlayAsync(
+        long turnId,
+        IAsyncEnumerable<SpeakableTextDelta> text,
+        CancellationToken cancellationToken,
+        TtsSynthesisOptions? ttsOptions = null)
     {
         if (turnId <= 0)
             throw new ArgumentOutOfRangeException(nameof(turnId));
         ArgumentNullException.ThrowIfNull(text);
 
-        SpeechEnqueueResult submission = await EnqueueAsync(turnId, text, cancellationToken).ConfigureAwait(false);
+        SpeechEnqueueResult submission = await EnqueueAsync(
+            turnId,
+            text,
+            cancellationToken,
+            SpeechPlaybackQueuePosition.Tail,
+            ttsOptions).ConfigureAwait(false);
         Task<string> completion = (Task<string>)submission.Completion;
         try
         {
@@ -141,7 +155,8 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
         long? ownerTurnId,
         IAsyncEnumerable<SpeakableTextDelta> text,
         CancellationToken cancellationToken,
-        SpeechPlaybackQueuePosition queuePosition = SpeechPlaybackQueuePosition.Tail)
+        SpeechPlaybackQueuePosition queuePosition = SpeechPlaybackQueuePosition.Tail,
+        TtsSynthesisOptions? ttsOptions = null)
     {
         ArgumentNullException.ThrowIfNull(text);
         if (queuePosition is not SpeechPlaybackQueuePosition.Head and not SpeechPlaybackQueuePosition.Tail)
@@ -156,7 +171,9 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
             runToken = _runCancellation.Token;
         }
 
-        SpeechPlaybackRequest request = await _queue.EnqueueAsync(ownerTurnId, text, cancellationToken, runToken, queuePosition).ConfigureAwait(false);
+        SpeechPlaybackRequest request = await _queue
+            .EnqueueAsync(ownerTurnId, text, cancellationToken, runToken, queuePosition, ttsOptions)
+            .ConfigureAwait(false);
         return new SpeechEnqueueResult(request.RequestId, request.CompletionSource.Task);
     }
 
@@ -366,10 +383,17 @@ internal sealed class SpeechPlaybackCoordinator : IDisposable
 
     private async Task<string> ExecuteAsync(SpeechPlaybackRequest request, CancellationToken cancellationToken)
     {
+        TtsSynthesisOptions? effectiveTtsOptions = request.TtsOptions ?? _ttsOptions;
+        string? effectiveVoice = effectiveTtsOptions?.Voice;
+        if (_hasObservedTtsVoice && !string.Equals(_lastEffectiveTtsVoice, effectiveVoice, StringComparison.Ordinal))
+            _onTtsVoiceChanged?.Invoke(effectiveVoice);
+        _lastEffectiveTtsVoice = effectiveVoice;
+        _hasObservedTtsVoice = true;
+
         _resampler.Reset();
         var pump = new TtsPlaybackPump(
             _tts,
-            _ttsOptions,
+            effectiveTtsOptions,
             _audioOutput,
             _logger,
             _options.MinSentenceChars,

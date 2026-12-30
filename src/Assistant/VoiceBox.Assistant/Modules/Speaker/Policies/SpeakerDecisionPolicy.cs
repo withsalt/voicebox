@@ -18,6 +18,9 @@ internal sealed class SpeakerDecisionPolicy
     internal const int AudioRetentionMs = 6000;
     internal const float MinFrameRmsValue = 0.005f;
     internal const float EarlyExitShortDurationMarginZ = 0.70f;
+    internal const float HighConfidenceCompetitorMarginOffset = 0.45f;
+    internal const float MinHighConfidenceCompetitorMargin = 1.10f;
+    internal const float RecentPriorMinLeadMarginZ = 0.35f;
     internal const float EarlyExitMinQualityQ = 0.45f;
     internal const float EarlyExitMinRawCosine = 0.35f;
     internal const int HalfSplitMinSpeechMs = 800;
@@ -235,7 +238,13 @@ internal sealed class SpeakerDecisionPolicy
         int halfSplitMinSamples = MillisecondsToSamples(encoder.SampleRate, effectiveHalfSplitMs);
         int earlyRejectMinSamples = MillisecondsToSamples(encoder.SampleRate, 1200);
         TimeSpan inferenceTimeout = TimeSpan.FromMilliseconds(effectiveTuning.InferenceTimeoutMs);
-        int recentOwnerPriorSamples = MillisecondsToSamples(encoder.SampleRate, options.RecentOwnerPriorMs);
+        int recentSpeakerPriorSamples = MillisecondsToSamples(encoder.SampleRate, options.RecentSpeakerPriorMs);
+        if (!float.IsFinite(options.CompetitorMargin) || options.CompetitorMargin is < 0f or > 10f)
+            throw new InvalidOperationException("Speaker.CompetitorMargin must be finite and within [0, 10].");
+        float competitorMargin = options.CompetitorMargin;
+        float highConfCompetitorMargin = competitorMargin > 0f
+            ? Math.Max(competitorMargin + HighConfidenceCompetitorMarginOffset, MinHighConfidenceCompetitorMargin)
+            : 0f;
 
         PurposePolicy CreatePurpose(float th, string name)
         {
@@ -246,6 +255,8 @@ internal sealed class SpeakerDecisionPolicy
                 th,
                 hc,
                 effectiveTuning.IndeterminateScoreMargin,
+                competitorMargin,
+                highConfCompetitorMargin,
                 minSpeechSamples,
                 earlyExitMinSamples,
                 EarlyExitShortDurationMarginZ,
@@ -255,7 +266,7 @@ internal sealed class SpeakerDecisionPolicy
                 earlyRejectMinSamples,
                 HalfSplitFloorMarginZ,
                 inferenceTimeout,
-                recentOwnerPriorSamples,
+                recentSpeakerPriorSamples,
                 AllowStrongUpstreamOneVote);
         }
 
@@ -336,10 +347,11 @@ internal sealed class SpeakerDecisionPolicy
             MatchedWindows: status == SpeakerVerificationStatus.Match ? 1 : 0,
             RequiredMatches: 1,
             HighConfidenceMatch: status == SpeakerVerificationStatus.Match && highConf,
-            AmbiguousWindows: status == SpeakerVerificationStatus.InsufficientEvidence && reason == SpeakerVerificationReason.AmbiguousEvidence ? 1 : 0,
+            AmbiguousWindows: status == SpeakerVerificationStatus.InsufficientEvidence
+                && reason is SpeakerVerificationReason.AmbiguousEvidence or SpeakerVerificationReason.AmbiguousSpeakerConflict ? 1 : 0,
             RejectedWindows: status == SpeakerVerificationStatus.Mismatch ? 1 : 0,
             UsedStrongUpstreamEvidence: status == SpeakerVerificationStatus.Match && usedStrong,
-            UsedRecentOwnerPrior: status == SpeakerVerificationStatus.Match && usedPrior,
+            UsedRecentSpeakerPrior: status == SpeakerVerificationStatus.Match && usedPrior,
             RequiredEvidenceEndSampleExclusive: requiredEndSample,
             CentroidScore: hasScore ? s.CentroidScore : 0f,
             BestPrototypeScore: hasScore ? s.BestPrototypeScore : 0f,
@@ -350,7 +362,11 @@ internal sealed class SpeakerDecisionPolicy
             LogLikelihoodRatio: hasScore ? s.LogLikelihoodRatio : 0f,
             CompetitorScore: hasScore ? s.CompetitorScore : float.NaN,
             OrthogonalOwnerScore: hasScore ? s.OrthogonalOwnerScore : float.NaN,
-            RawCosineScore: hasScore ? s.RawCosineScore : float.NaN);
+            RawCosineScore: hasScore ? s.RawCosineScore : float.NaN,
+            MatchedUserId: status == SpeakerVerificationStatus.Match ? input.Top1UserId : null,
+            RunnerUpUserId: input.HasRunnerUp ? input.RunnerUpUserId : null,
+            RunnerUpScore: input.HasRunnerUp ? input.RunnerUpScore : float.NaN,
+            MarginZ: input.HasRunnerUp ? input.MarginZ : float.NaN);
     }
 
     public static void ValidateCohort(ISpeakerService speaker, VoiceAssistantSpeakerOptions options)
@@ -372,6 +388,54 @@ internal sealed class SpeakerDecisionPolicy
         SpeakerTuning effectiveTuning = tuning ?? SpeakerTuning.Default;
         SpeakerAsNormCohort cohort = SpeakerAsNormCohort.LoadRequired(speaker, options.AsNormCohortPath);
         _ = cohort.ComputeRequiredBankStats(banks, effectiveTuning.AsNormTopK, effectiveTuning.AsNormMinStd);
+    }
+
+    /// <summary>
+    /// 计算两个用户原型库之间的对称交叉 AS-Norm Z-score（取双向最高分），用于注册新用户时的跨用户声纹碰撞检测。
+    /// </summary>
+    public static float ComputeCrossSpeakerSimilarityZ(
+        ISpeakerService speaker,
+        SpeakerPrototypeBank candidateBank,
+        SpeakerPrototypeBank peerBank,
+        VoiceAssistantSpeakerOptions options,
+        SpeakerTuning? tuning = null)
+    {
+        ArgumentNullException.ThrowIfNull(speaker);
+        ArgumentNullException.ThrowIfNull(candidateBank);
+        ArgumentNullException.ThrowIfNull(peerBank);
+        ArgumentNullException.ThrowIfNull(options);
+        if (!candidateBank.IsUsable || !peerBank.IsUsable || candidateBank.Centroid.Length != peerBank.Centroid.Length)
+            return float.NaN;
+
+        SpeakerTuning effectiveTuning = tuning ?? SpeakerTuning.Default;
+        SpeakerAsNormCohort cohort = SpeakerAsNormCohort.LoadRequired(speaker, options.AsNormCohortPath);
+        if (!cohort.TryComputeBankStats(candidateBank, effectiveTuning.AsNormTopK, effectiveTuning.AsNormMinStd, out SpeakerAsNormCohort.BankStats? candStats)
+            || candStats is null
+            || !cohort.TryComputeBankStats(peerBank, effectiveTuning.AsNormTopK, effectiveTuning.AsNormMinStd, out SpeakerAsNormCohort.BankStats? peerStats)
+            || peerStats is null)
+        {
+            return float.NaN;
+        }
+
+        float maxZ = float.NegativeInfinity;
+        void Observe(ReadOnlySpan<float> emb, SpeakerPrototypeBank targetBank, SpeakerAsNormCohort.BankStats targetStats)
+        {
+            if (!cohort.TryComputeStats(emb, effectiveTuning.AsNormTopK, effectiveTuning.AsNormMinStd, out SpeakerAsNormCohort.Stats probeStats))
+                return;
+            SpeakerScorer.AsNormScore score = SpeakerScorer.ScoreAsNorm(
+                emb, targetBank, targetStats, in probeStats, isEchoDominated: false, effectiveTuning.AsNormMinStd, out _);
+            if (score.IsValid && score.ConsensusZ > maxZ)
+                maxZ = score.ConsensusZ;
+        }
+
+        Observe(candidateBank.Centroid, peerBank, peerStats);
+        Observe(peerBank.Centroid, candidateBank, candStats);
+        for (int i = 0; i < candidateBank.Prototypes.Count; i++)
+            Observe(candidateBank.Prototypes[i].Embedding, peerBank, peerStats);
+        for (int i = 0; i < peerBank.Prototypes.Count; i++)
+            Observe(peerBank.Prototypes[i].Embedding, candidateBank, candStats);
+
+        return float.IsFinite(maxZ) ? maxZ : float.NaN;
     }
 
     /// <summary>
@@ -548,7 +612,7 @@ internal sealed class SpeakerDecisionPolicy
             RingCaughtUp: true,
             HasFocusInterval: false,
             StrongUpstreamEvidence: false,
-            HasRecentOwnerPrior: false,
+            HasRecentSpeakerPrior: false,
             EffectiveSpeechSamples: totalSpeechSamples,
             TotalActiveSpeechSamples: totalSpeechSamples,
             EchoMaskedSteps: 0,
@@ -576,12 +640,12 @@ internal sealed class SpeakerDecisionPolicy
         out SpeakerVerificationReason reason,
         out bool highConfidence,
         out bool usedStrongUpstream,
-        out bool usedRecentOwnerPrior,
+        out bool usedRecentSpeakerPrior,
         out bool hasReportedScore)
     {
         highConfidence = false;
         usedStrongUpstream = false;
-        usedRecentOwnerPrior = false;
+        usedRecentSpeakerPrior = false;
         hasReportedScore = input.HasFullScore;
 
         SpeakerWindowScore full = input.FullScore;
@@ -591,17 +655,30 @@ internal sealed class SpeakerDecisionPolicy
         float effBase = Math.Max(policy.Threshold, input.EffectiveMatchThreshold);
         float effHc = Math.Max(policy.HighConfidenceThreshold, effBase);
         float halfFloor = input.EffectiveMatchThreshold - policy.HalfSplitFloorMarginZ;
+        bool marginOk = !input.HasRunnerUp || (float.IsFinite(input.MarginZ) && input.MarginZ >= policy.CompetitorMargin);
+        bool highConfidenceMarginOk = !input.HasRunnerUp || (float.IsFinite(input.MarginZ) && input.MarginZ >= policy.HighConfidenceCompetitorMargin);
         bool bothHalvesFinite = input.HasHalfSplit && h1.IsFinite && h2.IsFinite;
-        bool halvesClean = bothHalvesFinite && !h1.IsEchoDominated && !h2.IsEchoDominated && Math.Min(h1.Reported, h2.Reported) >= halfFloor;
+        bool halvesSameSpeaker = string.IsNullOrEmpty(input.Top1UserId)
+            || (string.Equals(input.Half1UserId, input.Top1UserId, StringComparison.Ordinal)
+                && string.Equals(input.Half2UserId, input.Top1UserId, StringComparison.Ordinal));
+        bool halvesClean = bothHalvesFinite
+            && halvesSameSpeaker
+            && !h1.IsEchoDominated
+            && !h2.IsEchoDominated
+            && Math.Min(h1.Reported, h2.Reported) >= halfFloor;
+        bool h2SameSpeaker = string.IsNullOrEmpty(input.Top1UserId) || string.Equals(input.Half2UserId, input.Top1UserId, StringComparison.Ordinal);
+        bool h2MarginOk = !input.HasRunnerUp || (float.IsFinite(input.Half2MarginZ) && input.Half2MarginZ >= policy.CompetitorMargin);
         bool bargeInSecondHalfRescue = input.HasHalfSplit
             && input.Purpose == SpeakerVerificationPurpose.BargeInCommand
+            && h2SameSpeaker && h2MarginOk
             && h2.IsFinite && !h2.IsEchoDominated && h2.IsHighConfidence(effBase, effHc);
         bool enforceHalfSplit = input.Purpose != SpeakerVerificationPurpose.Wakeup && input.EffectiveSpeechSamples >= policy.HalfSplitMinSpeechSamples;
         bool halfSplitPassed = !enforceHalfSplit || halvesClean || bargeInSecondHalfRescue;
         bool qualityFinite = float.IsFinite(input.MeanQualityQ);
 
-        // Path A: 300-400ms duration-adaptive high-confidence early exit.
+        // Path A: 300-400ms duration-adaptive high-confidence early exit (requires strong Top-1 vs Top-2 margin).
         if (input.HasFullScore && !full.IsEchoDominated
+            && highConfidenceMarginOk
             && input.EffectiveSpeechSamples >= policy.EarlyExitMinSpeechSamples
             && input.EffectiveSpeechSamples < policy.MinimumSpeechSamples)
         {
@@ -618,10 +695,10 @@ internal sealed class SpeakerDecisionPolicy
             }
         }
 
-        // Path B: Regular & high-confidence confirmation (>= MinimumSpeechSamples).
-        if (input.HasFullScore && !full.IsEchoDominated && input.EffectiveSpeechSamples >= policy.MinimumSpeechSamples && halfSplitPassed)
+        // Path B: Regular & high-confidence confirmation (>= MinimumSpeechSamples) with Top-1/Top-2 margin & H1/H2 consistency.
+        if (input.HasFullScore && !full.IsEchoDominated && marginOk && input.EffectiveSpeechSamples >= policy.MinimumSpeechSamples && halfSplitPassed)
         {
-            if (full.IsHighConfidence(effBase, effHc))
+            if (highConfidenceMarginOk && full.IsHighConfidence(effBase, effHc))
             {
                 status = SpeakerVerificationStatus.Match;
                 reason = SpeakerVerificationReason.HighConfidenceMatch;
@@ -636,10 +713,10 @@ internal sealed class SpeakerDecisionPolicy
             }
         }
 
-        // Path C: Strong upstream (KWS) or recent-owner-prior acceleration strictly on short evidence (< MinimumSpeechSamples).
+        // Path C: Strong upstream (KWS) or recent-speaker-prior acceleration strictly on short evidence (< MinimumSpeechSamples).
         bool strongUpstream = policy.AllowStrongUpstreamOneVote && input.StrongUpstreamEvidence;
-        if ((strongUpstream || input.HasRecentOwnerPrior)
-            && input.HasFullScore && !full.IsEchoDominated
+        if ((strongUpstream || input.HasRecentSpeakerPrior)
+            && input.HasFullScore && !full.IsEchoDominated && marginOk
             && input.EffectiveSpeechSamples < policy.MinimumSpeechSamples
             && halfSplitPassed && qualityFinite)
         {
@@ -654,15 +731,15 @@ internal sealed class SpeakerDecisionPolicy
                 return;
             }
 
-            if (input.HasRecentOwnerPrior && !strongUpstream
+            if (input.HasRecentSpeakerPrior && !strongUpstream
                 && input.EffectiveSpeechSamples >= policy.EarlyExitMinSpeechSamples
                 && input.MeanQualityQ >= policy.EarlyExitMinQualityQ * 0.90f
                 && float.IsFinite(full.RawCosineScore) && full.RawCosineScore >= policy.EarlyExitMinRawCosine
                 && full.IsMatch(policy.Threshold))
             {
                 status = SpeakerVerificationStatus.Match;
-                reason = SpeakerVerificationReason.RecentOwnerPriorMatch;
-                usedRecentOwnerPrior = true;
+                reason = SpeakerVerificationReason.RecentSpeakerPriorMatch;
+                usedRecentSpeakerPrior = true;
                 return;
             }
         }
@@ -728,10 +805,17 @@ internal sealed class SpeakerDecisionPolicy
                     && qualityFinite && input.MeanQualityQ >= minShortQ
                     && float.IsFinite(full.RawCosineScore) && full.RawCosineScore >= policy.EarlyExitMinRawCosine
                     && full.IsMatch(shortFinalThreshold);
-                if (focusShortMatch || commandShortMatch)
+                if ((focusShortMatch || commandShortMatch) && marginOk)
                 {
                     status = SpeakerVerificationStatus.Match;
                     reason = SpeakerVerificationReason.CompactedUtteranceMatch;
+                    return;
+                }
+
+                if ((focusShortMatch || commandShortMatch) && !marginOk)
+                {
+                    status = SpeakerVerificationStatus.InsufficientEvidence;
+                    reason = SpeakerVerificationReason.AmbiguousSpeakerConflict;
                     return;
                 }
 
@@ -747,6 +831,13 @@ internal sealed class SpeakerDecisionPolicy
                 return;
             }
 
+            if (enforceHalfSplit && bothHalvesFinite && !halvesSameSpeaker && h1.IsMatch(policy.Threshold) && h2.IsMatch(policy.Threshold))
+            {
+                status = SpeakerVerificationStatus.InsufficientEvidence;
+                reason = SpeakerVerificationReason.AmbiguousSpeakerConflict;
+                return;
+            }
+
             if (full.IsRejected(policy.Threshold, policy.IndeterminateScoreMargin))
             {
                 status = SpeakerVerificationStatus.Mismatch;
@@ -754,8 +845,21 @@ internal sealed class SpeakerDecisionPolicy
                 return;
             }
 
+            if (!marginOk && full.IsMatch(input.EffectiveMatchThreshold))
+            {
+                status = SpeakerVerificationStatus.InsufficientEvidence;
+                reason = SpeakerVerificationReason.AmbiguousSpeakerConflict;
+                return;
+            }
+
             if (enforceHalfSplit && !halfSplitPassed)
             {
+                if (bothHalvesFinite && !halvesSameSpeaker)
+                {
+                    status = SpeakerVerificationStatus.InsufficientEvidence;
+                    reason = SpeakerVerificationReason.AmbiguousSpeakerConflict;
+                    return;
+                }
                 if (bothHalvesFinite && (h1.IsEchoDominated || h2.IsEchoDominated))
                 {
                     status = SpeakerVerificationStatus.Mismatch;
@@ -957,6 +1061,8 @@ internal sealed class SpeakerDecisionPolicy
         float Threshold,
         float HighConfidenceThreshold,
         float IndeterminateScoreMargin,
+        float CompetitorMargin,
+        float HighConfidenceCompetitorMargin,
         int MinimumSpeechSamples,
         int EarlyExitMinSpeechSamples,
         float EarlyExitShortDurationMarginZ,
@@ -966,7 +1072,7 @@ internal sealed class SpeakerDecisionPolicy
         int EarlyRejectMinSpeechSamples,
         float HalfSplitFloorMarginZ,
         TimeSpan InferenceTimeout,
-        int RecentOwnerPriorSamples,
+        int RecentSpeakerPriorSamples,
         bool AllowStrongUpstreamOneVote);
 
     internal sealed record ScoringPolicy(
@@ -1009,7 +1115,7 @@ internal sealed class SpeakerDecisionPolicy
         bool RingCaughtUp,
         bool HasFocusInterval,
         bool StrongUpstreamEvidence,
-        bool HasRecentOwnerPrior,
+        bool HasRecentSpeakerPrior,
         int EffectiveSpeechSamples,
         int TotalActiveSpeechSamples,
         int EchoMaskedSteps,
@@ -1022,7 +1128,15 @@ internal sealed class SpeakerDecisionPolicy
         bool HasHalfSplit,
         SpeakerWindowScore Half1Score,
         SpeakerWindowScore Half2Score,
-        float EffectiveMatchThreshold);
+        float EffectiveMatchThreshold,
+        string? Top1UserId = null,
+        string? RunnerUpUserId = null,
+        bool HasRunnerUp = false,
+        float RunnerUpScore = float.NaN,
+        float MarginZ = float.PositiveInfinity,
+        string? Half1UserId = null,
+        string? Half2UserId = null,
+        float Half2MarginZ = float.PositiveInfinity);
 
     internal readonly record struct ConfirmationEvaluation(
         bool Passed,

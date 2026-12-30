@@ -5,6 +5,7 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Kernel.Models;
@@ -64,14 +65,19 @@ public sealed class Wave1AndBugFixRegressionTests
         var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400, Threshold = new(1.6f) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(encoder, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         var bank = new SpeakerPrototypeBank(owner, [new SpeakerPrototype("p1", owner, 1f), new SpeakerPrototype("p2", owner, 1f)]);
-        var variant = new OwnerSpeakerProfileVariant(
+        var variant = new SpeakerProfileVariant(
             "v1",
             descriptor.FrontendFingerprint,
             descriptor.TapId,
             DateTimeOffset.UtcNow,
             new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank> { [SpeakerPurposeBank.CleanNearEnd] = bank },
-            OwnerSpeakerProfileQuality.Empty);
-        using var verifier = new SpeakerVerifier(encoder, policy, variant, descriptor, NullLogger.Instance);
+            SpeakerProfileQuality.Empty);
+        using var verifier = new SpeakerVerifier(
+            encoder,
+            policy,
+            [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
+            descriptor,
+            NullLogger.Instance);
         verifier.Start();
 
         try
@@ -385,10 +391,10 @@ public sealed class Wave1AndBugFixRegressionTests
         mailbox.RequestStop();
     }
 
-    // --- Bug #5: OwnerSpeakerProfile merges banks, refreshes provider, LRU-evicts & backs up corrupt --
+    // --- Bug #5: SpeakerProfile merges banks, refreshes provider, LRU-evicts & backs up corrupt --
 
     [Fact]
-    public void OwnerSpeakerProfile_WithVariant_MergesBanksRefreshesProviderAndLruEvictsOldest()
+    public void SpeakerProfile_WithVariant_MergesBanksRefreshesProviderAndLruEvictsOldest()
     {
         // Arrange
         float[] emb1 = FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]);
@@ -402,7 +408,7 @@ public sealed class Wave1AndBugFixRegressionTests
         var providerV1 = new SpeakerProfileProvider("model-1", "type-1", "sha-1", 16000, 4, 1280, 320);
         var providerV2 = new SpeakerProfileProvider("model-2", "type-2", "sha-2", 16000, 4, 1280, 320);
 
-        var initialVariant = new OwnerSpeakerProfileVariant(
+        var initialVariant = new SpeakerProfileVariant(
             "v1",
             "fp-1",
             "tap-1",
@@ -413,64 +419,64 @@ public sealed class Wave1AndBugFixRegressionTests
                 [SpeakerPurposeBank.DoubleTalkNearEnd] = doubleTalk,
                 [SpeakerPurposeBank.WakeupPhrase] = wakeup,
             },
-            OwnerSpeakerProfileQuality.Empty);
-        var profile = new OwnerSpeakerProfile(OwnerSpeakerProfile.OwnerSpeakerId, t0, providerV1, [initialVariant]);
+            SpeakerProfileQuality.Empty);
+        var profile = new SpeakerProfile("owner", t0, providerV1, [initialVariant]);
 
         // Act: Clean-only update merges banks + refreshes provider; 8 more distinct frontends LRU-evict oldest.
-        var cleanOnlyUpdate = new OwnerSpeakerProfileVariant(
+        var cleanOnlyUpdate = new SpeakerProfileVariant(
             "v1-new",
             "fp-1",
             "tap-1",
             t0.AddMinutes(1),
             new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank> { [SpeakerPurposeBank.CleanNearEnd] = cleanNew },
-            OwnerSpeakerProfileQuality.Empty);
-        OwnerSpeakerProfile merged = profile.WithVariant(cleanOnlyUpdate, providerV2);
+            SpeakerProfileQuality.Empty);
+        SpeakerProfile merged = profile.WithVariant(cleanOnlyUpdate, providerV2);
 
-        OwnerSpeakerProfile current = merged;
-        for (int i = 2; i <= OwnerSpeakerProfile.MaxVariants + 1; i++)
+        SpeakerProfile current = merged;
+        for (int i = 2; i <= SpeakerProfile.MaxVariants + 1; i++)
         {
-            var next = new OwnerSpeakerProfileVariant(
+            var next = new SpeakerProfileVariant(
                 $"v{i}",
                 $"fp-{i}",
                 "tap-1",
                 t0.AddMinutes(i),
                 new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank> { [SpeakerPurposeBank.CleanNearEnd] = cleanNew },
-                OwnerSpeakerProfileQuality.Empty);
+                SpeakerProfileQuality.Empty);
             current = current.WithVariant(next);
         }
 
         // Assert
         Assert.Equal("model-2", merged.Provider.ServiceId);
         Assert.Equal("sha-2", merged.Provider.ModelDigest);
-        OwnerSpeakerProfileVariant mergedV1 = Assert.Single(merged.Variants);
+        SpeakerProfileVariant mergedV1 = Assert.Single(merged.Variants);
         Assert.True(mergedV1.Banks.ContainsKey(SpeakerPurposeBank.CleanNearEnd));
         Assert.True(mergedV1.Banks.ContainsKey(SpeakerPurposeBank.DoubleTalkNearEnd));
         Assert.True(mergedV1.Banks.ContainsKey(SpeakerPurposeBank.WakeupPhrase));
         Assert.Equal("c2", mergedV1.Banks[SpeakerPurposeBank.CleanNearEnd].Prototypes[0].Id);
 
-        Assert.Equal(OwnerSpeakerProfile.MaxVariants, current.Variants.Count);
+        Assert.Equal(SpeakerProfile.MaxVariants, current.Variants.Count);
         Assert.DoesNotContain(current.Variants, static v => v.FrontendFingerprint == "fp-1");
-        Assert.Contains(current.Variants, static v => v.FrontendFingerprint == $"fp-{OwnerSpeakerProfile.MaxVariants + 1}");
+        Assert.Contains(current.Variants, static v => v.FrontendFingerprint == $"fp-{SpeakerProfile.MaxVariants + 1}");
     }
 
     [Fact]
     public async Task SpeakerProfileStore_SaveOverCorruptFileRepeatedlySameSecond_CreatesUniqueBackupsWithoutThrowing()
     {
         // Arrange
-        string tempDir = Path.Combine(Path.GetTempPath(), $"speaker-corrupt-{Guid.NewGuid():N}");
+        string tempDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"speaker-corrupt-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         string tempPath = Path.Combine(tempDir, "owner.json");
         using var fakeSpeaker = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
         float[] emb = FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]);
         var bank = new SpeakerPrototypeBank(emb, [new SpeakerPrototype("p1", emb, 1f), new SpeakerPrototype("p2", emb, 1f)]);
-        var variant = new OwnerSpeakerProfileVariant(
+        var variant = new SpeakerProfileVariant(
             "v1",
             "fp-1",
             "tap-1",
             DateTimeOffset.UtcNow,
             new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank> { [SpeakerPurposeBank.CleanNearEnd] = bank },
-            OwnerSpeakerProfileQuality.Empty);
-        var profile = new OwnerSpeakerProfile(OwnerSpeakerProfile.OwnerSpeakerId, DateTimeOffset.UtcNow, SpeakerProfileStore.DescribeProvider(fakeSpeaker), [variant]);
+            SpeakerProfileQuality.Empty);
+        var profile = new SpeakerProfile("owner", DateTimeOffset.UtcNow, SpeakerProfileStore.DescribeProvider(fakeSpeaker), [variant]);
 
         try
         {
@@ -483,7 +489,7 @@ public sealed class Wave1AndBugFixRegressionTests
             // Assert: Both corrupt backups exist uniquely without IOException and saved profile reloads cleanly.
             string[] backups = Directory.GetFiles(tempDir, "owner.json.corrupt*.bak");
             Assert.Equal(2, backups.Length);
-            OwnerSpeakerProfile reloaded = SpeakerProfileStore.Load(fakeSpeaker, tempPath);
+            SpeakerProfile reloaded = SpeakerProfileStore.Load(fakeSpeaker, tempPath, expectedSpeakerId: "owner");
             Assert.Single(reloaded.Variants);
         }
         finally

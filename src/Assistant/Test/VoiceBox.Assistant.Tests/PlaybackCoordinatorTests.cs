@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Kernel;
 using VoiceBox.Assistant.Kernel.Models;
@@ -23,6 +24,7 @@ using VoiceBox.Assistant.Runtime.Gates;
 using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Runtime.Users;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.TTSService;
@@ -132,11 +134,21 @@ public sealed class PlaybackCoordinatorTests
         var faults = new BargeInDataPlaneController(detector: null, mailbox, lifecycle);
         var echoGuard = new PlaybackTextEchoGuard();
         var conversation = new ScriptedConversationSession();
-        var adapter = new ConversationResponseAdapter(conversation, 16000, 1);
+        using var userSlots = new UserSlotManager(
+            options,
+            voiceprintMode: false,
+            [AssistantUserProfile.Default],
+            borrowedDefaultSession: conversation,
+            sessionFactory: null,
+            16000,
+            1,
+            stateStore,
+            tasks,
+            NullLogger.Instance);
         using var coordinator = new ResponseCoordinator(
             options,
             bargeInInstalled: false,
-            adapter,
+            userSlots,
             playback,
             mailbox,
             stateStore,
@@ -164,7 +176,7 @@ public sealed class PlaybackCoordinatorTests
         conversation.Mode = ScriptedConversationMode.ThrowUnrequestedTimeout;
 
         await Assert.ThrowsAsync<TaskCanceledException>(
-            () => coordinator.RunRecognizedTextTurnAsync(1, "查一下天气", CancellationToken.None, operationId: 1, runtimeCancellationToken: runCts.Token));
+            () => coordinator.RunRecognizedTextTurnAsync(1, ConversationUser.DefaultUserId, "查一下天气", CancellationToken.None, operationId: 1, runtimeCancellationToken: runCts.Token));
         slots.RetireTurn(1);
 
         // Turn 2: Explicit cancellation via ResponseCoordinator.Cancel(2) must publish isFailure=false.
@@ -176,7 +188,7 @@ public sealed class PlaybackCoordinatorTests
         conversation.StreamEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         conversation.Mode = ScriptedConversationMode.WaitForCancellation;
 
-        Task turn2Task = coordinator.RunRecognizedTextTurnAsync(2, "取消这个回合", CancellationToken.None, operationId: 2, runtimeCancellationToken: runCts.Token);
+        Task turn2Task = coordinator.RunRecognizedTextTurnAsync(2, ConversationUser.DefaultUserId, "取消这个回合", CancellationToken.None, operationId: 2, runtimeCancellationToken: runCts.Token);
         await conversation.StreamEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(coordinator.Cancel(2));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => turn2Task);
@@ -372,11 +384,21 @@ public sealed class PlaybackCoordinatorTests
         var faults = new BargeInDataPlaneController(detector: null, mailbox, lifecycle);
         var echoGuard = new PlaybackTextEchoGuard();
         var conversation = new FakeConversationSession();
-        var adapter = new ConversationResponseAdapter(conversation, 16000, 1);
+        using var userSlots = new UserSlotManager(
+            options,
+            voiceprintMode: false,
+            [AssistantUserProfile.Default],
+            borrowedDefaultSession: conversation,
+            sessionFactory: null,
+            16000,
+            1,
+            stateStore,
+            tasks,
+            NullLogger.Instance);
         using var responseCoordinator = new ResponseCoordinator(
             options,
             bargeInInstalled: false,
-            adapter,
+            userSlots,
             playback,
             mailbox,
             stateStore,
@@ -398,7 +420,7 @@ public sealed class PlaybackCoordinatorTests
         stateStore.Publish(thinking);
         slots.BeginTurn(1);
 
-        Task turnTask = responseCoordinator.RunRecognizedTextTurnAsync(1, "你好", CancellationToken.None, operationId: 1, runtimeCancellationToken: runCts.Token);
+        Task turnTask = responseCoordinator.RunRecognizedTextTurnAsync(1, ConversationUser.DefaultUserId, "你好", CancellationToken.None, operationId: 1, runtimeCancellationToken: runCts.Token);
         await clock.AdvanceUntilCompletedAsync(turnTask, step: TimeSpan.FromMilliseconds(50), maxSteps: 200);
         await Assert.ThrowsAsync<TimeoutException>(() => turnTask);
         slots.RetireTurn(1);

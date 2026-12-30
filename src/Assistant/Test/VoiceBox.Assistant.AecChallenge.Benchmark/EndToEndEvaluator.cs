@@ -202,7 +202,7 @@ internal sealed class EndToEndEvaluator : IDisposable
         var probe = new VoiceAssistantBenchmarkProbe();
         probe.AttachCapturePosition(() => _audio.CurrentCaptureSamplePosition);
         VoiceAssistantOptions? assistantOptions = null;
-        await using IConversationSession conversation = new ConversationBuilder(_llm).Build();
+        IConversationSessionFactory conversationFactory = new UserConversationSessionFactory(_llm, injectUserIdentity: false);
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
             .UseOptions(o =>
             {
@@ -212,7 +212,7 @@ internal sealed class EndToEndEvaluator : IDisposable
             .UseAudio(_audio)
             .UseVad(_vad)
             .UseAsr(_asr)
-            .UseConversation(conversation)
+            .UseConversationFactory(conversationFactory)
             .UseTts(_tts)
             .AddAcousticMetricsSource(_clockedMainAec)
             .AddBargeIn(new WebRtcAec3DelayEstimatorFactory());
@@ -671,7 +671,7 @@ internal sealed class EndToEndEvaluator : IDisposable
     {
         options.TtsVoice = _options.TtsVoice;
         if (_speaker is not null)
-            options.Speaker.ProfilePath = _options.SpeakerProfilePath ?? options.Speaker.ProfilePath;
+            options.Speaker.RegistryDirectory = _options.SpeakerRegistryDirectory ?? options.Speaker.RegistryDirectory;
     }
 
     private static void ApplyRenderGap(PreparedEndToEndCase testCase, int frameOffset, Span<float> render)

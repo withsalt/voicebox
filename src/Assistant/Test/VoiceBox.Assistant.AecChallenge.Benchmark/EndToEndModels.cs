@@ -29,8 +29,8 @@ internal sealed record EndToEndOptions
     /// <summary>CAM++ model directory. Empty leaves the benchmark on the identity-disabled path.</summary>
     public string? SpeakerModelDir { get; init; }
 
-    /// <summary>Owner profile used when <see cref="SpeakerModelDir"/> enables identity verification.</summary>
-    public string? SpeakerProfilePath { get; init; }
+    /// <summary>Multi-user speaker registry directory used when <see cref="SpeakerModelDir"/> enables identity verification.</summary>
+    public string? SpeakerRegistryDirectory { get; init; }
 
 }
 

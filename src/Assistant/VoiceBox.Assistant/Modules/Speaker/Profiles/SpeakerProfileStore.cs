@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Core.Services.SpeakerService;
@@ -8,14 +9,14 @@ using VoiceBox.Core.Services.SpeakerService;
 namespace VoiceBox.Assistant.Modules.Speaker.Profiles;
 
 /// <summary>
-/// Owner speaker profile persistence. Reads and writes strictly <c>owner-speaker-profile-v4</c>
-/// (format 8) for true causal streaming encoders with isolated DTD conditioning embedding.
+/// Per-user speaker profile persistence. Reads and writes strictly <c>speaker-profile-v4</c>
+/// (format 9) for true causal streaming encoders with isolated DTD conditioning embedding.
 /// Preserves backups before overwriting higher-version or unreadable files.
 /// </summary>
 internal static class SpeakerProfileStore
 {
-    public const int CurrentFormatVersion = 8;
-    public const string CurrentSchema = "owner-speaker-profile-v4";
+    public const int CurrentFormatVersion = 9;
+    public const string CurrentSchema = "speaker-profile-v4";
     private const int MaxProfileBytes = 512 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -23,17 +24,20 @@ internal static class SpeakerProfileStore
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    public static OwnerSpeakerProfile Load(ISpeakerService service, string path)
+    public static SpeakerProfile Load(ISpeakerService service, string path, string? expectedSpeakerId = null)
     {
         ArgumentNullException.ThrowIfNull(service);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        return Decode(ReadDocument(path), service, path);
+        SpeakerProfile profile = Decode(ReadDocument(path), service, path);
+        if (expectedSpeakerId is not null && !string.Equals(profile.SpeakerId, expectedSpeakerId, StringComparison.Ordinal))
+            throw new InvalidDataException($"Speaker profile '{path}' belongs to '{profile.SpeakerId}', expected '{expectedSpeakerId}'.");
+        return profile;
     }
 
     public static async Task SaveAsync(
         ISpeakerService service,
         string path,
-        OwnerSpeakerProfile profile,
+        SpeakerProfile profile,
         CancellationToken ct = default,
         bool forceCorruptBackup = false)
     {
@@ -113,8 +117,8 @@ internal static class SpeakerProfileStore
     /// Selects the exact front-end variant and verifies every bank the requested purposes need.
     /// Fails closed when the matching variant or any required bank is missing.
     /// </summary>
-    public static OwnerSpeakerProfileVariant RequireVariant(
-        OwnerSpeakerProfile profile,
+    public static SpeakerProfileVariant RequireVariant(
+        SpeakerProfile profile,
         SpeakerCaptureDescriptor descriptor,
         IReadOnlyCollection<SpeakerPurposeBank> requiredBanks,
         string source)
@@ -122,13 +126,13 @@ internal static class SpeakerProfileStore
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(descriptor);
         ArgumentNullException.ThrowIfNull(requiredBanks);
-        OwnerSpeakerProfileVariant? variant = profile.FindVariant(descriptor.FrontendFingerprint);
+        SpeakerProfileVariant? variant = profile.FindVariant(descriptor.FrontendFingerprint);
         if (variant is null)
         {
             string available = string.Join("; ", profile.Variants.Select(static v => v.FrontendFingerprint));
             throw new InvalidOperationException(
-                $"Speaker profile '{source}' has no variant for the current acoustic front end '{descriptor.FrontendFingerprint}'. " +
-                $"Available: {available}. Re-enroll the owner on the current AEC/APM configuration.");
+                $"Speaker profile '{source}' (user '{profile.SpeakerId}') has no variant for acoustic front end " +
+                $"'{descriptor.FrontendFingerprint}'. Available: {available}. Re-enroll user '{profile.SpeakerId}' on the current AEC/APM configuration.");
         }
         if (!string.Equals(variant.TapId, descriptor.TapId, StringComparison.Ordinal))
             throw new InvalidOperationException($"Speaker profile '{source}' variant uses tap '{variant.TapId}', current tap is '{descriptor.TapId}'.");
@@ -138,7 +142,7 @@ internal static class SpeakerProfileStore
             if (!variant.TryGetBank(bank, out SpeakerPrototypeBank? value) || !value.IsUsable)
             {
                 throw new InvalidOperationException(
-                    $"Speaker profile '{source}' variant '{variant.VariantId}' has no usable '{bank}' bank. " +
+                    $"Speaker profile '{source}' (user '{profile.SpeakerId}') variant '{variant.VariantId}' has no usable '{bank}' bank. " +
                     "Complete the corresponding enrollment before enabling this purpose.");
             }
         }
@@ -189,10 +193,10 @@ internal static class SpeakerProfileStore
         return backupPath;
     }
 
-    private static void ValidateProfileForProvider(OwnerSpeakerProfile profile, ISpeakerService service, string path)
+    private static void ValidateProfileForProvider(SpeakerProfile profile, ISpeakerService service, string path)
     {
-        if (!string.Equals(profile.SpeakerId, OwnerSpeakerProfile.OwnerSpeakerId, StringComparison.Ordinal))
-            throw new InvalidDataException($"Speaker profile '{path}' does not contain the owner profile.");
+        if (!ConversationUser.IsValidUserId(profile.SpeakerId))
+            throw new InvalidDataException($"Speaker profile '{path}' has invalid speakerId '{profile.SpeakerId}'.");
         if (service is not IStreamSpeakerService enc)
             throw new NotSupportedException($"SpeakerProfileStore requires an IStreamSpeakerService implementation, got '{service.GetType().Name}'.");
 
@@ -217,11 +221,11 @@ internal static class SpeakerProfileStore
         }
         if (profile.Variants is null || profile.Variants.Count == 0)
             throw new InvalidDataException($"Speaker profile '{path}' has no front-end variants.");
-        if (profile.Variants.Count > OwnerSpeakerProfile.MaxVariants)
-            throw new InvalidDataException($"Speaker profile '{path}' has more than {OwnerSpeakerProfile.MaxVariants} variants.");
+        if (profile.Variants.Count > SpeakerProfile.MaxVariants)
+            throw new InvalidDataException($"Speaker profile '{path}' has more than {SpeakerProfile.MaxVariants} variants.");
 
         var fingerprints = new HashSet<string>(StringComparer.Ordinal);
-        foreach (OwnerSpeakerProfileVariant variant in profile.Variants)
+        foreach (SpeakerProfileVariant variant in profile.Variants)
         {
             if (variant is null)
                 throw new InvalidDataException($"Speaker profile '{path}' contains a null variant entry.");
@@ -275,11 +279,11 @@ internal static class SpeakerProfileStore
         }
         catch (FileNotFoundException ex)
         {
-            throw new InvalidOperationException($"未找到本人声纹 profile '{path}'。请在启动 VoiceAssistant 前完成说话人注册。", ex);
+            throw new InvalidOperationException($"未找到用户声纹 profile '{path}'。请在启动 VoiceAssistant 前完成说话人注册。", ex);
         }
         catch (DirectoryNotFoundException ex)
         {
-            throw new InvalidOperationException($"未找到本人声纹 profile '{path}'。请在启动 VoiceAssistant 前完成说话人注册。", ex);
+            throw new InvalidOperationException($"未找到用户声纹 profile '{path}'。请在启动 VoiceAssistant 前完成说话人注册。", ex);
         }
         catch (JsonException ex)
         {
@@ -287,14 +291,14 @@ internal static class SpeakerProfileStore
         }
     }
 
-    private static OwnerSpeakerProfile Decode(ProfileDocument document, ISpeakerService service, string path)
+    private static SpeakerProfile Decode(ProfileDocument document, ISpeakerService service, string path)
     {
-        bool isV4 = document.FormatVersion == CurrentFormatVersion && string.Equals(document.Schema, CurrentSchema, StringComparison.Ordinal);
-        if (!isV4)
+        bool isCurrent = document.FormatVersion == CurrentFormatVersion && string.Equals(document.Schema, CurrentSchema, StringComparison.Ordinal);
+        if (!isCurrent)
         {
             throw new InvalidDataException(
                 $"Speaker profile '{path}' uses unsupported format version {document.FormatVersion} ('{document.Schema ?? "unknown"}'). " +
-                $"Only {CurrentSchema} (format {CurrentFormatVersion}) is supported; please re-enroll the owner.");
+                $"Only {CurrentSchema} (format {CurrentFormatVersion}) is supported; please re-enroll the user.");
         }
         if (document.Provider is null)
             throw new InvalidDataException($"Speaker profile '{path}' has no provider section.");
@@ -308,7 +312,7 @@ internal static class SpeakerProfileStore
             document.Provider.ChunkSamples,
             document.Provider.StepSamples);
 
-        var variants = new List<OwnerSpeakerProfileVariant>();
+        var variants = new List<SpeakerProfileVariant>();
         foreach (VariantDocument variant in document.Variants ?? [])
         {
             if (variant is null)
@@ -340,15 +344,15 @@ internal static class SpeakerProfileStore
                 ? DecodeEmbedding(variant.ConditioningEmbedding, provider.EmbeddingSize, $"{path}:{variant.VariantId}:conditioningEmbedding")
                 : null;
 
-            variants.Add(new OwnerSpeakerProfileVariant(
+            variants.Add(new SpeakerProfileVariant(
                 variant.VariantId ?? string.Empty,
                 variant.FrontendFingerprint ?? string.Empty,
                 variant.TapId ?? string.Empty,
                 variant.CreatedAt,
                 banks,
                 variant.Quality is null
-                    ? OwnerSpeakerProfileQuality.Empty
-                    : new OwnerSpeakerProfileQuality(
+                    ? SpeakerProfileQuality.Empty
+                    : new SpeakerProfileQuality(
                         variant.Quality.SegmentCount,
                         variant.Quality.ConfirmationCount,
                         variant.Quality.PairwiseP10,
@@ -358,12 +362,12 @@ internal static class SpeakerProfileStore
                 conditioning));
         }
 
-        var profile = new OwnerSpeakerProfile(document.SpeakerId ?? string.Empty, document.CreatedAt, provider, variants.AsReadOnly());
+        var profile = new SpeakerProfile(document.SpeakerId ?? string.Empty, document.CreatedAt, provider, variants.AsReadOnly());
         ValidateProfileForProvider(profile, service, path);
         return profile;
     }
 
-    private static ProfileDocument Encode(OwnerSpeakerProfile profile)
+    private static ProfileDocument Encode(SpeakerProfile profile)
         => new()
         {
             FormatVersion = CurrentFormatVersion,
@@ -401,12 +405,12 @@ internal static class SpeakerProfileStore
                     StringComparer.Ordinal),
                 Quality = new QualityDocument
                 {
-                    SegmentCount = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).SegmentCount,
-                    ConfirmationCount = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).ConfirmationCount,
-                    PairwiseP10 = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).PairwiseP10,
-                    PairwiseMedian = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).PairwiseMedian,
-                    ConfirmationMinScore = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).ConfirmationMinScore,
-                    WithinSpeakerSpread = (variant.Quality ?? OwnerSpeakerProfileQuality.Empty).WithinSpeakerSpread,
+                    SegmentCount = (variant.Quality ?? SpeakerProfileQuality.Empty).SegmentCount,
+                    ConfirmationCount = (variant.Quality ?? SpeakerProfileQuality.Empty).ConfirmationCount,
+                    PairwiseP10 = (variant.Quality ?? SpeakerProfileQuality.Empty).PairwiseP10,
+                    PairwiseMedian = (variant.Quality ?? SpeakerProfileQuality.Empty).PairwiseMedian,
+                    ConfirmationMinScore = (variant.Quality ?? SpeakerProfileQuality.Empty).ConfirmationMinScore,
+                    WithinSpeakerSpread = (variant.Quality ?? SpeakerProfileQuality.Empty).WithinSpeakerSpread,
                 },
                 ConditioningEmbedding = variant.ConditioningEmbedding is { Length: > 0 } cond ? EncodeEmbedding(cond) : null,
             }).ToList(),

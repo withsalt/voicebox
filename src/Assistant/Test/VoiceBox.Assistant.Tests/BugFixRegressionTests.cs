@@ -6,6 +6,7 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
@@ -49,9 +50,14 @@ public sealed class BugFixRegressionTests
         var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400 };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
+        SpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
 
-        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        using var verifier = new SpeakerVerifier(
+            service,
+            policy,
+            [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
+            descriptor,
+            NullLogger.Instance);
         verifier.Start();
         try
         {
@@ -319,9 +325,15 @@ public sealed class BugFixRegressionTests
         var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 500 };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
+        SpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
 
-        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance, timeProvider: clock);
+        using var verifier = new SpeakerVerifier(
+            service,
+            policy,
+            [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
+            descriptor,
+            NullLogger.Instance,
+            timeProvider: clock);
         verifier.Start();
         try
         {
@@ -436,9 +448,14 @@ public sealed class BugFixRegressionTests
             new SpeakerPurposeSet(false, false, true),
             tuning: speakerTuning);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
+        SpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
 
-        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        using var verifier = new SpeakerVerifier(
+            service,
+            policy,
+            [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
+            descriptor,
+            NullLogger.Instance);
         verifier.Start();
         try
         {
@@ -601,7 +618,7 @@ public sealed class BugFixRegressionTests
         await waitTask.WaitAsync(TimeSpan.FromSeconds(2));
     }
 
-    private static OwnerSpeakerProfileVariant CreateVariant(SpeakerCaptureDescriptor descriptor, float[] vector)
+    private static SpeakerProfileVariant CreateVariant(SpeakerCaptureDescriptor descriptor, float[] vector)
     {
         float[] normalized = FakeSpeakerService.Normalize(vector);
         float[] p1 = FakeSpeakerService.Normalize([0.99f, 0.14f, 0f, 0f]);
@@ -612,13 +629,13 @@ public sealed class BugFixRegressionTests
             [SpeakerPurposeBank.CleanNearEnd] = bank,
             [SpeakerPurposeBank.DoubleTalkNearEnd] = bank,
         };
-        return new OwnerSpeakerProfileVariant(
+        return new SpeakerProfileVariant(
             "v1",
             descriptor.FrontendFingerprint,
             descriptor.TapId,
             DateTimeOffset.UtcNow,
             banks,
-            OwnerSpeakerProfileQuality.Empty);
+            SpeakerProfileQuality.Empty);
     }
 
     private static float[] CreateSpeechSamples(int count, float amplitude)
@@ -1021,6 +1038,12 @@ public sealed class BugFixRegressionTests
 
         public SpeakerCaptureDescriptor Descriptor { get; }
         public SpeakerDecisionPolicy Policy { get; }
+        public IReadOnlyList<AssistantUserProfile> EnrolledUsers { get; } = [new AssistantUserProfile("owner", "Owner")];
+        public bool TryGetConditioningEmbedding(string userId, out ReadOnlyMemory<float> embedding)
+        {
+            embedding = ReadOnlyMemory<float>.Empty;
+            return false;
+        }
         public void Start() { }
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public void OnSpeakerCapture(in SpeakerCaptureFrame frame) { }

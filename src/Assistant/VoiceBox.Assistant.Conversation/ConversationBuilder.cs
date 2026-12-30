@@ -21,6 +21,9 @@ public sealed class ConversationBuilder
     private ITokenEstimator? _tokenEstimator;
     private IConversationCompactor? _compactor;
     private ConversationSessionSnapshot? _initialSnapshot;
+    private IConversationSnapshotStore? _snapshotStore;
+    private string? _snapshotUserId;
+    private string? _boundUserId;
     private ConversationToolsBuilder? _toolsBuilder;
     private ILoggerFactory? _loggerFactory;
     private string? _conversationId;
@@ -137,7 +140,42 @@ public sealed class ConversationBuilder
     }
 
     /// <summary>
-    /// 启用结构化工具。注册的工具和来源由返回的会话拥有，并在会话释放时处置。
+    /// 将该会话强绑定到单一用户 ID。绑定后若收到其他 <see cref="ConversationUser.UserId"/> 的请求将立即抛出异常，
+    /// 从代码层强制隔离不同用户的上下文，杜绝跨用户串话。
+    /// </summary>
+    public ConversationBuilder UseBoundUser(string userId)
+    {
+        if (!ConversationUser.IsValidUserId(userId))
+            throw new ArgumentException("UserId must be a valid user identifier.", nameof(userId));
+        if (_boundUserId is not null)
+            throw new InvalidOperationException("A bound user id is already registered.");
+        _boundUserId = userId;
+        return this;
+    }
+
+    /// <summary>
+    /// 注册内置的 <see cref="UserIdentityContextProvider"/>，将受信任说话人身份注入系统稳定背景位以保持前缀缓存命中。
+    /// </summary>
+    public ConversationBuilder UseUserIdentityContext(bool includeWhenUnauthenticated = true)
+        => AddContextProvider(new UserIdentityContextProvider(includeWhenUnauthenticated));
+
+    /// <summary>
+    /// 绑定按用户 ID 隔离的会话快照存储。会话停止或释放时若存在已提交更新将自动原子持久化快照。
+    /// </summary>
+    public ConversationBuilder UseSnapshotStore(IConversationSnapshotStore store, string? userId = null)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        if (userId is not null && !ConversationUser.IsValidUserId(userId))
+            throw new ArgumentException("UserId must be a valid user identifier.", nameof(userId));
+        if (_snapshotStore is not null)
+            throw new InvalidOperationException("A snapshot store is already registered.");
+        _snapshotStore = store;
+        _snapshotUserId = userId;
+        return this;
+    }
+
+    /// <summary>
+    /// 启用结构化工具。注册的工具和来源由返回的会话管理（owned 为 true 时由会话释放）。
     /// </summary>
     public ConversationBuilder UseTools(Action<ConversationToolsBuilder> configure)
     {
@@ -172,6 +210,14 @@ public sealed class ConversationBuilder
         IConversationTurnObserver[] turnObservers = _turnObservers.ToArray();
         string conversationId = _conversationId
             ?? (!string.IsNullOrWhiteSpace(_initialSnapshot?.ConversationId) ? _initialSnapshot.ConversationId : Guid.NewGuid().ToString("N"));
+        if (_boundUserId is not null
+            && _snapshotUserId is not null
+            && !string.Equals(_boundUserId, _snapshotUserId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Snapshot user id '{_snapshotUserId}' must match bound user id '{_boundUserId}'.");
+        }
+        string? effectiveSnapshotUserId = _snapshotStore is null ? null : (_snapshotUserId ?? _boundUserId ?? ConversationUser.DefaultUserId);
         ILoggerFactory loggerFactory = _loggerFactory ?? NullLoggerFactory.Instance;
 
         if (_toolsBuilder is null)
@@ -186,7 +232,10 @@ public sealed class ConversationBuilder
                 _compactor,
                 _initialSnapshot,
                 _llm,
-                logger);
+                logger,
+                _boundUserId,
+                _snapshotStore,
+                effectiveSnapshotUserId);
         }
 
         ToolConfiguration tools = _toolsBuilder.Build();
@@ -208,6 +257,9 @@ public sealed class ConversationBuilder
             _initialSnapshot,
             toolCallingService,
             tools,
-            toolLogger);
+            toolLogger,
+            _boundUserId,
+            _snapshotStore,
+            effectiveSnapshotUserId);
     }
 }

@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Options;
 using VoiceBox.APM.WebRtc;
 using VoiceBox.APM.WebRtc.Models;
+using VoiceBox.Assistant.Api.Users;
+using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
@@ -54,7 +56,7 @@ internal static class SpeakerProfileEnrollmentRunner
         ISpeakerService speaker,
         string datasetRoot,
         SpeakerOwnerEntry owner,
-        string profileOutputPath,
+        string registryDirectory,
         SpeakerBenchmarkOptions options,
         BenchmarkTrialContext? context = null,
         CancellationToken cancellationToken = default)
@@ -234,13 +236,13 @@ internal static class SpeakerProfileEnrollmentRunner
         if (conditioningEmbedding.Length == 0)
             conditioningEmbedding = (float[])cleanBuild.Bank.Centroid.Clone();
 
-        var variant = new OwnerSpeakerProfileVariant(
+        var variant = new SpeakerProfileVariant(
             VariantId: $"bench-{owner.OwnerId}",
             FrontendFingerprint: descriptor.FrontendFingerprint,
             TapId: descriptor.TapId,
             CreatedAt: new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             Banks: banks,
-            Quality: new OwnerSpeakerProfileQuality(
+            Quality: new SpeakerProfileQuality(
                 SegmentCount: cleanBuild.Retained.Count + dtSegmentCount + wakeSegmentCount,
                 ConfirmationCount: banks.Count,
                 PairwiseP10: cleanBuild.P10Pairwise,
@@ -249,16 +251,22 @@ internal static class SpeakerProfileEnrollmentRunner
                 WithinSpeakerSpread: spread),
             ConditioningEmbedding: conditioningEmbedding);
 
-        var profile = new OwnerSpeakerProfile(
-            OwnerSpeakerProfile.OwnerSpeakerId,
+        string userId = ConversationUser.IsValidUserId(owner.OwnerId) ? owner.OwnerId : "owner";
+        var profile = new SpeakerProfile(
+            userId,
             new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             SpeakerProfileStore.DescribeProvider(speaker),
             [variant]);
 
-        await SpeakerProfileStore.SaveAsync(speaker, profileOutputPath, profile, cancellationToken).ConfigureAwait(false);
+        await SpeakerRegistryStore.UpsertUserAsync(
+            registryDirectory,
+            speaker,
+            new AssistantUserProfile(userId, owner.OwnerId),
+            profile,
+            cancellationToken).ConfigureAwait(false);
         return new SpeakerEnrollmentOutcome(
             owner.OwnerId,
-            profileOutputPath,
+            registryDirectory,
             Succeeded: true,
             StrictPassed: !usedFallback,
             UsedFallback: usedFallback,

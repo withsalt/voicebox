@@ -13,4 +13,7 @@ public sealed record ConversationToolApprovalContext(ConversationToolDescriptor 
     public string ArgumentsHash { get; } = string.IsNullOrWhiteSpace(ArgumentsHash)
         ? throw new ArgumentException("Arguments hash cannot be empty.", nameof(ArgumentsHash))
         : ArgumentsHash;
+
+    /// <summary>发起本次工具调用的受信任用户身份。</summary>
+    public ConversationUser User => Call.User;
 }

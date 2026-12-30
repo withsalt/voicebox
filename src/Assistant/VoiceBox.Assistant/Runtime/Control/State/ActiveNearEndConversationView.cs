@@ -22,6 +22,8 @@ internal sealed class ActiveNearEndConversationView
 
     public long CurrentTurnId => _turnState.TurnId;
 
+    public string? CurrentUserId => _turnState.Snapshot.ActiveUserId;
+
     public bool IsSpeakingWithoutPendingCandidate => _turnState.ConversationState == AssistantState.Speaking && !_candidates.IsCandidateActive;
 
     public bool IsIdleWithoutCandidate => _turnState.ConversationState == AssistantState.Idle && !_candidates.IsCandidateActive;

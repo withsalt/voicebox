@@ -50,13 +50,19 @@ internal readonly record struct ControlMessage
     public AssistantWakeMode FromWakeMode { get; }
     public AssistantWakeMode ToWakeMode { get; }
 
-    public static ControlMessage SpeechStarted(bool endpointObservationApplied, long admissionEpoch, bool wakeupReplayAuthorized, long utteranceId = 0)
+    public static ControlMessage SpeechStarted(
+        bool endpointObservationApplied,
+        long admissionEpoch,
+        bool wakeupReplayAuthorized,
+        long utteranceId = 0,
+        string? wakeupReplayUserId = null)
         => new(
             ControlMessageKind.SpeechStarted,
             operationId: utteranceId,
             value: admissionEpoch,
             flag: endpointObservationApplied,
-            flag2: wakeupReplayAuthorized);
+            flag2: wakeupReplayAuthorized,
+            text: wakeupReplayUserId);
 
     public static ControlMessage SpeechAudioAvailable() => new(ControlMessageKind.SpeechAudioAvailable);
 
@@ -95,8 +101,8 @@ internal readonly record struct ControlMessage
     public static ControlMessage RecognitionFailed(long turnId, long operationId, AssistantFailure failure)
         => new(ControlMessageKind.RecognitionFailed, turnId: turnId, operationId: operationId, payload: failure);
 
-    public static ControlMessage BackgroundResponseStarted(long turnId, long operationId)
-        => new(ControlMessageKind.BackgroundResponseStarted, turnId: turnId, operationId: operationId);
+    public static ControlMessage BackgroundResponseStarted(long turnId, long operationId, string? userId = null, bool requireOwnerFocus = false)
+        => new(ControlMessageKind.BackgroundResponseStarted, turnId: turnId, operationId: operationId, flag: requireOwnerFocus, text: userId);
 
     public static ControlMessage ResponseSpeakableStarted(long turnId, long operationId)
         => new(ControlMessageKind.ResponseSpeakableStarted, turnId: turnId, operationId: operationId);

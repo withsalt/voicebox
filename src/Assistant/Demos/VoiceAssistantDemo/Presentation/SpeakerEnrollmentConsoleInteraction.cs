@@ -1,10 +1,12 @@
 using VoiceAssistantDemo.ConsoleUI;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Users;
+using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.SpeakerEnrollment;
 
 namespace VoiceAssistantDemo.Presentation;
 
-/// <summary>声纹注册的进度展示、段间按键确认引导、后台 TTS 预热与按句重试交互。</summary>
+/// <summary>多用户声纹注册的进度展示、用户管理菜单、段间按键确认引导、后台 TTS 预热与按句重试交互。</summary>
 internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPacer
 {
     private static readonly string[] EnrollmentSentences =
@@ -49,12 +51,143 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
         ArgumentNullException.ThrowIfNull(enrollment);
         ArgumentNullException.ThrowIfNull(calibrationStimulus);
         cancellationToken.ThrowIfCancellationRequested();
-        if (enrollment.HasUsableProfile(requireDoubleTalkBank: true))
+
+        while (true)
         {
-            _display.WriteLines($"  [Speaker] 已加载本人声纹 (前端指纹 {enrollment.FrontendFingerprint}): {enrollment.ProfilePath}", string.Empty);
+            IReadOnlyList<AssistantUserProfile> users = enrollment.ListRegisteredUsers();
+            bool hasUsable = enrollment.HasAnyUsableProfile(requireDoubleTalkBank: true);
+
+            if (hasUsable)
+            {
+                string summary = string.Join(", ", users.Select(u => $"{u.DisplayName}({u.UserId})"));
+                _display.WriteLines(
+                    $"  [Speaker] 已加载多用户声纹库 ({users.Count} 位用户: {summary}, 前端指纹 {enrollment.FrontendFingerprint}): {enrollment.RegistryDirectory}");
+
+                if (Console.IsInputRedirected)
+                {
+                    _display.WriteLines(string.Empty);
+                    return;
+                }
+
+                _display.WriteLines("  按 Enter/空格 直接启动助手，按 A 新增/重录用户，按 D 删除用户，按 Q/Esc 退出...", string.Empty);
+                _input.FlushPendingKeys();
+                ConsoleKey choice = await _input.ReadKeyAsync(cancellationToken);
+                if (choice is ConsoleKey.Enter or ConsoleKey.Spacebar)
+                    return;
+                if (choice is ConsoleKey.Q or ConsoleKey.Escape)
+                    throw new OperationCanceledException("用户取消了声纹启动。", cancellationToken);
+                if (choice == ConsoleKey.D)
+                {
+                    await PromptAndRemoveUserAsync(enrollment, users, cancellationToken);
+                    continue;
+                }
+                if (choice != ConsoleKey.A)
+                    continue;
+            }
+            else
+            {
+                _display.WriteLines("  [Speaker] 尚未检测到当前前端指纹下的可用声纹，需至少注册一位用户。", string.Empty);
+            }
+
+            AssistantUserProfile targetUser = await PromptTargetUserAsync(users, cancellationToken);
+            await EnrollSingleUserAsync(enrollment, calibrationStimulus, targetUser, cancellationToken);
+            if (Console.IsInputRedirected)
+                return;
+        }
+    }
+
+    private async Task<AssistantUserProfile> PromptTargetUserAsync(IReadOnlyList<AssistantUserProfile> existingUsers, CancellationToken cancellationToken)
+    {
+        var existingIds = new HashSet<string>(existingUsers.Select(static u => u.UserId), StringComparer.OrdinalIgnoreCase);
+        string defaultUserId = ResolveNextDefaultUserId(existingIds);
+        string defaultDisplayName = existingUsers.Count == 0 ? "主人" : defaultUserId;
+        if (Console.IsInputRedirected)
+            return new AssistantUserProfile(defaultUserId, defaultDisplayName, role: existingUsers.Count == 0 ? "owner" : "member");
+
+        string userId;
+        while (true)
+        {
+            _display.WriteLines($"  请输入用户 ID (仅支持字母/数字/._-，直接回车默认 '{defaultUserId}'):");
+            string? rawId = await _input.ReadLineAsync(cancellationToken);
+            userId = string.IsNullOrWhiteSpace(rawId) ? defaultUserId : rawId.Trim();
+            if (!ConversationUser.IsValidUserId(userId))
+            {
+                _display.WriteLines("  [Speaker] 用户 ID 格式无效，请仅使用 1-64 位字母、数字、点、下划线或连字符（且不能为系统保留名）。");
+                continue;
+            }
+
+            AssistantUserProfile? conflicting = existingUsers.FirstOrDefault(
+                u => string.Equals(u.UserId, userId, StringComparison.OrdinalIgnoreCase));
+            if (conflicting is not null)
+            {
+                if (!string.Equals(conflicting.UserId, userId, StringComparison.Ordinal))
+                {
+                    _display.WriteLines($"  [Speaker] 用户 ID '{userId}' 与已有用户 '{conflicting.UserId}' 仅大小写不同，请换用其他 ID。");
+                    continue;
+                }
+                _display.WriteLines($"  [Speaker] 用户 '{userId}' ({conflicting.DisplayName}) 已存在，按 Y 确认重录覆盖，其他键重新输入...");
+                ConsoleKey confirm = await _input.ReadKeyAsync(cancellationToken);
+                if (confirm != ConsoleKey.Y)
+                    continue;
+            }
+            break;
+        }
+
+        string displayName;
+        while (true)
+        {
+            _display.WriteLines($"  请输入用户称呼/显示名称 (最多 {ConversationUser.MaxDisplayNameLength} 字符，直接回车默认 '{defaultDisplayName}'):");
+            string? rawName = await _input.ReadLineAsync(cancellationToken);
+            displayName = string.IsNullOrWhiteSpace(rawName) ? defaultDisplayName : rawName.Trim();
+            if (displayName.Length <= ConversationUser.MaxDisplayNameLength)
+                break;
+            _display.WriteLines($"  [Speaker] 显示名称过长，请不超过 {ConversationUser.MaxDisplayNameLength} 个字符。");
+        }
+        string role = existingUsers.Count == 0 ? "owner" : "member";
+        return new AssistantUserProfile(userId, displayName, role: role);
+    }
+
+    private static string ResolveNextDefaultUserId(HashSet<string> existingIds)
+    {
+        if (existingIds.Count == 0 && !existingIds.Contains("owner"))
+            return "owner";
+        int index = 1;
+        while (existingIds.Contains($"user{index}"))
+            index++;
+        return $"user{index}";
+    }
+
+    private async Task PromptAndRemoveUserAsync(
+        SpeakerEnrollmentCoordinator enrollment,
+        IReadOnlyList<AssistantUserProfile> users,
+        CancellationToken cancellationToken)
+    {
+        if (users.Count == 0)
+            return;
+
+        _display.WriteLines($"  当前已注册用户: {string.Join(", ", users.Select(u => $"{u.UserId}({u.DisplayName})"))}");
+        _display.WriteLines("  请输入要删除的用户 ID (留空取消):");
+        string? rawId = await _input.ReadLineAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(rawId))
+            return;
+
+        string userId = rawId.Trim();
+        if (!ConversationUser.IsValidUserId(userId))
+        {
+            _display.WriteLines("  [Speaker] 用户 ID 格式无效。", string.Empty);
             return;
         }
 
+        bool removed = await enrollment.RemoveUserAsync(userId, cancellationToken);
+        _display.WriteLines(removed ? $"  [Speaker] 已删除用户 '{userId}'。" : $"  [Speaker] 未找到用户 '{userId}'。", string.Empty);
+    }
+
+    private async Task EnrollSingleUserAsync(
+        SpeakerEnrollmentCoordinator enrollment,
+        TtsCalibrationStimulusPlayer calibrationStimulus,
+        AssistantUserProfile user,
+        CancellationToken cancellationToken)
+    {
         _calibrationStimulus = calibrationStimulus;
         enrollment.ProgressChanged += OnProgressChanged;
         try
@@ -68,25 +201,36 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
                     // 注册开始即后台异步加载 TTS 并合成双讲校准语音，不阻塞安静段与唤醒词段开始。
                     calibrationStimulus.StartBackgroundWarmup(runCts.Token);
 
-                    SpeakerEnrollmentResult result = await enrollment.EnrollAsync(this, runCts.Token);
+                    SpeakerEnrollmentResult result = await enrollment.EnrollAsync(user, this, runCts.Token);
                     await StopCaptureCancelWatcherAsync();
                     _display.CompleteResponse(string.Empty);
                     string wakeupSummary = result.WakeupPhrasePrototypeCount > 0
                         ? $"唤醒词段 {result.WakeupPhraseSegmentsRetained} 段/{result.WakeupPhrasePrototypeCount} 原型, "
                         : string.Empty;
                     _display.WriteLines(
-                        $"  [Speaker] 注册完成: 清晰段 {result.CleanSegmentsRetained} 段/{result.CleanPrototypeCount} 原型, " +
+                        $"  [Speaker] 用户 {result.DisplayName}({result.UserId}) 注册完成: " +
+                        $"清晰段 {result.CleanSegmentsRetained} 段/{result.CleanPrototypeCount} 原型, " +
                         wakeupSummary +
                         $"双讲段 {result.DoubleTalkSegmentsRetained} 段/{result.DoubleTalkPrototypeCount} 原型, " +
                         $"重录 {result.RetriedSegments} 次, 剔除离群 {result.DiscardedSegments} 段, " +
-                        $"独立确认得分 {result.ConfirmationMinScore:F3}Z (阈值 {FormatThreshold(result.Threshold)})。缓存: {result.ProfilePath}",
+                        $"独立确认得分 {result.ConfirmationMinScore:F3}Z (阈值 {FormatThreshold(result.Threshold)})。声纹文件: {result.ProfilePath}",
                         string.Empty);
+                    if (result.CollisionWarnings.Count > 0)
+                    {
+                        foreach (SpeakerCollisionWarning warning in result.CollisionWarnings)
+                        {
+                            _display.WriteLines(
+                                $"  [Speaker] 警告: 与已注册用户 {warning.ExistingDisplayName}({warning.ExistingUserId}) " +
+                                $"声纹相似度偏高 ({warning.CrossScoreZ:F3}Z)，多人同时说话可能触发冲突保护。");
+                        }
+                        _display.WriteLines(string.Empty);
+                    }
                     return;
                 }
                 catch (OperationCanceledException) when (runCts.IsCancellationRequested)
                 {
                     await StopCaptureCancelWatcherAsync();
-                    throw new OperationCanceledException("用户取消了本人声纹注册。", cancellationToken);
+                    throw new OperationCanceledException("用户取消了声纹注册。", cancellationToken);
                 }
                 catch (Exception ex)
                 {
@@ -96,7 +240,7 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
                     _input.FlushPendingKeys();
                     ConsoleKey key = await _input.ReadKeyAsync(cancellationToken);
                     if (key is ConsoleKey.Q or ConsoleKey.Escape)
-                        throw new OperationCanceledException("用户取消了本人声纹注册。", ex, cancellationToken);
+                        throw new OperationCanceledException("用户取消了声纹注册。", ex, cancellationToken);
                     if (key == ConsoleKey.N)
                     {
                         enrollment.DiscardPendingEnrollment();
@@ -303,6 +447,7 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
         SpeakerEnrollmentReasonCode.LowWithinSegmentConsistency => "本段声纹前后不一致",
         SpeakerEnrollmentReasonCode.InvalidEmbedding => "声纹提取失败",
         SpeakerEnrollmentReasonCode.OutlierSegment => "声纹一致性偏离过大",
+        SpeakerEnrollmentReasonCode.SpeakerCollisionWithExistingUser => "声纹与已注册用户高度重合",
         _ => reason.ToString(),
     };
 }

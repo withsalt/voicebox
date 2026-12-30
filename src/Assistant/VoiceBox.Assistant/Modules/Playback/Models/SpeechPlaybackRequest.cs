@@ -1,3 +1,5 @@
+using VoiceBox.Core.Services.TTSService.Models;
+
 namespace VoiceBox.Assistant.Modules.Playback.Models;
 
 internal sealed class SpeechPlaybackRequest : IDisposable
@@ -12,11 +14,13 @@ internal sealed class SpeechPlaybackRequest : IDisposable
         long? ownerTurnId,
         IAsyncEnumerable<SpeakableTextDelta> text,
         CancellationToken callerCancellation,
-        CancellationToken runCancellation)
+        CancellationToken runCancellation,
+        TtsSynthesisOptions? ttsOptions = null)
     {
         RequestId = requestId;
         OwnerTurnId = ownerTurnId;
         Text = text ?? throw new ArgumentNullException(nameof(text));
+        TtsOptions = ttsOptions;
         Cancellation = CancellationTokenSource.CreateLinkedTokenSource(callerCancellation, runCancellation);
         CompletionSource = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -26,6 +30,8 @@ internal sealed class SpeechPlaybackRequest : IDisposable
     public long? OwnerTurnId { get; }
 
     public IAsyncEnumerable<SpeakableTextDelta> Text { get; }
+
+    public TtsSynthesisOptions? TtsOptions { get; }
 
     public CancellationTokenSource Cancellation { get; }
 

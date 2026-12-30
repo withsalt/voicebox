@@ -22,6 +22,7 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
     private readonly SpeakerCandidateSession _session;
     private readonly PlaybackDuckingExecutor _ducking;
     private readonly IRuntimeTaskTracker? _taskTracker;
+    private readonly Action<SpeakerVerificationResult>? _onSpeakerRejected;
     private readonly ILogger _logger;
 
     public SpeakerNearEndTrigger(
@@ -29,13 +30,15 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
         SpeakerCandidateSession session,
         PlaybackDuckingExecutor ducking,
         ILogger logger,
-        IRuntimeTaskTracker? taskTracker = null)
+        IRuntimeTaskTracker? taskTracker = null,
+        Action<SpeakerVerificationResult>? onSpeakerRejected = null)
     {
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _ducking = ducking ?? throw new ArgumentNullException(nameof(ducking));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _taskTracker = taskTracker;
+        _onSpeakerRejected = onSpeakerRejected;
     }
 
     public void ProcessDuplexFrame(in DuplexAudioFrame frame, in BargeInDecision decision)
@@ -52,14 +55,27 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
             }
             else if (decision.SpeakerTier == SpeakerConditionedDtdTier.RejectImpostor)
             {
-                RestoreDucking();
-                if (!candidateActive)
-                    return;
+                // Dual-track hybrid multi-user barge-in: when multiple users are enrolled, a low target-DTD
+                // score may belong to ANOTHER enrolled user interrupting the active speaker; let generic
+                // near-end Interrupt/strong speech fall through to 1:N StreamingSpeakerLane identification.
+                bool allowOtherEnrolledUserFallback = _session.Verifier.EnrolledUsers.Count > 1
+                    && (decision.Action == BargeInAction.Interrupt || strongNearEnd);
+                if (!allowOtherEnrolledUserFallback)
+                {
+                    RestoreDucking();
+                    if (!candidateActive)
+                        return;
+                }
             }
-            else if (!candidateActive && decision.SpeakerTier == SpeakerConditionedDtdTier.Neutral && decision.Action != BargeInAction.Interrupt)
+            else if (!candidateActive && decision.SpeakerTier == SpeakerConditionedDtdTier.Neutral)
             {
-                RestoreDucking();
-                return;
+                bool allowNeutralFallback = decision.Action == BargeInAction.Interrupt
+                    || (_session.Verifier.EnrolledUsers.Count > 1 && strongNearEnd);
+                if (!allowNeutralFallback)
+                {
+                    RestoreDucking();
+                    return;
+                }
             }
         }
 
@@ -240,6 +256,7 @@ internal sealed class SpeakerNearEndTrigger : INearEndTriggerStrategy
         NearEndDiagnosticsLog.LogCommandDenied(_logger, outcome, candidateId, ownerTurnId, in verdict, in decision);
         _coordinator.ExecuteCleanup(in cleanup);
         _coordinator.StartCooldown();
+        _onSpeakerRejected?.Invoke(verdict);
     }
 
     private void EnsureSpeakerWait(long generation, long ownerTurnId, Task update, TimeSpan remaining)

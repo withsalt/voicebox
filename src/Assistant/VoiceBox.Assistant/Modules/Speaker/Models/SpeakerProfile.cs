@@ -1,22 +1,21 @@
 namespace VoiceBox.Assistant.Modules.Speaker.Models;
 
 /// <summary>
-/// owner-speaker-profile-v4: one owner, one causal streaming speaker provider geometry, one variant
+/// speaker-profile-v4: one enrolled user, one causal streaming speaker provider geometry, one variant
 /// per acoustic front-end fingerprint, and per-purpose prototype banks inside each variant.
 /// </summary>
-internal sealed record OwnerSpeakerProfile(
+internal sealed record SpeakerProfile(
     string SpeakerId,
     DateTimeOffset CreatedAt,
     SpeakerProfileProvider Provider,
-    IReadOnlyList<OwnerSpeakerProfileVariant> Variants)
+    IReadOnlyList<SpeakerProfileVariant> Variants)
 {
-    public const string OwnerSpeakerId = "owner";
     public const int MaxVariants = 8;
 
     /// <summary>Finds the variant whose fingerprint equals the current tap fingerprint exactly.</summary>
-    public OwnerSpeakerProfileVariant? FindVariant(string frontendFingerprint)
+    public SpeakerProfileVariant? FindVariant(string frontendFingerprint)
     {
-        foreach (OwnerSpeakerProfileVariant variant in Variants)
+        foreach (SpeakerProfileVariant variant in Variants)
         {
             if (string.Equals(variant.FrontendFingerprint, frontendFingerprint, StringComparison.Ordinal))
                 return variant;
@@ -28,14 +27,14 @@ internal sealed record OwnerSpeakerProfile(
     /// Merges <paramref name="variant"/> into this profile: matching fingerprints merge banks by
     /// <see cref="SpeakerPurposeBank"/> (preserving previously enrolled banks not present in the new
     /// update) and refresh provider metadata; overflow beyond <see cref="MaxVariants"/> LRU-evicts
-    /// the oldest variant by <see cref="OwnerSpeakerProfileVariant.CreatedAt"/>.
+    /// the oldest variant by <see cref="SpeakerProfileVariant.CreatedAt"/>.
     /// </summary>
-    public OwnerSpeakerProfile WithVariant(OwnerSpeakerProfileVariant variant, SpeakerProfileProvider? updatedProvider = null)
+    public SpeakerProfile WithVariant(SpeakerProfileVariant variant, SpeakerProfileProvider? updatedProvider = null)
     {
         ArgumentNullException.ThrowIfNull(variant);
-        var variants = new List<OwnerSpeakerProfileVariant>(Variants.Count + 1);
+        var variants = new List<SpeakerProfileVariant>(Variants.Count + 1);
         bool replaced = false;
-        foreach (OwnerSpeakerProfileVariant existing in Variants)
+        foreach (SpeakerProfileVariant existing in Variants)
         {
             if (string.Equals(existing.FrontendFingerprint, variant.FrontendFingerprint, StringComparison.Ordinal))
             {
@@ -73,7 +72,7 @@ internal sealed record OwnerSpeakerProfile(
         };
     }
 
-    private static OwnerSpeakerProfileVariant MergeVariant(OwnerSpeakerProfileVariant existing, OwnerSpeakerProfileVariant incoming)
+    private static SpeakerProfileVariant MergeVariant(SpeakerProfileVariant existing, SpeakerProfileVariant incoming)
     {
         var mergedBanks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>(existing.Banks);
         foreach ((SpeakerPurposeBank kind, SpeakerPrototypeBank bank) in incoming.Banks)

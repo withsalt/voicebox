@@ -1,4 +1,5 @@
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 
 namespace VoiceBox.Assistant.Composition.Configuration;
@@ -24,6 +25,7 @@ internal static class VoiceAssistantOptionsCloner
             WakeupPreRollMs = source.WakeupPreRollMs,
             BargeIn = source.BargeIn is null ? null! : Clone(source.BargeIn),
             Speaker = source.Speaker is null ? null! : Clone(source.Speaker),
+            Users = source.Users is null ? null! : Clone(source.Users),
         };
     }
 
@@ -45,11 +47,35 @@ internal static class VoiceAssistantOptionsCloner
         ArgumentNullException.ThrowIfNull(source);
         return new VoiceAssistantSpeakerOptions
         {
-            ProfilePath = source.ProfilePath,
+            RegistryDirectory = source.RegistryDirectory,
             Threshold = source.Threshold,
+            CompetitorMargin = source.CompetitorMargin,
             MinimumSpeechMs = source.MinimumSpeechMs,
-            RecentOwnerPriorMs = source.RecentOwnerPriorMs,
+            RecentSpeakerPriorMs = source.RecentSpeakerPriorMs,
             AsNormCohortPath = source.AsNormCohortPath,
+        };
+    }
+
+    public static VoiceAssistantUserOptions Clone(VoiceAssistantUserOptions source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return new VoiceAssistantUserOptions
+        {
+            DefaultUser = source.DefaultUser is null
+                ? null!
+                : new AssistantUserProfile(
+                    source.DefaultUser.UserId,
+                    source.DefaultUser.DisplayName,
+                    source.DefaultUser.Role,
+                    source.DefaultUser.TtsVoice,
+                    source.DefaultUser.TtsSpeed,
+                    source.DefaultUser.Attributes,
+                    source.DefaultUser.Enabled),
+            AllowContinuousConversationUserSwitch = source.AllowContinuousConversationUserSwitch,
+            HoldPrivateBackgroundMessagesWhenInactive = source.HoldPrivateBackgroundMessagesWhenInactive,
+            MaxWarmUserSlots = source.MaxWarmUserSlots,
+            UserSlotIdleEvictTimeout = source.UserSlotIdleEvictTimeout,
+            PendingBackgroundInboxCapacity = source.PendingBackgroundInboxCapacity,
         };
     }
 }

@@ -268,9 +268,9 @@ dotnet run --project src/Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmar
 
 默认不模拟流重启：PortAudio/MiniAudio 的 `ClearQueue()` 只清播放队列，采集继续。
 `--stream-restart` 开启 AEC/采集时间线重启压力模型，应作为单独的鲁棒性报告，不能
-与生产行为混用。默认也是关闭本人验证的路径；传入 `--speaker-model-dir <campplus>`
-和 `--speaker-profile <owner-profile-v2>` 后，benchmark 会加载 CAM++ 服务并以
-`Speaker.Confirmation.Enable=true` 构建 Assistant，用于开启声纹的验收。
+与生产行为混用。默认也是关闭声纹验证的路径；传入 `--speaker-model-dir <campplus>`
+和 `--speaker-registry <speaker-registry-dir>` 后，benchmark 会加载声纹服务并调用
+`AddSpeakerVerification` + `UseConversationFactory` 构建 Assistant，用于开启声纹的验收。
 声纹回放使用 CAM++ 的 500 ms 窗、100 ms 步长，注册文件须与当前模型、窗长、步长和采集前端匹配。评测的合成开场只负责启动 TTS，真人插话通过生产 `BargeInCommand` 验证器。开启声纹时按音频回调周期推进回放，保证后台推理获得相应的实际运行时间。报告记录首次有音频在播时的清队列位置。
 
 可用 suite 为 `smoke`（9）、`pr-e2e`（31）、`release-e2e`（82）和

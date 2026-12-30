@@ -1,9 +1,10 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Composition.Exceptions;
 using VoiceBox.Assistant.Composition.Wiring.Models;
-using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
@@ -15,7 +16,6 @@ using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
-using VoiceBox.Assistant.Modules.Response.Adapters;
 using VoiceBox.Assistant.Modules.Response.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
@@ -25,7 +25,6 @@ using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Realtime.Buffering;
 using VoiceBox.Assistant.Realtime.Routing;
-using VoiceBox.Assistant.Runtime;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Controllers;
 using VoiceBox.Assistant.Runtime.Control.Engine;
@@ -35,6 +34,7 @@ using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Runtime.Users;
 using VoiceBox.Core.Services.SpeakerService;
 
 namespace VoiceBox.Assistant.Composition.Wiring;
@@ -80,10 +80,7 @@ internal static class AssistantRuntimeFactory
                 ConfigureSpeakerConditionedDtd(detector, speaker, logger);
             }
 
-            if (context.Wakeup is not null)
-                wakeup = WakeupSessionGate.Create(context.Wakeup, audioFormat, options, speaker, timeProvider, logger);
-
-            return WireRuntime(context, eventSender, audioFormat, wakeup, speaker, detector, ownedResources, out eventsForCleanup);
+            return WireRuntime(context, eventSender, audioFormat, speaker, detector, ownedResources, out wakeup, out eventsForCleanup);
         }
         catch
         {
@@ -132,48 +129,62 @@ internal static class AssistantRuntimeFactory
         if (detector is null || !detector.SupportsSpeakerConditioning)
             return;
 
-        ReadOnlyMemory<float> ownerEmbedding = speaker.OwnerConditioningEmbedding;
-        if (ownerEmbedding.IsEmpty)
-        {
-            throw new AssistantCompositionException(
-                "VBX-COMP-014",
-                "Speaker-conditioned DTD is enabled, but the owner speaker profile has no usable conditioning embedding.");
-        }
-
-        if (ownerEmbedding.Length != detector.SpeakerEmbeddingDimension)
-        {
-            throw new AssistantCompositionException(
-                "VBX-COMP-014",
-                $"Speaker-conditioned DTD expects {detector.SpeakerEmbeddingDimension}-dim speaker embeddings, " +
-                $"but the active speaker profile provides {ownerEmbedding.Length}-dim embeddings.");
-        }
-
-        if (!SpeakerEmbeddingMath.IsFiniteNonZero(ownerEmbedding.Span))
-            throw new AssistantCompositionException("VBX-COMP-014", "Speaker-conditioned DTD conditioning embedding is zero or contains non-finite values.");
-
         if (!string.IsNullOrWhiteSpace(detector.ExpectedSpeakerEncoderId)
-            && !string.Equals(speaker.OwnerConditioningModelId, detector.ExpectedSpeakerEncoderId, StringComparison.OrdinalIgnoreCase))
+            && !string.Equals(speaker.ConditioningModelId, detector.ExpectedSpeakerEncoderId, StringComparison.OrdinalIgnoreCase))
         {
             throw new AssistantCompositionException(
                 "VBX-COMP-014",
                 $"Speaker-conditioned DTD expects encoder '{detector.ExpectedSpeakerEncoderId}', " +
-                $"but active speaker service reports '{speaker.OwnerConditioningModelId ?? "unknown"}'.");
+                $"but active speaker service reports '{speaker.ConditioningModelId ?? "unknown"}'.");
         }
 
         if (!string.IsNullOrWhiteSpace(detector.ExpectedSpeakerEncoderSha256)
-            && !string.Equals(speaker.OwnerConditioningModelDigest, detector.ExpectedSpeakerEncoderSha256, StringComparison.OrdinalIgnoreCase))
+            && !string.Equals(speaker.ConditioningModelDigest, detector.ExpectedSpeakerEncoderSha256, StringComparison.OrdinalIgnoreCase))
         {
             throw new AssistantCompositionException(
                 "VBX-COMP-014",
                 $"Speaker-conditioned DTD expects encoder SHA-256 '{detector.ExpectedSpeakerEncoderSha256}', " +
-                $"but active speaker service reports '{speaker.OwnerConditioningModelDigest ?? "unknown"}'.");
+                $"but active speaker service reports '{speaker.ConditioningModelDigest ?? "unknown"}'.");
         }
 
-        detector.SetSpeakerEmbedding(ownerEmbedding.Span);
+        ReadOnlyMemory<float> initialEmbedding = ReadOnlyMemory<float>.Empty;
+        foreach (AssistantUserProfile user in speaker.EnrolledUsers)
+        {
+            if (!speaker.TryGetConditioningEmbedding(user.UserId, out ReadOnlyMemory<float> embedding) || embedding.IsEmpty)
+            {
+                throw new AssistantCompositionException(
+                    "VBX-COMP-014",
+                    $"Speaker-conditioned DTD is enabled, but enrolled user '{user.UserId}' has no usable conditioning embedding.");
+            }
+
+            if (embedding.Length != detector.SpeakerEmbeddingDimension)
+            {
+                throw new AssistantCompositionException(
+                    "VBX-COMP-014",
+                    $"Speaker-conditioned DTD expects {detector.SpeakerEmbeddingDimension}-dim speaker embeddings, " +
+                    $"but user '{user.UserId}' provides {embedding.Length}-dim embeddings.");
+            }
+
+            if (!SpeakerEmbeddingMath.IsFiniteNonZero(embedding.Span))
+            {
+                throw new AssistantCompositionException(
+                    "VBX-COMP-014",
+                    $"Speaker-conditioned DTD conditioning embedding for user '{user.UserId}' is zero or contains non-finite values.");
+            }
+
+            if (initialEmbedding.IsEmpty)
+                initialEmbedding = embedding;
+        }
+
+        if (!initialEmbedding.IsEmpty)
+            detector.SetSpeakerEmbedding(initialEmbedding.Span);
+
         logger.LogDebug(
-            "Speaker-conditioned render-aware DTD activated ({EmbeddingDim}-dim owner, encoder={EncoderId}, sha256={EncoderSha256}).",
-            ownerEmbedding.Length,
-            speaker.OwnerConditioningModelId ?? "unspecified",
+            "Speaker-conditioned render-aware DTD activated for {UserCount} enrolled user(s) "
+            + "({EmbeddingDim}-dim, encoder={EncoderId}, sha256={EncoderSha256}).",
+            speaker.EnrolledUsers.Count,
+            initialEmbedding.Length,
+            speaker.ConditioningModelId ?? "unspecified",
             detector.ExpectedSpeakerEncoderSha256 ?? "unspecified");
     }
 
@@ -181,12 +192,13 @@ internal static class AssistantRuntimeFactory
         VoiceAssistantBuildContext context,
         object eventSender,
         AssistantAudioFormat audioFormat,
-        WakeupSessionGate? wakeup,
         ISpeakerVerifier? speaker,
         IPlaybackBargeInDetector? detector,
         List<IDisposable> ownedResources,
+        out WakeupSessionGate? wakeup,
         out AssistantEventPublisher? eventsForCleanup)
     {
+        wakeup = null;
         eventsForCleanup = null;
         VoiceAssistantOptions options = context.Options;
         VoiceAssistantBargeInOptions bargeInOptions = options.BargeIn;
@@ -204,16 +216,58 @@ internal static class AssistantRuntimeFactory
         TurnSlots turnSlots = new();
         ownedResources.Add(turnSlots);
         TurnStateStore snapshots = new();
-        AssistantEventPublisher events = new(eventSender, snapshots, logger, faults: mailbox, startWorker: false);
+
+        bool voiceprintMode = speaker is not null;
+        IReadOnlyList<AssistantUserProfile> slotUsers = voiceprintMode
+            ? speaker!.EnrolledUsers
+            : [options.Users.DefaultUser];
+        UserSlotManager userSlots = new(
+            options,
+            voiceprintMode,
+            slotUsers,
+            borrowedDefaultSession: voiceprintMode ? null : context.Conversation,
+            sessionFactory: context.ConversationFactory,
+            audioFormat.AudioSampleRate,
+            audioFormat.AudioChannels,
+            snapshots,
+            tasks,
+            logger,
+            timeProvider);
+        ownedResources.Add(userSlots);
+
+        AssistantEventPublisher events = new(
+            eventSender,
+            snapshots,
+            logger,
+            faults: mailbox,
+            startWorker: false,
+            speakerResolver: userSlots.ResolveSpeakerInfo);
         eventsForCleanup = events;
+
+        // --- Wakeup gate (wires sanitized wakeup rejection events into FIFO publisher). ------------
+        if (context.Wakeup is not null)
+        {
+            wakeup = WakeupSessionGate.Create(
+                context.Wakeup,
+                audioFormat,
+                options,
+                speaker,
+                timeProvider,
+                logger,
+                onSpeakerRejected: speaker is null
+                    ? null
+                    : result => PublishRejectedSafe(events, SpeakerRejectionStage.Wakeup, result));
+        }
 
         // --- Shared value objects and playback/diagnostics collaborators. --------------------------
         PlaybackStartupGuard startupGuard = new(timeProvider);
         PlaybackTextEchoGuard echoGuard = new();
         BargeInDecisionJournal journal = new(options.ListeningMinDurationMs, options.ListeningMinRms, audioFormat, logger);
         AecMetricsSampler aecMetrics = new(context.AcousticDiagnostics, logger, timeProvider);
-        ConversationResponseAdapter conversation = new(context.Conversation, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
-        BargeInDataPlaneController bargeInDataPlane = new(detector, mailbox, lifecycle);
+        string? initialConditionedUserId = speaker is not null && detector is { SupportsSpeakerConditioning: true } && speaker.EnrolledUsers.Count > 0
+            ? speaker.EnrolledUsers[0].UserId
+            : null;
+        BargeInDataPlaneController bargeInDataPlane = new(detector, mailbox, lifecycle, speaker, initialConditionedUserId);
 
         // --- Shared audio buffer (single-writer processed capture track). --------------------------
         int minIdentityCandidateMs = speaker is not null ? Math.Max(options.Speaker.MinimumSpeechMs, SpeakerDecisionPolicy.HalfSplitMinSpeechMs) : 0;
@@ -256,13 +310,14 @@ internal static class AssistantRuntimeFactory
             audioFormat.AudioChannels,
             mailbox.NotifyPlaybackTransportStarted,
             echoGuard.AppendScheduledSpeech,
-            timeProvider);
+            timeProvider,
+            onTtsVoiceChanged: speaker is null ? null : _ => speaker.ResetEchoCompetitors());
         ownedResources.Add(playbackSessions);
 
         ResponseCoordinator responses = new(
             options,
             detector is not null,
-            conversation,
+            userSlots,
             playbackSessions,
             mailbox,
             snapshots,
@@ -276,14 +331,7 @@ internal static class AssistantRuntimeFactory
             echoGuard);
         ownedResources.Add(responses);
 
-        ConversationBackgroundBridge? backgroundBridge =
-            context.Conversation is IConversationBackgroundOutput backgroundOutput
-                ? new ConversationBackgroundBridge(
-                    backgroundOutput,
-                    conversation,
-                    new BackgroundResponsePlayback(snapshots, mailbox, responses, lifecycle),
-                    logger)
-                : null;
+        userSlots.BindBackgroundPlayback(new BackgroundResponsePlayback(snapshots, mailbox, responses, lifecycle));
 
         // --- Data-plane near-end & speaker-gate collaborators. -------------------------------------
         NearEndCoordinator? nearEnd = detector is null
@@ -304,7 +352,10 @@ internal static class AssistantRuntimeFactory
                 tasks,
                 minIdentityCandidateMs,
                 bargeInTuning,
-                bargeInRuntimeOptions);
+                bargeInRuntimeOptions,
+                onSpeakerRejected: speaker is null
+                    ? null
+                    : result => PublishRejectedSafe(events, SpeakerRejectionStage.BargeIn, result));
 
         VadSpeakerGate speakerGate = new(speaker, mailbox, tasks, lifecycle, logger, timeProvider);
         SpeechBoundaryIngress speechIngress = new(
@@ -345,6 +396,7 @@ internal static class AssistantRuntimeFactory
             Lifecycle = lifecycle,
             Tasks = tasks,
             Events = events,
+            UserSlots = userSlots,
             Gate = inputGate,
             Recognition = recognition,
             Responses = responses,
@@ -358,7 +410,7 @@ internal static class AssistantRuntimeFactory
             BargeInDataPlane = bargeInDataPlane,
             Journal = journal,
             Options = options,
-            IdentityRequired = speaker is not null,
+            IdentityRequired = voiceprintMode,
             Logger = logger,
             NearEnd = nearEnd,
             Wakeup = wakeup,
@@ -419,8 +471,7 @@ internal static class AssistantRuntimeFactory
             Wakeup = wakeup,
             Speaker = speaker,
             BargeInDetector = detector,
-            ConversationSession = context.Conversation,
-            BackgroundBridge = backgroundBridge,
+            UserSlots = userSlots,
         }, eventSender);
 
         return new VoiceAssistantCompositionServices
@@ -431,6 +482,25 @@ internal static class AssistantRuntimeFactory
             SpeechBoundary = speechIngress,
             Wakeup = wakeup,
             SpeechPlayback = playbackSessions,
+            UserSlots = userSlots,
         };
+    }
+
+    private static void PublishRejectedSafe(AssistantEventPublisher events, SpeakerRejectionStage stage, SpeakerVerificationResult result)
+    {
+        try
+        {
+            events.PublishSpeakerRejected(new SpeakerRejectedEventArgs
+            {
+                Stage = stage,
+                Reason = TurnEngine.MapRejectionReason(result.Status, result.Reason),
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
     }
 }

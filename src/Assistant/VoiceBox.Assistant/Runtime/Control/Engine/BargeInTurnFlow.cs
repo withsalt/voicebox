@@ -1,10 +1,12 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Kernel;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
+using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -60,10 +62,18 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         bool acousticallyConfirmed = lease.Decision.Action == BargeInAction.Interrupt;
         bool authorized = identityPermits && (acousticallyConfirmed || (lease.IdentityRequired && lease.IdentityAuthorized));
         long newTurnId = current.NextTurnOrdinal;
+        string? newUserId = lease.IdentityRequired ? lease.SpeakerResult.MatchedUserId : deps.UserSlots.DefaultUserId;
+        bool userValid = !lease.IdentityRequired || deps.UserSlots.ContainsUser(newUserId);
+        TurnUserAuthSource authSource = !lease.IdentityRequired
+            ? TurnUserAuthSource.DefaultSlot
+            : lease.SpeakerResult.Reason == SpeakerVerificationReason.SpeakerConditionedDtdFastConfirm
+                ? TurnUserAuthSource.BargeInFastDtd
+                : TurnUserAuthSource.BargeInVoiceprint;
 
         if (!authorized ||
+            !userValid ||
             deps.Candidates.IsCandidateActive ||
-            !TurnStateMachine.TryAcceptPlaybackBargeIn(current, lease.OwnerTurnId, newTurnId, out TurnState nextListening))
+            !TurnStateMachine.TryAcceptPlaybackBargeIn(current, lease.OwnerTurnId, newTurnId, out TurnState nextListening, newUserId, authSource))
         {
             deps.NearEnd.Abort(in lease);
             ObserveBenchmarkProgress();
@@ -71,6 +81,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         }
 
         long ownerTurnId = lease.OwnerTurnId;
+        AssistantSpeakerInfo newSpeaker = deps.UserSlots.ResolveSpeakerInfo(newUserId);
         BargeInDecisionDiagnostics diagnostics = DiagnosticsFromNearEndWindow(lease.Decision);
 
         deps.BenchmarkProbe?.ObserveControlTrace("near-end.confirmation.reduced", newTurnId, operationId);
@@ -78,21 +89,22 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         deps.Journal.RecordConfirmed(newTurnId, in diagnostics);
 
         // Step 2 (EO-15): Publish Heard while TurnState is still Speaking (no StateChanged yet).
-        PublishBargeInValidation(BargeInValidationKind.Heard, reason: null);
+        PublishBargeInValidation(BargeInValidationKind.Heard, reason: null, speaker: null);
 
-        // Step 3: Unique physical stop — StopOwnedPlayback BEFORE CancelResponse.
+        // Step 3 (EO-24): Unique physical stop — StopOwnedPlayback BEFORE CancelResponse.
         deps.BenchmarkProbe?.ObserveControlTrace("effect.stop-playback", ownerTurnId, operationId);
         deps.Playback.StopOwnedPlayback(ownerTurnId);
         deps.BenchmarkProbe?.ObserveControlTrace("effect.cancel-response", ownerTurnId, operationId);
         deps.Responses.Cancel(ownerTurnId);
 
-        // Step 4 (EO-12 / EO-13): Publish Accepted strictly BEFORE StateChanged(Speaking -> Listening).
+        // Step 4 (EO-12 / EO-13 / EO-24): Publish Accepted strictly BEFORE ActiveUserChanged and StateChanged(Speaking -> Listening).
         string reason = lease.IdentityRequired ? SpeakerMatchReason : AudioConfirmedReason;
-        PublishBargeInValidation(BargeInValidationKind.Accepted, reason);
+        PublishBargeInValidation(BargeInValidationKind.Accepted, reason, newSpeaker);
 
-        // Step 5 (EO-13): Commit new TurnState(Listening) and publish StateChanged(Speaking -> Listening).
+        // Step 5 (EO-13 / EO-23 / EO-24): Commit new TurnState(Listening, newUserId) FIRST so ActiveUserChanged
+        // subscribers always observe the updated ActiveUser snapshot, then publish ActiveUserChanged -> StateChanged.
         deps.Slots.BeginTurn(newTurnId);
-        _ = engine.CommitStateAndPublish(nextListening, notifyWakeupActivity: true);
+        _ = engine.CommitStateWithUserChangeAndPublish(nextListening, ActiveUserChangeReason.BargeIn, notifyWakeupActivity: true);
         // Close any cancel-before-register race if the interrupted response attached right before BeginTurn.
         deps.Responses.Cancel(ownerTurnId);
 
@@ -155,18 +167,19 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         return new ControlVerdict(Accepted: true, StateChanged: true);
     }
 
-    public RecognitionSession? HandleThinkingBargeIn(SpeakingDecision decision)
+    public RecognitionSession? HandleThinkingBargeIn(SpeakingDecision decision, string? activeUserId, TurnUserAuthSource authSource)
     {
         TurnState current = engine.CurrentState;
-        if (!TurnStateMachine.TryInterruptThinking(current, decision.InterruptedTurnId, decision.TurnId, out TurnState nextListening))
+        if (!TurnStateMachine.TryInterruptThinking(current, decision.InterruptedTurnId, decision.TurnId, out TurnState nextListening, activeUserId, authSource))
             return null;
 
         if (deps.Logger.IsEnabled(LogLevel.Debug))
         {
             deps.Logger.LogDebug(
-                "Thinking barge-in accepted: turnId={TurnId}, interruptedTurnId={InterruptedTurnId}, samples={Samples}.",
+                "Thinking barge-in accepted: turnId={TurnId}, interruptedTurnId={InterruptedTurnId}, user={UserId}, samples={Samples}.",
                 decision.TurnId,
                 decision.InterruptedTurnId,
+                activeUserId ?? "default",
                 decision.CandidateSamples);
         }
         deps.Playback.StopOwnedPlayback(decision.InterruptedTurnId);
@@ -174,7 +187,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
 
         AudioSegment initialSegment = deps.Candidates.TakePendingSegmentAndClear();
         deps.Slots.BeginTurn(decision.TurnId);
-        _ = engine.CommitStateAndPublish(nextListening, notifyWakeupActivity: true);
+        _ = engine.CommitStateWithUserChangeAndPublish(nextListening, ActiveUserChangeReason.BargeIn, notifyWakeupActivity: true);
         deps.Responses.Cancel(decision.InterruptedTurnId);
         return engine.StartRecognitionTurn(decision.TurnId, initialSegment);
     }
@@ -182,6 +195,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
     public void HandleInSessionWakeupInterrupt(WakeupAudioDecision decision, long wakeupSequence)
     {
         TurnState current = engine.CurrentState;
+        string? wakeupUserId = deps.IdentityRequired ? decision.MatchedUserId : deps.UserSlots.DefaultUserId;
         if (current.ConversationState == AssistantState.Idle)
         {
             long idleReplayToken = deps.SpeechIngress.ResetAfterWakeupInterrupt(muteUntilWakeupReplay: true);
@@ -193,7 +207,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
             deps.Wakeup?.MarkUserActivity();
             if (deps.Lifecycle.CanOpenInput)
                 deps.Gate.Open();
-            deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplaySegment, decision.WakeAnchor, idleReplayToken);
+            deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplaySegment, decision.WakeAnchor, idleReplayToken, wakeupUserId);
             return;
         }
 
@@ -208,10 +222,11 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         if (deps.Logger.IsEnabled(LogLevel.Debug))
         {
             deps.Logger.LogDebug(
-                "会话内唤醒词命中, 打断当前回合: keyword={Keyword}, oldState={OldState}, interruptedTurnId={InterruptedTurnId}.",
+                "会话内唤醒词命中, 打断当前回合: keyword={Keyword}, oldState={OldState}, interruptedTurnId={InterruptedTurnId}, user={UserId}.",
                 decision.Wakeup?.Keyword,
                 current.ConversationState,
-                interruptedTurnId);
+                interruptedTurnId,
+                wakeupUserId ?? "default");
         }
 
         // Reset ingress admission epoch and mute stale VAD work BEFORE playback/cancel effects become visible.
@@ -240,15 +255,16 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         if (deps.Lifecycle.CanOpenInput)
             deps.Gate.Open();
 
-        deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplaySegment, decision.WakeAnchor, replayToken);
+        deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplaySegment, decision.WakeAnchor, replayToken, wakeupUserId);
     }
 
-    private void PublishBargeInValidation(BargeInValidationKind kind, string? reason)
+    private void PublishBargeInValidation(BargeInValidationKind kind, string? reason, AssistantSpeakerInfo? speaker)
     {
         deps.Events.PublishBargeInValidation(new BargeInValidationEventArgs
         {
             Kind = kind,
             Reason = reason,
+            Speaker = speaker,
         });
     }
 

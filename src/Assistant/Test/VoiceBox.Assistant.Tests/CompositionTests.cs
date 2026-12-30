@@ -1,4 +1,5 @@
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Composition.Builder;
 using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Composition.Exceptions;
@@ -92,7 +93,7 @@ public sealed class CompositionTests
             .UseAudio(new FakeAudioDuplexService())
             .UseVad(new FakeVadService())
             .UseAsr(new FakeAsrService())
-            .UseConversation(new FakeConversationSession())
+            .UseConversationFactory(new FakeConversationSessionFactory())
             .UseTts(new FakeTtsService())
             .AddSpeakerVerification(new FakeNonStreamingSpeakerService(embeddingSize: 192));
 
@@ -103,7 +104,7 @@ public sealed class CompositionTests
     [Fact]
     public async Task Build_BargeInWithSpeakerConfirmationAndMismatchedEncoderContract_ThrowsVbxComp014()
     {
-        string profilePath = Path.Combine(Path.GetTempPath(), $"vbx-comp014-{Guid.NewGuid():N}.json");
+        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-comp014-{Guid.NewGuid():N}");
         try
         {
             var fakeSpeaker = new FakeSpeakerService(embeddingSize: 256) { ModelId = "mismatched-encoder" };
@@ -117,37 +118,37 @@ public sealed class CompositionTests
             };
             var duplex = new FakeAudioDuplexService();
             SpeakerCaptureDescriptor descriptor = new VoiceBox.Assistant.Modules.AudioFrontend.Adapters.DuplexAssistantAudioFrontend(duplex).SpeakerCapture!;
-            var variant = new OwnerSpeakerProfileVariant(
+            var variant = new SpeakerProfileVariant(
                 "v1",
                 descriptor.FrontendFingerprint,
                 descriptor.TapId,
                 DateTimeOffset.UtcNow,
                 banks,
-                OwnerSpeakerProfileQuality.Empty);
-            var profile = new OwnerSpeakerProfile(
-                OwnerSpeakerProfile.OwnerSpeakerId,
+                SpeakerProfileQuality.Empty);
+            var profile = new SpeakerProfile(
+                "owner",
                 DateTimeOffset.UtcNow,
                 SpeakerProfileStore.DescribeProvider(fakeSpeaker),
                 [variant]);
-            await SpeakerProfileStore.SaveAsync(fakeSpeaker, profilePath, profile);
+            await SpeakerRegistryStore.UpsertUserAsync(registryDir, fakeSpeaker, new AssistantUserProfile("owner", "Owner"), profile);
 
             VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
                 .UseAudio(duplex)
                 .UseVad(new FakeVadService())
                 .UseAsr(new FakeAsrService())
-                .UseConversation(new FakeConversationSession())
+                .UseConversationFactory(new FakeConversationSessionFactory())
                 .UseTts(new FakeTtsService())
                 .AddSpeakerVerification(fakeSpeaker)
                 .AddBargeIn(new FakeDelayEstimatorFactory())
-                .UseOptions(o => o.Speaker.ProfilePath = profilePath);
+                .UseOptions(o => o.Speaker.RegistryDirectory = registryDir);
 
             AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
             Assert.Equal("VBX-COMP-014", ex.Code);
         }
         finally
         {
-            if (File.Exists(profilePath))
-                File.Delete(profilePath);
+            if (Directory.Exists(registryDir))
+                Directory.Delete(registryDir, recursive: true);
         }
     }
 
@@ -177,21 +178,21 @@ public sealed class CompositionTests
     [Fact]
     public async Task UseOptions_AfterOptionalRegistrations_SucceedsAndComposesWithAddBargeIn()
     {
-        string profilePath = Path.Combine(Path.GetTempPath(), $"vbx-comp-compose-{Guid.NewGuid():N}.json");
+        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-comp-compose-{Guid.NewGuid():N}");
         try
         {
             var duplex1 = new FakeAudioDuplexService();
             var speaker1 = new FakeSpeakerService();
-            await SaveTestProfileAsync(speaker1, duplex1, profilePath);
+            await SaveTestProfileAsync(speaker1, duplex1, registryDir);
 
             VoiceAssistantBuilder wakeupBuilder = VoiceAssistant.CreateBuilder()
                 .UseAudio(duplex1)
                 .UseVad(new FakeVadService())
                 .UseAsr(new FakeAsrService())
-                .UseConversation(new FakeConversationSession())
+                .UseConversationFactory(new FakeConversationSessionFactory())
                 .UseTts(new FakeTtsService())
                 .AddWakeup(new FakeWakeupService())
-                .AddSpeakerVerification(speaker1, s => s.ProfilePath = profilePath)
+                .AddSpeakerVerification(speaker1, s => s.RegistryDirectory = registryDir)
                 .UseOptions(options => options.ListeningMinDurationMs = 220);
 
             using VoiceAssistant wakeupAssistant = wakeupBuilder.Build();
@@ -203,10 +204,10 @@ public sealed class CompositionTests
                 .UseAudio(duplex2)
                 .UseVad(new FakeVadService())
                 .UseAsr(new FakeAsrService())
-                .UseConversation(new FakeConversationSession())
+                .UseConversationFactory(new FakeConversationSessionFactory())
                 .UseTts(new FakeTtsService())
                 .AddWakeup(new FakeWakeupService())
-                .AddSpeakerVerification(speaker2, s => s.ProfilePath = profilePath)
+                .AddSpeakerVerification(speaker2, s => s.RegistryDirectory = registryDir)
                 .AddBargeIn(new FakeDelayEstimatorFactory(), b => b.MinDurationMs = 350)
                 .UseOptions(options =>
                 {
@@ -225,8 +226,8 @@ public sealed class CompositionTests
         }
         finally
         {
-            if (File.Exists(profilePath))
-                File.Delete(profilePath);
+            if (Directory.Exists(registryDir))
+                Directory.Delete(registryDir, recursive: true);
         }
     }
 
@@ -346,7 +347,7 @@ public sealed class CompositionTests
         Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(options));
     }
 
-    private static async Task SaveTestProfileAsync(FakeSpeakerService speaker, FakeAudioDuplexService duplex, string profilePath)
+    private static async Task SaveTestProfileAsync(FakeSpeakerService speaker, FakeAudioDuplexService duplex, string registryDirectory)
     {
         float[] unit = new float[speaker.EmbeddingSize];
         unit[0] = 1f;
@@ -357,19 +358,19 @@ public sealed class CompositionTests
             [SpeakerPurposeBank.DoubleTalkNearEnd] = bank,
         };
         SpeakerCaptureDescriptor descriptor = new VoiceBox.Assistant.Modules.AudioFrontend.Adapters.DuplexAssistantAudioFrontend(duplex).SpeakerCapture!;
-        var variant = new OwnerSpeakerProfileVariant(
+        var variant = new SpeakerProfileVariant(
             "v1",
             descriptor.FrontendFingerprint,
             descriptor.TapId,
             DateTimeOffset.UtcNow,
             banks,
-            OwnerSpeakerProfileQuality.Empty);
-        var profile = new OwnerSpeakerProfile(
-            OwnerSpeakerProfile.OwnerSpeakerId,
+            SpeakerProfileQuality.Empty);
+        var profile = new SpeakerProfile(
+            "owner",
             DateTimeOffset.UtcNow,
             SpeakerProfileStore.DescribeProvider(speaker),
             [variant]);
-        await SpeakerProfileStore.SaveAsync(speaker, profilePath, profile);
+        await SpeakerRegistryStore.UpsertUserAsync(registryDirectory, speaker, new AssistantUserProfile("owner", "Owner"), profile);
     }
 
     [Fact]
@@ -395,7 +396,7 @@ public sealed class CompositionTests
             },
             Speaker = new VoiceAssistantSpeakerOptions
             {
-                ProfilePath = "custom.json",
+                RegistryDirectory = "custom-speakers",
                 Threshold = new VoiceAssistantSpeakerThresholds(2.5f, 3.2f, 2.9f),
             },
         };
@@ -406,7 +407,7 @@ public sealed class CompositionTests
         original.BargeIn.DtdModel.Threshold = 0.90f;
         original.BargeIn.DtdModel.CudaTuning!.GpuMemLimitBytes = 2048;
         original.BargeIn.DtdModel.CudaTuning.AdditionalOptions!["k1"] = "mutated";
-        original.Speaker.ProfilePath = "mutated.json";
+        original.Speaker.RegistryDirectory = "mutated-speakers";
 
         Assert.Equal(12, cloned.MinSentenceChars);
         Assert.Equal(["再见"], cloned.EndConversationKeywords);
@@ -415,7 +416,7 @@ public sealed class CompositionTests
         Assert.Equal(0.78f, cloned.BargeIn.DtdModel.TargetThreshold);
         Assert.Equal(1024, cloned.BargeIn.DtdModel.CudaTuning!.GpuMemLimitBytes);
         Assert.Equal("v1", cloned.BargeIn.DtdModel.CudaTuning.AdditionalOptions!["K1"]);
-        Assert.Equal("custom.json", cloned.Speaker.ProfilePath);
+        Assert.Equal("custom-speakers", cloned.Speaker.RegistryDirectory);
         Assert.Equal(new VoiceAssistantSpeakerThresholds(2.5f, 3.2f, 2.9f), cloned.Speaker.Threshold);
     }
 

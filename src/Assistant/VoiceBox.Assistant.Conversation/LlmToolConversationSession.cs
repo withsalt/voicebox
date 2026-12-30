@@ -39,7 +39,10 @@ public sealed class LlmToolConversationSession : IConversationSession, IConversa
         ConversationSessionSnapshot? initialSnapshot,
         IToolCallingStreamLLMService service,
         ToolConfiguration tools,
-        ILogger logger)
+        ILogger logger,
+        string? boundUserId = null,
+        IConversationSnapshotStore? snapshotStore = null,
+        string? snapshotUserId = null)
     {
         var contextManager = new ConversationContextManager(
             conversationId,
@@ -59,7 +62,16 @@ public sealed class LlmToolConversationSession : IConversationSession, IConversa
             logger,
             tools.Options.StrictToolArguments);
         _executor = new ToolTurnExecutor(new StructuredLlmTurnClient(service), runtime, contextManager, this, tools.Options, logger);
-        _core = new ConversationSessionCore(conversationId, contextManager, options, contextProviders, _executor, logger);
+        _core = new ConversationSessionCore(
+            conversationId,
+            contextManager,
+            options,
+            contextProviders,
+            _executor,
+            logger,
+            boundUserId,
+            snapshotStore,
+            snapshotUserId);
     }
 
     public string ConversationId => _core.ConversationId;
@@ -156,7 +168,14 @@ public sealed class LlmToolConversationSession : IConversationSession, IConversa
             }
             finally
             {
-                await _executor.StopAsync().ConfigureAwait(false);
+                try
+                {
+                    await _executor.StopAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    await _core.FlushSnapshotAsync().ConfigureAwait(false);
+                }
             }
         }
         catch (Exception exception)
@@ -207,8 +226,11 @@ public sealed class LlmToolConversationSession : IConversationSession, IConversa
     /// Enqueues a background message with wait backpressure. Results produced after Stop are
     /// dropped: the next start creates a new channel and never replays them.
     /// </summary>
+    void IBackgroundResultPublisher.MarkHistoryDirty() => _core.MarkSnapshotDirty();
+
     async ValueTask IBackgroundResultPublisher.PublishAsync(ConversationBackgroundMessage message, CancellationToken cancellationToken)
     {
+        _core.MarkSnapshotDirty();
         Channel<ConversationBackgroundMessage>? background;
         lock (_lifecycleLock)
             background = _run is { IsStarted: true, StopCompletion: null } run ? run.Background : null;

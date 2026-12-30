@@ -213,9 +213,9 @@ cd src/Assistant/Demos/VoiceAssistantDemo
 dotnet run -c Release
 ```
 
-On first launch, follow the prompts to enroll your voice. Then say “**小云小云**” (Mandarin: “Xiaoyun Xiaoyun”) to wake the assistant. Press Q or Esc to exit. If you replace the FSMN model, its `kws_meta.json` determines the actual wake phrase. Changing `WakeupWord` alone only changes the demo prompt and the assistant's name.
+On first launch, follow the prompts to enroll one or more speaker users. Then say “**小云小云**” (Mandarin: “Xiaoyun Xiaoyun”) to wake the assistant. Press Q or Esc to exit. If you replace the FSMN model, its `kws_meta.json` determines the actual wake phrase. Changing `WakeupWord` alone only changes the demo prompt and the assistant's name.
 
-The speaker profile is saved to `tmp/owner-speaker-v4.json` in the current directory. By default, the demo saves audio sent to ASR in `tmp/asr-audio/`. Set `$env:VOICEBOX_ASR_AUDIO_DIR = "off"` before starting to disable this.
+The multi-user speaker registry is saved under `tmp/speakers/` (`registry.json` and `profiles/{userId}.speaker.v4.json`), and per-user conversation snapshots are saved under `tmp/conversations/`. By default, the demo saves audio sent to ASR in `tmp/asr-audio/`. Set `$env:VOICEBOX_ASR_AUDIO_DIR = "off"` before starting to disable this.
 
 The demo also provides the following configurations. Switch between them using `Plan*.Buid(...)` in `Program.cs`:
 

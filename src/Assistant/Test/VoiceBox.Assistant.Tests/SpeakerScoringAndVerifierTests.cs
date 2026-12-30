@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
@@ -116,9 +117,9 @@ public sealed class SpeakerScoringAndVerifierTests
             1,
             new SpeakerPurposeSet(false, true, false),
             tuning: speakerTuning);
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+        SpeakerProfileVariant variant = CreateVariant(descriptor);
 
-        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        using var verifier = new SpeakerVerifier(service, policy, [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)], descriptor, NullLogger.Instance);
         verifier.Start();
         try
         {
@@ -164,9 +165,9 @@ public sealed class SpeakerScoringAndVerifierTests
             1,
             new SpeakerPurposeSet(false, false, true),
             tuning: speakerTuning);
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+        SpeakerProfileVariant variant = CreateVariant(descriptor);
 
-        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        using var verifier = new SpeakerVerifier(service, policy, [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)], descriptor, NullLogger.Instance);
         verifier.Start();
         try
         {
@@ -231,9 +232,9 @@ public sealed class SpeakerScoringAndVerifierTests
             1,
             new SpeakerPurposeSet(false, true, false),
             tuning: speakerTuning);
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+        SpeakerProfileVariant variant = CreateVariant(descriptor);
 
-        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        using var verifier = new SpeakerVerifier(service, policy, [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)], descriptor, NullLogger.Instance);
         verifier.Start();
         try
         {
@@ -250,7 +251,7 @@ public sealed class SpeakerScoringAndVerifierTests
             var impostorQuery = new SpeakerEvidenceQuery(SpeakerVerificationPurpose.BargeInCommand, 1, 0, 8000, InputComplete: true, CandidateId: verifier.NewCandidateId());
             SpeakerVerificationResult afterReset = await verifier.WaitForDecisionAsync(impostorQuery, TimeSpan.FromSeconds(2));
             Assert.Equal(SpeakerVerificationStatus.Mismatch, afterReset.Status);
-            Assert.False(afterReset.UsedRecentOwnerPrior);
+            Assert.False(afterReset.UsedRecentSpeakerPrior);
         }
         finally
         {
@@ -341,7 +342,7 @@ public sealed class SpeakerScoringAndVerifierTests
     public void SpeakerVerifier_AsNorm_FailsClosedOnBadOrMissingCohort()
     {
         const string digest = "78817ca21a9707ad886d50745162231027a09c997fbf2ecf741c5d8ff4db1bf8";
-        string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-asnorm-test-{Guid.NewGuid():N}");
+        string tempDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-asnorm-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         string cohortPath = Path.Combine(tempDir, "cohort.bin");
         try
@@ -359,13 +360,14 @@ public sealed class SpeakerScoringAndVerifierTests
                 CohortPath = null,
             };
             SpeakerCaptureDescriptor descriptor = CreateDescriptor();
-            OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+            SpeakerProfileVariant variant = CreateVariant(descriptor);
+            EnrolledSpeakerRecord[] enrolled = [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)];
 
             var options = new VoiceAssistantSpeakerOptions { AsNormCohortPath = cohortPath };
             SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
 
             service.ModelDigest = "0000000000000000000000000000000000000000000000000000000000000000";
-            Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance));
+            Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(service, policy, enrolled, descriptor, NullLogger.Instance));
 
             service.ModelDigest = digest;
             VoiceAssistantSpeakerOptions missingOptions = VoiceAssistantOptionsCloner.Clone(options);
@@ -373,7 +375,7 @@ public sealed class SpeakerScoringAndVerifierTests
             Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(
                 service,
                 SpeakerDecisionPolicy.Create(service, missingOptions, 16000, 1, new SpeakerPurposeSet(false, false, true)),
-                variant,
+                enrolled,
                 descriptor,
                 NullLogger.Instance));
 
@@ -382,7 +384,7 @@ public sealed class SpeakerScoringAndVerifierTests
             Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(
                 service,
                 SpeakerDecisionPolicy.Create(service, noCohortOptions, 16000, 1, new SpeakerPurposeSet(false, false, true)),
-                variant,
+                enrolled,
                 descriptor,
                 NullLogger.Instance));
 
@@ -390,7 +392,7 @@ public sealed class SpeakerScoringAndVerifierTests
             Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(
                 service,
                 SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true), tuning: highMinStdTuning),
-                variant,
+                enrolled,
                 descriptor,
                 NullLogger.Instance));
         }
@@ -450,7 +452,7 @@ public sealed class SpeakerScoringAndVerifierTests
         service.SetCaptureEmbedding(OwnerBase);
 
         SpeakerCaptureDescriptor descriptor = CreateDescriptor();
-        OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
+        SpeakerProfileVariant variant = CreateVariant(descriptor);
         float[] borderlineVector = FakeSpeakerService.Normalize([0.74f, 0.6726f, 0f, 0f]);
         SpeakerAsNormCohort cohort = TestSpeakerCohort.GetOrCreate(4);
         SpeakerPrototypeBank cleanBank = variant.Banks[SpeakerPurposeBank.CleanNearEnd];
@@ -462,7 +464,7 @@ public sealed class SpeakerScoringAndVerifierTests
         {
             MinimumSpeechMs = 400,
             Threshold = new(borderlineZ + 0.15f),
-            RecentOwnerPriorMs = 1000,
+            RecentSpeakerPriorMs = 1000,
         };
         var speakerTuning = new SpeakerTuning
         {
@@ -477,7 +479,7 @@ public sealed class SpeakerScoringAndVerifierTests
             1,
             new SpeakerPurposeSet(false, true, true),
             tuning: speakerTuning);
-        using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
+        using var verifier = new SpeakerVerifier(service, policy, [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)], descriptor, NullLogger.Instance);
         verifier.Start();
         try
         {
@@ -538,15 +540,15 @@ public sealed class SpeakerScoringAndVerifierTests
             [SpeakerPurposeBank.DoubleTalkNearEnd] = CreateBank(OwnerDoubleTalk),
             [SpeakerPurposeBank.WakeupPhrase] = CreateBank(OwnerWakeup),
         };
-        var variant = new OwnerSpeakerProfileVariant("v1", descriptor.FrontendFingerprint, descriptor.TapId, DateTimeOffset.UtcNow, banks, OwnerSpeakerProfileQuality.Empty);
+        var variant = new SpeakerProfileVariant("v1", descriptor.FrontendFingerprint, descriptor.TapId, DateTimeOffset.UtcNow, banks, SpeakerProfileQuality.Empty);
 
-        string tempPath = Path.Combine(Path.GetTempPath(), $"vbx-dualbank-{Guid.NewGuid():N}.json");
+        string tempPath = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-dualbank-{Guid.NewGuid():N}.json");
         try
         {
-            var profile = new OwnerSpeakerProfile(OwnerSpeakerProfile.OwnerSpeakerId, DateTimeOffset.UtcNow, SpeakerProfileStore.DescribeProvider(service), [variant]);
+            var profile = new SpeakerProfile("owner", DateTimeOffset.UtcNow, SpeakerProfileStore.DescribeProvider(service), [variant]);
             await SpeakerProfileStore.SaveAsync(service, tempPath, profile);
-            OwnerSpeakerProfile reloaded = SpeakerProfileStore.Load(service, tempPath);
-            OwnerSpeakerProfileVariant reloadedVariant = SpeakerProfileStore.RequireVariant(reloaded, descriptor, [SpeakerPurposeBank.CleanNearEnd, SpeakerPurposeBank.DoubleTalkNearEnd], tempPath);
+            SpeakerProfile reloaded = SpeakerProfileStore.Load(service, tempPath, expectedSpeakerId: "owner");
+            SpeakerProfileVariant reloadedVariant = SpeakerProfileStore.RequireVariant(reloaded, descriptor, [SpeakerPurposeBank.CleanNearEnd, SpeakerPurposeBank.DoubleTalkNearEnd], tempPath);
             Assert.True(reloadedVariant.TryGetBank(SpeakerPurposeBank.WakeupPhrase, out SpeakerPrototypeBank? reloadedWakeup));
             Assert.NotNull(reloadedWakeup);
 
@@ -576,7 +578,7 @@ public sealed class SpeakerScoringAndVerifierTests
                 1,
                 new SpeakerPurposeSet(true, true, false),
                 tuning: speakerTuning);
-            using var verifier = new SpeakerVerifier(service, policy, reloadedVariant, descriptor, NullLogger.Instance);
+            using var verifier = new SpeakerVerifier(service, policy, [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), reloadedVariant)], descriptor, NullLogger.Instance);
             verifier.Start();
             try
             {
@@ -620,7 +622,8 @@ public sealed class SpeakerScoringAndVerifierTests
         Assert.Equal(unitStats.Std, scaledStats.Std, precision: 5);
         Assert.False(cohort.TryComputeStats([0f, 0f, 0f, 0f], 0, 1e-3f, out _));
 
-        string tempPath = Path.Combine(Path.GetTempPath(), $"vbx-corrupt-cohort-{Guid.NewGuid():N}.bin");
+        string tempPath = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-corrupt-cohort-{Guid.NewGuid():N}.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(tempPath)!);
         try
         {
             var corrupt = new byte[48];
@@ -658,7 +661,8 @@ public sealed class SpeakerScoringAndVerifierTests
         const float priorMean = 0.30f;
         const float priorStd = 0.08f;
         SpeakerAsNormCohort created = SpeakerAsNormCohort.CreateFromVectors("prior-test-v1", "abcdef123456", defaultTopK: 3, vectors, priorMean, priorStd);
-        string tempPath = Path.Combine(Path.GetTempPath(), $"vbx-prior-cohort-{Guid.NewGuid():N}.bin");
+        string tempPath = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-prior-cohort-{Guid.NewGuid():N}.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(tempPath)!);
         try
         {
             SpeakerAsNormCohort.SaveBinary(tempPath, created, useFloat16: true);
@@ -700,7 +704,7 @@ public sealed class SpeakerScoringAndVerifierTests
     private static SpeakerCaptureDescriptor CreateDescriptor()
         => SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, highPassFilterEnabled: false, captureProcessorEnabled: false, captureProcessorId: null);
 
-    private static OwnerSpeakerProfileVariant CreateVariant(SpeakerCaptureDescriptor descriptor)
+    private static SpeakerProfileVariant CreateVariant(SpeakerCaptureDescriptor descriptor)
     {
         SpeakerPrototypeBank bank = CreateOwnerBank();
         var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>
@@ -708,7 +712,7 @@ public sealed class SpeakerScoringAndVerifierTests
             [SpeakerPurposeBank.CleanNearEnd] = bank,
             [SpeakerPurposeBank.DoubleTalkNearEnd] = bank,
         };
-        return new OwnerSpeakerProfileVariant("v1", descriptor.FrontendFingerprint, descriptor.TapId, DateTimeOffset.UtcNow, banks, OwnerSpeakerProfileQuality.Empty);
+        return new SpeakerProfileVariant("v1", descriptor.FrontendFingerprint, descriptor.TapId, DateTimeOffset.UtcNow, banks, SpeakerProfileQuality.Empty);
     }
 
     private static SpeakerDecisionPolicy.ScoringPolicy CreateDefaultScoringPolicy()
