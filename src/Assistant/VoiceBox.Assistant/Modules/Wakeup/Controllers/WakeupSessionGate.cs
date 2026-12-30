@@ -24,10 +24,12 @@ namespace VoiceBox.Assistant.Modules.Wakeup.Controllers;
 internal sealed class WakeupSessionGate : IDisposable
 {
     public const int DefaultSpeakerLeadInMs = 400;
-    public const int DefaultPostWakeTailGuardMs = 120;
-    // Includes post-wake tail guard (120ms) + FireRedVAD confirmation delay (~110ms) + natural follow-up pause (~470ms).
+    // 60ms clears trailing wake-word decay on FireRedVAD while preserving short 1-char one-shot commands;
+    // WakeupOnsetRecovery recovers any clipped onset back across the guard when speech is already active here.
+    public const int DefaultPostWakeTailGuardMs = 60;
+    // Includes post-wake tail guard (60ms) + FireRedVAD confirmation delay (~110ms) + natural follow-up pause (~530ms).
     public const int DefaultFollowUpWindowMs = 700;
-    // Includes post-wake tail guard (120ms) + FireRedVAD confirmation delay (~110ms) + brief pause (~270ms) for short commands.
+    // Includes post-wake tail guard (60ms) + FireRedVAD confirmation delay (~110ms) + brief pause (~330ms) for short commands.
     public const int DefaultSeamlessAuthWindowMs = 500;
     public const int DefaultStrongScoreMargin = 15;
     public const int DefaultPostTriggerEvidenceMs = 300;

@@ -584,6 +584,12 @@ internal sealed class CaptureConversationPipeline
         }
 
         bool hasReplayAudio = effectiveReplay.IsNonEmpty;
+        if (followUp.IsValid)
+        {
+            long replayStartSample = hasReplayAudio ? effectiveReplay.StartSample : (wakeAnchor.IsValid ? wakeAnchor.EndSampleExclusive : 0);
+            followUp = followUp with { ReplayStartSample = replayStartSample };
+        }
+
         if (!_speechIngress.TryBeginWakeupReplay(replayToken, authorizeReplay: hasReplayAudio, wakeupUserId, followUp, out WakeupFollowUp boundFollowUp))
             return;
 

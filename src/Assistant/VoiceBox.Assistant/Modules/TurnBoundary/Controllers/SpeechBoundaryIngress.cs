@@ -6,6 +6,7 @@ using VoiceBox.Assistant.Modules.BargeIn.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
+using VoiceBox.Assistant.Modules.Wakeup.Policies;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -29,6 +30,9 @@ internal sealed class SpeechBoundaryIngress
     private readonly NearEndCoordinator? _nearEnd;
     private readonly VadSpeakerGate _speakerGate;
     private readonly PlaybackStartupGuard? _startupGuard;
+    private readonly AudioTrack? _processedTrack;
+    private readonly int _sampleRate;
+    private readonly int _channels;
     private readonly int _listeningMinDurationMs;
     private readonly float _listeningMinRms;
     private readonly object _lock = new();
@@ -53,6 +57,9 @@ internal sealed class SpeechBoundaryIngress
     private string? _authorizedWakeupReplayUserId;
     private long _pendingWakeupFollowUpEpoch = -1;
     private WakeupFollowUp _pendingWakeupFollowUp;
+    private long _pendingOnsetRecoveryUtteranceId;
+    private long _pendingOnsetRecoveryOriginalStart;
+    private long _pendingOnsetRecoveryStart;
     private long _nextWakeupReplayToken;
     private long _mutedUntilWakeupReplayToken;
 
@@ -63,7 +70,10 @@ internal sealed class SpeechBoundaryIngress
         float listeningMinRms,
         NearEndCoordinator? nearEnd,
         VadSpeakerGate speakerGate,
-        PlaybackStartupGuard? startupGuard = null)
+        PlaybackStartupGuard? startupGuard = null,
+        AudioTrack? processedTrack = null,
+        int sampleRate = 0,
+        int channels = 0)
     {
         _mailbox = mailbox ?? throw new ArgumentNullException(nameof(mailbox));
         _turnState = turnState ?? throw new ArgumentNullException(nameof(turnState));
@@ -72,6 +82,9 @@ internal sealed class SpeechBoundaryIngress
         _nearEnd = nearEnd;
         _speakerGate = speakerGate ?? throw new ArgumentNullException(nameof(speakerGate));
         _startupGuard = startupGuard;
+        _processedTrack = processedTrack;
+        _sampleRate = sampleRate;
+        _channels = channels;
     }
 
     public long AdmissionEpoch => Volatile.Read(ref _speechAdmissionEpoch);
@@ -147,6 +160,7 @@ internal sealed class SpeechBoundaryIngress
             _currentSpeechStartedOnReplay = false;
             _currentSpeechDetectionSample = 0;
             _directSession = null;
+            ClearPendingOnsetRecoveryLocked();
         }
     }
 
@@ -192,6 +206,8 @@ internal sealed class SpeechBoundaryIngress
         bool wakeupReplayAuthorized;
         string? wakeupReplayUserId = null;
         WakeupFollowUp? wakeupFollowUp = null;
+        bool shouldAttemptOnsetRecovery = false;
+        WakeupFollowUp recoveryFollowUp = default;
         lock (_lock)
         {
             if (_mutedUntilWakeupReplayToken != 0)
@@ -201,6 +217,7 @@ internal sealed class SpeechBoundaryIngress
             utteranceId = ++_utteranceId;
             _inSpeech = true;
             _directSession = null;
+            ClearPendingOnsetRecoveryLocked();
             bool onReplayThread = _authorizedWakeupReplayEpoch == admissionEpoch && _authorizedWakeupReplayThreadId == Environment.CurrentManagedThreadId;
             _currentSpeechStartedOnReplay = onReplayThread;
             _currentSpeechDetectionSample = e.SpeechSegment.EndSampleExclusive;
@@ -232,6 +249,16 @@ internal sealed class SpeechBoundaryIngress
                         wakeupReplayAuthorized = true;
                         wakeupReplayUserId = pending.UserId;
                     }
+
+                    if (!activeCapture
+                        && currentState == AssistantState.Idle
+                        && sameEpoch
+                        && pending.ReplayStartSample > 0
+                        && e.SpeechSegment.StartSample == pending.ReplayStartSample)
+                    {
+                        shouldAttemptOnsetRecovery = true;
+                        recoveryFollowUp = pending;
+                    }
                 }
                 else
                 {
@@ -250,8 +277,27 @@ internal sealed class SpeechBoundaryIngress
                 MarkPendingSpeechStart(utteranceId);
         }
 
+        AudioSegment effectiveSpeechSegment = e.SpeechSegment;
+        if (shouldAttemptOnsetRecovery && _processedTrack is not null)
+        {
+            long recoveredStart = WakeupOnsetRecovery.RecoverStartSample(_processedTrack, in recoveryFollowUp, e.SpeechSegment, _sampleRate, _channels);
+            if (recoveredStart < e.SpeechSegment.StartSample)
+            {
+                lock (_lock)
+                {
+                    if (_mutedUntilWakeupReplayToken == 0 && _speechAdmissionEpoch == admissionEpoch && _utteranceId == utteranceId && _inSpeech)
+                    {
+                        _pendingOnsetRecoveryUtteranceId = utteranceId;
+                        _pendingOnsetRecoveryOriginalStart = e.SpeechSegment.StartSample;
+                        _pendingOnsetRecoveryStart = recoveredStart;
+                        effectiveSpeechSegment = new AudioSegment(e.SpeechSegment.StreamEpoch, recoveredStart, e.SpeechSegment.EndSampleExclusive);
+                    }
+                }
+            }
+        }
+
         if (currentState == AssistantState.Speaking || activeCapture)
-            _nearEnd?.ObserveEndpointSpeechStarted(e.SpeechSegment);
+            _nearEnd?.ObserveEndpointSpeechStarted(effectiveSpeechSegment);
 
         bool accepted = _mailbox.TryEnqueueCritical(
             ControlMessage.SpeechStarted(activeCapture, admissionEpoch, wakeupReplayAuthorized, utteranceId, wakeupReplayUserId, wakeupFollowUp));
@@ -282,6 +328,18 @@ internal sealed class SpeechBoundaryIngress
         {
             if (_mutedUntilWakeupReplayToken != 0)
                 return;
+
+            if (_pendingOnsetRecoveryUtteranceId != 0)
+            {
+                if (_pendingOnsetRecoveryUtteranceId == _utteranceId
+                    && segment.StartSample == _pendingOnsetRecoveryOriginalStart
+                    && _pendingOnsetRecoveryStart < segment.StartSample)
+                {
+                    segment = new AudioSegment(segment.StreamEpoch, _pendingOnsetRecoveryStart, segment.EndSampleExclusive);
+                }
+
+                ClearPendingOnsetRecoveryLocked();
+            }
 
             long admissionEpoch = _speechAdmissionEpoch;
             if (_directSession is { } session && _directEpoch == admissionEpoch && _directUtteranceId == _utteranceId && _inSpeech)
@@ -333,6 +391,7 @@ internal sealed class SpeechBoundaryIngress
             _currentSpeechStartedOnReplay = false;
             _currentSpeechDetectionSample = 0;
             _directSession = null;
+            ClearPendingOnsetRecoveryLocked();
         }
 
         bool endpointObservationApplied = _nearEnd?.HasActiveCapture == true;
@@ -467,6 +526,7 @@ internal sealed class SpeechBoundaryIngress
             _inSpeech = false;
             _currentSpeechStartedOnReplay = false;
             _currentSpeechDetectionSample = 0;
+            ClearPendingOnsetRecoveryLocked();
             ClearDeferredLocked();
             _authorizedWakeupReplayEpoch = -1;
             _authorizedWakeupReplayThreadId = 0;
@@ -494,6 +554,7 @@ internal sealed class SpeechBoundaryIngress
             _inSpeech = false;
             _currentSpeechStartedOnReplay = false;
             _currentSpeechDetectionSample = 0;
+            ClearPendingOnsetRecoveryLocked();
             ClearDeferredLocked();
             _authorizedWakeupReplayEpoch = -1;
             _authorizedWakeupReplayThreadId = 0;
@@ -540,6 +601,13 @@ internal sealed class SpeechBoundaryIngress
     {
         _deferredHead = 0;
         _deferredCount = 0;
+    }
+
+    private void ClearPendingOnsetRecoveryLocked()
+    {
+        _pendingOnsetRecoveryUtteranceId = 0;
+        _pendingOnsetRecoveryOriginalStart = 0;
+        _pendingOnsetRecoveryStart = 0;
     }
 
     private void ReportRecognitionOverflow(RecognitionSession session)
