@@ -213,7 +213,7 @@ public sealed class SpeakerCandidateSessionTests
             idleTimeout: TimeSpan.FromSeconds(10),
             sampleRate: 16000,
             channels: 1,
-            replayLeadInMs: 50,
+            speakerLeadInMs: 50,
             verifier,
             clock,
             wakeupStrongScoreMargin: 15,

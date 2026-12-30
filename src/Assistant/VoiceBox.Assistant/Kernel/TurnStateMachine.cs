@@ -241,6 +241,38 @@ internal static class TurnStateMachine
         return true;
     }
 
+    public static bool TryStartWakeupKeywordTurn(
+        TurnState current,
+        long turnId,
+        out TurnState next,
+        string? activeUserId = null,
+        TurnUserAuthSource authSource = TurnUserAuthSource.None)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        if (current.ConversationState != AssistantState.Idle ||
+            current.WakeMode != AssistantWakeMode.ContinuousConversation ||
+            turnId <= 0 ||
+            turnId != current.NextTurnOrdinal)
+        {
+            next = current;
+            return false;
+        }
+
+        next = current with
+        {
+            ConversationState = AssistantState.Thinking,
+            TurnId = turnId,
+            NextTurnOrdinal = checked(turnId + 1),
+            ActiveUserId = activeUserId,
+            AuthSource = authSource,
+            SessionFocusUserId = activeUserId ?? current.SessionFocusUserId,
+            Authorization = TurnAuthorizationStatus.NotRequired,
+            IsPlaybackBargeIn = false,
+            CompletedFlags = TurnOnceFlags.RecognitionCompleted,
+        };
+        return true;
+    }
+
     public static bool TryStartBackgroundResponse(
         TurnState current,
         long turnId,

@@ -52,6 +52,7 @@ internal sealed class CaptureConversationPipeline
     private bool _nonConversationResetQueued;
     private bool _hasObservedCaptureTrack;
     private long _nextWakeupSeq;
+    private long _nextWakeupFollowUpId;
     private long _pendingInSessionWakeupSeq;
     private AudioSegment _pendingWakeupAnchor;
     private long _deferredAfterWakeupSamples;
@@ -59,6 +60,8 @@ internal sealed class CaptureConversationPipeline
     private bool _hasVadTimeline;
     private long _lastVadStreamEpoch;
     private long _lastVadEndSample;
+    private WakeupFollowUp _activeWakeupFollowUp;
+    private long _activeWakeupFollowUpId;
 
     public CaptureConversationPipeline(
         AudioBuffer audioBuffer,
@@ -107,14 +110,16 @@ internal sealed class CaptureConversationPipeline
 
         try
         {
-            // Suppress wakeup detection during active playback startup guard or unowned host speech so
-            // TTS echo cannot falsely trigger wake words; still route live frame for timeline tracking.
-            bool suppressWakeup = _playbackStartupGuard.IsActive || _playback?.IsUnownedPlaybackActive == true;
+            // Suppress wakeup detection during active playback startup guard, unowned host speech, or closed
+            // input gate while sleeping (e.g. startup race before Gate.Open or public background playback).
+            bool suppressWakeup = _playbackStartupGuard.IsActive
+                || _playback?.IsUnownedPlaybackActive == true
+                || (!_gate.IsOpen && _wakeup?.Mode == Api.Events.AssistantWakeMode.WaitingForWakeWord);
             if (_wakeup is not null && !suppressWakeup)
             {
-                // 超时只在"真正空闲" (Idle 且无语音候选) 时判定: 回合进行中或候选累积期间
-                // 切回待唤醒会把用户语音掐断在半截 (模式切换后音频只进 KWS, VAD 冻在 mid-speech)。
-                if (_conversation.IsIdleWithoutCandidate)
+                // 超时只在"真正空闲" (Idle、无语音候选且无活跃唤醒随访窗) 时判定: 回合进行中、候选累积期间
+                // 或纯唤醒随访等待窗口内切回待唤醒会把用户语音/纯唤醒回合掐断在半截。
+                if (_conversation.IsIdleWithoutCandidate && Volatile.Read(ref _activeWakeupFollowUpId) == 0)
                 {
                     WakeupTimeoutDecision timeout = _wakeup.CheckIdleTimeout();
                     if (timeout.ModeChanged)
@@ -156,7 +161,8 @@ internal sealed class CaptureConversationPipeline
                     if (!_gate.IsOpen)
                         return;
 
-                    RunOrEnqueueInitialWakeup(decision.ReplaySegment, decision.WakeAnchor, decision.MatchedUserId);
+                    WakeupFollowUp followUp = CreateWakeupFollowUp(decision, decision.WakeAnchor, decision.MatchedUserId);
+                    RunOrEnqueueInitialWakeup(decision.ReplaySegment, decision.WakeAnchor, decision.MatchedUserId, followUp);
                     return;
                 }
             }
@@ -201,7 +207,11 @@ internal sealed class CaptureConversationPipeline
         AudioSegment replaySegment,
         AudioSegment wakeAnchor,
         long replayToken = 0,
-        string? wakeupUserId = null)
+        string? wakeupUserId = null,
+        string? wakeupKeyword = null,
+        TimeSpan wakeupDuration = default,
+        long wakeEndSample = 0,
+        long wakeupGeneration = 0)
     {
         if (wakeupSequence <= 0)
         {
@@ -232,7 +242,8 @@ internal sealed class CaptureConversationPipeline
                 }
                 else
                 {
-                    _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(replaySegment, effectiveAnchor, replayToken, wakeupUserId));
+                    WakeupFollowUp followUp = CreateWakeupFollowUpLocked(wakeupKeyword, wakeupDuration, wakeupUserId, effectiveAnchor, wakeEndSample, wakeupGeneration);
+                    _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(replaySegment, effectiveAnchor, replayToken, wakeupUserId, followUp));
                     while (_deferredAfterWakeup.TryDequeue(out DeferredLiveSegment deferred))
                     {
                         _deferredAfterWakeupSamples -= deferred.Segment.Length;
@@ -305,9 +316,13 @@ internal sealed class CaptureConversationPipeline
                 _hasVadTimeline = false;
                 _lastVadStreamEpoch = 0;
                 _lastVadEndSample = 0;
+                _activeWakeupFollowUp = default;
+                Volatile.Write(ref _activeWakeupFollowUpId, 0);
             }
         }
 
+        _speechIngress.ResetForVadReset();
+        _speechIngress.ClearWakeupFollowUp();
         _speechIngress.ReleaseWakeupReplayMute();
     }
 
@@ -372,7 +387,7 @@ internal sealed class CaptureConversationPipeline
         }
     }
 
-    private void RunOrEnqueueInitialWakeup(AudioSegment replaySegment, AudioSegment wakeAnchor, string? wakeupUserId)
+    private void RunOrEnqueueInitialWakeup(AudioSegment replaySegment, AudioSegment wakeAnchor, string? wakeupUserId, WakeupFollowUp followUp)
     {
         bool runHere;
         lock (_stateLock)
@@ -386,7 +401,7 @@ internal sealed class CaptureConversationPipeline
 
             if (_vadOwnerActive)
             {
-                _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(replaySegment, wakeAnchor, replayToken: 0, wakeupUserId));
+                _workQueue.Enqueue(VadWorkItem.ForWakeupReplay(replaySegment, wakeAnchor, replayToken: 0, wakeupUserId, followUp));
                 return;
             }
 
@@ -398,7 +413,7 @@ internal sealed class CaptureConversationPipeline
         {
             try
             {
-                ExecuteWakeupReplay(replaySegment, wakeAnchor, replayToken: 0, wakeupUserId);
+                ExecuteWakeupReplay(replaySegment, wakeAnchor, replayToken: 0, wakeupUserId, followUp);
             }
             finally
             {
@@ -460,7 +475,11 @@ internal sealed class CaptureConversationPipeline
                     _hasVadTimeline = false;
                     _lastVadStreamEpoch = 0;
                     _lastVadEndSample = 0;
+                    _activeWakeupFollowUp = default;
+                    Volatile.Write(ref _activeWakeupFollowUpId, 0);
                     _vadOwnerActive = false;
+                    _speechIngress.ResetForVadReset();
+                    _speechIngress.ClearWakeupFollowUp();
                     _speechIngress.ReleaseWakeupReplayMute();
                     return;
                 }
@@ -486,7 +505,7 @@ internal sealed class CaptureConversationPipeline
                         ExecuteResetOnly();
                         break;
                     case VadWorkKind.WakeupReplay:
-                        ExecuteWakeupReplay(item.ReplaySegment, item.WakeAnchor, item.ReplayToken, item.WakeupUserId);
+                        ExecuteWakeupReplay(item.ReplaySegment, item.WakeAnchor, item.ReplayToken, item.WakeupUserId, item.WakeupFollowUp);
                         break;
                     case VadWorkKind.LiveSegment:
                         DeferredLiveSegment liveSegment = item.LiveSegment;
@@ -510,6 +529,8 @@ internal sealed class CaptureConversationPipeline
         if (_runtime.IsStopping)
             return;
 
+        ClearActiveWakeupFollowUp();
+        _speechIngress.ResetForVadReset();
         _nearEnd?.ObserveEndpointVadReset();
         _vad.Reset();
         _vadReader.Reset();
@@ -518,7 +539,7 @@ internal sealed class CaptureConversationPipeline
         _lastVadEndSample = 0;
     }
 
-    private void ExecuteWakeupReplay(AudioSegment replaySegment, AudioSegment wakeAnchor, long replayToken, string? wakeupUserId)
+    private void ExecuteWakeupReplay(AudioSegment replaySegment, AudioSegment wakeAnchor, long replayToken, string? wakeupUserId, WakeupFollowUp followUp)
     {
         if (_runtime.IsStopping)
         {
@@ -530,6 +551,8 @@ internal sealed class CaptureConversationPipeline
         if (replayToken != 0 && !_speechIngress.IsWakeupReplayTokenCurrent(replayToken))
             return;
 
+        ClearActiveWakeupFollowUp();
+        _speechIngress.ResetForVadReset();
         _nearEnd?.ObserveEndpointVadReset();
         try
         {
@@ -561,7 +584,7 @@ internal sealed class CaptureConversationPipeline
         }
 
         bool hasReplayAudio = effectiveReplay.IsNonEmpty;
-        if (!_speechIngress.TryBeginWakeupReplay(replayToken, authorizeReplay: hasReplayAudio, wakeupUserId))
+        if (!_speechIngress.TryBeginWakeupReplay(replayToken, authorizeReplay: hasReplayAudio, wakeupUserId, followUp, out WakeupFollowUp boundFollowUp))
             return;
 
         bool replayCompleted = false;
@@ -611,6 +634,7 @@ internal sealed class CaptureConversationPipeline
             _hasVadTimeline = true;
             _lastVadStreamEpoch = effectiveReplay.StreamEpoch;
             _lastVadEndSample = effectiveReplay.EndSampleExclusive;
+            ArmActiveWakeupFollowUp(boundFollowUp, effectiveReplay.StreamEpoch, effectiveReplay.EndSampleExclusive);
             return;
         }
 
@@ -619,6 +643,11 @@ internal sealed class CaptureConversationPipeline
             _hasVadTimeline = true;
             _lastVadStreamEpoch = wakeAnchor.StreamEpoch;
             _lastVadEndSample = wakeAnchor.EndSampleExclusive;
+            ArmActiveWakeupFollowUp(boundFollowUp, wakeAnchor.StreamEpoch, wakeAnchor.EndSampleExclusive);
+        }
+        else if (boundFollowUp.IsValid)
+        {
+            _speechIngress.ClearWakeupFollowUp(boundFollowUp.Id);
         }
     }
 
@@ -629,6 +658,7 @@ internal sealed class CaptureConversationPipeline
 
         if (!_gate.IsOpen)
         {
+            ClearActiveWakeupFollowUp();
             if (item.HasDiscontinuity)
             {
                 ResetVadForDiscontinuity();
@@ -636,6 +666,7 @@ internal sealed class CaptureConversationPipeline
             else if (_hasVadTimeline)
             {
                 // Reset VAD when skipping closed-gate frames so VAD does not fail-fast on gap after reopen.
+                _speechIngress.ResetForVadReset();
                 _nearEnd?.ObserveEndpointVadReset();
                 _vad.Reset();
                 _vadReader.Reset();
@@ -650,6 +681,7 @@ internal sealed class CaptureConversationPipeline
         bool suppressedByUnownedPlayback = _playback?.IsUnownedPlaybackActive == true;
         if (suppressedByStartupGuard || suppressedByUnownedPlayback)
         {
+            ClearActiveWakeupFollowUp();
             if (item.HasDiscontinuity)
             {
                 ResetVadForDiscontinuity();
@@ -657,6 +689,7 @@ internal sealed class CaptureConversationPipeline
             else if (_hasVadTimeline)
             {
                 // Reset VAD when entering suppression so stale RNN/pre-roll state never bridges the skipped gap.
+                _speechIngress.ResetForVadReset();
                 _nearEnd?.ObserveEndpointVadReset();
                 _vad.Reset();
                 _vadReader.Reset();
@@ -717,6 +750,7 @@ internal sealed class CaptureConversationPipeline
             _hasVadTimeline = true;
             _lastVadStreamEpoch = segment.StreamEpoch;
             _lastVadEndSample = segment.EndSampleExclusive;
+            TryExpireActiveWakeupFollowUp(segment.StreamEpoch, segment.EndSampleExclusive);
         }
     }
 
@@ -761,6 +795,7 @@ internal sealed class CaptureConversationPipeline
 
     private void ResetVadForDiscontinuity()
     {
+        ClearActiveWakeupFollowUp();
         bool shouldNotifyControl = _speechIngress.ResetForCaptureDiscontinuity();
         if (shouldNotifyControl && !_mailbox.TryEnqueueCritical(ControlMessage.CaptureDiscontinuity()))
             _speechIngress.ReleaseCaptureDiscontinuitySchedule();
@@ -853,6 +888,92 @@ internal sealed class CaptureConversationPipeline
         LiveSegment,
     }
 
+    private WakeupFollowUp CreateWakeupFollowUp(WakeupAudioDecision decision, AudioSegment anchor, string? wakeupUserId)
+    {
+        if (decision.Wakeup is not { } wakeup)
+            return default;
+
+        lock (_stateLock)
+        {
+            return CreateWakeupFollowUpLocked(
+                wakeup.Keyword,
+                TimeSpan.FromMilliseconds(Math.Max(0, wakeup.DurationMs)),
+                wakeupUserId,
+                anchor,
+                decision.WakeEndSample,
+                decision.WakeupGeneration);
+        }
+    }
+
+    private WakeupFollowUp CreateWakeupFollowUpLocked(
+        string? keyword,
+        TimeSpan duration,
+        string? userId,
+        AudioSegment anchor,
+        long wakeEndSample,
+        long wakeupGeneration)
+    {
+        if (_wakeup is null || string.IsNullOrWhiteSpace(keyword) || !anchor.IsValid || _wakeup.FollowUpWindowSamples <= 0)
+            return default;
+
+        long id = ++_nextWakeupFollowUpId;
+        long effectiveGeneration = wakeupGeneration > 0 ? wakeupGeneration : id;
+        long effectiveWakeEnd = wakeEndSample > 0 ? Math.Min(wakeEndSample, anchor.EndSampleExclusive) : anchor.EndSampleExclusive;
+        long deadline = checked(effectiveWakeEnd + _wakeup.FollowUpWindowSamples);
+        long seamlessAuthEnd = checked(effectiveWakeEnd + _wakeup.SeamlessAuthWindowSamples);
+        return new WakeupFollowUp(id, effectiveGeneration, AdmissionEpoch: 0, keyword, duration, userId, anchor.StreamEpoch, effectiveWakeEnd, deadline, seamlessAuthEnd);
+    }
+
+    private void ArmActiveWakeupFollowUp(WakeupFollowUp followUp, long currentStreamEpoch, long currentEndSampleExclusive)
+    {
+        if (!followUp.IsValid || _runtime.IsStopping)
+            return;
+
+        _activeWakeupFollowUp = followUp;
+        Volatile.Write(ref _activeWakeupFollowUpId, followUp.Id);
+        TryExpireActiveWakeupFollowUp(currentStreamEpoch, currentEndSampleExclusive);
+    }
+
+    private void ClearActiveWakeupFollowUp()
+    {
+        if (!_activeWakeupFollowUp.IsValid)
+        {
+            Volatile.Write(ref _activeWakeupFollowUpId, 0);
+            return;
+        }
+
+        long id = _activeWakeupFollowUp.Id;
+        _activeWakeupFollowUp = default;
+        Volatile.Write(ref _activeWakeupFollowUpId, 0);
+        _speechIngress.ClearWakeupFollowUp(id);
+    }
+
+    private void TryExpireActiveWakeupFollowUp(long streamEpoch, long endSampleExclusive)
+    {
+        if (!_activeWakeupFollowUp.IsValid)
+            return;
+
+        if (_activeWakeupFollowUp.StreamEpoch != streamEpoch)
+        {
+            ClearActiveWakeupFollowUp();
+            return;
+        }
+
+        if (endSampleExclusive < _activeWakeupFollowUp.DeadlineSample)
+            return;
+
+        // Hold expiration only when speech started within the follow-up window (or on replay) so a paused
+        // one-shot command is never preempted mid-speech, while late speech starting after deadline cannot mask expiry.
+        if (_speechIngress.IsInSpeechAtOrBefore(_activeWakeupFollowUp.DeadlineSample))
+            return;
+
+        WakeupFollowUp expired = _activeWakeupFollowUp;
+        _activeWakeupFollowUp = default;
+        Volatile.Write(ref _activeWakeupFollowUpId, 0);
+        _speechIngress.ClearWakeupFollowUp(expired.Id);
+        _ = _mailbox.TryEnqueueCritical(ControlMessage.WakeupFollowUpExpired(expired));
+    }
+
     private readonly record struct DeferredLiveSegment(AudioSegment Segment, long TrackGeneration, bool HasDiscontinuity);
 
     private readonly record struct VadWorkItem(
@@ -861,12 +982,18 @@ internal sealed class CaptureConversationPipeline
         AudioSegment WakeAnchor,
         long ReplayToken,
         DeferredLiveSegment LiveSegment,
-        string? WakeupUserId = null)
+        string? WakeupUserId = null,
+        WakeupFollowUp WakeupFollowUp = default)
     {
         public static VadWorkItem ForResetOnly() => new(VadWorkKind.ResetOnly, AudioSegment.Empty, AudioSegment.Empty, 0, default);
 
-        public static VadWorkItem ForWakeupReplay(AudioSegment replaySegment, AudioSegment wakeAnchor, long replayToken, string? wakeupUserId = null)
-            => new(VadWorkKind.WakeupReplay, replaySegment, wakeAnchor, replayToken, default, wakeupUserId);
+        public static VadWorkItem ForWakeupReplay(
+            AudioSegment replaySegment,
+            AudioSegment wakeAnchor,
+            long replayToken,
+            string? wakeupUserId = null,
+            WakeupFollowUp wakeupFollowUp = default)
+            => new(VadWorkKind.WakeupReplay, replaySegment, wakeAnchor, replayToken, default, wakeupUserId, wakeupFollowUp);
 
         public static VadWorkItem ForLiveSegment(DeferredLiveSegment liveSegment)
             => new(VadWorkKind.LiveSegment, AudioSegment.Empty, AudioSegment.Empty, 0, liveSegment);

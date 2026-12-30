@@ -28,7 +28,41 @@ internal sealed class FakeAudioDuplexService : IAudioDuplexService
 
     public void EmitDuplexFrame(in DuplexAudioFrame frame) => OnDuplexAudioFrame?.Invoke(in frame);
 
-    public AudioSegment EmitProcessedCapture(float[] audio)
+    public AudioSegment EmitIdentityAndProcessed(float[] audio)
+    {
+        if (audio.Length == 0)
+            return AudioSegment.Empty;
+
+        lock (_emitLock)
+        {
+            long seq = ++_sequence;
+            long start = _capturePosition;
+            long end = checked(start + audio.Length);
+            _capturePosition = end;
+            var range = new CaptureRange(1, seq, seq, start, end, seq * TimeSpan.TicksPerMillisecond * 20);
+            var duplexFrame = new DuplexAudioFrame(
+                seq,
+                range.TimestampTicks,
+                Options.SampleRate,
+                Options.ChannelCount,
+                (uint)audio.Length,
+                false,
+                ReadOnlyMemory<float>.Empty,
+                audio,
+                audio,
+                audio,
+                StreamEpoch: 1,
+                StartSample: start);
+            OnDuplexAudioFrame?.Invoke(in duplexFrame);
+            var frame = new ProcessedCaptureFrame(range, Options.SampleRate, Options.ChannelCount, audio, DelaySamples: 0, HasDiscontinuity: false);
+            OnProcessedCaptureFrame?.Invoke(in frame);
+            return AudioSegment.From(in range);
+        }
+    }
+
+    public AudioSegment EmitProcessedCapture(float[] audio) => EmitProcessedCapture(audio, hasDiscontinuity: false);
+
+    public AudioSegment EmitProcessedCapture(float[] audio, bool hasDiscontinuity)
     {
         if (audio.Length == 0)
             return AudioSegment.Empty;
@@ -44,7 +78,7 @@ internal sealed class FakeAudioDuplexService : IAudioDuplexService
             long end = checked(start + audio.Length);
             _capturePosition = end;
             var range = new CaptureRange(1, seq, seq, start, end, seq);
-            var frame = new ProcessedCaptureFrame(range, Options.SampleRate, Options.ChannelCount, audio, DelaySamples: 0, HasDiscontinuity: false);
+            var frame = new ProcessedCaptureFrame(range, Options.SampleRate, Options.ChannelCount, audio, DelaySamples: 0, HasDiscontinuity: hasDiscontinuity);
             handler.Invoke(in frame);
             return AudioSegment.From(in range);
         }

@@ -107,7 +107,8 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
     {
         var vad = new PausingVadService();
         var duplex = new TimelineDuplexService();
-        var wakeup = new FakeWakeupService();
+        // 100ms wake word (1600 samples) + 120ms default post-wake tail guard (1920 samples) = 3520 samples stripped before replay.
+        var wakeup = new FakeWakeupService { DurationMs = 100 };
         var asr = new FakeAsrService();
         using var assistant = VoiceAssistant.CreateBuilder()
             .UseAudio(duplex)
@@ -120,14 +121,14 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 
         await assistant.StartAsync();
 
-        // 1. Initial wakeup feeds 0.1 (Reset #1).
+        // 1. Initial wakeup emits 3520 wake+guard samples (-0.1f) + 6400 post-wake command samples (0.1f) (Reset #1).
         wakeup.EmitOnNextFeed = true;
-        duplex.Emit(Enumerable.Repeat(0.1f, 6400).ToArray());
+        duplex.Emit(ConcatRuns((-0.1f, 3520), (0.1f, 6400)));
 
         // 2. In-session wakeup triggers Reset #2 on control thread and pauses inside Reset().
         vad.AllowSecondReset.Reset();
         wakeup.EmitOnNextFeed = true;
-        duplex.Emit(Enumerable.Repeat(0.2f, 6400).ToArray());
+        duplex.Emit(ConcatRuns((-0.2f, 3520), (0.2f, 6400)));
         Assert.True(vad.InsideSecondReset.Wait(TimeSpan.FromSeconds(5)));
 
         // 3. Live frame 0.3 arrives while Reset #2 is paused; must NOT overtake replay 0.2 and must NOT deadlock.
@@ -279,7 +280,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
     {
         var vad = new FramingSpeechVadService();
         var duplex = new TimelineDuplexService();
-        var wakeup = new FakeWakeupService();
+        var wakeup = new FakeWakeupService { DurationMs = 100 };
         var asr = new FakeAsrService();
         using var assistant = VoiceAssistant.CreateBuilder()
             .UseAudio(duplex)
@@ -298,9 +299,9 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 
         await assistant.StartAsync();
 
-        // Initial wakeup enters active conversation and opens Turn 1 via replay speech.
+        // Initial wakeup enters active conversation and opens Turn 1 via post-wake one-shot replay (3520 wake+guard + 4096 command).
         wakeup.EmitOnNextFeed = true;
-        duplex.Emit(Enumerable.Repeat(0.25f, 4096).ToArray());
+        duplex.Emit(Enumerable.Repeat(0.25f, 3520 + 4096).ToArray());
         DateTime openDeadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < openDeadline && (asr.StartCount < 1 || assistant.State == AssistantState.Idle))
             await Task.Delay(10);
@@ -390,7 +391,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
     {
         var vad = new PausingVadService();
         var duplex = new TimelineDuplexService();
-        var wakeup = new FakeWakeupService();
+        var wakeup = new FakeWakeupService { DurationMs = 100 };
         using var assistant = VoiceAssistant.CreateBuilder()
             .UseAudio(duplex)
             .UseVad(vad)
@@ -402,15 +403,15 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 
         await assistant.StartAsync();
 
-        // 1. Initial wakeup (Reset #1).
+        // 1. Initial wakeup with 3520 wake+guard + 6400 post-wake command (Reset #1).
         wakeup.EmitOnNextFeed = true;
-        duplex.Emit(Enumerable.Repeat(0.1f, 6400).ToArray());
+        duplex.Emit(ConcatRuns((-0.1f, 3520), (0.1f, 6400)));
 
         // 2. First in-session wakeup + live frame 0.3 immediately after (before control completes),
         // verifying live frame arriving before Reset() is deferred and replayed strictly after 0.2.
         vad.AllowSecondReset.Reset();
         wakeup.EmitOnNextFeed = true;
-        duplex.Emit(Enumerable.Repeat(0.2f, 6400).ToArray());
+        duplex.Emit(ConcatRuns((-0.2f, 3520), (0.2f, 6400)));
         duplex.Emit(Enumerable.Repeat(0.3f, 320).ToArray());
         vad.AllowSecondReset.Set();
 
@@ -428,7 +429,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
     {
         var vad = new PausingSpeechVadService();
         var duplex = new TimelineDuplexService();
-        var wakeup = new FakeWakeupService();
+        var wakeup = new FakeWakeupService { DurationMs = 100 };
         var asr = new FakeAsrService { ResultText = "第二次唤醒生效" };
         using var assistant = VoiceAssistant.CreateBuilder()
             .UseAudio(duplex)
@@ -459,16 +460,16 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         wakeup.EmitOnNextFeed = true;
         duplex.Emit(new float[1600]);
 
-        // 2. In-session wakeup #1 (0.2f): pauses inside Predict(0.2f) BEFORE emitting OnSpeechStarted/OnSpeaking.
+        // 2. In-session wakeup #1 (0.2f post-wake): pauses inside Predict(0.2f) BEFORE emitting OnSpeechStarted/OnSpeaking.
         vad.PauseOnSample = 0.2f;
         vad.AllowPausedPredict.Reset();
         wakeup.EmitOnNextFeed = true;
-        duplex.Emit(Enumerable.Repeat(0.2f, 4096).ToArray());
+        duplex.Emit(ConcatRuns((0.0f, 3520), (0.2f, 4096)));
         Assert.True(vad.PausedInPredict.Wait(TimeSpan.FromSeconds(5)));
 
-        // 3. While wakeup #1 is still in-flight on background drain, in-session wakeup #2 (0.4f) fires on control thread!
+        // 3. While wakeup #1 is still in-flight on background drain, in-session wakeup #2 (0.4f post-wake) fires on control thread!
         wakeup.EmitOnNextFeed = true;
-        duplex.Emit(Enumerable.Repeat(0.4f, 4096).ToArray());
+        duplex.Emit(ConcatRuns((0.0f, 3520), (0.4f, 4096)));
         await thirdWakeupObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Task.Delay(50);
 
@@ -738,6 +739,22 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
             }
         }
         return runs.ToArray();
+    }
+
+    private static float[] ConcatRuns(params (float Value, int Count)[] segments)
+    {
+        int total = 0;
+        for (int i = 0; i < segments.Length; i++)
+            total += segments[i].Count;
+
+        var result = new float[total];
+        int offset = 0;
+        for (int i = 0; i < segments.Length; i++)
+        {
+            result.AsSpan(offset, segments[i].Count).Fill(segments[i].Value);
+            offset += segments[i].Count;
+        }
+        return result;
     }
 
     private static CaptureRange Range(long epoch, long start, long end)

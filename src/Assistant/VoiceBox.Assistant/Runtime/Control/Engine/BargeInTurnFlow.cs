@@ -207,7 +207,7 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
             deps.Wakeup?.MarkUserActivity();
             if (deps.Lifecycle.CanOpenInput)
                 deps.Gate.Open();
-            deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplaySegment, decision.WakeAnchor, idleReplayToken, wakeupUserId);
+            CompleteInSessionWakeup(wakeupSequence, decision, idleReplayToken, wakeupUserId);
             return;
         }
 
@@ -255,7 +255,22 @@ internal sealed class BargeInTurnFlow(TurnEngineDependencies deps, TurnEngine en
         if (deps.Lifecycle.CanOpenInput)
             deps.Gate.Open();
 
-        deps.CapturePipeline.CompleteInSessionWakeup(wakeupSequence, decision.ReplaySegment, decision.WakeAnchor, replayToken, wakeupUserId);
+        CompleteInSessionWakeup(wakeupSequence, decision, replayToken, wakeupUserId);
+    }
+
+    private void CompleteInSessionWakeup(long wakeupSequence, WakeupAudioDecision decision, long replayToken, string? wakeupUserId)
+    {
+        TimeSpan wakeupDuration = TimeSpan.FromMilliseconds(Math.Max(0, decision.Wakeup?.DurationMs ?? 0));
+        deps.CapturePipeline.CompleteInSessionWakeup(
+            wakeupSequence,
+            decision.ReplaySegment,
+            decision.WakeAnchor,
+            replayToken,
+            wakeupUserId,
+            decision.Wakeup?.Keyword,
+            wakeupDuration,
+            decision.WakeEndSample,
+            decision.WakeupGeneration);
     }
 
     private void PublishBargeInValidation(BargeInValidationKind kind, string? reason, AssistantSpeakerInfo? speaker)

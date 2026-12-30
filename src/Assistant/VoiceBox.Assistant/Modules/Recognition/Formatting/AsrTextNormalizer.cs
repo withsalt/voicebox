@@ -191,6 +191,54 @@ namespace VoiceBox.Assistant.Modules.Recognition.Formatting
             return true;
         }
 
+        /// <summary>
+        /// 唤醒随访回合（仅回放 wakeEnd 之后音频）的识别兜底判断：
+        /// 若识别结果为空、仅语气词或仅残留唤醒词尾音片段（如“木”“小木”），应归一化为标准唤醒词。
+        /// </summary>
+        public static bool ShouldNormalizeWakeupFollowUpText(string text, string? wakeupKeyword)
+        {
+            if (string.IsNullOrWhiteSpace(wakeupKeyword))
+                return false;
+
+            if (!IsMeaningfulPlaybackBargeInText(text))
+                return true;
+
+            return IsWakeupKeywordOrTailFragment(text, wakeupKeyword);
+        }
+
+        /// <summary>
+        /// 判断识别文本（去标点空白后）是否等于唤醒词本身或唤醒词尾部后缀片段。
+        /// 仅匹配后缀（EndsWith），避免把“你好小智，你好”中的正常短句“你好”误判为唤醒词残留。
+        /// </summary>
+        public static bool IsWakeupKeywordOrTailFragment(string text, string? wakeupKeyword)
+        {
+            if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(wakeupKeyword))
+                return false;
+
+            char[]? rentedText = null;
+            char[]? rentedKeyword = null;
+            Span<char> textBuf = text.Length <= StackCharLimit ? stackalloc char[StackCharLimit] : (rentedText = ArrayPool<char>.Shared.Rent(text.Length));
+            Span<char> keywordBuf = wakeupKeyword.Length <= StackCharLimit
+                ? stackalloc char[StackCharLimit]
+                : (rentedKeyword = ArrayPool<char>.Shared.Rent(wakeupKeyword.Length));
+            try
+            {
+                int textLen = CompactLettersAndDigits(text.AsSpan(), textBuf);
+                int keywordLen = CompactLettersAndDigits(wakeupKeyword.AsSpan(), keywordBuf);
+                if (textLen == 0 || keywordLen == 0 || textLen > keywordLen)
+                    return false;
+
+                return keywordBuf[..keywordLen].EndsWith(textBuf[..textLen], StringComparison.Ordinal);
+            }
+            finally
+            {
+                if (rentedText is not null)
+                    ArrayPool<char>.Shared.Return(rentedText);
+                if (rentedKeyword is not null)
+                    ArrayPool<char>.Shared.Return(rentedKeyword);
+            }
+        }
+
         private static int CompactLettersAndDigits(ReadOnlySpan<char> text, Span<char> destination)
         {
             int written = 0;

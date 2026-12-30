@@ -23,7 +23,12 @@ namespace VoiceBox.Assistant.Modules.Wakeup.Controllers;
 /// </summary>
 internal sealed class WakeupSessionGate : IDisposable
 {
-    public const int DefaultReplayLeadInMs = 400;
+    public const int DefaultSpeakerLeadInMs = 400;
+    public const int DefaultPostWakeTailGuardMs = 120;
+    // Includes post-wake tail guard (120ms) + FireRedVAD confirmation delay (~110ms) + natural follow-up pause (~470ms).
+    public const int DefaultFollowUpWindowMs = 700;
+    // Includes post-wake tail guard (120ms) + FireRedVAD confirmation delay (~110ms) + brief pause (~270ms) for short commands.
+    public const int DefaultSeamlessAuthWindowMs = 500;
     public const int DefaultStrongScoreMargin = 15;
     public const int DefaultPostTriggerEvidenceMs = 300;
 
@@ -36,6 +41,8 @@ internal sealed class WakeupSessionGate : IDisposable
     private readonly int _channels;
     private readonly int _wakeupStrongScoreMargin;
     private readonly int _postTriggerEvidenceSamples;
+    private readonly long _followUpWindowSamples;
+    private readonly long _seamlessAuthWindowSamples;
     private readonly Action<SpeakerVerificationResult>? _onSpeakerRejected;
     private readonly ILogger _logger;
     private readonly object _lock = new();
@@ -46,6 +53,7 @@ internal sealed class WakeupSessionGate : IDisposable
     // after the detector feed); the same position is never evaluated twice.
     private long _waitingEvaluatedCaptureEnd = -1;
     private long _detectorEpoch;
+    private long _acceptedWakeupGeneration;
     private bool _started;
     private bool _disposed;
 
@@ -55,13 +63,16 @@ internal sealed class WakeupSessionGate : IDisposable
         TimeSpan idleTimeout,
         int sampleRate,
         int channels,
-        int replayLeadInMs,
+        int speakerLeadInMs,
         ISpeakerVerifier? speakerEvidence,
         TimeProvider? timeProvider = null,
         int wakeupStrongScoreMargin = DefaultStrongScoreMargin,
         int postTriggerEvidenceSamples = 0,
         ILogger? logger = null,
-        Action<SpeakerVerificationResult>? onSpeakerRejected = null)
+        Action<SpeakerVerificationResult>? onSpeakerRejected = null,
+        int postWakeTailGuardMs = DefaultPostWakeTailGuardMs,
+        int followUpWindowMs = DefaultFollowUpWindowMs,
+        int seamlessAuthWindowMs = DefaultSeamlessAuthWindowMs)
     {
         ArgumentNullException.ThrowIfNull(wakeup);
         if (preRollSamples < 0)
@@ -72,12 +83,18 @@ internal sealed class WakeupSessionGate : IDisposable
             throw new ArgumentOutOfRangeException(nameof(sampleRate));
         if (channels <= 0)
             throw new ArgumentOutOfRangeException(nameof(channels));
-        if (replayLeadInMs < 0)
-            throw new ArgumentOutOfRangeException(nameof(replayLeadInMs));
+        if (speakerLeadInMs < 0)
+            throw new ArgumentOutOfRangeException(nameof(speakerLeadInMs));
         if (wakeupStrongScoreMargin is < 0 or > 100)
             throw new ArgumentOutOfRangeException(nameof(wakeupStrongScoreMargin));
         if (postTriggerEvidenceSamples < 0)
             throw new ArgumentOutOfRangeException(nameof(postTriggerEvidenceSamples));
+        if (postWakeTailGuardMs < 0)
+            throw new ArgumentOutOfRangeException(nameof(postWakeTailGuardMs));
+        if (followUpWindowMs < 0)
+            throw new ArgumentOutOfRangeException(nameof(followUpWindowMs));
+        if (seamlessAuthWindowMs < 0)
+            throw new ArgumentOutOfRangeException(nameof(seamlessAuthWindowMs));
 
         TimeProvider clock = timeProvider ?? TimeProvider.System;
         _idleTimeout = idleTimeout;
@@ -85,10 +102,12 @@ internal sealed class WakeupSessionGate : IDisposable
         _channels = channels;
         _wakeupStrongScoreMargin = wakeupStrongScoreMargin;
         _postTriggerEvidenceSamples = postTriggerEvidenceSamples;
+        _followUpWindowSamples = (long)followUpWindowMs * sampleRate * channels / 1000;
+        _seamlessAuthWindowSamples = (long)seamlessAuthWindowMs * sampleRate * channels / 1000;
         _onSpeakerRejected = onSpeakerRejected;
         _logger = logger ?? NullLogger<WakeupSessionGate>.Instance;
         _modeState = new WakeupModeState(clock);
-        _timeline = new WakeupPreRollTimeline(preRollSamples, sampleRate, channels, replayLeadInMs);
+        _timeline = new WakeupPreRollTimeline(preRollSamples, sampleRate, channels, speakerLeadInMs, postWakeTailGuardMs);
         _speakerSession = speakerEvidence is null ? null : new SpeakerCandidateSession(speakerEvidence, clock);
         _detector = new WakeupDetectorAdapter(wakeup);
         _detector.Subscribe(OnWakeup);
@@ -117,7 +136,7 @@ internal sealed class WakeupSessionGate : IDisposable
             options.ContinuousConversationIdleTimeout,
             audioFormat.WakeupSampleRate,
             audioFormat.WakeupChannels,
-            DefaultReplayLeadInMs,
+            DefaultSpeakerLeadInMs,
             speakerEvidence,
             timeProvider,
             DefaultStrongScoreMargin,
@@ -130,6 +149,10 @@ internal sealed class WakeupSessionGate : IDisposable
     {
         get { lock (_lock) return _modeState.Mode; }
     }
+
+    public long FollowUpWindowSamples => _followUpWindowSamples;
+
+    public long SeamlessAuthWindowSamples => _seamlessAuthWindowSamples;
 
     public void Start()
     {
@@ -193,7 +216,9 @@ internal sealed class WakeupSessionGate : IDisposable
             {
                 _timeline.SetOrigin(in sourceRange);
             }
-            else if (frame.HasDiscontinuity || sourceRange.StreamEpoch != _timeline.WakeDetectorStreamEpoch)
+            else if (frame.HasDiscontinuity
+                || sourceRange.StreamEpoch != _timeline.WakeDetectorStreamEpoch
+                || sourceRange.StartSample != _timeline.ExpectedNextSample)
             {
                 _pendingWakeup = null;
                 _timeline.ClearForDiscontinuity(in sourceRange);
@@ -250,6 +275,7 @@ internal sealed class WakeupSessionGate : IDisposable
 
             if (_modeState.IsListeningForWakeWordOrInSession)
                 _timeline.AdvancePreRollFloor(sourceRange.EndSampleExclusive);
+            _timeline.AdvanceObservedEnd(sourceRange.EndSampleExclusive);
 
             feedWakeDetector = _pendingWakeup is null && _modeState.IsListeningForWakeWordOrInSession;
             feedEpoch = _detectorEpoch;
@@ -468,8 +494,10 @@ internal sealed class WakeupSessionGate : IDisposable
                     ? WakeupTriggerKind.InitialWakeup
                     : WakeupTriggerKind.InSessionWakeup;
                 // Compute replay bounds before mutating mode/pending state so arithmetic failure leaves gate intact.
-                AudioSegment replaySegment = _timeline.ComputeReplaySegment(preRollReferenceEndSample, captureEndSample, wakeup, triggerKind);
+                AudioSegment replaySegment = _timeline.ComputeReplaySegment(preRollReferenceEndSample, captureEndSample, wakeup);
+                long wakeEndSample = _timeline.ComputeClampedWakeEndCaptureSample(wakeup, captureEndSample);
                 AudioSegment wakeAnchor = AudioSegment.AnchorAt(_timeline.WakeDetectorStreamEpoch, captureEndSample);
+                long wakeupGeneration = ++_acceptedWakeupGeneration;
 
                 _pendingWakeup = null;
                 AssistantWakeMode oldMode = _modeState.EnterConversation();
@@ -483,7 +511,9 @@ internal sealed class WakeupSessionGate : IDisposable
                     oldMode,
                     _modeState.Mode,
                     oldMode != _modeState.Mode,
-                    _speakerSession is null ? null : evidence.MatchedUserId));
+                    _speakerSession is null ? null : evidence.MatchedUserId,
+                    wakeEndSample,
+                    wakeupGeneration));
                 resetSpeaker = true;
             }
 

@@ -261,16 +261,19 @@ namespace VoiceBox.Wakeup.SherpaOnnxKws
             int subsampledShiftMs = inputFrameShiftMs * _model.SubsamplingFactor;
 
             long startTimeMsLong;
+            long durationMs;
             if (r.Timestamps.Count > 0)
             {
                 startTimeMsLong = _startFrameIndex * inputFrameShiftMs + r.Timestamps[0] * subsampledShiftMs;
+                int spanFrames = Math.Max(1, r.Timestamps[^1] - r.Timestamps[0] + 1);
+                durationMs = (long)spanFrames * subsampledShiftMs;
             }
             else
             {
                 startTimeMsLong = _startFrameIndex * inputFrameShiftMs + Math.Max(0, r.FrameOffset - 1) * subsampledShiftMs;
+                durationMs = Math.Max(0, (long)r.Tokens.Count * subsampledShiftMs);
             }
             long startTimeMs = Math.Max(0, startTimeMsLong);
-            long durationMs = Math.Max(0, (long)r.Tokens.Count * subsampledShiftMs);
             long nowMs = startTimeMsLong;
 
             // 防抖: 同一关键词在 DebounceMs 内不重复

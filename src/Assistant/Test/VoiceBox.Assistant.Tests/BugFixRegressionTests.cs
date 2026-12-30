@@ -243,7 +243,7 @@ public sealed class BugFixRegressionTests
             idleTimeout: TimeSpan.FromSeconds(30),
             sampleRate: 16000,
             channels: 1,
-            replayLeadInMs: 50,
+            speakerLeadInMs: 50,
             speakerEvidence: null,
             logger: NullLogger.Instance);
         gateRef = gate;
@@ -538,7 +538,7 @@ public sealed class BugFixRegressionTests
             idleTimeout: TimeSpan.FromSeconds(30),
             sampleRate: 16000,
             channels: 1,
-            replayLeadInMs: 0,
+            speakerLeadInMs: 0,
             speakerEvidence: speaker,
             logger: NullLogger.Instance);
         gateRef = gate;

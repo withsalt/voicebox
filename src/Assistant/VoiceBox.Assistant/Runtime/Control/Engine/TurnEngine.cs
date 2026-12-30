@@ -47,9 +47,16 @@ internal sealed class TurnEngine : IControlMailboxHandler
         {
             ControlMessageKind.WakeModeChanged => HandleWakeModeChanged(message.FromWakeMode, message.ToWakeMode),
             ControlMessageKind.WakeupObserved => HandleWakeupObserved((WakeupAudioDecision)message.Payload!, message.OperationId),
+            ControlMessageKind.WakeupFollowUpExpired => _listening.HandleWakeupFollowUpExpired((WakeupFollowUp)message.Payload!),
             ControlMessageKind.BargeInConfirmed => _bargeIn.HandleNearEndConfirmation(message.OperationId),
             ControlMessageKind.PlaybackTransportStarted => _bargeIn.HandlePlaybackTransportStarted(message.TurnId),
-            ControlMessageKind.SpeechStarted => _listening.HandleSpeechStarted(message.Flag, message.Value, message.Flag2, message.OperationId, message.Text),
+            ControlMessageKind.SpeechStarted => _listening.HandleSpeechStarted(
+                message.Flag,
+                message.Value,
+                message.Flag2,
+                message.OperationId,
+                message.Text,
+                message.Payload is WakeupFollowUp followUp ? followUp : null),
             ControlMessageKind.SpeechAudioAvailable => _listening.HandleSpeechAudioAvailable(),
             ControlMessageKind.SpeechEnded =>
                 _listening.HandleSpeechEnded(TimeSpan.FromTicks(message.DurationTicks), message.Flag, message.Value, message.OperationId),
@@ -334,6 +341,9 @@ internal sealed class TurnEngine : IControlMailboxHandler
             : (_deps.IdentityRequired ? decision.MatchedUserId : _deps.UserSlots.DefaultUserId);
         if (decision.Wakeup is { } wakeup)
         {
+            if (decision.WakeupGeneration > 0)
+                _listening.ObserveWakeupGeneration(decision.WakeupGeneration);
+
             if (wakeupUserId is not null && TurnStateMachine.TrySetSessionFocus(CurrentState, wakeupUserId, out TurnState focused))
             {
                 string? prev = CurrentState.SessionFocusUserId;
@@ -352,9 +362,6 @@ internal sealed class TurnEngine : IControlMailboxHandler
             _bargeIn.HandleInSessionWakeupInterrupt(decision, wakeupSequence);
         else if (wakeupSequence > 0)
             _deps.CapturePipeline.CancelPendingInSessionWakeup(wakeupSequence);
-
-        if (decision.TriggerKind == WakeupTriggerKind.InitialWakeup && wakeupUserId is not null && !decision.ReplaySegment.IsNonEmpty)
-            _deps.UserSlots.NotifyUserFocused(wakeupUserId);
 
         return new ControlVerdict(Accepted: true, StateChanged: false);
     }

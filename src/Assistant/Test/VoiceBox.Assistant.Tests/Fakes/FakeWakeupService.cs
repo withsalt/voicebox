@@ -6,6 +6,9 @@ namespace VoiceBox.Assistant.Tests.Fakes;
 internal sealed class FakeWakeupService : IWakeupService
 {
     public bool EmitOnNextFeed { get; set; }
+    public string Keyword { get; set; } = "你好小智";
+    public long StartTimeMs { get; set; }
+    public long DurationMs { get; set; } = 400;
     public bool IsListening { get; private set; }
     public event EventHandler<WakeupEventArgs>? OnWakeup;
 
@@ -17,7 +20,7 @@ internal sealed class FakeWakeupService : IWakeupService
         if (EmitOnNextFeed)
         {
             EmitOnNextFeed = false;
-            OnWakeup?.Invoke(this, new WakeupEventArgs("你好小智", 95, 50, 400, 0));
+            OnWakeup?.Invoke(this, new WakeupEventArgs(Keyword, 95, 50, DurationMs, StartTimeMs));
         }
     }
 

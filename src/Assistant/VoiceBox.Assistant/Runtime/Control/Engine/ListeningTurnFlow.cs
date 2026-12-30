@@ -12,6 +12,7 @@ using VoiceBox.Assistant.Modules.Recognition.Formatting;
 using VoiceBox.Assistant.Modules.Recognition.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
+using VoiceBox.Assistant.Modules.Wakeup.Models;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Core.Models.Buffering;
 
@@ -26,6 +27,11 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 {
     private bool _skipSingleTalkForWakeupReplay;
     private string? _wakeupReplayUserId;
+    private WakeupFollowUp _candidateWakeupFollowUp;
+    private long _activeTurnWakeupTurnId;
+    private WakeupFollowUp _activeTurnWakeupFollowUp;
+    private long _lastHandledWakeupFollowUpId;
+    private long _latestWakeupGeneration;
     private TurnAuthorizationStatus? _candidateSingleTalkAuthorization;
     private string? _candidateSingleTalkUserId;
     private SpeakerVerificationStatus _candidateDeniedStatus = SpeakerVerificationStatus.Unavailable;
@@ -39,6 +45,11 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         _parkedSingleTalk = null;
         _skipSingleTalkForWakeupReplay = false;
         _wakeupReplayUserId = null;
+        _candidateWakeupFollowUp = default;
+        _activeTurnWakeupTurnId = 0;
+        _activeTurnWakeupFollowUp = default;
+        _lastHandledWakeupFollowUpId = 0;
+        _latestWakeupGeneration = 0;
         _candidateSingleTalkAuthorization = null;
         _candidateSingleTalkUserId = null;
         _candidateDeniedStatus = SpeakerVerificationStatus.Unavailable;
@@ -47,12 +58,19 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         _currentUtteranceId = 0;
     }
 
+    public void ObserveWakeupGeneration(long wakeupGeneration)
+    {
+        if (wakeupGeneration > _latestWakeupGeneration)
+            _latestWakeupGeneration = wakeupGeneration;
+    }
+
     public ControlVerdict HandleSpeechStarted(
         bool endpointObservationApplied,
         long admissionEpoch,
         bool wakeupReplayAuthorized,
         long utteranceId,
-        string? wakeupReplayUserId = null)
+        string? wakeupReplayUserId = null,
+        WakeupFollowUp? wakeupFollowUp = null)
     {
         if (!deps.SpeechIngress.IsCurrentAdmissionEpoch(admissionEpoch))
         {
@@ -62,10 +80,58 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
         _currentAdmissionEpoch = admissionEpoch;
         _currentUtteranceId = utteranceId;
-        HandleSpeechStartedCore(endpointObservationApplied, wakeupReplayAuthorized, wakeupReplayUserId, admissionEpoch, utteranceId);
+        HandleSpeechStartedCore(endpointObservationApplied, wakeupReplayAuthorized, wakeupReplayUserId, wakeupFollowUp, admissionEpoch, utteranceId);
         deps.SpeechIngress.SettlePendingSpeechStart(utteranceId);
         DrainSpeechIngressAudio(utteranceId);
         return new ControlVerdict(Accepted: true, StateChanged: false);
+    }
+
+    public ControlVerdict HandleWakeupFollowUpExpired(WakeupFollowUp followUp)
+    {
+        if (!followUp.IsValid
+            || followUp.Id <= _lastHandledWakeupFollowUpId
+            || followUp.WakeupGeneration < _latestWakeupGeneration
+            || !deps.SpeechIngress.IsCurrentAdmissionEpoch(followUp.AdmissionEpoch))
+        {
+            return ControlVerdict.Rejected;
+        }
+        if (deps.Candidates.IsCandidateActive || deps.NearEnd?.HasActiveCapture == true)
+            return ControlVerdict.Rejected;
+        if (IgnoreDuringPlaybackStartupGuard("WakeupFollowUpExpired"))
+            return ControlVerdict.Rejected;
+
+        TurnState state = engine.CurrentState;
+        if (state.ConversationState != AssistantState.Idle || state.WakeMode != AssistantWakeMode.ContinuousConversation)
+            return ControlVerdict.Rejected;
+
+        string? userId = deps.IdentityRequired ? followUp.UserId : deps.UserSlots.DefaultUserId;
+        if (deps.IdentityRequired && !deps.UserSlots.ContainsUser(userId))
+            return ControlVerdict.Rejected;
+
+        string effectiveUserId = userId ?? deps.UserSlots.DefaultUserId;
+        TurnUserAuthSource authSource = deps.IdentityRequired ? TurnUserAuthSource.WakeupVoiceprint : TurnUserAuthSource.DefaultSlot;
+        long turnId = state.NextTurnOrdinal;
+        if (!TurnStateMachine.TryStartWakeupKeywordTurn(state, turnId, out TurnState thinking, effectiveUserId, authSource))
+            return ControlVerdict.Rejected;
+
+        ConsumeWakeupFollowUp(followUp.Id);
+        deps.Candidates.Clear();
+        deps.SpeakerGate.Reset();
+        ClearCandidateAuthorizationState();
+        if (deps.NearEnd is null)
+            deps.Gate.Close();
+        deps.Slots.BeginTurn(turnId);
+
+        engine.CommitStateOnly(thinking, notifyWakeupActivity: true);
+        engine.PublishActiveUserChangedIfNeeded(state.SessionFocusUserId, thinking.SessionFocusUserId, ActiveUserChangeReason.Wakeup);
+        // EO-06: UserSpoke strictly precedes StateChanged(Idle -> Thinking).
+        PublishUserSpoke(effectiveUserId, followUp.Keyword, followUp.Duration);
+        deps.Events.PublishStateChanged(AssistantState.Idle, AssistantState.Thinking);
+        if (deps.Logger.IsEnabled(LogLevel.Debug))
+            deps.Logger.LogDebug("唤醒后未检测到连说指令，已归一化为标准唤醒词回合: turnId={TurnId}, keyword=\"{Keyword}\", user={UserId}。", turnId, followUp.Keyword, effectiveUserId);
+
+        response.StartResponse(turnId, effectiveUserId, followUp.Keyword, ConversationTurnTriggerKind.Wakeup);
+        return new ControlVerdict(Accepted: true, StateChanged: true);
     }
 
     public ControlVerdict HandleSpeechAudioAvailable()
@@ -105,6 +171,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         _candidateDeniedReason = SpeakerVerificationReason.None;
         _skipSingleTalkForWakeupReplay = false;
         _wakeupReplayUserId = null;
+        _candidateWakeupFollowUp = default;
     }
 
     public ControlVerdict HandleCaptureDiscontinuity()
@@ -129,10 +196,20 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         ClearCandidateAuthorizationState();
 
         if (state.TurnId <= 0 || state.ConversationState is not (AssistantState.Listening or AssistantState.Recognizing))
+        {
+            // If discontinuity cancelled a pending wakeup follow-up while Idle in active session, drain held EO-25 inbox.
+            if (state.ConversationState == AssistantState.Idle
+                && state.WakeMode == AssistantWakeMode.ContinuousConversation
+                && state.SessionFocusUserId is { } focusedUserId)
+            {
+                deps.UserSlots.NotifyUserFocused(focusedUserId);
+            }
             return new ControlVerdict(Accepted: hadCandidate, StateChanged: false);
+        }
 
         deps.SpeechIngress.ClearDirectSession(state.TurnId);
         string? abandonedAsr = deps.Recognition.AbandonTurn(state.TurnId);
+        ClearActiveTurnWakeupMetadata(state.TurnId);
         if (_parkedSingleTalk is { } parked && parked.TurnId == state.TurnId)
             _parkedSingleTalk = null;
 
@@ -295,6 +372,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
         deps.SpeechIngress.ClearDirectSession(turnId);
         deps.Recognition.ReleaseTurn(turnId);
+        ClearActiveTurnWakeupMetadata(turnId);
         if (_parkedSingleTalk is { } parked && parked.TurnId == turnId)
             _parkedSingleTalk = null;
 
@@ -330,6 +408,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         bool endpointObservationApplied,
         bool wakeupReplayAuthorized,
         string? wakeupReplayUserId,
+        WakeupFollowUp? wakeupFollowUp,
         long admissionEpoch,
         long utteranceId)
     {
@@ -347,11 +426,13 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             ? (deps.IdentityRequired ? wakeupReplayUserId : deps.UserSlots.DefaultUserId)
             : null;
         bool effectiveWakeupReplayAuthorized = wakeupReplayAuthorized && (!deps.IdentityRequired || deps.UserSlots.ContainsUser(resolvedWakeupUser));
+        WakeupFollowUp followUp = wakeupFollowUp is { IsValid: true } pendingFollowUp ? pendingFollowUp : default;
 
         SpeechStartedDecision decision = deps.Candidates.ObserveSpeechStarted(deps.NearEnd is not null, state.NextTurnOrdinal);
         switch (decision.Kind)
         {
             case SpeechStartedDecisionKind.ListeningCandidate:
+                _candidateWakeupFollowUp = followUp;
                 if (effectiveWakeupReplayAuthorized)
                 {
                     _skipSingleTalkForWakeupReplay = true;
@@ -393,6 +474,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                     activeUserId = ResolveNonSingleTalkUserId();
                     if (deps.IdentityRequired && !deps.UserSlots.ContainsUser(activeUserId))
                     {
+                        if (followUp.IsValid)
+                            ConsumeWakeupFollowUp(followUp.Id);
                         deps.Candidates.Clear();
                         deps.SpeakerGate.Reset();
                         engine.PublishSpeakerRejected(
@@ -418,7 +501,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                     clearCandidates: true,
                     AudioSegment.Empty,
                     admissionEpoch,
-                    utteranceId);
+                    utteranceId,
+                    followUp);
                 return;
         }
     }
@@ -470,6 +554,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                     SpeakerVerificationReason deniedReason = _candidateDeniedReason;
                     bool wakeupReplay = _skipSingleTalkForWakeupReplay;
                     string? wakeupUserId = _wakeupReplayUserId;
+                    WakeupFollowUp followUp = _candidateWakeupFollowUp;
                     ClearCandidateAuthorizationState();
 
                     if (singleTalkVerdictReady)
@@ -492,6 +577,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
                     if (preResolved is TurnAuthorizationStatus.DeniedMismatch or TurnAuthorizationStatus.DeniedInsufficientEvidence or TurnAuthorizationStatus.DeniedUnavailable)
                     {
+                        if (followUp.IsValid)
+                            ConsumeWakeupFollowUp(followUp.Id);
                         deps.Candidates.Clear();
                         deps.SpeakerGate.Reset();
                         engine.PublishSpeakerRejected(SpeakerRejectionStage.SingleTalk, deniedStatus, deniedReason);
@@ -527,6 +614,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                         activeUserId = ResolveNonSingleTalkUserId();
                         if (!deps.UserSlots.ContainsUser(activeUserId))
                         {
+                            if (followUp.IsValid)
+                                ConsumeWakeupFollowUp(followUp.Id);
                             deps.Candidates.Clear();
                             deps.SpeakerGate.Reset();
                             engine.PublishSpeakerRejected(
@@ -546,7 +635,8 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
                         clearCandidates: false,
                         initialSegment,
                         _currentAdmissionEpoch,
-                        _currentUtteranceId);
+                        _currentUtteranceId,
+                        followUp);
                     return;
 
                 case SpeakingDecisionKind.ConfirmedBargeIn when decision.OldState == AssistantState.Thinking:
@@ -731,11 +821,24 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         bool clearCandidates,
         AudioSegment initialSegment,
         long admissionEpoch,
-        long utteranceId)
+        long utteranceId,
+        WakeupFollowUp wakeupFollowUp = default)
     {
         TurnState previous = engine.CurrentState;
         if (!TurnStateMachine.TryStartListening(previous, turnId, authorization, out TurnState listening, activeUserId, authSource))
             return;
+
+        if (wakeupFollowUp.IsValid)
+        {
+            ConsumeWakeupFollowUp(wakeupFollowUp.Id);
+            _activeTurnWakeupTurnId = turnId;
+            _activeTurnWakeupFollowUp = wakeupFollowUp;
+        }
+        else
+        {
+            _activeTurnWakeupTurnId = 0;
+            _activeTurnWakeupFollowUp = default;
+        }
 
         bool speakerResolved = authorization != TurnAuthorizationStatus.PendingSpeaker;
         deps.Slots.BeginTurn(turnId);
@@ -776,11 +879,31 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
             return new ControlVerdict(Accepted: true, StateChanged: true);
         }
 
+        WakeupFollowUp activeWakeup = _activeTurnWakeupTurnId == turnId ? _activeTurnWakeupFollowUp : default;
+        ClearActiveTurnWakeupMetadata(turnId);
+
         string effectiveUserId = userId ?? deps.UserSlots.DefaultUserId;
+        // Only apply wake-word normalization & Wakeup trigger when this turn belongs to the same user who woke up;
+        // a different user taking over after the seamless auth window must never inherit the original wake word.
+        bool isOwnWakeupFollowUp = activeWakeup.IsValid
+            && (!deps.IdentityRequired || string.Equals(effectiveUserId, activeWakeup.UserId, StringComparison.Ordinal));
+        if (isOwnWakeupFollowUp && AsrTextNormalizer.ShouldNormalizeWakeupFollowUpText(text, activeWakeup.Keyword))
+        {
+            if (deps.Logger.IsEnabled(LogLevel.Debug))
+            {
+                deps.Logger.LogDebug(
+                    "唤醒随访识别结果为空或仅含唤醒词尾音，已归一化为标准唤醒词: turnId={TurnId}, rawText=\"{RawText}\", keyword=\"{Keyword}\"。",
+                    turnId,
+                    text,
+                    activeWakeup.Keyword);
+            }
+            text = activeWakeup.Keyword;
+        }
+
         ConversationTurnTriggerKind triggerKind =
             previous.IsPlaybackBargeIn || previous.AuthSource is TurnUserAuthSource.BargeInFastDtd or TurnUserAuthSource.BargeInVoiceprint
                 ? ConversationTurnTriggerKind.BargeIn
-                : previous.AuthSource == TurnUserAuthSource.WakeupVoiceprint
+                : previous.AuthSource == TurnUserAuthSource.WakeupVoiceprint || isOwnWakeupFollowUp
                     ? ConversationTurnTriggerKind.Wakeup
                     : ConversationTurnTriggerKind.Normal;
 
@@ -916,6 +1039,7 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
 
     private bool CompleteTurnWithoutResponse(long turnId)
     {
+        ClearActiveTurnWakeupMetadata(turnId);
         TurnState current = engine.CurrentState;
         if (TurnStateMachine.TryReturnToIdle(current, turnId, out TurnState idle))
         {
@@ -969,6 +1093,24 @@ internal sealed class ListeningTurnFlow(TurnEngineDependencies deps, TurnEngine 
         if (deps.Logger.IsEnabled(LogLevel.Trace))
             deps.Logger.LogTrace("播放启动保护期忽略 {EventName}: remainingMs={RemainingMs}.", eventName, deps.StartupGuard.RemainingMilliseconds);
         return true;
+    }
+
+    private void ConsumeWakeupFollowUp(long followUpId)
+    {
+        if (followUpId <= 0)
+            return;
+
+        _lastHandledWakeupFollowUpId = Math.Max(_lastHandledWakeupFollowUpId, followUpId);
+        deps.SpeechIngress.ClearWakeupFollowUp(followUpId);
+    }
+
+    private void ClearActiveTurnWakeupMetadata(long turnId)
+    {
+        if (turnId == 0 || _activeTurnWakeupTurnId == turnId)
+        {
+            _activeTurnWakeupTurnId = 0;
+            _activeTurnWakeupFollowUp = default;
+        }
     }
 
     private readonly record struct ParkedRecognition(long TurnId, string Text, TimeSpan SpeechDuration);

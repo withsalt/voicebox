@@ -781,6 +781,8 @@ public sealed class MultiUserAssistantTests
                 .Build();
 
             var aliceWakeup = new TaskCompletionSource<AssistantWakeupDetectedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var aliceWakeupTurnReplied = new TaskCompletionSource<AssistantReplyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var aliceIdleAfterWakeup = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var bobRejected = new TaskCompletionSource<SpeakerRejectedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             var bobReturnedIdle = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             int bobAttemptStarted = 0;
@@ -788,6 +790,11 @@ public sealed class MultiUserAssistantTests
             int rejectObserved = 0;
 
             assistant.WakeupDetected += (_, e) => aliceWakeup.TrySetResult(e);
+            assistant.AssistantReplied += (_, e) =>
+            {
+                if (e.Speaker.UserId == "alice")
+                    aliceWakeupTurnReplied.TrySetResult(e);
+            };
             assistant.SpeakerRejected += (_, e) =>
             {
                 Interlocked.Exchange(ref rejectObserved, 1);
@@ -795,6 +802,8 @@ public sealed class MultiUserAssistantTests
             };
             assistant.StateChanged += (_, e) =>
             {
+                if (aliceWakeupTurnReplied.Task.IsCompleted && e.To == AssistantState.Idle)
+                    aliceIdleAfterWakeup.TrySetResult(true);
                 if (Volatile.Read(ref bobAttemptStarted) == 1 && e.To != AssistantState.Idle)
                     Interlocked.Exchange(ref bobLeftIdle, 1);
                 if (Volatile.Read(ref rejectObserved) == 1 && e.To == AssistantState.Idle)
@@ -803,7 +812,7 @@ public sealed class MultiUserAssistantTests
 
             await assistant.StartAsync();
 
-            // Act 1: Alice wakes up the assistant (enters ContinuousConversation with focus = Alice)
+            // Act 1: Alice wakes up the assistant with pure wake word (enters ContinuousConversation with focus = Alice).
             speaker.SetCaptureEmbedding(AliceEmbedding);
             wakeup.EmitOnNextFeed = true;
             float[] wakeSpeech = CreateSpeechWave(14400);
@@ -818,6 +827,14 @@ public sealed class MultiUserAssistantTests
             Assert.Equal("alice", wakeEvent.Speaker.UserId);
             Assert.Equal(AssistantWakeMode.ContinuousConversation, assistant.WakeMode);
             Assert.Equal("alice", assistant.ActiveUser?.UserId);
+
+            // Settle Alice's pure-wakeup keyword turn back to Idle before Bob attempts to speak in Act 2.
+            // (DefaultFollowUpWindowMs = 700ms after wakeEnd; 900ms already emitted -> 4800 more samples = 300ms crosses 1100ms.)
+            _ = duplex.EmitIdentityAndProcessed(new float[4800]);
+            _ = await aliceWakeupTurnReplied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (assistant.State != AssistantState.Idle)
+                _ = await aliceIdleAfterWakeup.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(AssistantState.Idle, assistant.State);
 
             // Act 2: Bob tries to speak during Alice's locked continuous conversation -> must be rejected!
             Interlocked.Exchange(ref bobAttemptStarted, 1);

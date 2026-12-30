@@ -14,17 +14,23 @@ internal sealed class WakeupPreRollTimeline
     private readonly int _preRollSamples;
     private readonly int _sampleRate;
     private readonly int _channels;
-    private readonly int _replayLeadInMs;
+    private readonly int _speakerLeadInMs;
+    private readonly long _postWakeTailGuardSamples;
 
-    public WakeupPreRollTimeline(int preRollSamples, int sampleRate, int channels, int replayLeadInMs)
+    public WakeupPreRollTimeline(int preRollSamples, int sampleRate, int channels, int speakerLeadInMs, int postWakeTailGuardMs = 0)
     {
         if (preRollSamples < 0)
             throw new ArgumentOutOfRangeException(nameof(preRollSamples), "Capacity must be >= 0.");
+        if (speakerLeadInMs < 0)
+            throw new ArgumentOutOfRangeException(nameof(speakerLeadInMs), "Lead-in must be >= 0.");
+        if (postWakeTailGuardMs < 0)
+            throw new ArgumentOutOfRangeException(nameof(postWakeTailGuardMs), "Tail guard must be >= 0.");
 
         _preRollSamples = preRollSamples;
         _sampleRate = sampleRate;
         _channels = channels;
-        _replayLeadInMs = replayLeadInMs;
+        _speakerLeadInMs = speakerLeadInMs;
+        _postWakeTailGuardSamples = (long)postWakeTailGuardMs * sampleRate * channels / 1000;
     }
 
     public long WakeDetectorStartCaptureSample { get; private set; }
@@ -33,6 +39,13 @@ internal sealed class WakeupPreRollTimeline
 
     public long PreRollFloorSample { get; private set; }
 
+    /// <summary>
+    /// Next contiguous capture sample expected by the wake detector.
+    /// Any gap (e.g. frames skipped during playback startup guard or unowned host playback) triggers
+    /// re-anchoring and KWS restart so KWS timestamps never drift relative to <c>AudioBuffer.Processed</c>.
+    /// </summary>
+    public long ExpectedNextSample { get; private set; }
+
     public bool OriginPending { get; private set; } = true;
 
     public void SetOrigin(in CaptureRange range)
@@ -40,6 +53,7 @@ internal sealed class WakeupPreRollTimeline
         WakeDetectorStartCaptureSample = range.StartSample;
         WakeDetectorStreamEpoch = range.StreamEpoch;
         PreRollFloorSample = range.StartSample;
+        ExpectedNextSample = range.StartSample;
         OriginPending = false;
     }
 
@@ -48,10 +62,13 @@ internal sealed class WakeupPreRollTimeline
         WakeDetectorStartCaptureSample = 0;
         WakeDetectorStreamEpoch = 0;
         PreRollFloorSample = 0;
+        ExpectedNextSample = 0;
         OriginPending = true;
     }
 
     public void ClearForDiscontinuity(in CaptureRange range) => SetOrigin(in range);
+
+    public void AdvanceObservedEnd(long captureEndSample) => ExpectedNextSample = captureEndSample;
 
     public void AdvancePreRollFloor(long captureEndSample)
     {
@@ -65,26 +82,29 @@ internal sealed class WakeupPreRollTimeline
     {
         WakeDetectorStartCaptureSample = captureEndSample;
         PreRollFloorSample = captureEndSample;
+        ExpectedNextSample = captureEndSample;
     }
 
     /// <summary>
-    /// Computes the exact replay <see cref="AudioSegment"/> covering the wake word and trailing audio.
+    /// Computes the post-wake replay <see cref="AudioSegment"/> strictly after the wake word (plus tail guard)
+    /// so continuous one-shot commands enter VAD/ASR cleanly without feeding the wake word itself into ASR.
     /// Pass <paramref name="preRollReferenceEndSample"/> equal to the current frame's start when consuming
     /// a pending wake before advancing the pre-roll floor (preserving full pre-roll plus trailing frame),
     /// or equal to <paramref name="captureEndSample"/> after advancing.
     /// </summary>
-    public AudioSegment ComputeReplaySegment(long preRollReferenceEndSample, long captureEndSample, WakeupEventArgs wakeup, WakeupTriggerKind triggerKind)
+    public AudioSegment ComputeReplaySegment(long preRollReferenceEndSample, long captureEndSample, WakeupEventArgs wakeup)
     {
         if (OriginPending || WakeDetectorStreamEpoch <= 0 || captureEndSample <= 0)
             return AudioSegment.Empty;
 
-        long replayStartMs = triggerKind == WakeupTriggerKind.InSessionWakeup ? wakeup.StartTimeMs : wakeup.StartTimeMs - _replayLeadInMs;
-        long wakeStartSample = checked(WakeDetectorStartCaptureSample + replayStartMs * _sampleRate * _channels / 1000);
-        if (wakeStartSample >= captureEndSample)
+        long wakeStartSample = ComputeWakeStartCaptureSample(wakeup);
+        long wakeEndSample = ComputeWakeEndCaptureSample(wakeStartSample, wakeup);
+        long postWakeStartSample = checked(wakeEndSample + _postWakeTailGuardSamples);
+        if (postWakeStartSample >= captureEndSample)
             return AudioSegment.Empty;
 
         long effectivePreRollFloor = Math.Max(PreRollFloorSample, Math.Max(0L, preRollReferenceEndSample - _preRollSamples));
-        long startSample = Math.Max(effectivePreRollFloor, wakeStartSample);
+        long startSample = Math.Max(effectivePreRollFloor, postWakeStartSample);
         if (startSample >= captureEndSample)
             return AudioSegment.Empty;
 
@@ -92,11 +112,21 @@ internal sealed class WakeupPreRollTimeline
     }
 
     public long ComputeWakeStartCaptureSample(WakeupEventArgs wakeup)
-        => checked(WakeDetectorStartCaptureSample + wakeup.StartTimeMs * _sampleRate * _channels / 1000);
+        => checked(WakeDetectorStartCaptureSample + Math.Max(0L, wakeup.StartTimeMs) * _sampleRate * _channels / 1000);
 
     public long ComputeWakeEndCaptureSample(long wakeStartSample, WakeupEventArgs wakeup)
         => checked(wakeStartSample + Math.Max(0L, wakeup.DurationMs) * _sampleRate * _channels / 1000);
 
+    public long ComputeClampedWakeEndCaptureSample(WakeupEventArgs wakeup, long captureEndSample)
+    {
+        if (OriginPending || WakeDetectorStreamEpoch <= 0 || captureEndSample <= WakeDetectorStartCaptureSample)
+            return captureEndSample;
+
+        long wakeStartSample = ComputeWakeStartCaptureSample(wakeup);
+        long wakeEndSample = ComputeWakeEndCaptureSample(wakeStartSample, wakeup);
+        return Math.Clamp(wakeEndSample, WakeDetectorStartCaptureSample, captureEndSample);
+    }
+
     public long ComputeCandidateStartCaptureSample(long wakeStartSample)
-        => Math.Max(WakeDetectorStartCaptureSample, wakeStartSample - (long)_replayLeadInMs * _sampleRate * _channels / 1000);
+        => Math.Max(WakeDetectorStartCaptureSample, wakeStartSample - (long)_speakerLeadInMs * _sampleRate * _channels / 1000);
 }

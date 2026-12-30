@@ -7,6 +7,7 @@ internal enum ControlMessageKind : byte
     SpeechEnded,
     CaptureDiscontinuity,
     WakeupObserved,
+    WakeupFollowUpExpired,
     WakeModeChanged,
     BargeInConfirmed,
     NearEndSpeechEnded,

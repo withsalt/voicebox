@@ -55,14 +55,16 @@ internal readonly record struct ControlMessage
         long admissionEpoch,
         bool wakeupReplayAuthorized,
         long utteranceId = 0,
-        string? wakeupReplayUserId = null)
+        string? wakeupReplayUserId = null,
+        WakeupFollowUp? wakeupFollowUp = null)
         => new(
             ControlMessageKind.SpeechStarted,
             operationId: utteranceId,
             value: admissionEpoch,
             flag: endpointObservationApplied,
             flag2: wakeupReplayAuthorized,
-            text: wakeupReplayUserId);
+            text: wakeupReplayUserId,
+            payload: wakeupFollowUp is { IsValid: true } followUp ? followUp : null);
 
     public static ControlMessage SpeechAudioAvailable() => new(ControlMessageKind.SpeechAudioAvailable);
 
@@ -78,6 +80,9 @@ internal readonly record struct ControlMessage
 
     public static ControlMessage WakeupObserved(WakeupAudioDecision decision, long wakeupSequence = 0)
         => new(ControlMessageKind.WakeupObserved, operationId: wakeupSequence, payload: decision);
+
+    public static ControlMessage WakeupFollowUpExpired(WakeupFollowUp followUp)
+        => new(ControlMessageKind.WakeupFollowUpExpired, payload: followUp);
 
     public static ControlMessage WakeModeChanged(AssistantWakeMode fromMode, AssistantWakeMode toMode)
         => new(ControlMessageKind.WakeModeChanged, fromWakeMode: fromMode, toWakeMode: toMode);

@@ -197,7 +197,7 @@ public sealed class SpeakerScoringAndVerifierTests
     [Fact]
     public void WakeupPreRollTimeline_ZeroPreRoll_StillAllowsWakeupSpeakerAuthorization()
     {
-        var timeline = new Modules.Wakeup.Models.WakeupPreRollTimeline(preRollSamples: 0, sampleRate: 16000, channels: 1, replayLeadInMs: 100);
+        var timeline = new Modules.Wakeup.Models.WakeupPreRollTimeline(preRollSamples: 0, sampleRate: 16000, channels: 1, speakerLeadInMs: 100);
         var range = new CaptureRange(StreamEpoch: 1, 1, 1, StartSample: 1000, EndSampleExclusive: 9000, TimestampTicks: 1);
         timeline.SetOrigin(in range);
         timeline.AdvancePreRollFloor(captureEndSample: 9000);
