@@ -368,7 +368,10 @@ internal static class AssistantRuntimeFactory
             options.ListeningMinRms,
             nearEnd,
             speakerGate,
-            startupGuard);
+            startupGuard,
+            audioBuffer.Processed,
+            audioFormat.AudioSampleRate,
+            audioFormat.AudioChannels);
         int maxDeferredSamples = (int)Math.Clamp(
             AssistantAudioFormat.SamplesFromMilliseconds(5_000, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
             1L,

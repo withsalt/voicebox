@@ -15,6 +15,7 @@ using VoiceBox.Assistant.Modules.Speaker.Profiles;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
+using VoiceBox.Assistant.Modules.Wakeup.Policies;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
@@ -160,16 +161,17 @@ public sealed class WakeupFollowUpAndReplayTests
         cursor += Ms(100);
         Assert.True(kws.StartCount > restartsBeforeGap, "Expected KWS restart after skipped capture gap.");
 
-        // Feed 400ms wake word + 320ms post-wake (120ms guard + 200ms command); KWS sees wake word at relative t=100ms, dur=400ms.
+        // Feed 400ms wake word + post-wake (DefaultPostWakeTailGuardMs + 200ms command); KWS sees wake word at relative t=100ms, dur=400ms.
+        int guardMs = WakeupSessionGate.DefaultPostWakeTailGuardMs;
         kws.ArmOnNextFeed(keyword: "小木小木", startOffsetMs: 100, durationMs: 400);
-        WakeupAudioDecision second = gate.OnAudio(MakeFrame(cursor, new float[Ms(720)]));
-        cursor += Ms(720);
+        WakeupAudioDecision second = gate.OnAudio(MakeFrame(cursor, new float[Ms(400 + guardMs + 200)]));
+        cursor += Ms(400 + guardMs + 200);
 
-        // Assert: Zero drift -> wakeEnd = postGuardOrigin + 500ms, replay = [postGuardOrigin + 620ms, postGuardOrigin + 820ms) (200ms).
+        // Assert: Zero drift -> wakeEnd = postGuardOrigin + 500ms, replay = [postGuardOrigin + 500ms + guardMs, postGuardOrigin + 700ms + guardMs) (200ms).
         Assert.NotNull(second.Wakeup);
         Assert.Equal(2, second.WakeupGeneration);
         Assert.Equal(postGuardOrigin + Ms(500), second.WakeEndSample);
-        Assert.Equal(new AudioSegment(1, postGuardOrigin + Ms(620), postGuardOrigin + Ms(820)), second.ReplaySegment);
+        Assert.Equal(new AudioSegment(1, postGuardOrigin + Ms(500 + guardMs), postGuardOrigin + Ms(700 + guardMs)), second.ReplaySegment);
     }
 
     [Theory]
@@ -485,9 +487,9 @@ public sealed class WakeupFollowUpAndReplayTests
 
         await assistant.StartAsync();
 
-        // Act: 400ms wake + 120ms guard + 100ms soft breath (0.022f), then 750ms silence to discard candidate & expire follow-up.
+        // Act: 400ms wake + guard + 100ms soft breath (0.022f), then 750ms silence to discard candidate & expire follow-up.
         wakeup.EmitOnNextFeed = true;
-        _ = duplex.EmitProcessedCapture(ConcatRuns((0.15f, Ms(400)), (0.08f, Ms(120)), (0.022f, Ms(100))));
+        _ = duplex.EmitProcessedCapture(ConcatRuns((0.15f, Ms(400)), (0.08f, Ms(WakeupSessionGate.DefaultPostWakeTailGuardMs)), (0.022f, Ms(100))));
         _ = duplex.EmitProcessedCapture(new float[Ms(750)]);
 
         string userText = await spoke.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -534,10 +536,10 @@ public sealed class WakeupFollowUpAndReplayTests
 
         await assistant.StartAsync();
 
-        // Act: 400ms wake word (0.1f) + 120ms tail guard (0.2f) + 250ms command (0.5f) in trigger block,
+        // Act: 400ms wake word (0.1f) + decaying wake tail (40ms 0.05f + 20ms 0.002f closure) + 250ms command (0.5f),
         // followed by 300ms live command (0.5f) and trailing silence past the follow-up window.
         wakeup.EmitOnNextFeed = true;
-        _ = duplex.EmitProcessedCapture(ConcatRuns((0.1f, Ms(400)), (0.2f, Ms(120)), (0.5f, Ms(250))));
+        _ = duplex.EmitProcessedCapture(ConcatRuns((0.1f, Ms(400)), (0.05f, Ms(40)), (0.002f, Ms(20)), (0.5f, Ms(250))));
         _ = duplex.EmitProcessedCapture(ConcatRuns((0.5f, Ms(300))));
         _ = duplex.EmitProcessedCapture(new float[Ms(700)]);
 
@@ -550,16 +552,233 @@ public sealed class WakeupFollowUpAndReplayTests
         _ = duplex.EmitProcessedCapture(new float[Ms(500)]);
         await assistant.StopAsync();
 
-        // Assert: ASR received strictly post-wake 0.5f command audio (zero 0.1f wake word or 0.2f tail guard).
+        // Assert: ASR received post-wake 0.5f command audio (at most the 20ms 0.002f silence lead-in, zero 0.1f wake word or 0.05f tail).
         Assert.Equal("今天天气怎么样", userText);
         Assert.Single(spokeTexts);
         Assert.Equal(1, asr.StartCount);
         Assert.NotEmpty(asr.FedChunks);
-        Assert.All(asr.FedChunks, static chunk => Assert.All(chunk, static s => Assert.True(s is 0.5f or 0f, $"Unexpected pre-wake sample {s}")));
+        Assert.All(asr.FedChunks, static chunk => Assert.All(chunk, static s => Assert.True(s is 0.5f or 0.002f or 0f, $"Unexpected pre-wake sample {s}")));
         Assert.Contains(asr.FedChunks, static chunk => chunk.Any(static s => s == 0.5f));
         ConversationRequest request = Assert.Single(conversation.Requests);
         Assert.Equal("今天天气怎么样", request.Text);
         Assert.Equal(ConversationTurnTriggerKind.Wakeup, request.Metadata?.TriggerKind);
+    }
+
+    [Fact]
+    public async Task OneShotWakeup_ZeroPauseCoarticulatedFirstSyllable_RecoversClippedOnsetIntoAsr()
+    {
+        // Regression for clipped first syllable ("小木小木帮我查一下..." -> "我查一下..."):
+        // Wake word ends at 380ms, 10ms bilabial closure valley at [380,390)ms, first syllable "帮" (0.4f) starts at 390ms
+        // while KWS reports wakeEnd=400ms (10ms lookahead smear) and replay starts at wakeEnd + 60ms = 460ms (mid-"帮").
+        // WakeupOnsetRecovery must recover the full [380..460)ms onset so ASR receives every sample of "帮" without leaking 0.15f wake audio.
+        var duplex = new FakeAudioDuplexService();
+        var vad = new EnergyThresholdVadService();
+        var wakeup = new FakeWakeupService { Keyword = "小木小木", StartTimeMs = 0, DurationMs = 400 };
+        var asr = new FakeAsrService { ResultText = "帮我查一下今天天气怎么样" };
+        var conversation = new RecordingConversationSession(["好的。"]);
+        using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
+            .UseAudio(duplex)
+            .UseVad(vad)
+            .UseAsr(asr)
+            .UseConversation(conversation)
+            .UseTts(new FakeTtsService())
+            .AddWakeup(wakeup)
+            .Build();
+
+        var spoke = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        assistant.UserSpoke += (_, e) => spoke.TrySetResult(e.Text);
+        assistant.AssistantReplied += (_, _) => replied.TrySetResult();
+
+        await assistant.StartAsync();
+
+        // 380ms wake word (0.15f) + 10ms closure dip (0.004f) + 110ms first syllable "帮" (0.4f) + 250ms rest "我查一下..." (0.5f).
+        wakeup.EmitOnNextFeed = true;
+        _ = duplex.EmitProcessedCapture(ConcatRuns((0.15f, Ms(380)), (0.004f, Ms(10)), (0.4f, Ms(110)), (0.5f, Ms(250))));
+        _ = duplex.EmitProcessedCapture(new float[Ms(700)]);
+
+        string userText = await spoke.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await replied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await assistant.StopAsync();
+
+        Assert.Equal("帮我查一下今天天气怎么样", userText);
+        Assert.Equal(1, asr.StartCount);
+        float[] fed = asr.FedChunks.SelectMany(static chunk => chunk).ToArray();
+        int firstSyllableSamples = fed.Count(static s => s == 0.4f);
+        Assert.Equal(Ms(110), firstSyllableSamples);
+        Assert.DoesNotContain(0.15f, fed);
+    }
+
+    [Fact]
+    public void WakeupOnsetRecovery_StopClosureBeforeWakeEnd_BacktracksToClosureValley()
+    {
+        // Wake word (0.08f) ends at 370ms, 10ms closure dip (0.010f) at [370,380)ms, command (0.09f) from 380ms..540ms.
+        // KWS reports wakeEnd=400ms (30ms late), replayStart=460ms, VAD confirms at 540ms (detectDelta=80ms).
+        var track = new AudioTrack(Ms(2000));
+        float[] pcm = ConcatRuns((0.08f, Ms(370)), (0.010f, Ms(10)), (0.09f, Ms(160)));
+        _ = track.Write(pcm, new AudioSegment(1, 0, pcm.Length));
+        WakeupFollowUp followUp = MakeFollowUp(wakeEndMs: 400, durationMs: 400, replayStartMs: 460);
+        var speechSeg = new AudioSegment(1, Ms(460), Ms(540));
+
+        long recovered = WakeupOnsetRecovery.RecoverStartSample(track, in followUp, in speechSeg, SampleRate, channels: 1);
+
+        Assert.Equal(Ms(370), recovered);
+    }
+
+    [Fact]
+    public void WakeupOnsetRecovery_ShortSilencePauseBeforeReplayStart_StopsInSilenceLeadWithoutReenteringWakeWord()
+    {
+        // Wake word (0.08f) ends at 400ms, 50ms silence [400,450)ms, command (0.09f) starts at 450ms; replayStart=460ms.
+        // Recovery should step back at most 2 quiet lead frames (20ms) before the command onset -> 430ms, never crossing back into <=400ms wake word.
+        var track = new AudioTrack(Ms(2000));
+        float[] pcm = ConcatRuns((0.08f, Ms(400)), (0f, Ms(50)), (0.09f, Ms(100)));
+        _ = track.Write(pcm, new AudioSegment(1, 0, pcm.Length));
+        WakeupFollowUp followUp = MakeFollowUp(wakeEndMs: 400, durationMs: 400, replayStartMs: 460);
+        var speechSeg = new AudioSegment(1, Ms(460), Ms(540));
+
+        long recovered = WakeupOnsetRecovery.RecoverStartSample(track, in followUp, in speechSeg, SampleRate, channels: 1);
+
+        Assert.Equal(Ms(420), recovered);
+        Assert.True(recovered > Ms(400));
+    }
+
+    [Fact]
+    public void WakeupOnsetRecovery_SofterWakeWordBeforeLouderCommand_StartsAtStepOnset()
+    {
+        // Flat softer wake word (0.02f) up to 380ms, louder command (0.10f) from 380ms..540ms (no local dip, no silence).
+        var track = new AudioTrack(Ms(2000));
+        float[] pcm = ConcatRuns((0.02f, Ms(380)), (0.10f, Ms(160)));
+        _ = track.Write(pcm, new AudioSegment(1, 0, pcm.Length));
+        WakeupFollowUp followUp = MakeFollowUp(wakeEndMs: 400, durationMs: 400, replayStartMs: 460);
+        var speechSeg = new AudioSegment(1, Ms(460), Ms(540));
+
+        long recovered = WakeupOnsetRecovery.RecoverStartSample(track, in followUp, in speechSeg, SampleRate, channels: 1);
+
+        Assert.Equal(Ms(380), recovered);
+    }
+
+    [Fact]
+    public void WakeupOnsetRecovery_ContinuousVowelWithoutValley_FallsBackToWakeEnd()
+    {
+        // Continuous flat energy (0.08f) across wake word and command (vowel-to-vowel coarticulation):
+        // must preserve from wakeEnd (400ms) without pulling back before wakeEnd into wake-word vowel.
+        var track = new AudioTrack(Ms(2000));
+        float[] pcm = ConcatRuns((0.08f, Ms(540)));
+        _ = track.Write(pcm, new AudioSegment(1, 0, pcm.Length));
+        WakeupFollowUp followUp = MakeFollowUp(wakeEndMs: 400, durationMs: 400, replayStartMs: 460);
+        var speechSeg = new AudioSegment(1, Ms(460), Ms(540));
+
+        long recovered = WakeupOnsetRecovery.RecoverStartSample(track, in followUp, in speechSeg, SampleRate, channels: 1);
+
+        Assert.Equal(Ms(400), recovered);
+    }
+
+    [Fact]
+    public void WakeupOnsetRecovery_DecayingWakeTailIntoSoftBreath_DoesNotPullBackTailEnergy()
+    {
+        // Regression: louder wake tail (0.08f) fading into weak breath (0.022f) must NOT pull tail energy
+        // back into the candidate (which would otherwise inflate RMS past ListeningMinRms and trigger ASR).
+        var track = new AudioTrack(Ms(2000));
+        float[] pcm = ConcatRuns((0.15f, Ms(400)), (0.08f, Ms(60)), (0.022f, Ms(100)));
+        _ = track.Write(pcm, new AudioSegment(1, 0, pcm.Length));
+        WakeupFollowUp followUp = MakeFollowUp(wakeEndMs: 400, durationMs: 400, replayStartMs: 460);
+        var speechSeg = new AudioSegment(1, Ms(460), Ms(540));
+
+        long recovered = WakeupOnsetRecovery.RecoverStartSample(track, in followUp, in speechSeg, SampleRate, channels: 1);
+
+        Assert.Equal(Ms(460), recovered);
+    }
+
+    [Fact]
+    public void WakeupOnsetRecovery_GentleDipAfterWakeEnd_SnapsToPostWakeDip()
+    {
+        // No deep valley (above 0.28 * 0.08 = 0.0224), but gentle dip (0.04f < 0.65 * 0.08 = 0.052) at [430,440)ms after wakeEnd=400ms.
+        var track = new AudioTrack(Ms(2000));
+        float[] pcm = ConcatRuns((0.08f, Ms(430)), (0.04f, Ms(10)), (0.08f, Ms(100)));
+        _ = track.Write(pcm, new AudioSegment(1, 0, pcm.Length));
+        WakeupFollowUp followUp = MakeFollowUp(wakeEndMs: 400, durationMs: 400, replayStartMs: 460);
+        var speechSeg = new AudioSegment(1, Ms(460), Ms(540));
+
+        long recovered = WakeupOnsetRecovery.RecoverStartSample(track, in followUp, in speechSeg, SampleRate, channels: 1);
+
+        Assert.Equal(Ms(430), recovered);
+    }
+
+    [Theory]
+    [InlineData(130, true)]
+    [InlineData(131, false)]
+    [InlineData(200, false)]
+    public void WakeupOnsetRecovery_ImmediateOnsetWindowBoundary_MatchesExpected(int detectDeltaMs, bool shouldRecover)
+    {
+        var track = new AudioTrack(Ms(2000));
+        float[] pcm = ConcatRuns((0.08f, Ms(380)), (0.005f, Ms(10)), (0.09f, Ms(300)));
+        _ = track.Write(pcm, new AudioSegment(1, 0, pcm.Length));
+        WakeupFollowUp followUp = MakeFollowUp(wakeEndMs: 400, durationMs: 400, replayStartMs: 460);
+        var speechSeg = new AudioSegment(1, Ms(460), Ms(460 + detectDeltaMs));
+
+        long recovered = WakeupOnsetRecovery.RecoverStartSample(track, in followUp, in speechSeg, SampleRate, channels: 1);
+
+        Assert.Equal(shouldRecover ? Ms(380) : Ms(460), recovered);
+    }
+
+    [Fact]
+    public void WakeupOnsetRecovery_BoundaryGuards_ReturnsOriginalStartWithoutThrowing()
+    {
+        var track = new AudioTrack(Ms(1000));
+        float[] pcm = ConcatRuns((0.08f, Ms(380)), (0.004f, Ms(10)), (0.09f, Ms(200)));
+        _ = track.Write(pcm, new AudioSegment(1, 0, pcm.Length));
+        WakeupFollowUp followUp = MakeFollowUp(wakeEndMs: 400, durationMs: 400, replayStartMs: 460);
+        var speechSeg = new AudioSegment(1, Ms(460), Ms(540));
+
+        // Null track, invalid format, mismatched start, mismatched epoch, silent ref, and zero duration clamping.
+        Assert.Equal(Ms(460), WakeupOnsetRecovery.RecoverStartSample(null, in followUp, in speechSeg, SampleRate, 1));
+        Assert.Equal(Ms(460), WakeupOnsetRecovery.RecoverStartSample(track, in followUp, in speechSeg, 0, 1));
+        Assert.Equal(Ms(480), WakeupOnsetRecovery.RecoverStartSample(track, in followUp, new AudioSegment(1, Ms(480), Ms(560)), SampleRate, 1));
+        Assert.Equal(Ms(460), WakeupOnsetRecovery.RecoverStartSample(track, in followUp, new AudioSegment(2, Ms(460), Ms(540)), SampleRate, 1));
+
+        var silentTrack = new AudioTrack(Ms(1000));
+        _ = silentTrack.Write(new float[Ms(600)], new AudioSegment(1, 0, Ms(600)));
+        Assert.Equal(Ms(460), WakeupOnsetRecovery.RecoverStartSample(silentTrack, in followUp, in speechSeg, SampleRate, 1));
+
+        // Zero wake duration caps pre-wake backtrack to 0 (cannot backtrack earlier than wakeEnd).
+        WakeupFollowUp zeroDuration = followUp with { Duration = TimeSpan.Zero };
+        Assert.Equal(Ms(400), WakeupOnsetRecovery.RecoverStartSample(track, in zeroDuration, in speechSeg, SampleRate, 1));
+
+        // Ring buffer overrun: retainedStart=420ms clamps search so recovered start never drops below retainedStart.
+        var smallTrack = new AudioTrack(Ms(150));
+        _ = smallTrack.Write(pcm[..Ms(570)], new AudioSegment(1, 0, Ms(570)));
+        Assert.Equal(Ms(420), smallTrack.GetBounds().RetainedStartSample);
+        long clamped = WakeupOnsetRecovery.RecoverStartSample(smallTrack, in followUp, in speechSeg, SampleRate, 1);
+        Assert.True(clamped >= Ms(420) && clamped <= Ms(460), $"Expected clamped start in [420ms, 460ms], got {clamped}");
+    }
+
+    [Fact]
+    public void WakeupOnsetRecovery_Non16kHzStereoFormat_ScalesSampleOffsetsCorrectly()
+    {
+        const int sr = 48000;
+        const int ch = 2;
+        static int StereoMs(int ms) => sr * ch * ms / 1000;
+
+        var track = new AudioTrack(StereoMs(1000));
+        float[] pcm = ConcatRuns((0.08f, StereoMs(370)), (0.004f, StereoMs(10)), (0.09f, StereoMs(160)));
+        _ = track.Write(pcm, new AudioSegment(1, 0, pcm.Length));
+        var followUp = new WakeupFollowUp(
+            Id: 1,
+            WakeupGeneration: 1,
+            AdmissionEpoch: 0,
+            Keyword: "小木小木",
+            Duration: TimeSpan.FromMilliseconds(400),
+            UserId: null,
+            StreamEpoch: 1,
+            WakeEndSample: StereoMs(400),
+            DeadlineSample: StereoMs(1100),
+            SeamlessAuthEndSample: StereoMs(900),
+            ReplayStartSample: StereoMs(460));
+        var speechSeg = new AudioSegment(1, StereoMs(460), StereoMs(540));
+
+        long recovered = WakeupOnsetRecovery.RecoverStartSample(track, in followUp, in speechSeg, sr, ch);
+
+        Assert.Equal(StereoMs(370), recovered);
     }
 
     [Fact]
@@ -647,9 +866,9 @@ public sealed class WakeupFollowUpAndReplayTests
 
         await assistant.StartAsync();
 
-        // Act: 400ms wake + 120ms guard + 260ms stretched tail (passes 200ms gate) + silence to end utterance.
+        // Act: 400ms wake + guard + 260ms stretched tail (passes 200ms gate) + silence to end utterance.
         wakeup.EmitOnNextFeed = true;
-        _ = duplex.EmitProcessedCapture(ConcatRuns((0.1f, Ms(400)), (0.2f, Ms(120)), (0.08f, Ms(260))));
+        _ = duplex.EmitProcessedCapture(ConcatRuns((0.1f, Ms(400)), (0.2f, Ms(WakeupSessionGate.DefaultPostWakeTailGuardMs)), (0.08f, Ms(260))));
         _ = duplex.EmitProcessedCapture(new float[Ms(700)]);
 
         string userText = await spoke.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -702,7 +921,7 @@ public sealed class WakeupFollowUpAndReplayTests
 
         // Turn 1: initial one-shot enters Speaking and stays blocked mid-response.
         wakeup.EmitOnNextFeed = true;
-        _ = duplex.EmitProcessedCapture(ConcatRuns((0.1f, Ms(400)), (0.2f, Ms(120)), (0.5f, Ms(300))));
+        _ = duplex.EmitProcessedCapture(ConcatRuns((0.1f, Ms(400)), (0.2f, Ms(WakeupSessionGate.DefaultPostWakeTailGuardMs)), (0.5f, Ms(300))));
         _ = duplex.EmitProcessedCapture(new float[Ms(700)]);
         await speakingEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -857,6 +1076,20 @@ public sealed class WakeupFollowUpAndReplayTests
     }
 
     private static int Ms(int milliseconds) => SampleRate * milliseconds / 1000;
+
+    private static WakeupFollowUp MakeFollowUp(int wakeEndMs, int durationMs, int replayStartMs)
+        => new(
+            Id: 1,
+            WakeupGeneration: 1,
+            AdmissionEpoch: 0,
+            Keyword: "小木小木",
+            Duration: TimeSpan.FromMilliseconds(durationMs),
+            UserId: null,
+            StreamEpoch: 1,
+            WakeEndSample: Ms(wakeEndMs),
+            DeadlineSample: Ms(wakeEndMs + 700),
+            SeamlessAuthEndSample: Ms(wakeEndMs + 500),
+            ReplayStartSample: Ms(replayStartMs));
 
     private static ProcessedCaptureFrame MakeFrame(long startSample, float[] samples)
     {

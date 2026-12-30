@@ -15,7 +15,8 @@ internal readonly record struct WakeupFollowUp(
     long StreamEpoch,
     long WakeEndSample,
     long DeadlineSample,
-    long SeamlessAuthEndSample)
+    long SeamlessAuthEndSample,
+    long ReplayStartSample = 0)
 {
     public bool IsValid => Id > 0 && WakeupGeneration > 0 && !string.IsNullOrWhiteSpace(Keyword) && StreamEpoch > 0;
 }
