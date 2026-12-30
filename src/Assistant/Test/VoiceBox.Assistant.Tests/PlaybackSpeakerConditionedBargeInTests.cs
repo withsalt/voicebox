@@ -174,7 +174,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
         var options = new VoiceAssistantSpeakerOptions
         {
             MinimumSpeechMs = 400,
-            Threshold = 1.60f,
+            Threshold = new(1.60f),
         };
         var internalOptions = new SpeakerInternalOptions { HighConfidenceThreshold = 2.40f };
 

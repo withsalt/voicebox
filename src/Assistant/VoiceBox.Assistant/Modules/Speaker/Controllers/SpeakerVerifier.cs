@@ -71,15 +71,20 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
 
         logger.LogDebug(
             "Streaming AS-Norm speaker verifier initialized: cohort={CohortId}, speakers={Count}, dim={Dim}, topK={TopK}, " +
-            "priorMean={PriorMean:F4}, priorStd={PriorStd:F4}, thresholdZ={Threshold:F2}, highConfidenceZ={HighZ:F2}.",
+            "priorMean={PriorMean:F4}, priorStd={PriorStd:F4}, wakeupZ={WakeupZ:F2}/{WakeupHighZ:F2}, " +
+            "bargeInZ={BargeInZ:F2}/{BargeInHighZ:F2}, singleTalkZ={SingleTalkZ:F2}/{SingleTalkHighZ:F2}.",
             _asNormCohort.CohortId,
             _asNormCohort.Count,
             _asNormCohort.EmbeddingSize,
             policy.Scoring.AsNormTopK > 0 ? policy.Scoring.AsNormTopK : _asNormCohort.DefaultTopK,
             _asNormCohort.PriorMean,
             _asNormCohort.PriorStd,
-            policy.Confirmation.Threshold,
-            policy.Confirmation.HighConfidenceThreshold);
+            policy.WakeupConfirmation.Threshold,
+            policy.WakeupConfirmation.HighConfidenceThreshold,
+            policy.BargeInConfirmation.Threshold,
+            policy.BargeInConfirmation.HighConfidenceThreshold,
+            policy.SingleTalkConfirmation.Threshold,
+            policy.SingleTalkConfirmation.HighConfidenceThreshold);
 
         _competitors = new SpeakerCompetitorBank(
             policy.Scoring.MaxCompetitorPrototypes,
@@ -210,7 +215,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
 
     public SpeakerCandidateId NewCandidateId() => new(Interlocked.Increment(ref _nextCandidateId));
 
-    public TimeSpan GetInferenceTimeout(SpeakerVerificationPurpose purpose) => _policy.Confirmation.InferenceTimeout;
+    public TimeSpan GetInferenceTimeout(SpeakerVerificationPurpose purpose) => _policy.GetConfirmation(purpose).InferenceTimeout;
 
     public void Cancel(SpeakerCandidateId candidateId) => _diagnostics.Forget(candidateId);
 

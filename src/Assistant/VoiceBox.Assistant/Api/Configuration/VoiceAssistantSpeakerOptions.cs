@@ -9,8 +9,8 @@ public sealed class VoiceAssistantSpeakerOptions
     /// <summary>本人 profile（owner-speaker-profile-v4）文件。相对路径以 <see cref="AppContext.BaseDirectory"/> 为基准。</summary>
     public string ProfilePath { get; set; } = Path.Combine("tmp", "owner-speaker-v4.json");
 
-    /// <summary>本人判定 AS-Norm Z-score 阈值。默认 3.00。</summary>
-    public float Threshold { get; set; } = DefaultThreshold;
+    /// <summary>本人判定 AS-Norm Z-score 阈值配置（按唤醒、播放期打断、连续对话单讲分别设置）。默认各项均为 3.00。</summary>
+    public VoiceAssistantSpeakerThresholds Threshold { get; set; } = new(DefaultThreshold);
 
     /// <summary>常规确认所需的最低有效语音时长（毫秒）。默认 500。</summary>
     public int MinimumSpeechMs { get; set; } = 500;

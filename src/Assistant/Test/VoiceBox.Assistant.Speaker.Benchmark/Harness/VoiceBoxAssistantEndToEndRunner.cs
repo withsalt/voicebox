@@ -134,9 +134,6 @@ internal static class VoiceBoxAssistantEndToEndRunner
 
         var tuningOverrides = new VoiceAssistantBenchmarkProbe.BenchmarkTuningOverrides
         {
-            WakeupThreshold = options.WakeupThresholdOverride,
-            BargeInThreshold = options.BargeInThresholdOverride,
-            SingleTalkThreshold = options.SingleTalkThresholdOverride,
             HighConfidenceThreshold = options.HighConfidenceThresholdOverride,
             InferenceTimeoutMs = options.InferenceTimeoutMs,
         };
@@ -156,8 +153,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
                     o.ListeningMinRms = 0;
                 }
                 o.Speaker.ProfilePath = profilePath;
-                if (options.ThresholdOverride is { } th)
-                    o.Speaker.Threshold = th;
+                o.Speaker.Threshold = speakerOpts.Threshold;
                 if (options.MinimumSpeechMsOverride is > 0)
                     o.Speaker.MinimumSpeechMs = options.MinimumSpeechMsOverride.Value;
                 if (options.DisableRecentOwnerPrior)

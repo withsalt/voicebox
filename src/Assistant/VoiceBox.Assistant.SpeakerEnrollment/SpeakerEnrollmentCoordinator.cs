@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
+using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
@@ -57,8 +58,10 @@ public sealed class SpeakerEnrollmentCoordinator
         ValidateAudioFormat();
         _frames = new SpeakerCaptureFrameFactory(_descriptor);
         _quality = new SpeakerEnrollmentQualityEvaluator(_speaker, _options);
-        if (!float.IsFinite(_speakerOptions.Threshold) || _speakerOptions.Threshold is < -5f or > 20f)
-            throw new ArgumentException($"Speaker AS-Norm Z-score threshold {_speakerOptions.Threshold} must be within [-5, 20].", nameof(speakerOptions));
+        (float wakeup, float bargeIn, float singleTalk) = SpeakerInternalOptions.ResolveThresholds(_speakerOptions.Threshold);
+        ValidateSpeakerThreshold(wakeup, nameof(VoiceAssistantSpeakerThresholds.WakeupThreshold), nameof(speakerOptions));
+        ValidateSpeakerThreshold(bargeIn, nameof(VoiceAssistantSpeakerThresholds.BargeInThreshold), nameof(speakerOptions));
+        ValidateSpeakerThreshold(singleTalk, nameof(VoiceAssistantSpeakerThresholds.SingleTalkThreshold), nameof(speakerOptions));
         SpeakerDecisionPolicy.ValidateCohort(_speaker, _speakerOptions);
         _builder = new SpeakerProfileBuilder(_speaker, _options, _descriptor, _speakerOptions, _logger);
     }
@@ -462,6 +465,19 @@ public sealed class SpeakerEnrollmentCoordinator
     }
 
     private int SamplesFor(TimeSpan duration) => checked((int)Math.Ceiling(duration.TotalSeconds * _speaker.SampleRate));
+
+    private static void ValidateSpeakerThreshold(float threshold, string name, string paramName)
+    {
+        if (!float.IsFinite(threshold) || threshold is < -5f or > 20f)
+            throw new ArgumentException($"Speaker {name} AS-Norm Z-score threshold {threshold} must be within [-5, 20].", paramName);
+        float implicitHigh = threshold + SpeakerInternalOptions.DefaultHighConfidenceMargin;
+        if (!float.IsFinite(implicitHigh) || implicitHigh is < -5f or > 20f || implicitHigh <= threshold)
+        {
+            throw new ArgumentException(
+                $"Speaker {name} high-confidence AS-Norm Z-score threshold {implicitHigh} must be within ({threshold}, 20].",
+                paramName);
+        }
+    }
 
     private void ValidateAudioFormat()
     {

@@ -61,7 +61,7 @@ public sealed class Wave1AndBugFixRegressionTests
         using var encoder = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, chunkSamples: 1920, stepSamples: 320);
         encoder.SetCaptureEmbedding(owner);
         var descriptor = new SpeakerCaptureDescriptor("tap", 16000, 1, "aec", "ns", "none", "fp-bug1");
-        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400, Threshold = 1.6f };
+        var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 400, Threshold = new(1.6f) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(encoder, options, 16000, 1, new SpeakerPurposeSet(false, false, true));
         var bank = new SpeakerPrototypeBank(owner, [new SpeakerPrototype("p1", owner, 1f), new SpeakerPrototype("p2", owner, 1f)]);
         var variant = new OwnerSpeakerProfileVariant(

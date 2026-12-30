@@ -1,4 +1,5 @@
 using VoiceAssistantDemo.ConsoleUI;
+using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.SpeakerEnrollment;
 
 namespace VoiceAssistantDemo.Presentation;
@@ -78,7 +79,7 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
                         wakeupSummary +
                         $"双讲段 {result.DoubleTalkSegmentsRetained} 段/{result.DoubleTalkPrototypeCount} 原型, " +
                         $"重录 {result.RetriedSegments} 次, 剔除离群 {result.DiscardedSegments} 段, " +
-                        $"独立确认得分 {result.ConfirmationMinScore:F3}Z (阈值 {result.Threshold:F3}Z)。缓存: {result.ProfilePath}",
+                        $"独立确认得分 {result.ConfirmationMinScore:F3}Z (阈值 {FormatThreshold(result.Threshold)})。缓存: {result.ProfilePath}",
                         string.Empty);
                     return;
                 }
@@ -279,6 +280,14 @@ internal sealed class SpeakerEnrollmentConsoleInteraction : ISpeakerEnrollmentPa
         SpeakerEnrollmentStage.SavingProfile => "保存声纹",
         _ => stage.ToString(),
     };
+
+    private static string FormatThreshold(VoiceAssistantSpeakerThresholds thresholds)
+    {
+        float wakeup = thresholds.WakeupThreshold ?? VoiceAssistantSpeakerOptions.DefaultThreshold;
+        float bargeIn = thresholds.BargeInThreshold ?? VoiceAssistantSpeakerOptions.DefaultThreshold;
+        float singleTalk = thresholds.SingleTalkThreshold ?? VoiceAssistantSpeakerOptions.DefaultThreshold;
+        return wakeup == bargeIn && bargeIn == singleTalk ? $"{singleTalk:F3}Z" : $"唤醒 {wakeup:F3}Z / 打断 {bargeIn:F3}Z / 单讲 {singleTalk:F3}Z";
+    }
 
     private static string DescribeReason(SpeakerEnrollmentReasonCode reason) => reason switch
     {

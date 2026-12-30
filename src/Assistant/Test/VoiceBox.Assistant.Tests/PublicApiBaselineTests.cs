@@ -15,6 +15,7 @@ public sealed class PublicApiBaselineTests
         "VoiceBox.Assistant.Api.Configuration.VoiceAssistantBargeInOptions",
         "VoiceBox.Assistant.Api.Configuration.VoiceAssistantOptions",
         "VoiceBox.Assistant.Api.Configuration.VoiceAssistantSpeakerOptions",
+        "VoiceBox.Assistant.Api.Configuration.VoiceAssistantSpeakerThresholds",
         "VoiceBox.Assistant.Api.Events.AssistantFaultedEventArgs",
         "VoiceBox.Assistant.Api.Events.AssistantReplyEventArgs",
         "VoiceBox.Assistant.Api.Events.AssistantResponseGeneratedEventArgs",
@@ -70,6 +71,7 @@ public sealed class PublicApiBaselineTests
     [InlineData(typeof(VoiceAssistantOptions))]
     [InlineData(typeof(VoiceAssistantBargeInOptions))]
     [InlineData(typeof(VoiceAssistantSpeakerOptions))]
+    [InlineData(typeof(VoiceAssistantSpeakerThresholds))]
     public void PublicConfigurationOptions_ExposeZeroInternalMembers(Type optionsType)
     {
         const BindingFlags nonPublicDeclared = BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;

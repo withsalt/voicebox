@@ -37,9 +37,6 @@ internal sealed class SpeakerInternalOptions
     public float MinFrameRms { get; set; } = DefaultMinFrameRms;
     public int WakeupPostTriggerEvidenceMs { get; set; } = DefaultWakeupPostTriggerEvidenceMs;
     public int WakeupStrongScoreMargin { get; set; } = DefaultWakeupStrongScoreMargin;
-    public float? WakeupThreshold { get; set; }
-    public float? BargeInThreshold { get; set; }
-    public float? SingleTalkThreshold { get; set; }
     public float? HighConfidenceThreshold { get; set; }
     public int InferenceTimeoutMs { get; set; } = DefaultInferenceTimeoutMs;
     public int EarlyExitMinSpeechMs { get; set; } = DefaultEarlyExitMinSpeechMs;
@@ -72,9 +69,6 @@ internal sealed class SpeakerInternalOptions
         MinFrameRms = MinFrameRms,
         WakeupPostTriggerEvidenceMs = WakeupPostTriggerEvidenceMs,
         WakeupStrongScoreMargin = WakeupStrongScoreMargin,
-        WakeupThreshold = WakeupThreshold,
-        BargeInThreshold = BargeInThreshold,
-        SingleTalkThreshold = SingleTalkThreshold,
         HighConfidenceThreshold = HighConfidenceThreshold,
         InferenceTimeoutMs = InferenceTimeoutMs,
         EarlyExitMinSpeechMs = EarlyExitMinSpeechMs,
@@ -101,6 +95,12 @@ internal sealed class SpeakerInternalOptions
         RenderActiveRms = RenderActiveRms,
         LinearAecMinCoverageRatio = LinearAecMinCoverageRatio,
     };
+
+    public static (float Wakeup, float BargeIn, float SingleTalk) ResolveThresholds(VoiceAssistantSpeakerThresholds thresholds)
+        => (
+            thresholds.WakeupThreshold ?? VoiceAssistantSpeakerOptions.DefaultThreshold,
+            thresholds.BargeInThreshold ?? VoiceAssistantSpeakerOptions.DefaultThreshold,
+            thresholds.SingleTalkThreshold ?? VoiceAssistantSpeakerOptions.DefaultThreshold);
 
     public static VoiceAssistantSpeakerOptions ClonePublic(VoiceAssistantSpeakerOptions source)
     {

@@ -28,9 +28,6 @@ internal sealed class VoiceAssistantBenchmarkProbe
 
     internal sealed record BenchmarkTuningOverrides
     {
-        public float? WakeupThreshold { get; init; }
-        public float? BargeInThreshold { get; init; }
-        public float? SingleTalkThreshold { get; init; }
         public float? HighConfidenceThreshold { get; init; }
         public int? InferenceTimeoutMs { get; init; }
         public int? ActiveNearEndWindowMs { get; init; }
@@ -38,12 +35,6 @@ internal sealed class VoiceAssistantBenchmarkProbe
 
         public void ApplyTo(AssistantInternalOptions options)
         {
-            if (WakeupThreshold is { } wakeup)
-                options.Speaker.WakeupThreshold = wakeup;
-            if (BargeInThreshold is { } bargeIn)
-                options.Speaker.BargeInThreshold = bargeIn;
-            if (SingleTalkThreshold is { } singleTalk)
-                options.Speaker.SingleTalkThreshold = singleTalk;
             if (HighConfidenceThreshold is { } high)
                 options.Speaker.HighConfidenceThreshold = high;
             if (InferenceTimeoutMs is { } timeout)

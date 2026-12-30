@@ -25,7 +25,6 @@ internal sealed class SpeakerDecisionPolicy
         long retentionSamples,
         float minFrameRms,
         SpeakerPurposeSet effectivePurposes,
-        PurposePolicy confirmation,
         PurposePolicy wakeupConfirmation,
         PurposePolicy bargeInConfirmation,
         PurposePolicy singleTalkConfirmation,
@@ -40,7 +39,6 @@ internal sealed class SpeakerDecisionPolicy
         RetentionSamples = retentionSamples;
         MinFrameRms = minFrameRms;
         EffectivePurposes = effectivePurposes;
-        Confirmation = confirmation;
         WakeupConfirmation = wakeupConfirmation;
         BargeInConfirmation = bargeInConfirmation;
         SingleTalkConfirmation = singleTalkConfirmation;
@@ -57,7 +55,7 @@ internal sealed class SpeakerDecisionPolicy
     public long RetentionSamples { get; }
     public float MinFrameRms { get; }
     public SpeakerPurposeSet EffectivePurposes { get; }
-    public PurposePolicy Confirmation { get; }
+    public PurposePolicy Confirmation => SingleTalkConfirmation;
     public PurposePolicy WakeupConfirmation { get; }
     public PurposePolicy BargeInConfirmation { get; }
     public PurposePolicy SingleTalkConfirmation { get; }
@@ -150,34 +148,51 @@ internal sealed class SpeakerDecisionPolicy
         if (!float.IsFinite(tuning.EarlyExitMinRawCosine) || tuning.EarlyExitMinRawCosine is < -1f or > 1f)
             throw new InvalidOperationException("Speaker.EarlyExitMinRawCosine must be finite and within [-1, 1].");
 
-        float threshold = options.Threshold;
-        if (!float.IsFinite(threshold) || threshold is < -5f or > 20f)
-            throw new InvalidOperationException($"Speaker AS-Norm Z-score threshold {threshold} must be within [-5, 20].");
-        float highConfidence = tuning.HighConfidenceThreshold ?? (threshold + SpeakerInternalOptions.DefaultHighConfidenceMargin);
-        if (!float.IsFinite(highConfidence) || highConfidence is < -5f or > 20f || highConfidence <= threshold)
-            throw new InvalidOperationException($"Speaker high-confidence AS-Norm Z-score threshold {highConfidence} must be within ({threshold}, 20].");
+        (float wakeupThreshold, float bargeInThreshold, float singleTalkThreshold) = SpeakerInternalOptions.ResolveThresholds(options.Threshold);
+        ValidatePurposeThreshold(wakeupThreshold, "Wakeup");
+        ValidatePurposeThreshold(bargeInThreshold, "BargeIn");
+        ValidatePurposeThreshold(singleTalkThreshold, "SingleTalk");
+
+        float? explicitHigh = tuning.HighConfidenceThreshold;
+        if (explicitHigh is { } high)
+        {
+            float maxThreshold = Math.Max(wakeupThreshold, Math.Max(bargeInThreshold, singleTalkThreshold));
+            if (!float.IsFinite(high) || high is < -5f or > 20f || high <= maxThreshold)
+                throw new InvalidOperationException($"Speaker high-confidence AS-Norm Z-score threshold {high} must be within ({maxThreshold}, 20].");
+        }
 
         int minSpeechSamples = MillisecondsToSamples(encoder.SampleRate, options.MinimumSpeechMs);
         int earlyExitMinSamples = MillisecondsToSamples(encoder.SampleRate, effectiveEarlyExitMs);
         int halfSplitMinSamples = MillisecondsToSamples(encoder.SampleRate, effectiveHalfSplitMs);
         int earlyRejectMinSamples = MillisecondsToSamples(encoder.SampleRate, 1200);
-        float highMargin = highConfidence - threshold;
+        TimeSpan inferenceTimeout = TimeSpan.FromMilliseconds(tuning.InferenceTimeoutMs);
+        int recentOwnerPriorSamples = MillisecondsToSamples(encoder.SampleRate, options.RecentOwnerPriorMs);
 
-        var confirmation = new PurposePolicy(
-            threshold,
-            highConfidence,
-            tuning.IndeterminateScoreMargin,
-            minSpeechSamples,
-            earlyExitMinSamples,
-            tuning.EarlyExitShortDurationMarginZ,
-            tuning.EarlyExitMinQualityQ,
-            tuning.EarlyExitMinRawCosine,
-            halfSplitMinSamples,
-            earlyRejectMinSamples,
-            tuning.HalfSplitFloorMarginZ,
-            TimeSpan.FromMilliseconds(tuning.InferenceTimeoutMs),
-            MillisecondsToSamples(encoder.SampleRate, options.RecentOwnerPriorMs),
-            tuning.AllowStrongUpstreamOneVote);
+        PurposePolicy CreatePurpose(float th, string name)
+        {
+            float hc = explicitHigh ?? (th + SpeakerInternalOptions.DefaultHighConfidenceMargin);
+            if (!float.IsFinite(hc) || hc is < -5f or > 20f || hc <= th)
+                throw new InvalidOperationException($"Speaker {name} high-confidence AS-Norm Z-score threshold {hc} must be within ({th}, 20].");
+            return new PurposePolicy(
+                th,
+                hc,
+                tuning.IndeterminateScoreMargin,
+                minSpeechSamples,
+                earlyExitMinSamples,
+                tuning.EarlyExitShortDurationMarginZ,
+                tuning.EarlyExitMinQualityQ,
+                tuning.EarlyExitMinRawCosine,
+                halfSplitMinSamples,
+                earlyRejectMinSamples,
+                tuning.HalfSplitFloorMarginZ,
+                inferenceTimeout,
+                recentOwnerPriorSamples,
+                tuning.AllowStrongUpstreamOneVote);
+        }
+
+        PurposePolicy wakeupConfirmation = CreatePurpose(wakeupThreshold, "Wakeup");
+        PurposePolicy bargeInConfirmation = CreatePurpose(bargeInThreshold, "BargeIn");
+        PurposePolicy singleTalkConfirmation = CreatePurpose(singleTalkThreshold, "SingleTalk");
 
         if (tuning.MinPooledSpeechMs is < 160 or > 2000)
             throw new InvalidOperationException("Speaker.MinPooledSpeechMs must be within [160, 2000].");
@@ -213,10 +228,9 @@ internal sealed class SpeakerDecisionPolicy
             retentionSamples,
             tuning.MinFrameRms,
             effective,
-            confirmation,
-            ApplyPurposeThreshold(confirmation, tuning.WakeupThreshold, highMargin, "Wakeup"),
-            ApplyPurposeThreshold(confirmation, tuning.BargeInThreshold, highMargin, "BargeIn"),
-            ApplyPurposeThreshold(confirmation, tuning.SingleTalkThreshold, highMargin, "SingleTalk"),
+            wakeupConfirmation,
+            bargeInConfirmation,
+            singleTalkConfirmation,
             scoring);
     }
 
@@ -317,7 +331,7 @@ internal sealed class SpeakerDecisionPolicy
         SpeakerInternalOptions tuning = internalOptions ?? new SpeakerInternalOptions();
         var purposes = new SpeakerPurposeSet(Wakeup: false, BargeInCommand: isDoubleTalkContext, SingleTalk: !isDoubleTalkContext);
         SpeakerDecisionPolicy policy = Create(encoder, options, encoder.SampleRate, audioChannels: 1, purposes, internalOptions: tuning);
-        PurposePolicy confirm = policy.Confirmation;
+        PurposePolicy confirm = isDoubleTalkContext ? policy.BargeInConfirmation : policy.SingleTalkConfirmation;
         ScoringPolicy scoring = policy.Scoring;
 
         SpeakerAsNormCohort cohort = SpeakerAsNormCohort.LoadRequired(speaker, scoring.AsNormCohortPath);
@@ -857,16 +871,10 @@ internal sealed class SpeakerDecisionPolicy
         return half1Score.IsFinite && half2Score.IsFinite;
     }
 
-    private static PurposePolicy ApplyPurposeThreshold(PurposePolicy basePolicy, float? overrideThreshold, float highMargin, string name)
+    private static void ValidatePurposeThreshold(float threshold, string name)
     {
-        if (overrideThreshold is not { } th)
-            return basePolicy;
-        if (!float.IsFinite(th) || th is < -5f or > 20f)
-            throw new InvalidOperationException($"Speaker {name} AS-Norm Z-score threshold {th} must be within [-5, 20].");
-        float hc = th + highMargin;
-        if (!float.IsFinite(hc) || hc is < -5f or > 20f || hc <= th)
-            throw new InvalidOperationException($"Speaker {name} high-confidence AS-Norm Z-score threshold {hc} is out of valid range.");
-        return basePolicy with { Threshold = th, HighConfidenceThreshold = hc };
+        if (!float.IsFinite(threshold) || threshold is < -5f or > 20f)
+            throw new InvalidOperationException($"Speaker {name} AS-Norm Z-score threshold {threshold} must be within [-5, 20].");
     }
 
     private static float ShortnessFraction(int effectiveSamples, int earlyMinSamples, int fullMinSamples)

@@ -142,40 +142,74 @@ public sealed class StreamingSpeakerEngineTests
     }
 
     [Fact]
-    public void SpeakerDecisionPolicy_PerPurposeThresholdOverrides_IsolatePurposesAndPreserveHighMargin()
+    public void VoiceAssistantSpeakerThresholds_Constructors_AssignExpectedFields()
+    {
+        // Arrange & Act
+        var empty = new VoiceAssistantSpeakerThresholds();
+        var single = new VoiceAssistantSpeakerThresholds(2.50f);
+        var triple = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, 3.00f);
+
+        // Assert
+        Assert.Null(empty.WakeupThreshold);
+        Assert.Null(empty.BargeInThreshold);
+        Assert.Null(empty.SingleTalkThreshold);
+
+        Assert.Equal(2.50f, single.WakeupThreshold);
+        Assert.Equal(2.50f, single.BargeInThreshold);
+        Assert.Equal(2.50f, single.SingleTalkThreshold);
+
+        Assert.Equal(2.80f, triple.WakeupThreshold);
+        Assert.Equal(3.40f, triple.BargeInThreshold);
+        Assert.Equal(3.00f, triple.SingleTalkThreshold);
+    }
+
+    [Fact]
+    public void SpeakerDecisionPolicy_PerPurposeThresholds_IsolatePurposesAndValidateHighConfidence()
     {
         using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
-        var options = new VoiceAssistantSpeakerOptions { Threshold = 3.00f };
-        var internalOptions = new SpeakerInternalOptions
+        var options = new VoiceAssistantSpeakerOptions
         {
-            HighConfidenceThreshold = 3.80f,
-            BargeInThreshold = 3.40f,
-            WakeupThreshold = 2.80f,
+            Threshold = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, null),
         };
 
-        SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(
+        // Default HighConfidenceThreshold (null): each purpose uses its own threshold + DefaultHighConfidenceMargin, null falls back to DefaultThreshold.
+        SpeakerDecisionPolicy implicitHighPolicy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(true, true, true));
+
+        Assert.Equal(
+            VoiceAssistantSpeakerOptions.DefaultThreshold,
+            implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).Threshold,
+            precision: 5);
+        Assert.Equal(3.80f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).HighConfidenceThreshold, precision: 5);
+        Assert.Equal(3.40f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).Threshold, precision: 5);
+        Assert.Equal(4.20f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).HighConfidenceThreshold, precision: 5);
+        Assert.Equal(2.80f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).Threshold, precision: 5);
+        Assert.Equal(3.60f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).HighConfidenceThreshold, precision: 5);
+
+        // Explicit HighConfidenceThreshold must be strictly greater than all three purpose thresholds.
+        var explicitHighInternal = new SpeakerInternalOptions { HighConfidenceThreshold = 3.90f };
+        SpeakerDecisionPolicy explicitHighPolicy = SpeakerDecisionPolicy.Create(
             service,
             options,
             SampleRate,
             1,
             new SpeakerPurposeSet(true, true, true),
-            internalOptions: internalOptions);
+            internalOptions: explicitHighInternal);
 
-        Assert.Equal(3.00f, policy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).Threshold, precision: 5);
-        Assert.Equal(3.80f, policy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).HighConfidenceThreshold, precision: 5);
-        Assert.Equal(3.40f, policy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).Threshold, precision: 5);
-        Assert.Equal(4.20f, policy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).HighConfidenceThreshold, precision: 5);
-        Assert.Equal(2.80f, policy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).Threshold, precision: 5);
-        Assert.Equal(3.60f, policy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).HighConfidenceThreshold, precision: 5);
+        Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).HighConfidenceThreshold, precision: 5);
+        Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).HighConfidenceThreshold, precision: 5);
+        Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).HighConfidenceThreshold, precision: 5);
 
-        internalOptions.BargeInThreshold = 25.0f;
+        var belowMaxInternal = new SpeakerInternalOptions { HighConfidenceThreshold = 3.40f };
         Assert.Throws<InvalidOperationException>(() => SpeakerDecisionPolicy.Create(
             service,
             options,
             SampleRate,
             1,
             new SpeakerPurposeSet(true, true, true),
-            internalOptions: internalOptions));
+            internalOptions: belowMaxInternal));
+
+        options.Threshold = options.Threshold with { BargeInThreshold = 25.0f };
+        Assert.Throws<InvalidOperationException>(() => SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(true, true, true)));
     }
 
     [Fact]

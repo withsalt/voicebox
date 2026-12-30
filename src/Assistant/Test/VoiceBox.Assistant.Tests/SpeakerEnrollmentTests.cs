@@ -106,7 +106,7 @@ public sealed class SpeakerEnrollmentTests
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         var options = new SpeakerEnrollmentOptions();
-        var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Threshold = 0.65f }, NullLogger.Instance);
+        var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Threshold = new(0.65f) }, NullLogger.Instance);
 
         string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-null-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -137,7 +137,7 @@ public sealed class SpeakerEnrollmentTests
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         var options = new SpeakerEnrollmentOptions();
-        var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Threshold = 0.65f }, NullLogger.Instance);
+        var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Threshold = new(0.65f) }, NullLogger.Instance);
 
         string tempDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-overflow-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -184,7 +184,7 @@ public sealed class SpeakerEnrollmentTests
             MinPrototypesPerBank = 2,
             MaxPrototypesPerBank = 4,
         };
-        var speakerOptions = new VoiceAssistantSpeakerOptions { Threshold = 0.65f };
+        var speakerOptions = new VoiceAssistantSpeakerOptions { Threshold = new(0.65f) };
         var builderA = new SpeakerProfileBuilder(service, options, descriptorA, speakerOptions, NullLogger.Instance);
         var builderB = new SpeakerProfileBuilder(service, options, descriptorB, speakerOptions, NullLogger.Instance);
         var quality = new SpeakerEnrollmentSegmentQuality(TimeSpan.FromSeconds(2), 0.2, 0.6, 0, 0, 0.9, 0, 3, 0.95);
@@ -578,7 +578,7 @@ public sealed class SpeakerEnrollmentTests
             ]);
         var options = new VoiceAssistantSpeakerOptions
         {
-            Threshold = 1.60f,
+            Threshold = new(1.60f),
             MinimumSpeechMs = 400,
         };
         float[] speechRun = CreateSine(sampleRate * 2, sampleRate, 0.25f);
@@ -603,6 +603,50 @@ public sealed class SpeakerEnrollmentTests
     }
 
     [Fact]
+    public void ConfirmSpeechRuns_PerPurposeThresholds_UsesSingleTalkAndBargeInRespectively()
+    {
+        // Arrange
+        const int sampleRate = 16000;
+        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4);
+        var bank = new SpeakerPrototypeBank(
+            FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]),
+            [
+                new SpeakerPrototype("p1", FakeSpeakerService.Normalize([0.99f, 0.14f, 0f, 0f]), 0.96f),
+                new SpeakerPrototype("p2", FakeSpeakerService.Normalize([0.99f, -0.14f, 0f, 0f]), 0.96f),
+            ]);
+        var options = new VoiceAssistantSpeakerOptions
+        {
+            Threshold = new VoiceAssistantSpeakerThresholds(2.80f, 3.60f, 1.60f),
+            MinimumSpeechMs = 400,
+        };
+        float[] speechRun = CreateSine(sampleRate * 2, sampleRate, 0.25f);
+        speaker.SetCaptureEmbedding([0.99f, 0.08f, 0f, 0f]);
+
+        // Act
+        SpeakerDecisionPolicy.ConfirmationEvaluation cleanResult = SpeakerDecisionPolicy.ConfirmSpeechRuns(
+            speaker,
+            bank,
+            [speechRun],
+            options,
+            isDoubleTalkContext: false);
+        SpeakerDecisionPolicy.ConfirmationEvaluation doubleTalkResult = SpeakerDecisionPolicy.ConfirmSpeechRuns(
+            speaker,
+            bank,
+            [speechRun],
+            options,
+            isDoubleTalkContext: true);
+
+        // Assert
+        Assert.Equal(1.60f, cleanResult.Threshold, precision: 5);
+        Assert.Equal(3.60f, doubleTalkResult.Threshold, precision: 5);
+
+        using var audio = new FakeAudioDuplexService();
+        using var vad = new FakeVadService();
+        var invalidOptions = new VoiceAssistantSpeakerOptions { Threshold = new VoiceAssistantSpeakerThresholds(null, 25f, null) };
+        Assert.Throws<ArgumentException>(() => new SpeakerEnrollmentCoordinator(audio, vad, speaker, invalidOptions));
+    }
+
+    [Fact]
     public async Task Coordinator_TargetedOutlierSupplement_PreservesGoodSegmentsAndCompletes5Plus2Plus1()
     {
         const int sampleRate = 16000;
@@ -617,7 +661,7 @@ public sealed class SpeakerEnrollmentTests
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
                 ProfilePath = profilePath,
-                Threshold = 1.60f,
+                Threshold = new(1.60f),
                 MinimumSpeechMs = 400,
             };
             var enrollOptions = new SpeakerEnrollmentOptions
@@ -895,7 +939,7 @@ public sealed class SpeakerEnrollmentTests
             var speakerOptions = new VoiceAssistantSpeakerOptions
             {
                 ProfilePath = profilePath,
-                Threshold = 1.60f,
+                Threshold = new(1.60f),
                 MinimumSpeechMs = 400,
             };
             var enrollOptions = new SpeakerEnrollmentOptions
@@ -944,6 +988,7 @@ public sealed class SpeakerEnrollmentTests
             Assert.Equal(3, wakeupCount);
             Assert.Equal(3, result.WakeupPhraseSegmentsRetained);
             Assert.True(result.WakeupPhrasePrototypeCount >= 2);
+            Assert.Equal(speakerOptions.Threshold, result.Threshold);
 
             OwnerSpeakerProfile loaded = SpeakerProfileStore.Load(speaker, profilePath);
             OwnerSpeakerProfileVariant variant = loaded.Variants[0];

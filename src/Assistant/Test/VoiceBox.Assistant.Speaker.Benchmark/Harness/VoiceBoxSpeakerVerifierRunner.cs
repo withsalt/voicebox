@@ -29,10 +29,14 @@ internal static class VoiceBoxSpeakerVerifierRunner
 
     public static VoiceAssistantSpeakerOptions CreateSpeakerOptions(SpeakerBenchmarkOptions benchmarkOptions, string profilePath)
     {
+        float baseThreshold = benchmarkOptions.ThresholdOverride ?? VoiceAssistantSpeakerOptions.DefaultThreshold;
         var opts = new VoiceAssistantSpeakerOptions
         {
             ProfilePath = profilePath,
-            Threshold = benchmarkOptions.ThresholdOverride ?? VoiceAssistantSpeakerOptions.DefaultThreshold,
+            Threshold = new VoiceAssistantSpeakerThresholds(
+                benchmarkOptions.WakeupThresholdOverride ?? baseThreshold,
+                benchmarkOptions.BargeInThresholdOverride ?? baseThreshold,
+                benchmarkOptions.SingleTalkThresholdOverride ?? baseThreshold),
             AsNormCohortPath = benchmarkOptions.CohortPath,
         };
         if (benchmarkOptions.MinimumSpeechMsOverride is > 0)
@@ -45,9 +49,6 @@ internal static class VoiceBoxSpeakerVerifierRunner
     public static SpeakerInternalOptions CreateSpeakerInternalOptions(SpeakerBenchmarkOptions benchmarkOptions)
         => new()
         {
-            WakeupThreshold = benchmarkOptions.WakeupThresholdOverride,
-            BargeInThreshold = benchmarkOptions.BargeInThresholdOverride,
-            SingleTalkThreshold = benchmarkOptions.SingleTalkThresholdOverride,
             HighConfidenceThreshold = benchmarkOptions.HighConfidenceThresholdOverride,
             InferenceTimeoutMs = benchmarkOptions.InferenceTimeoutMs,
         };

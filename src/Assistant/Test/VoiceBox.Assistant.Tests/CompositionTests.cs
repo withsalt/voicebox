@@ -276,13 +276,33 @@ public sealed class CompositionTests
     {
         // Valid Z-score thresholds beyond [-1, 1] are accepted.
         var valid = new VoiceAssistantOptions();
-        valid.Speaker.Threshold = 2.10f;
+        valid.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(2.10f);
         var validInternal = new AssistantInternalOptions();
         validInternal.Speaker.HighConfidenceThreshold = 3.00f;
         validInternal.Speaker.IndeterminateScoreMargin = 0.50f;
         validInternal.Speaker.ShortUtterancePriorThresholdRelaxation = 0.45f;
         VoiceAssistantBuilder.ValidateOptions(valid);
         VoiceAssistantValidator.ValidateInternalOptions(validInternal, valid, nameof(validInternal));
+
+        // Null/default thresholds fall back to DefaultThreshold and pass validation.
+        var defaultStruct = new VoiceAssistantOptions();
+        defaultStruct.Speaker.Threshold = default;
+        VoiceAssistantBuilder.ValidateOptions(defaultStruct);
+
+        // HighConfidenceThreshold <= max(Wakeup, BargeIn, SingleTalk) is rejected even if greater than other fields.
+        var mixedPublic = new VoiceAssistantOptions();
+        mixedPublic.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, 3.00f);
+        var belowMaxHigh = new AssistantInternalOptions();
+        belowMaxHigh.Speaker.HighConfidenceThreshold = 3.20f;
+        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateInternalOptions(belowMaxHigh, mixedPublic, nameof(belowMaxHigh)));
+
+        var equalMaxHigh = new AssistantInternalOptions();
+        equalMaxHigh.Speaker.HighConfidenceThreshold = 3.40f;
+        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateInternalOptions(equalMaxHigh, mixedPublic, nameof(equalMaxHigh)));
+
+        var aboveAllHigh = new AssistantInternalOptions();
+        aboveAllHigh.Speaker.HighConfidenceThreshold = 3.50f;
+        VoiceAssistantValidator.ValidateInternalOptions(aboveAllHigh, mixedPublic, nameof(aboveAllHigh));
 
         // HighConfidenceThreshold <= Threshold (default 3.00) is rejected.
         var lowHigh = new AssistantInternalOptions();
@@ -291,22 +311,39 @@ public sealed class CompositionTests
 
         // Out-of-range Z-score threshold is rejected.
         var tooHigh = new VoiceAssistantOptions();
-        tooHigh.Speaker.Threshold = 25f;
+        tooHigh.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(25f);
         Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(tooHigh));
 
         var tooLow = new VoiceAssistantOptions();
-        tooLow.Speaker.Threshold = -6f;
+        tooLow.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(-6f);
         Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(tooLow));
 
         // Implicit default HighConfidenceThreshold (Threshold + 0.80) exceeding 20 is rejected at validation time.
         var implicitOverflow = new VoiceAssistantOptions();
-        implicitOverflow.Speaker.Threshold = 19.50f;
+        implicitOverflow.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(19.50f);
         Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(implicitOverflow));
 
         // AsNormTopK == 1 is rejected consistently with cohort TopK >= 2 requirement.
         var badTopK = new AssistantInternalOptions();
         badTopK.Speaker.AsNormTopK = 1;
         Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateInternalOptions(badTopK, new VoiceAssistantOptions(), nameof(badTopK)));
+    }
+
+    [Theory]
+    [InlineData(25f, null, null)]
+    [InlineData(null, -6f, null)]
+    [InlineData(null, null, float.NaN)]
+    [InlineData(19.50f, null, null)]
+    [InlineData(null, 19.50f, null)]
+    [InlineData(null, null, 19.50f)]
+    public void ValidateOptions_InvalidPerPurposeSpeakerThreshold_ThrowsArgumentException(float? wakeup, float? bargeIn, float? singleTalk)
+    {
+        // Arrange
+        var options = new VoiceAssistantOptions();
+        options.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(wakeup, bargeIn, singleTalk);
+
+        // Act & Assert
+        Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(options));
     }
 
     private static async Task SaveTestProfileAsync(FakeSpeakerService speaker, FakeAudioDuplexService duplex, string profilePath)

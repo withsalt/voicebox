@@ -101,7 +101,7 @@ public sealed class SpeakerScoringAndVerifierTests
         var options = new VoiceAssistantSpeakerOptions
         {
             MinimumSpeechMs = 400,
-            Threshold = 1.60f,
+            Threshold = new(1.60f),
         };
         var internalOptions = new SpeakerInternalOptions
         {
@@ -153,7 +153,7 @@ public sealed class SpeakerScoringAndVerifierTests
         var options = new VoiceAssistantSpeakerOptions
         {
             MinimumSpeechMs = 400,
-            Threshold = 1.60f,
+            Threshold = new(1.60f),
         };
         var internalOptions = new SpeakerInternalOptions { HighConfidenceThreshold = 2.40f };
 
@@ -220,7 +220,7 @@ public sealed class SpeakerScoringAndVerifierTests
         var options = new VoiceAssistantSpeakerOptions
         {
             MinimumSpeechMs = 400,
-            Threshold = 1.60f,
+            Threshold = new(1.60f),
         };
         var internalOptions = new SpeakerInternalOptions { HighConfidenceThreshold = 2.25f };
 
@@ -461,7 +461,7 @@ public sealed class SpeakerScoringAndVerifierTests
         var options = new VoiceAssistantSpeakerOptions
         {
             MinimumSpeechMs = 400,
-            Threshold = borderlineZ + 0.15f,
+            Threshold = new(borderlineZ + 0.15f),
             RecentOwnerPriorMs = 1000,
         };
         var internalOptions = new SpeakerInternalOptions
@@ -565,7 +565,7 @@ public sealed class SpeakerScoringAndVerifierTests
             var options = new VoiceAssistantSpeakerOptions
             {
                 MinimumSpeechMs = 400,
-                Threshold = strictThreshold,
+                Threshold = new(strictThreshold),
             };
             var internalOptions = new SpeakerInternalOptions { HighConfidenceThreshold = strictThreshold + 0.80f };
 

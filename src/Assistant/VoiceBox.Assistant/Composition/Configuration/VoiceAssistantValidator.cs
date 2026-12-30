@@ -107,8 +107,10 @@ internal static class VoiceAssistantValidator
             throw new ArgumentException("Speaker must not be null.", optionsParameterName);
         if (string.IsNullOrWhiteSpace(speaker.ProfilePath))
             throw new ArgumentException("Speaker.ProfilePath cannot be null or empty.", optionsParameterName);
-        if (!float.IsFinite(speaker.Threshold) || speaker.Threshold is < -5f or > 20f)
-            throw new ArgumentException("Speaker.Threshold must be finite and within [-5, 20].", optionsParameterName);
+        (float wakeup, float bargeIn, float singleTalk) = SpeakerInternalOptions.ResolveThresholds(speaker.Threshold);
+        ValidateSpeakerThreshold(wakeup, "Speaker.Threshold.WakeupThreshold", optionsParameterName);
+        ValidateSpeakerThreshold(bargeIn, "Speaker.Threshold.BargeInThreshold", optionsParameterName);
+        ValidateSpeakerThreshold(singleTalk, "Speaker.Threshold.SingleTalkThreshold", optionsParameterName);
         if (speaker.MinimumSpeechMs is < 240 or > 60000)
             throw new ArgumentException("Speaker.MinimumSpeechMs must be within [240, 60000].", optionsParameterName);
         if (speaker.RecentOwnerPriorMs is < 0 or > 60000)
@@ -119,13 +121,44 @@ internal static class VoiceAssistantValidator
     {
         if (internalSpeaker is null)
             throw new ArgumentException("InternalOptions.Speaker must not be null.", optionsParameterName);
-        float high = internalSpeaker.HighConfidenceThreshold ?? (publicSpeaker.Threshold + SpeakerInternalOptions.DefaultHighConfidenceMargin);
-        if (!float.IsFinite(high) || high is < -5f or > 20f || high <= publicSpeaker.Threshold)
-            throw new ArgumentException("Speaker high-confidence threshold must be finite, within [-5, 20], and greater than Threshold.", optionsParameterName);
+        (float wakeup, float bargeIn, float singleTalk) = SpeakerInternalOptions.ResolveThresholds(publicSpeaker.Threshold);
+        if (internalSpeaker.HighConfidenceThreshold is { } high)
+        {
+            float maxThreshold = Math.Max(wakeup, Math.Max(bargeIn, singleTalk));
+            if (!float.IsFinite(high) || high is < -5f or > 20f || high <= maxThreshold)
+            {
+                throw new ArgumentException(
+                    "Speaker high-confidence threshold must be finite, within [-5, 20], and greater than all thresholds.",
+                    optionsParameterName);
+            }
+        }
+        else
+        {
+            ValidateImplicitHighConfidenceThreshold(wakeup, "Wakeup", optionsParameterName);
+            ValidateImplicitHighConfidenceThreshold(bargeIn, "BargeIn", optionsParameterName);
+            ValidateImplicitHighConfidenceThreshold(singleTalk, "SingleTalk", optionsParameterName);
+        }
         if (internalSpeaker.InferenceTimeoutMs <= 0)
             throw new ArgumentException("Speaker.InferenceTimeoutMs must be > 0.", optionsParameterName);
         if (internalSpeaker.AsNormTopK is < 0 or 1 or > 4096)
             throw new ArgumentException("Speaker.AsNormTopK must be 0 or within [2, 4096].", optionsParameterName);
+    }
+
+    private static void ValidateSpeakerThreshold(float threshold, string name, string optionsParameterName)
+    {
+        if (!float.IsFinite(threshold) || threshold is < -5f or > 20f)
+            throw new ArgumentException($"{name} must be finite and within [-5, 20].", optionsParameterName);
+    }
+
+    private static void ValidateImplicitHighConfidenceThreshold(float threshold, string name, string optionsParameterName)
+    {
+        float high = threshold + SpeakerInternalOptions.DefaultHighConfidenceMargin;
+        if (!float.IsFinite(high) || high is < -5f or > 20f || high <= threshold)
+        {
+            throw new ArgumentException(
+                $"Speaker {name} high-confidence threshold must be finite, within [-5, 20], and greater than threshold.",
+                optionsParameterName);
+        }
     }
 
     private static void ValidateAudioFormat(IAssistantAudioFrontend audio)

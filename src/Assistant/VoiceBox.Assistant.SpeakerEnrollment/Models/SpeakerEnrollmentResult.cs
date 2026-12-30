@@ -1,3 +1,5 @@
+using VoiceBox.Assistant.Api.Configuration;
+
 namespace VoiceBox.Assistant.SpeakerEnrollment;
 
 public sealed record SpeakerEnrollmentResult(
@@ -14,6 +16,6 @@ public sealed record SpeakerEnrollmentResult(
     double PairwiseP10,
     double ConfirmationMinScore,
     double WithinSpeakerSpread,
-    float Threshold,
+    VoiceAssistantSpeakerThresholds Threshold,
     int WakeupPhrasePrototypeCount = 0,
     int WakeupPhraseSegmentsRetained = 0);
