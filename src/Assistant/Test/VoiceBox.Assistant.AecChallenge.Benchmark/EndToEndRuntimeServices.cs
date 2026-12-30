@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.LLMService;
 using VoiceBox.Core.Services.LLMService.Models;
 using VoiceBox.Core.Services.TTSService;
@@ -14,6 +15,9 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark;
 internal sealed class BootstrapThenRealVadService : IVoiceActivityDetectService
 {
     private readonly IVoiceActivityDetectService _inner;
+    private int _bootstrapArmed;
+    private AudioSegment _expectedBootstrapSegment;
+    private TimeSpan _bootstrapDuration = TimeSpan.FromMilliseconds(400);
 
     public BootstrapThenRealVadService(IVoiceActivityDetectService inner)
     {
@@ -24,23 +28,44 @@ internal sealed class BootstrapThenRealVadService : IVoiceActivityDetectService
         _inner.OnProbability += (_, args) => OnProbability?.Invoke(this, args);
     }
 
-    public event EventHandler<VADEventArgs>? OnSpeechEnded;
-    public event EventHandler<EventArgs>? OnSpeechStarted;
-    public event EventHandler<VADEventArgs>? OnSpeaking;
+    public bool IsBootstrapConsumed => Volatile.Read(ref _bootstrapArmed) == 0;
+
+    public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
+    public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
+    public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
     public event EventHandler<VadProbabilityEventArgs>? OnProbability;
 
-    public void Predict(ReadOnlySpan<float> audioData)
-        => _inner.Predict(audioData);
-
-    public void Reset() => _inner.Reset();
-
-    public void EmitBootstrapUtterance()
+    public void ArmBootstrapUtterance(AudioSegment expectedSegment, TimeSpan? duration = null)
     {
-        var audio = new float[EvaluationOptions.TargetSampleRate * 400 / 1000];
-        Array.Fill(audio, 0.1f);
-        OnSpeechStarted?.Invoke(this, EventArgs.Empty);
-        OnSpeaking?.Invoke(this, new VADEventArgs(audio, VADEventDataType.Chunk));
-        OnSpeechEnded?.Invoke(this, new VADEventArgs([], VADEventDataType.End, TimeSpan.FromMilliseconds(400)));
+        if (!expectedSegment.IsNonEmpty)
+            throw new ArgumentException("Expected bootstrap segment must be non-empty.", nameof(expectedSegment));
+
+        _expectedBootstrapSegment = expectedSegment;
+        _bootstrapDuration = duration ?? TimeSpan.FromMilliseconds(400);
+        Volatile.Write(ref _bootstrapArmed, 1);
+    }
+
+    public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+    {
+        if (segment.IsNonEmpty &&
+            Volatile.Read(ref _bootstrapArmed) == 1 &&
+            segment == _expectedBootstrapSegment &&
+            Interlocked.CompareExchange(ref _bootstrapArmed, 0, 1) == 1)
+        {
+            OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, segment, segment, TimeSpan.Zero));
+            OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, segment, segment, TimeSpan.Zero));
+            OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, segment, AudioSegment.Empty, _bootstrapDuration));
+            return;
+        }
+
+        _inner.Predict(audioData, in segment);
+    }
+
+    public void Reset()
+    {
+        Volatile.Write(ref _bootstrapArmed, 0);
+        _expectedBootstrapSegment = AudioSegment.Empty;
+        _inner.Reset();
     }
 
     public void Dispose() => _inner.Dispose();

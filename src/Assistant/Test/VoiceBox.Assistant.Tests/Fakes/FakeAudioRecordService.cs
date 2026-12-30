@@ -1,10 +1,14 @@
 using VoiceBox.Core.Services.AudioService;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Tests.Fakes;
 
 internal sealed class FakeAudioRecordService : IAudioRecordService
 {
+    private readonly object _emitLock = new();
+    private long _emittedSamples;
+
     public AudioOptionsBase Options { get; } = new TestAudioOptions();
     public bool IsRecording { get; private set; }
     public AudioServiceState State => IsRecording ? AudioServiceState.Active : AudioServiceState.Idle;
@@ -41,7 +45,30 @@ internal sealed class FakeAudioRecordService : IAudioRecordService
 
     public Task SwitchDeviceAsync(int deviceIndex, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-    public void EmitData(ReadOnlySpan<float> samples) => OnDataAvailable?.Invoke(samples);
+    public AudioSegment EmitData(ReadOnlySpan<float> samples)
+    {
+        if (samples.IsEmpty)
+            return AudioSegment.Empty;
+
+        lock (_emitLock)
+        {
+            Action<ReadOnlySpan<float>>? handler = OnDataAvailable;
+            if (handler is null)
+                return AudioSegment.Empty;
+
+            if (!IsRecording)
+            {
+                handler.Invoke(samples);
+                return AudioSegment.Empty;
+            }
+
+            long start = _emittedSamples;
+            long end = checked(start + samples.Length);
+            _emittedSamples = end;
+            handler.Invoke(samples);
+            return new AudioSegment(1, start, end);
+        }
+    }
 
     public void Dispose() => Disposed = true;
 }

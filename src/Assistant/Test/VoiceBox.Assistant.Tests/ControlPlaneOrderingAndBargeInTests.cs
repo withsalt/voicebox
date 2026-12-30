@@ -41,8 +41,8 @@ public sealed class ControlPlaneOrderingAndBargeInTests
     [Fact]
     public async Task AsrStartFailure_ReturnsToIdleAndRestoresWakeWordMode_WithoutEmittingRejected()
     {
-        var duplex = new MinimalFakeDuplexAudioService();
-        var vad = new FakeVadService();
+        var duplex = new FakeAudioDuplexService();
+        var vad = new FakeVadService { WriteAudioToPipeline = duplex.EmitProcessedCapture };
         var failingAsr = new FailingStartAsrService();
         var conversation = new FakeConversationSession();
         var tts = new FakeTtsService();
@@ -98,8 +98,8 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         var conversationCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thinkingEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var interruptedToListening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var duplex = new MinimalFakeDuplexAudioService();
-        var vad = new FakeVadService();
+        var duplex = new FakeAudioDuplexService();
+        var vad = new FakeVadService { WriteAudioToPipeline = duplex.EmitProcessedCapture };
         var asr = new FakeAsrService();
         var tts = new FakeTtsService();
         var conversation = new BlockingThinkingConversationSession(conversationEntered, conversationCancelled);
@@ -203,7 +203,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
     public void VoiceAssistantBuilder_WithBargeIn_UsesDedicatedDetectorLoggerCategory()
     {
         var loggerFactory = new RecordingLoggerFactory();
-        var duplex = new MinimalFakeDuplexAudioService();
+        var duplex = new FakeAudioDuplexService();
         using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
             .UseLoggerFactory(loggerFactory)
             .UseAudio(duplex)
@@ -223,7 +223,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
     {
         var record = new FakeAudioRecordService();
         var play = new FakeAudioPlayService();
-        var vad = new FakeVadService();
+        var vad = new FakeVadService { WriteAudioToPipeline = samples => record.EmitData(samples) };
         var asr = new FakeAsrService { ResultText = "第一句" };
         var conversation = new CancelFirstTurnConversationSession();
         var tts = new FakeTtsService();
@@ -271,12 +271,17 @@ public sealed class ControlPlaneOrderingAndBargeInTests
         Assert.True(vad.PredictCount > vadFeedBefore, "InputGate remained closed after cancelled response returned to Idle.");
 
         asr.ResultText = "第二句";
+        float[] turn2Voiced = new float[1600];
+        Array.Fill(turn2Voiced, 0.45f);
+        int chunksBeforeTurn2 = asr.FedChunks.Count;
         vad.EmitSpeechStarted();
-        vad.EmitSpeaking(voiced);
+        vad.EmitSpeaking(turn2Voiced);
         vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(100));
 
         string reply = await secondReply.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("恢复正常。", reply);
+        Assert.True(asr.FedChunks.Count > chunksBeforeTurn2, "Turn 2 must feed newly captured audio to ASR.");
+        Assert.All(asr.FedChunks.Skip(chunksBeforeTurn2).SelectMany(static c => c), static s => Assert.Equal(0.45f, s));
         await assistant.StopAsync();
     }
 
@@ -285,7 +290,7 @@ public sealed class ControlPlaneOrderingAndBargeInTests
     {
         var record = new FakeAudioRecordService();
         var play = new FakeAudioPlayService();
-        var vad = new FakeVadService();
+        var vad = new FakeVadService { WriteAudioToPipeline = samples => record.EmitData(samples) };
         var asr = new FakeAsrService();
         var conversation = new BackgroundMessageConversationSession();
         var tts = new GatedTtsService();
@@ -539,47 +544,6 @@ public sealed class ControlPlaneOrderingAndBargeInTests
             return NullLogger.Instance;
         }
 
-        public void Dispose() { }
-    }
-
-    private sealed class MinimalFakeDuplexAudioService : IAudioDuplexService
-    {
-        public AudioOptionsBase Options { get; } = new TestAudioOptions();
-        public bool IsRecording { get; private set; }
-        public bool IsPlaying { get; private set; }
-        public int CurrentQueueSize => 0;
-        public AudioServiceState State => IsRecording ? AudioServiceState.Active : AudioServiceState.Idle;
-        public bool EnableAec { get; set; } = true;
-        public bool EnableDnr { get; set; }
-        public bool EnableHighPassFilter { get; set; }
-
-        public event Action<ReadOnlySpan<float>>? OnDataAvailable { add { } remove { } }
-        public event EventHandler<AudioErrorEventArgs>? OnError { add { } remove { } }
-        public event EventHandler<AudioXrunEventArgs>? OnXrun { add { } remove { } }
-        public event EventHandler? OnPlaybackCompleted { add { } remove { } }
-        public event EventHandler<AudioQueueOverflowEventArgs>? OnQueueOverflow { add { } remove { } }
-        public event DuplexAudioFrameHandler? OnDuplexAudioFrame { add { } remove { } }
-        public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
-
-        public void EmitProcessedCapture(float[] audio)
-        {
-            var range = new CaptureRange(1, 1, 1, 0, audio.Length, 1);
-            var frame = new ProcessedCaptureFrame(range, 16000, 1, audio, DelaySamples: 0, HasDiscontinuity: false);
-            OnProcessedCaptureFrame?.Invoke(in frame);
-        }
-
-        public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false) => [];
-        public int GetDefaultInputDevice() => 0;
-        public int GetDefaultOutputDevice() => 0;
-        public Task StartRecordingAsync(int deviceIndex = -1, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task StopRecordingAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task StartPlayingAsync(int deviceIndex = -1, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task StopPlayingAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task SwitchDeviceAsync(int deviceIndex, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public void ClearQueue() { }
-        public bool TryEnqueue(ReadOnlySpan<float> data, out int droppedSamples) { droppedSamples = 0; return true; }
-        public Task StartAsync(int inputDeviceIndex = -1, int outputDeviceIndex = -1, CancellationToken cancellationToken = default) { IsRecording = true; return Task.CompletedTask; }
-        public Task StopAsync(CancellationToken cancellationToken = default) { IsRecording = false; IsPlaying = false; return Task.CompletedTask; }
         public void Dispose() { }
     }
 }

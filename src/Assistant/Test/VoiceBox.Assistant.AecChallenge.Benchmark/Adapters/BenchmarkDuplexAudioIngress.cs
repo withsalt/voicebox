@@ -1,5 +1,6 @@
 using VoiceBox.Core.Services.AECService;
 using VoiceBox.Core.Services.AudioService;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
@@ -36,6 +37,7 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
         private long _streamEpoch;
         private long _sequence;
         private long _capturePosition;
+        private long _measuredOriginSample;
         private long _renderStreamEpoch;
         private long _renderPosition;
         private bool _disposed;
@@ -126,7 +128,9 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
         /// reverberation, which <see cref="PlaybackAudibleStopCapturePosition"/> covers.
         /// </summary>
         public long PlaybackDrainCompleteCapturePosition { get; private set; } = -1;
-        public long CurrentCaptureSamplePosition => Volatile.Read(ref _capturePosition);
+        public long CurrentCaptureSamplePosition
+            => Math.Max(0, Volatile.Read(ref _capturePosition) - Volatile.Read(ref _measuredOriginSample));
+        private long MeasuredCapturePosition => Math.Max(0, _capturePosition - _measuredOriginSample);
         public int CapturedPlaybackSampleCount
         {
             get
@@ -171,6 +175,7 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
             _streamEpoch = checked(_streamEpoch + 1);
             _sequence = 0;
             _capturePosition = 0;
+            _measuredOriginSample = 0;
             _renderStreamEpoch = checked(_renderStreamEpoch + 1);
             _renderPosition = 0;
             _captureTimelineMapper.Reset();
@@ -271,7 +276,7 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
                 wasPlaying = HasAudioInFlight();
                 if (wasPlaying && PlaybackClearCapturePosition < 0)
                 {
-                    PlaybackClearCapturePosition = _capturePosition;
+                    PlaybackClearCapturePosition = MeasuredCapturePosition;
                 }
                 _playbackQueue.Clear();
                 _playbackQueueOffset = 0;
@@ -284,7 +289,7 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
                     _playbackCompletionPending = false;
                     _playbackHeld = false;
                     if (PlaybackDrainCompleteCapturePosition < 0)
-                        PlaybackDrainCompleteCapturePosition = _capturePosition;
+                        PlaybackDrainCompleteCapturePosition = MeasuredCapturePosition;
                 }
                 else
                 {
@@ -318,10 +323,10 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
         {
             float clamped = Math.Clamp(gain, 0, 1);
             if (clamped < PlaybackGain && PlaybackDuckCapturePosition < 0)
-                PlaybackDuckCapturePosition = _capturePosition;
+                PlaybackDuckCapturePosition = MeasuredCapturePosition;
             if (clamped > PlaybackGain && PlaybackDuckCapturePosition >= 0 && PlaybackResumeCapturePosition < 0)
             {
-                PlaybackResumeCapturePosition = _capturePosition;
+                PlaybackResumeCapturePosition = MeasuredCapturePosition;
             }
             PlaybackGain = clamped;
         }
@@ -346,11 +351,11 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
 
                 if (_duckCommitIndex >= 0 && PlaybackAudibleDuckCapturePosition < 0 && _emitCursor > _duckCommitIndex)
                 {
-                    PlaybackAudibleDuckCapturePosition = _capturePosition;
+                    PlaybackAudibleDuckCapturePosition = MeasuredCapturePosition;
                 }
                 if (_drainTargetIndex >= 0 && PlaybackDrainCompleteCapturePosition < 0 && _emitCursor >= _drainTargetIndex)
                 {
-                    PlaybackDrainCompleteCapturePosition = _capturePosition;
+                    PlaybackDrainCompleteCapturePosition = MeasuredCapturePosition;
                 }
             }
         }
@@ -492,18 +497,17 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
             float[] afterAec = beforeAec.ToArray();
             float[] renderCopy = render.ToArray();
             int captureProcessorDelay = CaptureProcessorDelaySamples;
-            if (hasDiscontinuity)
-                _aecService.Reset();
-            if (EnableAec)
-            {
-                _aecService.Process(afterAec, renderCopy, Options.ChannelCount, Options.SampleRate);
-            }
-
             long start = _capturePosition;
             long sequence = checked(++_sequence);
             _capturePosition = checked(_capturePosition + afterAec.Length);
             long timestamp = _timeProvider.GetTimestamp();
             var range = new CaptureRange(_streamEpoch, sequence, sequence, start, _capturePosition, timestamp);
+            if (hasDiscontinuity)
+                _aecService.Reset();
+            if (EnableAec)
+            {
+                _aecService.Process(afterAec, renderCopy, Options.ChannelCount, Options.SampleRate, in range);
+            }
             BufferedCaptureOutput captureOutput = _captureTimelineMapper.Map(
                 in range,
                 afterAec.Length,
@@ -547,6 +551,42 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
             OnProcessedCaptureFrame?.Invoke(in processed);
             OnDataAvailable?.Invoke(processedAudio.Span);
             return range;
+        }
+
+        public AudioSegment PeekNextBootstrapSegment(int sampleCount)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (State != AudioServiceState.Active)
+                throw new InvalidOperationException("Benchmark duplex ingress is not active.");
+            if (sampleCount <= 0)
+                throw new ArgumentOutOfRangeException(nameof(sampleCount), "Bootstrap frame length must be positive.");
+            if (_capturePosition != 0 || _sequence != 0)
+                throw new InvalidOperationException("Bootstrap frame can only be pushed before any capture frames.");
+
+            return new AudioSegment(_streamEpoch, 0, sampleCount);
+        }
+
+        public void PushBootstrapProcessedFrame(float[] audio)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (State != AudioServiceState.Active)
+                throw new InvalidOperationException("Benchmark duplex ingress is not active.");
+            if (audio.Length == 0)
+                throw new ArgumentException("Bootstrap frame cannot be empty.", nameof(audio));
+            if (_capturePosition != 0 || _sequence != 0)
+                throw new InvalidOperationException("Bootstrap frame can only be pushed before any capture frames.");
+
+            // Keep bootstrap and measured frames on the same continuous capture epoch so measured frame 0
+            // never triggers a spurious TimelineReset/CaptureDiscontinuity; external metrics subtract
+            // _measuredOriginSample so evaluated onset/latency coordinates stay 0-based.
+            long sequence = checked(++_sequence);
+            long end = checked(_capturePosition + audio.Length);
+            _capturePosition = end;
+            Volatile.Write(ref _measuredOriginSample, end);
+            var range = new CaptureRange(_streamEpoch, sequence, sequence, 0, end, _timeProvider.GetTimestamp());
+            var processed = new ProcessedCaptureFrame(range, Options.SampleRate, Options.ChannelCount, audio, DelaySamples: 0, HasDiscontinuity: false);
+            OnProcessedCaptureFrame?.Invoke(in processed);
+            OnDataAvailable?.Invoke(audio);
         }
 
         public void FlushCaptureProcessorDelay()

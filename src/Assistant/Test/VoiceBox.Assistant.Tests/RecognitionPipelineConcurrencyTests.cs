@@ -20,6 +20,7 @@ using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.VadService.Models;
 using Xunit;
 
@@ -66,7 +67,8 @@ public sealed class RecognitionPipelineConcurrencyTests
     {
         using var provider = new ControlledAsrService();
         var publisher = new RecordingRecognitionSignalPublisher();
-        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        var track = new AudioTrack(16000 * 10);
+        var pipeline = new RecognitionPipeline(provider, publisher, track, NullLogger.Instance);
         using var runCts = new CancellationTokenSource();
 
         provider.ThrowOnReadStreamForSession = "session-1";
@@ -76,7 +78,7 @@ public sealed class RecognitionPipelineConcurrencyTests
             Assert.True(accepted);
         };
 
-        RecognitionSession? first = pipeline.OpenSession(turnId: 1, operationId: 101, runCts.Token, initialAudio: null, out bool overflow1);
+        RecognitionSession? first = pipeline.OpenSession(turnId: 1, operationId: 101, runCts.Token, AudioSegment.Empty, 0, out bool overflow1);
         Assert.NotNull(first);
         Assert.False(overflow1);
         await pipeline.StartProviderSessionAsync(first, runCts.Token);
@@ -95,11 +97,13 @@ public sealed class RecognitionPipelineConcurrencyTests
         // Subsequent turn must succeed normally.
         provider.ThrowOnReadStreamForSession = null;
         provider.FinishText = "第二回合正常";
-        RecognitionSession? second = pipeline.OpenSession(turnId: 2, operationId: 102, runCts.Token, initialAudio: null, out bool overflow2);
+        RecognitionSession? second = pipeline.OpenSession(turnId: 2, operationId: 102, runCts.Token, AudioSegment.Empty, 0, out bool overflow2);
         Assert.NotNull(second);
         Assert.False(overflow2);
         await pipeline.StartProviderSessionAsync(second, runCts.Token);
-        Assert.True(pipeline.TryFeedAudio(2, [0.3f, 0.4f]));
+        var seg = new AudioSegment(1, 0, 2);
+        track.Write([0.3f, 0.4f], in seg);
+        Assert.True(pipeline.TryAdvanceAudio(2, in seg));
         RecognitionOutcome secondOutcome = await pipeline.FinishAsync(2, "session-2", TimeSpan.FromMilliseconds(120), runCts.Token);
         Assert.Equal(RecognitionOutcomeKind.Completed, secondOutcome.Kind);
         Assert.Equal("第二回合正常", secondOutcome.Text);
@@ -111,7 +115,8 @@ public sealed class RecognitionPipelineConcurrencyTests
     {
         using var provider = new ControlledAsrService();
         var publisher = new RecordingRecognitionSignalPublisher();
-        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        var track = new AudioTrack(16000 * 10);
+        var pipeline = new RecognitionPipeline(provider, publisher, track, NullLogger.Instance);
         using var runCts = new CancellationTokenSource();
 
         // Throw on the first session's FeedAudio AND throw when publishing RecognitionFailed.
@@ -124,9 +129,11 @@ public sealed class RecognitionPipelineConcurrencyTests
         };
 
         // Enqueue audio into the synchronously opened session before provider start so the feed loop triggers FeedAudio failure.
-        RecognitionSession? first = pipeline.OpenSession(turnId: 1, operationId: 201, runCts.Token, initialAudio: null, out _);
+        RecognitionSession? first = pipeline.OpenSession(turnId: 1, operationId: 201, runCts.Token, AudioSegment.Empty, 0, out _);
         Assert.NotNull(first);
-        Assert.True(pipeline.TryFeedAudio(1, [0.5f, 0.5f]));
+        var seg1 = new AudioSegment(1, 0, 2);
+        track.Write([0.5f, 0.5f], in seg1);
+        Assert.True(pipeline.TryAdvanceAudio(1, in seg1));
         await pipeline.StartProviderSessionAsync(first, runCts.Token);
         await provider.WaitForCancelAsync("session-1", TimeSpan.FromSeconds(5));
 
@@ -134,9 +141,11 @@ public sealed class RecognitionPipelineConcurrencyTests
         provider.ThrowOnFeedForSession = null;
         publisher.ThrowOnFailurePublish = false;
         provider.FinishText = "恢复后识别成功";
-        RecognitionSession? second = pipeline.OpenSession(turnId: 2, operationId: 202, runCts.Token, initialAudio: null, out _);
+        RecognitionSession? second = pipeline.OpenSession(turnId: 2, operationId: 202, runCts.Token, AudioSegment.Empty, 0, out _);
         Assert.NotNull(second);
-        Assert.True(pipeline.TryFeedAudio(2, [0.7f, 0.8f]));
+        var seg2 = new AudioSegment(1, 2, 4);
+        track.Write([0.7f, 0.8f], in seg2);
+        Assert.True(pipeline.TryAdvanceAudio(2, in seg2));
         await pipeline.StartProviderSessionAsync(second, runCts.Token);
         RecognitionOutcome secondOutcome = await pipeline.FinishAsync(2, "session-2", TimeSpan.FromMilliseconds(80), runCts.Token);
 
@@ -150,14 +159,21 @@ public sealed class RecognitionPipelineConcurrencyTests
     {
         using var provider = new ControlledAsrService();
         var publisher = new RecordingRecognitionSignalPublisher();
-        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        var track = new AudioTrack(16000 * 10);
+        var pipeline = new RecognitionPipeline(provider, publisher, track, NullLogger.Instance);
         using var runCts = new CancellationTokenSource();
 
-        // Synchronously open session with initial pre-roll audio, then feed pre-start live audio directly into the same channel.
-        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 301, runCts.Token, initialAudio: [[1.0f]], out bool overflow);
+        var seg1 = new AudioSegment(1, 0, 1);
+        var seg2 = new AudioSegment(1, 1, 2);
+        var seg3 = new AudioSegment(1, 2, 3);
+        track.Write([1.0f], in seg1);
+        track.Write([2.0f], in seg2);
+
+        // Synchronously open session with initial pre-roll segment, then advance pre-start live segment into the same channel.
+        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 301, runCts.Token, seg1, 0, out bool overflow);
         Assert.NotNull(session);
         Assert.False(overflow);
-        Assert.True(pipeline.TryFeedAudio(1, [2.0f]));
+        Assert.True(pipeline.TryAdvanceAudio(1, in seg2));
 
         publisher.OnStarted = (turnId, sessionId) =>
         {
@@ -166,7 +182,8 @@ public sealed class RecognitionPipelineConcurrencyTests
         };
 
         await pipeline.StartProviderSessionAsync(session, runCts.Token);
-        Assert.True(pipeline.TryFeedAudio(1, [3.0f]));
+        track.Write([3.0f], in seg3);
+        Assert.True(pipeline.TryAdvanceAudio(1, in seg3));
         RecognitionOutcome outcome = await pipeline.FinishAsync(1, "session-1", TimeSpan.FromMilliseconds(60), runCts.Token);
 
         Assert.Equal(RecognitionOutcomeKind.Completed, outcome.Kind);
@@ -179,14 +196,11 @@ public sealed class RecognitionPipelineConcurrencyTests
     {
         using var provider = new ControlledAsrService();
         var publisher = new RecordingRecognitionSignalPublisher();
-        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        var track = new AudioTrack(16000 * 10);
+        var pipeline = new RecognitionPipeline(provider, publisher, track, NullLogger.Instance);
 
-        List<float[]> oversized =
-        [
-            new float[RecognitionSession.MaxInitialAudioSamples],
-            [0.1f],
-        ];
-        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 401, CancellationToken.None, oversized, out bool capacityOverflow);
+        var oversized = new AudioSegment(1, 0, RecognitionSession.MaxInitialAudioSamples + 1L);
+        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 401, CancellationToken.None, oversized, 0, out bool capacityOverflow);
 
         Assert.Null(session);
         Assert.True(capacityOverflow);
@@ -202,18 +216,25 @@ public sealed class RecognitionPipelineConcurrencyTests
     {
         using var provider = new ControlledAsrService();
         var publisher = new RecordingRecognitionSignalPublisher();
-        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        var track = new AudioTrack(16000 * 10);
+        var pipeline = new RecognitionPipeline(provider, publisher, track, NullLogger.Instance);
         using var runCts = new CancellationTokenSource();
         publisher.OnStarted = (turnId, sessionId) => Assert.True(pipeline.TryAcceptStartedSession(turnId, sessionId, out _, out _));
 
-        List<float[]> initial = Enumerable.Range(0, chunkCount).Select(i => new[] { i + 1f }).ToList();
-        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 410 + chunkCount, runCts.Token, initial, out bool overflow);
+        float[] initialSamples = Enumerable.Range(1, chunkCount).Select(static i => (float)i).ToArray();
+        var initialSeg = new AudioSegment(1, 0, chunkCount);
+        track.Write(initialSamples, in initialSeg);
+        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 410 + chunkCount, runCts.Token, initialSeg, 0, out bool overflow);
         Assert.NotNull(session);
         Assert.False(overflow);
 
-        Assert.True(pipeline.TryFeedAudio(1, [10_000f]));
+        var live1 = new AudioSegment(1, chunkCount, chunkCount + 1);
+        track.Write([10_000f], in live1);
+        Assert.True(pipeline.TryAdvanceAudio(1, in live1));
         await pipeline.StartProviderSessionAsync(session, runCts.Token);
-        Assert.True(pipeline.TryFeedAudio(1, [20_000f]));
+        var live2 = new AudioSegment(1, chunkCount + 1, chunkCount + 2);
+        track.Write([20_000f], in live2);
+        Assert.True(pipeline.TryAdvanceAudio(1, in live2));
         RecognitionOutcome outcome = await pipeline.FinishAsync(1, "session-1", TimeSpan.FromMilliseconds(100), runCts.Token);
 
         Assert.Equal(RecognitionOutcomeKind.Completed, outcome.Kind);
@@ -235,14 +256,24 @@ public sealed class RecognitionPipelineConcurrencyTests
         {
             using var provider = new ControlledAsrService();
             var publisher = new RecordingRecognitionSignalPublisher();
-            var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+            var track = new AudioTrack(16000 * 10);
+            var pipeline = new RecognitionPipeline(provider, publisher, track, NullLogger.Instance);
             publisher.OnStarted = (turnId, sessionId) => Assert.True(pipeline.TryAcceptStartedSession(turnId, sessionId, out _, out _));
 
-            var chunks = new List<float[]>();
             for (int offset = 0; offset < pcm.Length; offset += chunkSize)
-                chunks.Add(pcm.AsSpan(offset, Math.Min(chunkSize, pcm.Length - offset)).ToArray());
+            {
+                int len = Math.Min(chunkSize, pcm.Length - offset);
+                var seg = new AudioSegment(1, offset, offset + len);
+                track.Write(pcm.AsSpan(offset, len), in seg);
+            }
 
-            RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 450, CancellationToken.None, chunks, out bool overflow);
+            RecognitionSession? session = pipeline.OpenSession(
+                turnId: 1,
+                operationId: 450,
+                CancellationToken.None,
+                new AudioSegment(1, 0, pcm.Length),
+                0,
+                out bool overflow);
             Assert.NotNull(session);
             Assert.False(overflow);
             await pipeline.StartProviderSessionAsync(session, CancellationToken.None);
@@ -306,27 +337,37 @@ public sealed class RecognitionPipelineConcurrencyTests
     [Fact]
     public void BargeInDetector_UnconfirmedCandidateExceedingMaxPendingSamples_RetainsBoundedTailAndAccurateRms()
     {
-        var detector = new BargeInDetector(minDurationMs: 100, minRms: 0.05f, sampleRate: 16000, channels: 1, maxPendingSamples: 2000);
+        var track = new AudioTrack(16000);
+        var detector = new BargeInDetector(track, minDurationMs: 100, minRms: 0.05f, sampleRate: 16000, channels: 1, maxPendingSamples: 2000);
         detector.BeginCandidate(interruptedTurnId: 0, new BargeInConfirmationSettings(100, 0.05f));
 
         float[] quiet = new float[1200];
         Array.Fill(quiet, 0.01f);
-        Assert.False(detector.AddAudio(quiet));
+        var s1 = new AudioSegment(1, 0, 1200);
+        track.Write(quiet, in s1);
+        Assert.False(detector.AddSegment(in s1));
         Assert.Equal(1200, detector.CandidateSamples);
 
         // Second quiet chunk exceeds 2000-sample cap; oldest 400 samples are trimmed cleanly.
-        Assert.False(detector.AddAudio(quiet));
+        var s2 = new AudioSegment(1, 1200, 2400);
+        track.Write(quiet, in s2);
+        Assert.False(detector.AddSegment(in s2));
         Assert.Equal(2000, detector.CandidateSamples);
 
         // Loud chunk pushes rolling window RMS over 0.05 and trims oldest samples to keep cap at 2000.
         float[] loud = new float[1000];
         Array.Fill(loud, 0.1f);
-        Assert.True(detector.AddAudio(loud));
+        var s3 = new AudioSegment(1, 2400, 3400);
+        track.Write(loud, in s3);
+        Assert.True(detector.AddSegment(in s3));
         Assert.Equal(2000, detector.CandidateSamples);
 
-        List<float[]> audio = detector.TakePendingAudioAndClear();
-        float[] flattened = audio.SelectMany(static c => c).ToArray();
-        Assert.Equal(2000, flattened.Length);
+        AudioSegment pending = detector.TakePendingSegmentAndClear();
+        Assert.Equal(new AudioSegment(1, 1400, 3400), pending);
+        float[] flattened = new float[pending.Length];
+        Assert.True(track.TryReadRange(in pending, 0, flattened, out int read, out AudioReadStatus status));
+        Assert.Equal(AudioReadStatus.Ok, status);
+        Assert.Equal(2000, read);
         Assert.Equal(0.01f, flattened[0]);
         Assert.Equal(0.01f, flattened[999]);
         Assert.Equal(0.1f, flattened[1000]);
@@ -336,22 +377,31 @@ public sealed class RecognitionPipelineConcurrencyTests
     [Fact]
     public void BargeInDetector_OversizedSingleChunkAndMinSamplesExpansion_StayBoundedAndAccurate()
     {
-        var detector = new BargeInDetector(minDurationMs: 100, minRms: 0.05f, sampleRate: 16000, channels: 1, maxPendingSamples: 1000);
+        var track = new AudioTrack(16000);
+        var detector = new BargeInDetector(track, minDurationMs: 100, minRms: 0.05f, sampleRate: 16000, channels: 1, maxPendingSamples: 1000);
         detector.BeginCandidate(interruptedTurnId: 0, new BargeInConfirmationSettings(50, 0.05f));
 
         // Seed partial head offset before delivering a single chunk larger than the cap.
         float[] seed = new float[700];
         Array.Fill(seed, 0.01f);
-        Assert.False(detector.AddAudio(seed));
-        Assert.False(detector.AddAudio(seed));
+        var seed1 = new AudioSegment(1, 0, 700);
+        track.Write(seed, in seed1);
+        Assert.False(detector.AddSegment(in seed1));
+        var seed2 = new AudioSegment(1, 700, 1400);
+        track.Write(seed, in seed2);
+        Assert.False(detector.AddSegment(in seed2));
 
         float[] giant = new float[1500];
         Array.Fill(giant, 0.01f, 0, 500);
         Array.Fill(giant, 0.2f, 500, 1000);
-        Assert.True(detector.AddAudio(giant));
+        var giantSeg = new AudioSegment(1, 1400, 2900);
+        track.Write(giant, in giantSeg);
+        Assert.True(detector.AddSegment(in giantSeg));
         Assert.Equal(1000, detector.CandidateSamples);
         Assert.InRange(detector.ComputeRms(), 0.199, 0.201);
-        float[] kept = detector.TakePendingAudioAndClear().SelectMany(static c => c).ToArray();
+        AudioSegment keptSeg = detector.TakePendingSegmentAndClear();
+        float[] kept = new float[keptSeg.Length];
+        Assert.True(track.TryReadRange(in keptSeg, 0, kept, out _, out _));
         Assert.Equal(1000, kept.Length);
         Assert.All(kept, static sample => Assert.Equal(0.2f, sample));
 
@@ -359,11 +409,13 @@ public sealed class RecognitionPipelineConcurrencyTests
         detector.BeginCandidate(interruptedTurnId: 0, new BargeInConfirmationSettings(200, 0.05f));
         float[] large = new float[3200];
         Array.Fill(large, 0.1f);
-        Assert.True(detector.AddAudio(large));
+        var largeSeg = new AudioSegment(1, 2900, 6100);
+        track.Write(large, in largeSeg);
+        Assert.True(detector.AddSegment(in largeSeg));
         Assert.Equal(3200, detector.CandidateSamples);
 
         detector.BeginCandidate(interruptedTurnId: 0, new BargeInConfirmationSettings(50, 0.05f));
-        Assert.True(detector.AddAudio(large));
+        Assert.True(detector.AddSegment(in largeSeg));
         Assert.Equal(1000, detector.CandidateSamples);
     }
 
@@ -383,9 +435,16 @@ public sealed class RecognitionPipelineConcurrencyTests
             }
         };
 
-        var session = new RecognitionSession(turnId: 1, operationId: 1);
-        List<float[]> initial = Enumerable.Range(1, 20).Select(static i => new[] { (float)i }).ToList();
-        Assert.True(session.TryAttachInitialAudio(initial));
+        var track = new AudioTrack(16000 * 5);
+        // 8192-sample initial segment spans two 4096-sample feed chunks so ClearPendingAudio interrupts chunk #2.
+        float[] initialPcm = new float[8192];
+        Array.Fill(initialPcm, 1f, 0, 4096);
+        Array.Fill(initialPcm, 2f, 4096, 4096);
+        var initialSeg = new AudioSegment(1, 0, 8192);
+        track.Write(initialPcm, in initialSeg);
+
+        var session = new RecognitionSession(turnId: 1, operationId: 1, track);
+        Assert.True(session.TryAttachInitialSegment(in initialSeg));
         Assert.True(session.TryAttach("clear-initial-1"));
         Assert.True(session.TryStartFeeding(provider));
 
@@ -394,12 +453,17 @@ public sealed class RecognitionPipelineConcurrencyTests
         allowFirstChunkFinish.Set();
 
         // Non-cancelled session remains alive for subsequent live chunks after clearing pending audio.
-        Assert.True(session.TryFeedAudio([99f]));
+        var liveSeg = new AudioSegment(1, 8192, 8193);
+        track.Write([99f], in liveSeg);
+        Assert.True(session.TryAdvanceAudio(in liveSeg));
         await session.BeginFinishAndDrainAsync(provider, TimeSpan.FromSeconds(5), CancellationToken.None);
         session.MarkTerminal();
 
         float[] fed = provider.GetFedAudio("clear-initial-1").SelectMany(static c => c).ToArray();
-        Assert.Equal([1f, 99f], fed);
+        Assert.Equal(4097, fed.Length);
+        Assert.Equal(1f, fed[0]);
+        Assert.Equal(1f, fed[4095]);
+        Assert.Equal(99f, fed[4096]);
     }
 
     [Fact]
@@ -407,15 +471,20 @@ public sealed class RecognitionPipelineConcurrencyTests
     {
         using var provider = new ControlledAsrService();
         var publisher = new RecordingRecognitionSignalPublisher();
-        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        var track = new AudioTrack(16000 * 10);
+        var pipeline = new RecognitionPipeline(provider, publisher, track, NullLogger.Instance);
         publisher.OnStarted = (turnId, sessionId) => Assert.True(pipeline.TryAcceptStartedSession(turnId, sessionId, out _, out _));
 
-        List<float[]> initial = Enumerable.Range(1, 260).Select(static i => new[] { (float)i }).ToList();
-        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 460, CancellationToken.None, initial, out bool overflow);
+        float[] initialSamples = Enumerable.Range(1, 260).Select(static i => (float)i).ToArray();
+        var initialSeg = new AudioSegment(1, 0, 260);
+        track.Write(initialSamples, in initialSeg);
+        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 460, CancellationToken.None, initialSeg, 0, out bool overflow);
         Assert.NotNull(session);
         Assert.False(overflow);
 
-        Assert.True(pipeline.TryFeedAudio(1, [900f]));
+        var liveSeg = new AudioSegment(1, 260, 261);
+        track.Write([900f], in liveSeg);
+        Assert.True(pipeline.TryAdvanceAudio(1, in liveSeg));
         Assert.True(pipeline.TryMarkSpeechEnded(1, TimeSpan.FromMilliseconds(500), out string? readyBeforeStart));
         Assert.Null(readyBeforeStart);
 
@@ -456,8 +525,14 @@ public sealed class RecognitionPipelineConcurrencyTests
         await harness.Assistant.StopAsync();
 
         Assert.Contains("UserSpoke:候选合并无损", harness.Events);
-        float[] firstSamples = harness.Asr.FedChunks.Select(static c => c[0]).ToArray();
-        Assert.Equal([0.2f, 0.4f, 0.6f], firstSamples);
+        float[] flattened = harness.Asr.FedChunks.SelectMany(static c => c).ToArray();
+        Assert.Equal(2400, flattened.Length);
+        Assert.Equal(0.2f, flattened[0]);
+        Assert.Equal(0.2f, flattened[799]);
+        Assert.Equal(0.4f, flattened[800]);
+        Assert.Equal(0.4f, flattened[1799]);
+        Assert.Equal(0.6f, flattened[1800]);
+        Assert.Equal(0.6f, flattened[2399]);
     }
 
     [Fact]
@@ -467,16 +542,24 @@ public sealed class RecognitionPipelineConcurrencyTests
         var stateStore = new TurnStateStore();
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
-        var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, timeline: null, NullLogger.Instance);
+        var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, NullLogger.Instance);
         var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningMinDurationMs: 0, listeningMinRms: 0f, nearEnd: null, speakerGate);
 
+        var track = new AudioTrack(1024);
+        var seg1 = new AudioSegment(1, 0, 1);
+        var seg2 = new AudioSegment(1, 1, 2);
+        var seg9 = new AudioSegment(1, 2, 3);
+        track.Write([1.0f], in seg1);
+        track.Write([2.0f], in seg2);
+        track.Write([9.0f], in seg9);
+
         using var provider = new ControlledAsrService();
-        var session1 = new RecognitionSession(turnId: 1, operationId: 1);
+        var session1 = new RecognitionSession(turnId: 1, operationId: 1, track);
         Assert.True(session1.TryAttach("direct-1"));
 
         // Utterance 1 starts; chunk [1.0f] arrives before control plane attaches the direct session.
-        ingress.OnSpeechStarted(this, EventArgs.Empty);
-        ingress.OnSpeaking(this, new VADEventArgs([1.0f], VADEventDataType.Chunk));
+        ingress.OnSpeechStarted(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, seg1, seg1, TimeSpan.Zero));
+        ingress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, seg1, seg1, TimeSpan.Zero));
 
         // Drain the two critical messages (SpeechStarted + SpeechAudioAvailable) produced pre-attach.
         Assert.True(mailbox.TryReadCriticalForTest(out ControlMessage startMsg1));
@@ -487,13 +570,15 @@ public sealed class RecognitionPipelineConcurrencyTests
 
         // Attach direct session: must flush [1.0f] and route subsequent [2.0f] directly with ZERO mailbox messages!
         Assert.True(ingress.AttachDirectSession(session1, startMsg1.Value, startMsg1.OperationId));
-        ingress.OnSpeaking(this, new VADEventArgs([2.0f], VADEventDataType.Chunk));
+        ingress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, new AudioSegment(1, 0, 2), seg2, TimeSpan.Zero));
         Assert.False(mailbox.TryReadCriticalForTest(out _));
 
         // Utterance 1 ends and Utterance 2 immediately starts with [9.0f] — must NEVER bleed into session1!
-        ingress.OnSpeechEnded(this, new VADEventArgs([], VADEventDataType.End, TimeSpan.FromMilliseconds(100)));
-        ingress.OnSpeechStarted(this, EventArgs.Empty);
-        ingress.OnSpeaking(this, new VADEventArgs([9.0f], VADEventDataType.Chunk));
+        ingress.OnSpeechEnded(
+            this,
+            new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, new AudioSegment(1, 0, 2), AudioSegment.Empty, TimeSpan.FromMilliseconds(100)));
+        ingress.OnSpeechStarted(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, seg9, seg9, TimeSpan.Zero));
+        ingress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, seg9, seg9, TimeSpan.Zero));
 
         await session1.BeginFinishAndDrainAsync(provider, TimeSpan.FromSeconds(5), CancellationToken.None);
         session1.MarkTerminal();
@@ -512,8 +597,10 @@ public sealed class RecognitionPipelineConcurrencyTests
         var stateStore = new TurnStateStore();
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
-        var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, timeline: null, NullLogger.Instance);
+        var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, NullLogger.Instance);
         var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningMinDurationMs: 0, listeningMinRms: 0f, nearEnd: null, speakerGate);
+        var startSeg = new AudioSegment(1, 0, 160);
+        var startArgs = new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, startSeg, startSeg, TimeSpan.Zero);
 
         // 1. Concurrent immediate consumer must never leave HasPendingListeningProjection stuck true (BUG-014).
         int settledCount = 0;
@@ -533,7 +620,7 @@ public sealed class RecognitionPipelineConcurrencyTests
         // Pace within ControlMailbox critical-lane capacity so every enqueue races directly with immediate consumer settlement.
         for (int i = 0; i < 200; i++)
         {
-            ingress.OnSpeechStarted(this, EventArgs.Empty);
+            ingress.OnSpeechStarted(this, startArgs);
             await batchSettled.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(ingress.HasPendingListeningProjection);
         }
@@ -547,8 +634,8 @@ public sealed class RecognitionPipelineConcurrencyTests
         // 2. Back-to-back utterances in one admission epoch settle individually by utteranceId (fresh mailbox without consumer).
         using var manualMailbox = new ControlMailbox();
         var manualIngress = new SpeechBoundaryIngress(manualMailbox, stateStore, listeningMinDurationMs: 0, listeningMinRms: 0f, nearEnd: null, speakerGate);
-        manualIngress.OnSpeechStarted(this, EventArgs.Empty);
-        manualIngress.OnSpeechStarted(this, EventArgs.Empty);
+        manualIngress.OnSpeechStarted(this, startArgs);
+        manualIngress.OnSpeechStarted(this, startArgs);
         Assert.True(manualMailbox.TryReadCriticalForTest(out ControlMessage first));
         Assert.True(manualMailbox.TryReadCriticalForTest(out ControlMessage second));
         Assert.True(manualIngress.HasPendingListeningProjection);
@@ -558,14 +645,14 @@ public sealed class RecognitionPipelineConcurrencyTests
         Assert.False(manualIngress.HasPendingListeningProjection);
 
         // 3. ResetAfterWakeupInterrupt clears any pending projection immediately.
-        manualIngress.OnSpeechStarted(this, EventArgs.Empty);
+        manualIngress.OnSpeechStarted(this, startArgs);
         Assert.True(manualIngress.HasPendingListeningProjection);
         manualIngress.ResetAfterWakeupInterrupt();
         Assert.False(manualIngress.HasPendingListeningProjection);
 
         // 4. Closed mailbox (TryEnqueueCritical returns false) must not leave projection stuck true.
         manualMailbox.Dispose();
-        manualIngress.OnSpeechStarted(this, EventArgs.Empty);
+        manualIngress.OnSpeechStarted(this, startArgs);
         Assert.False(manualIngress.HasPendingListeningProjection);
     }
 
@@ -574,13 +661,14 @@ public sealed class RecognitionPipelineConcurrencyTests
     {
         using var provider = new ControlledAsrService();
         var publisher = new RecordingRecognitionSignalPublisher();
-        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        var track = new AudioTrack(16000 * 5);
+        var pipeline = new RecognitionPipeline(provider, publisher, track, NullLogger.Instance);
         publisher.OnStarted = (turnId, sessionId) => Assert.True(pipeline.TryAcceptStartedSession(turnId, sessionId, out _, out _));
 
         // 1. Provider throws TaskCanceledException (e.g. HTTP timeout) while caller token is NOT cancelled -> Failed (BUG-016).
         provider.ThrowOnFinishForSession = "session-1";
         provider.FinishExceptionFactory = static () => new TaskCanceledException("Simulated ASR HTTP timeout.");
-        RecognitionSession? first = pipeline.OpenSession(turnId: 1, operationId: 901, CancellationToken.None, initialAudio: null, out _);
+        RecognitionSession? first = pipeline.OpenSession(turnId: 1, operationId: 901, CancellationToken.None, AudioSegment.Empty, 0, out _);
         Assert.NotNull(first);
         await pipeline.StartProviderSessionAsync(first, CancellationToken.None);
 
@@ -592,7 +680,7 @@ public sealed class RecognitionPipelineConcurrencyTests
         // 2. Caller token IS cancelled -> Cancelled.
         using var cancelCts = new CancellationTokenSource();
         provider.ThrowOnFinishForSession = null;
-        RecognitionSession? second = pipeline.OpenSession(turnId: 2, operationId: 902, cancelCts.Token, initialAudio: null, out _);
+        RecognitionSession? second = pipeline.OpenSession(turnId: 2, operationId: 902, cancelCts.Token, AudioSegment.Empty, 0, out _);
         Assert.NotNull(second);
         await pipeline.StartProviderSessionAsync(second, cancelCts.Token);
         cancelCts.Cancel();
@@ -607,9 +695,12 @@ public sealed class RecognitionPipelineConcurrencyTests
     {
         using var provider = new ControlledAsrService();
         var publisher = new RecordingRecognitionSignalPublisher();
-        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        var track = new AudioTrack(1024);
+        var initSeg = new AudioSegment(1, 0, 1);
+        track.Write([0.5f], in initSeg);
+        var pipeline = new RecognitionPipeline(provider, publisher, track, NullLogger.Instance);
 
-        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 501, CancellationToken.None, initialAudio: [[0.5f]], out _);
+        RecognitionSession? session = pipeline.OpenSession(turnId: 1, operationId: 501, CancellationToken.None, initSeg, 0, out _);
         Assert.NotNull(session);
         Assert.Null(pipeline.AbandonTurn(1));
 
@@ -624,18 +715,21 @@ public sealed class RecognitionPipelineConcurrencyTests
     {
         using var provider = new ControlledAsrService();
         var publisher = new RecordingRecognitionSignalPublisher();
-        var pipeline = new RecognitionPipeline(provider, publisher, NullLogger.Instance);
+        var track = new AudioTrack(1024);
+        var initSeg = new AudioSegment(1, 0, 1);
+        track.Write([0.1f], in initSeg);
+        var pipeline = new RecognitionPipeline(provider, publisher, track, NullLogger.Instance);
 
-        RecognitionSession? first = pipeline.OpenSession(turnId: 7, operationId: 601, CancellationToken.None, initialAudio: null, out _);
+        RecognitionSession? first = pipeline.OpenSession(turnId: 7, operationId: 601, CancellationToken.None, AudioSegment.Empty, 0, out _);
         Assert.NotNull(first);
 
-        Assert.Throws<InvalidOperationException>(() => pipeline.OpenSession(turnId: 7, operationId: 602, CancellationToken.None, initialAudio: [[0.1f]], out _));
+        Assert.Throws<InvalidOperationException>(() => pipeline.OpenSession(turnId: 7, operationId: 602, CancellationToken.None, initSeg, 0, out _));
         _ = pipeline.AbandonTurn(7);
         first.MarkTerminal();
     }
 
     [Fact]
-    public async Task RecognitionSession_PooledChannelOverflow_ReturnsFalseAndCleansUpSafely()
+    public async Task RecognitionSession_BoundedChannelOverflow_ReturnsFalseAndCleansUpSafely()
     {
         using var provider = new ControlledAsrService();
         using var blockFeed = new ManualResetEventSlim(false);
@@ -646,20 +740,29 @@ public sealed class RecognitionPipelineConcurrencyTests
             blockFeed.Wait(TimeSpan.FromSeconds(5));
         };
 
-        var session = new RecognitionSession(turnId: 1, operationId: 1);
+        var track = new AudioTrack(4096);
+        var session = new RecognitionSession(turnId: 1, operationId: 1, track);
         Assert.True(session.TryAttach("overflow-1"));
         Assert.True(session.TryStartFeeding(provider));
 
         // First chunk wakes the single-reader feed task and blocks inside FeedAudio.
-        Assert.True(session.TryFeedAudio([0.1f, 0.2f]));
+        var firstSeg = new AudioSegment(1, 0, 2);
+        track.Write([0.1f, 0.2f], in firstSeg);
+        Assert.True(session.TryAdvanceAudio(in firstSeg));
         await firstFeedEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Fill all 256 bounded channel slots while the reader is blocked.
         for (int i = 0; i < RecognitionSession.ChannelCapacity; i++)
-            Assert.True(session.TryFeedAudio([0.3f, 0.4f]));
+        {
+            var seg = new AudioSegment(1, 2 + i * 2, 4 + i * 2);
+            track.Write([0.3f, 0.4f], in seg);
+            Assert.True(session.TryAdvanceAudio(in seg));
+        }
 
-        // The 257th chunk must fail fast (VBX-CTRL-020 overflow path) and release its rented array.
-        Assert.False(session.TryFeedAudio([0.5f, 0.6f]));
+        // The 257th chunk must fail fast (VBX-CTRL-020 overflow path).
+        var overflowSeg = new AudioSegment(1, 2 + RecognitionSession.ChannelCapacity * 2, 4 + RecognitionSession.ChannelCapacity * 2);
+        track.Write([0.5f, 0.6f], in overflowSeg);
+        Assert.False(session.TryAdvanceAudio(in overflowSeg));
 
         blockFeed.Set();
         await session.BeginCancelAndDrainAsync(TimeSpan.FromSeconds(5));
@@ -690,7 +793,8 @@ public sealed class RecognitionPipelineConcurrencyTests
         };
 
         using var provider = new ControlledAsrService();
-        var session = new RecognitionSession(turnId: 1, operationId: 1);
+        var track = new AudioTrack(1024);
+        var session = new RecognitionSession(turnId: 1, operationId: 1, track);
         Assert.True(session.TryAttach("eo20-session"));
         Assert.True(session.TryStartFeeding(provider));
         session.OpenPreview(events);

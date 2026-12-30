@@ -4,6 +4,7 @@ using VoiceBox.AEC.DFSMN.Models;
 using VoiceBox.APM.WebRtc;
 using VoiceBox.APM.WebRtc.Models;
 using VoiceBox.Core.Onnx;
+using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.DNRService;
 using VoiceBox.DNR.DeepFilterNet;
 using VoiceBox.DNR.DeepFilterNet.Models;
@@ -71,6 +72,7 @@ namespace VoiceBox.ASR.Qwen3.Benchmark
         private readonly DfsmnAecService? _aec;
         private readonly IDigitalNoiseReductionService? _dnr; // DPDFNet / RNNoise / DeepFilterNet / Hush, 同一 Process 契约
         private readonly WebRtcApmService? _apm;   // DnrBackend.WebRtc: 统一 APM (HPF+AEC3+NS), 对齐 VoiceAssistantDemo 生产链路
+        private long _streamEpoch;
 
         public PreprocMode Mode => _mode;
 
@@ -169,18 +171,22 @@ namespace VoiceBox.ASR.Qwen3.Benchmark
         private float[] ApplyAec(float[] input)
         {
             _aec!.Reset();
+            long epoch = ++_streamEpoch;
 
             int n = input.Length;
+            long nLong = n;
             float[] capture = (float[])input.Clone();
             float[] render = new float[n]; // 全零远端参考
-            _aec.Process(capture, render, 1, SampleRate);
+            var captureRange = new CaptureRange(epoch, 1, 1, 0, nLong, 0);
+            _aec.Process(capture, render, 1, SampleRate, in captureRange);
 
             // 用零继续驱动, 把流水线里滞后的真实尾部排空。
             float[] flush = new float[AecFlushSamples];
             float[] flushRender = new float[AecFlushSamples];
-            _aec.Process(flush, flushRender, 1, SampleRate);
+            var flushRange = new CaptureRange(epoch, 2, 2, nLong, checked(nLong + AecFlushSamples), 0);
+            _aec.Process(flush, flushRender, 1, SampleRate, in flushRange);
 
-            float[] acc = new float[n + AecFlushSamples];
+            float[] acc = new float[checked(n + AecFlushSamples)];
             Array.Copy(capture, 0, acc, 0, n);
             Array.Copy(flush, 0, acc, n, AecFlushSamples);
 
@@ -198,17 +204,21 @@ namespace VoiceBox.ASR.Qwen3.Benchmark
         private float[] ApplyApm(float[] input)
         {
             _apm!.Reset();
+            long epoch = ++_streamEpoch;
 
             int n = input.Length;
+            long nLong = n;
             float[] capture = (float[])input.Clone();
             float[] render = new float[n]; // 全零远端参考
-            _apm.Process(capture, render, 1, SampleRate);
+            var captureRange = new CaptureRange(epoch, 1, 1, 0, nLong, 0);
+            _apm.Process(capture, render, 1, SampleRate, in captureRange);
 
             float[] flush = new float[ApmFlushSamples];
             float[] flushRender = new float[ApmFlushSamples];
-            _apm.Process(flush, flushRender, 1, SampleRate);
+            var flushRange = new CaptureRange(epoch, 2, 2, nLong, checked(nLong + ApmFlushSamples), 0);
+            _apm.Process(flush, flushRender, 1, SampleRate, in flushRange);
 
-            float[] acc = new float[n + ApmFlushSamples];
+            float[] acc = new float[checked(n + ApmFlushSamples)];
             Array.Copy(capture, 0, acc, 0, n);
             Array.Copy(flush, 0, acc, n, ApmFlushSamples);
 

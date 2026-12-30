@@ -119,10 +119,15 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
             try
             {
                 await assistant.StartAsync(cancellationToken).ConfigureAwait(false);
-                _vad.EmitBootstrapUtterance();
+                var bootstrapAudio = new float[EvaluationOptions.TargetSampleRate * 400 / 1000];
+                Array.Fill(bootstrapAudio, 0.1f);
+                _vad.ArmBootstrapUtterance(_audio.PeekNextBootstrapSegment(bootstrapAudio.Length), TimeSpan.FromMilliseconds(400));
+                _audio.PushBootstrapProcessedFrame(bootstrapAudio);
                 await WaitUntilAsync(
                     () => assistant.State == AssistantState.Speaking && _audio.IsPlaying,
                     cancellationToken).ConfigureAwait(false);
+                if (!_vad.IsBootstrapConsumed)
+                    throw new InvalidOperationException("Bootstrap utterance was not consumed before measured frames began.");
 
                 int sampleRate = EvaluationOptions.TargetSampleRate;
                 int totalSamples = Math.Max(microphone.Samples.Length, renderAudio.Samples.Length);

@@ -1,9 +1,11 @@
+using System.Buffers;
 using Microsoft.Extensions.Logging;
 using VoiceBox.ASR.DoubaoOnline;
 using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.AudioService;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService.Models;
 using VoiceBox.DNR.RNNoise;
@@ -22,15 +24,19 @@ namespace DoubaoOnlineAsrDemo
     internal class Program
     {
         private static string? _currentSessionId;
+        private static long _utteranceToken;
+        private static long _activeUtteranceToken;
         private static readonly object _sessionLock = new();
+        private static readonly AudioTrack _audioTrack = new(16000 * 60);
+        private static long _captureSampleOffset;
 
         /// <summary>
-        /// 连接建立期间的音频预缓冲区。
+        /// 连接建立期间的待喂入坐标队列（零 PCM 拷贝，仅保存 AudioSegment 坐标）。
         /// null  = 无正在建立中的会话（静默期或会话已就绪）。
-        /// !null = StartSessionAsync 尚未完成，OnSpeaking 把帧存入此处，握手完成后整批回放。
+        /// !null = StartSessionAsync 尚未完成，OnSpeaking 仅记录坐标，握手完成后从 _audioTrack 零拷贝回放。
         /// 全程由 _sessionLock 保护。
         /// </summary>
-        private static List<float[]>? _preBuffer;
+        private static List<AudioSegment>? _pendingSegments;
 
         static async Task Main(string[] args)
         {
@@ -133,34 +139,73 @@ namespace DoubaoOnlineAsrDemo
             {
                 Console.WriteLine("检测到说话开始...");
 
-                // ① 立即开辟预缓冲区 —— OnSpeaking 在 WebSocket 握手期间把音频存入此处而非丢弃。
-                lock (_sessionLock) { _preBuffer = new List<float[]>(); }
+                // ① 立即分配本轮单调令牌并开启待回放坐标队列 —— OnSpeaking 在握手期间只记坐标不拷贝音频。
+                long token;
+                lock (_sessionLock)
+                {
+                    token = ++_utteranceToken;
+                    _activeUtteranceToken = token;
+                    _currentSessionId = null;
+                    _pendingSegments = [];
+                }
 
+                string? startedSessionId = null;
                 try
                 {
                     var session = await asrService.StartSessionAsync();
+                    startedSessionId = session.SessionId;
 
-                    // ② 握手完成后：在同一把锁内原子地设置 SessionId、回放缓冲、清空缓冲区。
-                    //    锁内 FeedAudio 均为 O(1) (Channel TryWrite)，不会长时间持锁。
+                    // ② 握手完成后：校验本轮是否仍活跃；回放全部缓冲段成功后再原子对外发布 _currentSessionId。
+                    bool accepted = false;
+                    string? replayError = null;
                     lock (_sessionLock)
                     {
-                        _currentSessionId = session.SessionId;
-                        if (_preBuffer is { Count: > 0 } buf)
+                        if (_activeUtteranceToken == token)
                         {
-                            Console.WriteLine($"回放 {buf.Count} 帧连接期间缓冲音频...");
-                            foreach (var chunk in buf)
-                                asrService.FeedAudio(session.SessionId, chunk);
+                            List<AudioSegment>? segments = _pendingSegments;
+                            _pendingSegments = null;
+                            bool replayOk = true;
+                            if (segments is { Count: > 0 })
+                            {
+                                Console.WriteLine($"回放 {segments.Count} 段连接期间缓冲音频...");
+                                foreach (AudioSegment seg in segments)
+                                {
+                                    if (!TryFeedSegmentToAsr(asrService, startedSessionId, in seg, out replayError))
+                                    {
+                                        replayOk = false;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if (replayOk)
+                            {
+                                _currentSessionId = startedSessionId;
+                                accepted = true;
+                            }
+                            else
+                            {
+                                _activeUtteranceToken = 0;
+                            }
                         }
-                        _preBuffer = null;
                     }
 
-                    Console.WriteLine($"ASR 会话已启动: {session.SessionId}");
+                    if (!accepted)
+                    {
+                        if (replayError is not null)
+                            Console.Error.WriteLine($"回放缓冲音频失败，取消 ASR 会话 {startedSessionId}: {replayError}");
+                        await SafeCancelSessionAsync(asrService, startedSessionId);
+                        return;
+                    }
 
+                    Console.WriteLine($"ASR 会话已启动: {startedSessionId}");
+
+                    string activeSessionId = startedSessionId;
                     _ = Task.Run(async () =>
                     {
                         try
                         {
-                            await foreach (var result in asrService.GetStreamResultAsync(session.SessionId))
+                            await foreach (var result in asrService.GetStreamResultAsync(activeSessionId))
                             {
                                 if (!string.IsNullOrWhiteSpace(result.Text))
                                     Console.WriteLine($"[实时] {result.Text}");
@@ -168,46 +213,76 @@ namespace DoubaoOnlineAsrDemo
                         }
                         catch (Exception ex)
                         {
-                            Console.WriteLine($"[ASR错误] {ex.Message}");
+                            Console.Error.WriteLine($"[ASR错误] {ex.Message}");
                         }
                     });
                 }
                 catch (Exception ex)
                 {
-                    // 连接失败时清空缓冲区，避免内存泄漏。
-                    lock (_sessionLock) { _preBuffer = null; }
-                    Console.WriteLine($"启动 ASR 会话失败: {ex.Message}");
+                    lock (_sessionLock)
+                    {
+                        if (_activeUtteranceToken == token)
+                        {
+                            _activeUtteranceToken = 0;
+                            _currentSessionId = null;
+                            _pendingSegments = null;
+                        }
+                    }
+                    if (startedSessionId is not null)
+                        await SafeCancelSessionAsync(asrService, startedSessionId);
+                    Console.Error.WriteLine($"启动 ASR 会话失败: {ex.Message}");
                 }
             };
 
             vadService.OnSpeaking += (_, e) =>
             {
-                lock (_sessionLock)
+                if (!e.ChunkSegment.IsNonEmpty)
+                    return;
+
+                string? failedSessionId = null;
+                try
                 {
-                    if (_currentSessionId != null)
+                    lock (_sessionLock)
                     {
-                        // ③ 会话就绪：直接喂入。
-                        asrService.FeedAudio(_currentSessionId, e.Data);
-                    }
-                    else if (_preBuffer != null)
-                    {
-                        // ④ 连接建立中：把音频复制一份存入预缓冲区 (e.Data 是 span，不能跨 await 持有)。
-                        _preBuffer.Add(e.Data.ToArray());
+                        AudioSegment chunk = e.ChunkSegment;
+                        if (_currentSessionId is { } sessionId)
+                        {
+                            if (!TryFeedSegmentToAsr(asrService, sessionId, in chunk, out string? error))
+                            {
+                                Console.Error.WriteLine($"发送 ASR 音频失败 ({sessionId}): {error}");
+                                _currentSessionId = null;
+                                _activeUtteranceToken = 0;
+                                failedSessionId = sessionId;
+                            }
+                        }
+                        else if (_pendingSegments is not null)
+                        {
+                            _pendingSegments.Add(chunk);
+                        }
                     }
                 }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"处理 OnSpeaking 失败: {ex.Message}");
+                }
+
+                if (failedSessionId is not null)
+                    _ = SafeCancelSessionAsync(asrService, failedSessionId);
             };
 
             vadService.OnSpeechEnded += async (_, e) =>
             {
-                Console.WriteLine($"检测到说话结束，时长 {e.Duration?.TotalSeconds:F1}s");
+                Console.WriteLine($"检测到说话结束，时长 {e.Duration.TotalSeconds:F1}s");
                 string? sessionId;
                 lock (_sessionLock)
                 {
                     sessionId = _currentSessionId;
                     _currentSessionId = null;
-                    _preBuffer = null; // 兜底: 若 StartSession 尚未完成就触发结束，清掉缓冲。
+                    _activeUtteranceToken = 0;
+                    _pendingSegments = null;
                 }
-                if (sessionId is null) return;
+                if (sessionId is null)
+                    return;
 
                 try
                 {
@@ -218,9 +293,70 @@ namespace DoubaoOnlineAsrDemo
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"结束 ASR 会话失败: {ex.Message}");
+                    Console.Error.WriteLine($"结束 ASR 会话失败: {ex.Message}");
                 }
             };
+        }
+
+        private static bool TryFeedSegmentToAsr(IASRService asrService, string sessionId, in AudioSegment segment, out string? error)
+        {
+            error = null;
+            float[] scratch = ArrayPool<float>.Shared.Rent(4096);
+            try
+            {
+                long cursor = segment.StartSample;
+                bool warnedOverrun = false;
+                while (cursor < segment.EndSampleExclusive)
+                {
+                    int chunkLen = (int)Math.Min(4096, segment.EndSampleExclusive - cursor);
+                    var sub = new AudioSegment(segment.StreamEpoch, cursor, cursor + chunkLen);
+                    if (!_audioTrack.TryReadRange(in sub, 0, scratch.AsSpan(0, chunkLen), out int read, out AudioReadStatus status))
+                    {
+                        if (status == AudioReadStatus.Overrun)
+                        {
+                            AudioTrackBounds bounds = _audioTrack.GetBounds();
+                            if (bounds.StreamEpoch == segment.StreamEpoch && bounds.RetainedStartSample < segment.EndSampleExclusive)
+                            {
+                                if (!warnedOverrun)
+                                {
+                                    Console.Error.WriteLine($"AudioTrack 覆盖部分旧音频，跳过 [{cursor}, {bounds.RetainedStartSample})。");
+                                    warnedOverrun = true;
+                                }
+                                cursor = Math.Max(cursor + 1, bounds.RetainedStartSample);
+                                continue;
+                            }
+                        }
+                        error = $"AudioTrack 读取失败: {status}";
+                        return false;
+                    }
+
+                    asrService.FeedAudio(sessionId, scratch.AsSpan(0, read));
+                    cursor += read;
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(scratch);
+            }
+        }
+
+        private static async Task SafeCancelSessionAsync(IASRService asrService, string sessionId)
+        {
+            try
+            {
+                await asrService.CancelSessionAsync(sessionId);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"取消 ASR 会话失败 ({sessionId}): {ex.Message}");
+            }
         }
 
         private static void WireRecording(
@@ -230,10 +366,24 @@ namespace DoubaoOnlineAsrDemo
         {
             recordService.OnDataAvailable += (e) =>
             {
-                Span<float> buffer = e.Length <= 4096 ? stackalloc float[e.Length] : new float[e.Length];
-                e.CopyTo(buffer);
-                int produced = dnrService.Process(buffer);
-                vadService.Predict(buffer[..produced]);
+                try
+                {
+                    Span<float> buffer = e.Length <= 4096 ? stackalloc float[e.Length] : new float[e.Length];
+                    e.CopyTo(buffer);
+                    int produced = dnrService.Process(buffer);
+                    if (produced > 0)
+                    {
+                        ReadOnlySpan<float> processed = buffer[..produced];
+                        var segment = new AudioSegment(1, _captureSampleOffset, _captureSampleOffset + produced);
+                        _captureSampleOffset += produced;
+                        _audioTrack.Write(processed, in segment);
+                        vadService.Predict(processed, in segment);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"处理录音失败: {ex.Message}");
+                }
             };
         }
     }

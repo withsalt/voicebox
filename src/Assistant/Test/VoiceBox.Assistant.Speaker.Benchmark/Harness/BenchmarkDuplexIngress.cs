@@ -1,5 +1,6 @@
 using VoiceBox.Core.Services.AECService;
 using VoiceBox.Core.Services.AudioService;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
@@ -15,6 +16,7 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
     private long _streamEpoch;
     private long _sequence;
     private long _capturePosition;
+    private long _measuredOriginSample;
     private long _renderStreamEpoch;
     private long _renderPosition;
     private bool _playbackHeld;
@@ -57,7 +59,7 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
     public bool EnableDnr { get; set; }
     public bool EnableHighPassFilter { get; set; } = true;
     public float PlaybackGain { get; private set; } = 1f;
-    public long CurrentCaptureSamplePosition => Volatile.Read(ref _capturePosition);
+    public long CurrentCaptureSamplePosition => Math.Max(0, Volatile.Read(ref _capturePosition) - Volatile.Read(ref _measuredOriginSample));
     public int CaptureProcessorDelaySamples => EnableAec ? Math.Max(0, _aecService.DelaySamples) : 0;
 
     public event Action<ReadOnlySpan<float>>? OnDataAvailable;
@@ -82,6 +84,7 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
         _streamEpoch = checked(_streamEpoch + 1);
         _sequence = 0;
         _capturePosition = 0;
+        _measuredOriginSample = 0;
         _renderStreamEpoch = checked(_renderStreamEpoch + 1);
         _renderPosition = 0;
         _captureTimelineMapper.Reset();
@@ -161,14 +164,13 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
         float[] afterAec = beforeAec.ToArray();
         float[] renderCopy = render.ToArray();
         int delay = CaptureProcessorDelaySamples;
-        if (EnableAec)
-            _aecService.Process(afterAec, renderCopy, Options.ChannelCount, Options.SampleRate);
-
         long start = _capturePosition;
         long seq = checked(++_sequence);
         _capturePosition = checked(_capturePosition + afterAec.Length);
         long ts = _timeProvider.GetTimestamp();
         var range = new CaptureRange(_streamEpoch, seq, seq, start, _capturePosition, ts);
+        if (EnableAec)
+            _aecService.Process(afterAec, renderCopy, Options.ChannelCount, Options.SampleRate, in range);
         BufferedCaptureOutput captureOutput = _captureTimelineMapper.Map(in range, afterAec.Length, buffered: EnableAec && delay > 0, delay, hasDiscontinuity: false);
         CaptureSignalTimeline callbackTl = CaptureSignalTimeline.FromWholeBuffer(in range, afterAec.Length);
         var timeline = new DuplexCaptureTimeline(callbackTl, callbackTl, captureOutput.Timeline);
@@ -206,6 +208,42 @@ internal sealed class BenchmarkDuplexIngress : IAudioDuplexService
         OnProcessedCaptureFrame?.Invoke(in processed);
         OnDataAvailable?.Invoke(processedAudio.Span);
         return range;
+    }
+
+    public AudioSegment PeekNextBootstrapSegment(int sampleCount)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (State != AudioServiceState.Active)
+            throw new InvalidOperationException("Benchmark duplex ingress is not active.");
+        if (sampleCount <= 0)
+            throw new ArgumentOutOfRangeException(nameof(sampleCount), "Bootstrap frame length must be positive.");
+        if (_capturePosition != 0 || _sequence != 0)
+            throw new InvalidOperationException("Bootstrap frame can only be pushed before any capture frames.");
+
+        return new AudioSegment(_streamEpoch, 0, sampleCount);
+    }
+
+    public void PushBootstrapProcessedFrame(float[] audio)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (State != AudioServiceState.Active)
+            throw new InvalidOperationException("Benchmark duplex ingress is not active.");
+        if (audio.Length == 0)
+            throw new ArgumentException("Bootstrap frame cannot be empty.", nameof(audio));
+        if (_capturePosition != 0 || _sequence != 0)
+            throw new InvalidOperationException("Bootstrap frame can only be pushed before any capture frames.");
+
+        // Keep bootstrap and measured frames on the same continuous capture epoch so measured frame 0
+        // never triggers a spurious TimelineReset/CaptureDiscontinuity; CurrentCaptureSamplePosition
+        // subtracts _measuredOriginSample so evaluated coordinates stay 0-based.
+        long sequence = checked(++_sequence);
+        long end = checked(_capturePosition + audio.Length);
+        _capturePosition = end;
+        Volatile.Write(ref _measuredOriginSample, end);
+        var range = new CaptureRange(_streamEpoch, sequence, sequence, 0, end, _timeProvider.GetTimestamp());
+        var processed = new ProcessedCaptureFrame(range, Options.SampleRate, Options.ChannelCount, audio, DelaySamples: 0, HasDiscontinuity: false);
+        OnProcessedCaptureFrame?.Invoke(in processed);
+        OnDataAvailable?.Invoke(audio);
     }
 
     public void Dispose()

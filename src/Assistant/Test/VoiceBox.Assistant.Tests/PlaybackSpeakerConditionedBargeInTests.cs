@@ -28,6 +28,7 @@ using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AcousticProcessing;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.SpeakerService;
 using VoiceBox.Core.Services.SpeakerService.Models;
@@ -516,6 +517,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
         private readonly SpeechEnqueueResult _playbackResult;
         private readonly RenderReferencePipeline _pipeline;
         private readonly FixedDelayMetrics _metrics;
+        private readonly AudioTrack _track;
         private long _hopIndex;
 
         public RenderAwarePlaybackBargeInDetector Detector { get; }
@@ -537,7 +539,8 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
             RenderAwarePlaybackBargeInDetector detector,
             NearEndCoordinator nearEnd,
             RenderReferencePipeline pipeline,
-            FixedDelayMetrics metrics)
+            FixedDelayMetrics metrics,
+            AudioTrack track)
         {
             _frontend = frontend;
             Play = play;
@@ -553,6 +556,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
             NearEnd = nearEnd;
             _pipeline = pipeline;
             _metrics = metrics;
+            _track = track;
         }
 
         public static async Task<PlaybackHarness> CreateAsync(IRenderAwareDtdService dtd, ISpeakerVerifier speaker, bool enableSpeculativeDucking = true)
@@ -591,11 +595,17 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
             var playback = new SpeechPlaybackCoordinator(new FakeTtsService(), frontend.Output, startupGuard, NullLogger.Instance, options, 16000, 1);
             var playbackCts = new CancellationTokenSource();
             Task playbackWorker = playback.Start(playbackCts.Token);
-            var candidates = new SpeechCandidateOwner(new BargeInDetector(180, 0.03f, 16000, 1), new BargeInConfirmationSettings(180, 0.03f), null, snapshots);
+            var track = new AudioTrack(16000 * 35);
+            var candidates = new SpeechCandidateOwner(
+                new BargeInDetector(track, 180, 0.03f, 16000, 1),
+                new BargeInConfirmationSettings(180, 0.03f),
+                null,
+                snapshots);
             var conversationView = new ActiveNearEndConversationView(snapshots, candidates);
-            var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance, slots, tasks, events);
+            var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, track, NullLogger.Instance, slots, tasks, events);
             var nearEnd = NearEndCoordinator.Create(
                 options.BargeIn,
+                track,
                 conversationView,
                 detector,
                 audioFormat,
@@ -628,7 +638,22 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(SpinWait.SpinUntil(() => playback.IsPlaybackActive, TimeSpan.FromSeconds(5)));
 
-            return new PlaybackHarness(frontend, play, lifecycle, mailbox, slots, events, playback, playbackCts, playbackWorker, result, detector, nearEnd, pipeline, metrics);
+            return new PlaybackHarness(
+                frontend,
+                play,
+                lifecycle,
+                mailbox,
+                slots,
+                events,
+                playback,
+                playbackCts,
+                playbackWorker,
+                result,
+                detector,
+                nearEnd,
+                pipeline,
+                metrics,
+                track);
         }
 
         public void PushHops(int count)
@@ -649,8 +674,9 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
                 _metrics.TimestampTicks = ticks;
                 var range = new CaptureRange(1, idx + 1, idx + 1, start, start + hop, ticks);
                 var timeline = new CaptureSignalTimeline(range, 0, hop);
-                var processed = new ProcessedCaptureFrame(range, 16000, 1, near, DelaySamples: 0, HasDiscontinuity: false);
-                NearEnd.ObserveRecognitionAudio(in processed);
+                var seg = AudioSegment.From(in range);
+                AudioWriteResult written = _track.Write(near, in seg);
+                NearEnd.ObserveRecognitionAudio(in seg, written.TimelineGeneration, hasDiscontinuity: false);
                 var duplex = new DuplexAudioFrame(
                     idx + 1,
                     ticks,

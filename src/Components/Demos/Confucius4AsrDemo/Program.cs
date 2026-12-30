@@ -1,9 +1,11 @@
+using System.Buffers;
 using Microsoft.Extensions.Logging;
 using VoiceBox.ASR.Confucius4;
 using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
 using VoiceBox.Core.Onnx;
 using VoiceBox.Core.Services.ASRService.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.DNR.RNNoise;
 using VoiceBox.VAD.FireRed;
@@ -83,10 +85,37 @@ internal static class Program
         Console.WriteLine();
 
         var sessionLock = new object();
+        var audioTrack = new AudioTrack(16000 * 60);
+        long captureSampleOffset = 0;
         RecognitionSession? currentSession = null;
         var finishingSessions = new HashSet<Task>();
         var stopRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Exception? pipelineFailure = null;
+
+        void FeedSegmentToAsr(string sessionId, in AudioSegment segment)
+        {
+            if (!segment.IsNonEmpty)
+                return;
+
+            float[] scratch = ArrayPool<float>.Shared.Rent(4096);
+            try
+            {
+                long cursor = segment.StartSample;
+                while (cursor < segment.EndSampleExclusive)
+                {
+                    int chunkLen = (int)Math.Min(4096, segment.EndSampleExclusive - cursor);
+                    var sub = new AudioSegment(segment.StreamEpoch, cursor, cursor + chunkLen);
+                    if (!audioTrack.TryReadRange(in sub, 0, scratch.AsSpan(0, chunkLen), out int read, out AudioReadStatus status))
+                        throw new InvalidOperationException($"AudioTrack 读取失败: {status}");
+                    asrService.FeedAudio(sessionId, scratch.AsSpan(0, read));
+                    cursor += read;
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(scratch);
+            }
+        }
 
         void ReportFailure(string message, Exception exception)
         {
@@ -172,7 +201,10 @@ internal static class Program
                 lock (sessionLock)
                 {
                     if (currentSession is { } session)
-                        asrService.FeedAudio(session.Id, e.Data);
+                    {
+                        AudioSegment chunk = e.ChunkSegment;
+                        FeedSegmentToAsr(session.Id, in chunk);
+                    }
                 }
             }
             catch (Exception ex)
@@ -183,8 +215,7 @@ internal static class Program
 
         vadService.OnSpeechEnded += (_, e) =>
         {
-            Console.WriteLine($"检测到说话结束，时长 {e.Duration?.TotalSeconds:F1}s");
-            // 结束事件中的 Data 是整句音频；OnSpeaking 已送入所有分块，无需重复发送。
+            Console.WriteLine($"检测到说话结束，时长 {e.Duration.TotalSeconds:F1}s");
             FinishCurrentSession();
         };
 
@@ -200,7 +231,13 @@ internal static class Program
 
                 int produced = dnrService.Process(denoiseBuffer);
                 if (produced > 0)
-                    vadService.Predict(denoiseBuffer[..produced]);
+                {
+                    ReadOnlySpan<float> processed = denoiseBuffer[..produced];
+                    var segment = new AudioSegment(1, captureSampleOffset, captureSampleOffset + produced);
+                    captureSampleOffset += produced;
+                    audioTrack.Write(processed, in segment);
+                    vadService.Predict(processed, in segment);
+                }
             }
             catch (Exception ex)
             {

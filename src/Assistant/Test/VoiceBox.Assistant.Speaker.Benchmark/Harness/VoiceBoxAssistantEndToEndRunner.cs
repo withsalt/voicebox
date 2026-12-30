@@ -240,7 +240,10 @@ internal static class VoiceBoxAssistantEndToEndRunner
             if (isBargeIn)
             {
                 // For BargeIn trials, put VoiceAssistant into Speaking state with active playback before streaming duplex audio.
-                vad.EmitBootstrapUtterance();
+                var bootstrapAudio = new float[SampleRate * 400 / 1000];
+                Array.Fill(bootstrapAudio, 0.1f);
+                vad.ArmBootstrapUtterance(ingress.PeekNextBootstrapSegment(bootstrapAudio.Length), TimeSpan.FromMilliseconds(400));
+                ingress.PushBootstrapProcessedFrame(bootstrapAudio);
                 var waitSw = Stopwatch.StartNew();
                 while (!(assistant.State == AssistantState.Speaking && ingress.IsPlaying))
                 {
@@ -251,9 +254,10 @@ internal static class VoiceBoxAssistantEndToEndRunner
                         throw new TimeoutException($"Timed out after 5.0s waiting for VoiceAssistant E2E speaking state (state={assistant.State}, isPlaying={ingress.IsPlaying}).");
                     await Task.Delay(5, cancellationToken).ConfigureAwait(false);
                 }
-                // Reset counters after bootstrap speaking transition.
+                if (!vad.IsBootstrapConsumed)
+                    throw new InvalidOperationException("E2E bootstrap utterance was not consumed before measured frames began.");
+                // Reset user-spoke counter after bootstrap speaking transition (pipeline owns VAD resets).
                 Interlocked.Exchange(ref userSpokeCount, 0);
-                vad.Reset();
             }
 
             int callbackSamples = Math.Max(64, options.CallbackSamples);

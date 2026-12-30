@@ -7,6 +7,7 @@ using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.Speaker.Profiles;
 using VoiceBox.Assistant.SpeakerEnrollment;
 using VoiceBox.Assistant.Tests.Fakes;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;
@@ -333,7 +334,9 @@ public sealed class SpeakerEnrollmentTests
                 StartSample: 500 + offset);
             Assert.True(frameFactory.TryCreate(in duplex, out SpeakerCaptureFrame identity));
             Assert.True(collector.TryAcceptIdentityFrame(attemptId, in identity, renderActive: false, out _));
-            vad.Predict(identity.Audio.Span);
+            CaptureRange sourceRange = identity.SourceRange;
+            var segment = AudioSegment.From(in sourceRange);
+            vad.Predict(identity.Audio.Span, in segment);
         }
 
         Assert.True(task.IsCompletedSuccessfully);
@@ -382,11 +385,101 @@ public sealed class SpeakerEnrollmentTests
         Assert.True(frameFactory.TryCreate(in frame2, out SpeakerCaptureFrame idFrame2));
         Assert.True(collector.TryAcceptIdentityFrame(id2, in idFrame2, renderActive: false, out _));
 
-        collector.OnProbability(id1, new VadProbabilityEventArgs(0.95f, 0.95f, true, 1, TimeSpan.Zero, TimeSpan.FromMilliseconds(10)));
+        collector.OnProbability(
+            id1,
+            new VadProbabilityEventArgs(0.95f, 0.95f, true, 1, TimeSpan.Zero, TimeSpan.FromMilliseconds(10), new AudioSegment(2, 0, 160)));
+        // Same active attempt id2 with wrong stream epoch (1 != 2) or out-of-bounds segment ([256, 416)) must also be ignored.
+        collector.OnProbability(
+            id2,
+            new VadProbabilityEventArgs(0.95f, 0.95f, true, 2, TimeSpan.Zero, TimeSpan.FromMilliseconds(10), new AudioSegment(1, 0, 160)));
+        collector.OnProbability(
+            id2,
+            new VadProbabilityEventArgs(0.95f, 0.95f, true, 3, TimeSpan.FromMilliseconds(16), TimeSpan.FromMilliseconds(10), new AudioSegment(2, 256, 416)));
         Assert.False(attempt2.IsCompleted);
         SpeakerEnrollmentSegmentCollector.Capture? partial = collector.End();
         Assert.NotNull(partial);
         Assert.Equal(0, partial!.VadSpeechSamples);
+
+        // Positive control: active attempt with matching epoch and in-bounds segment IS counted.
+        Task<SpeakerEnrollmentSegmentCollector.Capture> attempt3 = collector.Begin(320, out long id3);
+        var frame3 = new DuplexAudioFrame(4, 3, sampleRate, 1, 256, true, default, tone, tone, tone, StreamEpoch: 2, StartSample: 0);
+        Assert.True(frameFactory.TryCreate(in frame3, out SpeakerCaptureFrame idFrame3));
+        Assert.True(collector.TryAcceptIdentityFrame(id3, in idFrame3, renderActive: false, out _));
+        collector.OnProbability(
+            id3,
+            new VadProbabilityEventArgs(0.95f, 0.95f, true, 4, TimeSpan.Zero, TimeSpan.FromMilliseconds(10), new AudioSegment(2, 0, 160)));
+        SpeakerEnrollmentSegmentCollector.Capture? validPartial = collector.End();
+        Assert.NotNull(validPartial);
+        Assert.Equal(160, validPartial!.VadSpeechSamples);
+        Assert.True(attempt3.IsCompleted);
+    }
+
+    [Fact]
+    public async Task CaptureSession_TimelineGap_ResetsVadAndAllowsNextAttemptToRecoverCleanly()
+    {
+        const int sampleRate = 16000;
+        const int blockSamples = 256;
+        int requiredSamples = sampleRate;
+        using var audio = new FakeAudioDuplexService();
+        using var vad = new FireRedFrameProbabilityVad(sampleRate, frameLengthSamples: 400, frameShiftSamples: 160, energyThreshold: 0.02f);
+        using var speaker = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 4, threshold: 0.65f);
+        var options = new SpeakerEnrollmentOptions
+        {
+            SegmentSpeech = TimeSpan.FromSeconds(1.0),
+            SegmentTimeout = TimeSpan.FromSeconds(5),
+            MinCleanSnrDb = 0.0,
+            MinNoiseFloorFrames = 1,
+            MinSpeechRatio = 0.5,
+        };
+        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
+        var frames = new SpeakerCaptureFrameFactory(descriptor);
+        var quality = new SpeakerEnrollmentQualityEvaluator(speaker, options);
+
+        await using var session = new SpeakerEnrollmentCaptureSession(audio, vad, sampleRate, options, stimulus: null, frames, quality, NullLogger.Instance);
+        session.AttachSubscriptions();
+        await session.StartAudioAsync(CancellationToken.None);
+
+        float[] block = Enumerable.Range(0, blockSamples).Select(i => 0.25f * MathF.Sin(2f * MathF.PI * 300f * i / sampleRate)).ToArray();
+
+        // Attempt 1 encounters a timeline gap: session must fail with TimelineGap and reset strict VAD so attempt 2 does not throw.
+        Task<SpeakerEnrollmentCaptureSession.SegmentEvaluation> attempt1 = session.RecordSegmentAsync(
+            SpeakerEnrollmentStage.CleanEnrollment,
+            SpeakerEnrollmentCondition.Clean,
+            index: 0,
+            count: 1,
+            attempt: 1,
+            requiredSamples: requiredSamples,
+            pacer: null,
+            CancellationToken.None);
+        await WaitUntilAsync(() => vad.ResetCount >= 1);
+        int resetsBeforeGap = vad.ResetCount;
+        EmitPcmInBlocks(audio, block, sampleRate, blockSamples, streamEpoch: 1, startSampleOffset: 0, renderAmplitude: 0f);
+        EmitPcmInBlocks(audio, block, sampleRate, blockSamples, streamEpoch: 1, startSampleOffset: 1024, renderAmplitude: 0f);
+
+        SpeakerEnrollmentCaptureSession.SegmentEvaluation eval1 = await attempt1;
+        Assert.Equal(SpeakerEnrollmentReasonCode.TimelineGap, eval1.Reason);
+        Assert.True(vad.ResetCount > resetsBeforeGap);
+
+        // Attempt 2 starts on a fresh timeline; strict contiguity VAD must accept it cleanly without non-contiguous failure.
+        float[] cleanSpeech = Enumerable.Range(0, requiredSamples + 1600)
+            .Select(i => 0.25f * MathF.Sin(2f * MathF.PI * 300f * i / sampleRate))
+            .ToArray();
+        int resetsBeforeAttempt2 = vad.ResetCount;
+        Task<SpeakerEnrollmentCaptureSession.SegmentEvaluation> attempt2 = session.RecordSegmentAsync(
+            SpeakerEnrollmentStage.CleanEnrollment,
+            SpeakerEnrollmentCondition.Clean,
+            index: 0,
+            count: 1,
+            attempt: 2,
+            requiredSamples: requiredSamples,
+            pacer: null,
+            CancellationToken.None);
+        await WaitUntilAsync(() => vad.ResetCount > resetsBeforeAttempt2);
+        EmitPcmInBlocks(audio, cleanSpeech, sampleRate, blockSamples, streamEpoch: 2, startSampleOffset: 0, renderAmplitude: 0f);
+
+        SpeakerEnrollmentCaptureSession.SegmentEvaluation eval2 = await attempt2;
+        Assert.Equal(SpeakerEnrollmentReasonCode.SegmentAccepted, eval2.Reason);
+        Assert.True(eval2.Accepted);
     }
 
     [Fact]
@@ -555,7 +648,9 @@ public sealed class SpeakerEnrollmentTests
             var duplex = new DuplexAudioFrame(seq++, off, sampleRate, 1, blockSamples, true, renderBuf, chunk, chunk, chunk, StreamEpoch: 2, StartSample: off);
             Assert.True(frameFactory.TryCreate(in duplex, out SpeakerCaptureFrame identity));
             Assert.True(collector.TryAcceptIdentityFrame(idEarly, in identity, renderActive, out _));
-            vad.Predict(identity.Audio.Span);
+            CaptureRange sourceRange = identity.SourceRange;
+            var segment = AudioSegment.From(in sourceRange);
+            vad.Predict(identity.Audio.Span, in segment);
         }
 
         SpeakerEnrollmentSegmentCollector.Capture captured = await earlyTask;
@@ -1065,6 +1160,10 @@ public sealed class SpeakerEnrollmentTests
         private readonly int _frameShift;
         private readonly float _energyThreshold;
         private readonly List<float> _remainder = [];
+        private long _streamEpoch;
+        private long _originSample;
+        private long _expectedNextSample;
+        private bool _hasTimeline;
         private long _frameIndex;
         private int _resetCount;
 
@@ -1078,13 +1177,33 @@ public sealed class SpeakerEnrollmentTests
 
         public int ResetCount => Volatile.Read(ref _resetCount);
 
-        public event EventHandler<VADEventArgs>? OnSpeechEnded { add { } remove { } }
-        public event EventHandler<EventArgs>? OnSpeechStarted { add { } remove { } }
-        public event EventHandler<VADEventArgs>? OnSpeaking { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? OnSpeaking { add { } remove { } }
         public event EventHandler<VadProbabilityEventArgs>? OnProbability;
 
-        public void Predict(ReadOnlySpan<float> audioData)
+        public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
         {
+            if (audioData.IsEmpty)
+                return;
+
+            if (!_hasTimeline)
+            {
+                _hasTimeline = true;
+                _streamEpoch = segment.StreamEpoch;
+                _originSample = segment.StartSample;
+                _expectedNextSample = segment.EndSampleExclusive;
+            }
+            else
+            {
+                if (segment.StreamEpoch != _streamEpoch || segment.StartSample != _expectedNextSample)
+                {
+                    throw new InvalidOperationException(
+                        $"Non-contiguous Predict segment {segment}; expected epoch={_streamEpoch}, start={_expectedNextSample}.");
+                }
+                _expectedNextSample = segment.EndSampleExclusive;
+            }
+
             for (int i = 0; i < audioData.Length; i++)
                 _remainder.Add(audioData[i]);
 
@@ -1102,7 +1221,11 @@ public sealed class SpeakerEnrollmentTests
                 long idx = ++_frameIndex;
                 TimeSpan frameDuration = TimeSpan.FromSeconds(_frameShift / (double)_sampleRate);
                 TimeSpan timestamp = TimeSpan.FromSeconds((idx - 1) * _frameShift / (double)_sampleRate);
-                OnProbability?.Invoke(this, new VadProbabilityEventArgs(isSpeech ? 0.95f : 0.05f, isSpeech ? 0.95f : 0.05f, isSpeech, idx, timestamp, frameDuration));
+                long frameStart = _originSample + (idx - 1) * _frameShift;
+                var frameSegment = new AudioSegment(_streamEpoch, frameStart, frameStart + _frameShift);
+                OnProbability?.Invoke(
+                    this,
+                    new VadProbabilityEventArgs(isSpeech ? 0.95f : 0.05f, isSpeech ? 0.95f : 0.05f, isSpeech, idx, timestamp, frameDuration, frameSegment));
                 consumed += _frameShift;
             }
 
@@ -1113,6 +1236,10 @@ public sealed class SpeakerEnrollmentTests
         public void Reset()
         {
             _remainder.Clear();
+            _hasTimeline = false;
+            _streamEpoch = 0;
+            _originSample = 0;
+            _expectedNextSample = 0;
             _frameIndex = 0;
             Interlocked.Increment(ref _resetCount);
         }

@@ -2,6 +2,8 @@ using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Core.Services.AECService;
+using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.AecChallenge.Benchmark;
 
@@ -36,6 +38,7 @@ internal static partial class SelfChecks
         ComparisonIgnoresVolatileGpuTelemetryButKeepsGpuIdentity();
         ComparisonCliIsStrictAndDoesNotCaptureExistingModes();
         AcousticOnlyComparisonSkipsE2e();
+        BootstrapPreservesContinuousTimelineWithoutDiscontinuity();
     }
 
     private static void AcousticWaitUsesInterruptionAdmissionLifecycle()
@@ -563,6 +566,30 @@ internal static partial class SelfChecks
             NoiseAssetId = null,
         };
 
+    private static void BootstrapPreservesContinuousTimelineWithoutDiscontinuity()
+    {
+        var clock = new BenchmarkTimeProvider();
+        using var processor = new PassthroughCaptureProcessor();
+        using var ingress = new BenchmarkDuplexAudioIngress(processor, clock, sampleRate: 16000, channels: 1);
+        var frames = new List<ProcessedCaptureFrame>();
+        ingress.OnProcessedCaptureFrame += (in ProcessedCaptureFrame frame) => frames.Add(frame);
+
+        ingress.StartAsync().GetAwaiter().GetResult();
+        var bootstrap = new float[6400];
+        AudioSegment expectedBootstrap = ingress.PeekNextBootstrapSegment(bootstrap.Length);
+        ingress.PushBootstrapProcessedFrame(bootstrap);
+        Assert(ingress.CurrentCaptureSamplePosition == 0, "bootstrap must not offset measured capture position");
+
+        var measured = new float[320];
+        ingress.PushFrame(measured, measured);
+        Assert(frames.Count == 2, "bootstrap and measured frame must both emit processed frames");
+        Assert(AudioSegment.From(frames[0].SourceRange) == expectedBootstrap, "bootstrap segment must match PeekNextBootstrapSegment");
+        Assert(frames[1].SourceRange.StreamEpoch == frames[0].SourceRange.StreamEpoch, "measured frame 0 must stay on the same stream epoch");
+        Assert(frames[1].SourceRange.StartSample == frames[0].SourceRange.EndSampleExclusive, "measured frame 0 must be strictly contiguous with bootstrap");
+        Assert(!frames[1].HasDiscontinuity, "measured frame 0 must not trigger discontinuity");
+        Assert(ingress.CurrentCaptureSamplePosition == measured.Length, "measured capture position must equal measured sample count");
+    }
+
     private static void Assert(bool condition, string message)
     {
         if (!condition)
@@ -573,7 +600,7 @@ internal static partial class SelfChecks
     {
         public int DelaySamples => 0;
 
-        public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate)
+        public void Process(Span<float> capture, ReadOnlySpan<float> render, uint channels, uint sampleRate, in CaptureRange captureRange)
         {
         }
 

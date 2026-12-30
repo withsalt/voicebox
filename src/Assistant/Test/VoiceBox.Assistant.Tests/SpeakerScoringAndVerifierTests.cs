@@ -199,7 +199,7 @@ public sealed class SpeakerScoringAndVerifierTests
         var timeline = new Modules.Wakeup.Models.WakeupPreRollTimeline(preRollSamples: 0, sampleRate: 16000, channels: 1, replayLeadInMs: 100);
         var range = new CaptureRange(StreamEpoch: 1, 1, 1, StartSample: 1000, EndSampleExclusive: 9000, TimestampTicks: 1);
         timeline.SetOrigin(in range);
-        timeline.Append(new float[8000], captureEndSample: 9000);
+        timeline.AdvancePreRollFloor(captureEndSample: 9000);
 
         var wakeup = new Core.Services.WakeupService.Models.WakeupEventArgs("你好小智", 95, 50, 300, 100);
         long wakeStart = timeline.ComputeWakeStartCaptureSample(wakeup);

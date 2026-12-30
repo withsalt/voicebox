@@ -75,8 +75,8 @@ flowchart TB
     end
 
     subgraph Modules["Capability Modules：模块私有状态（纯叶模块）"]
-        TurnBoundary["TurnBoundary（SpeechBoundaryIngress / 共享时间线定位）"]
-        Recognition["RecognitionPipeline + 池化单 Channel RecognitionSession"]
+        TurnBoundary["TurnBoundary（SpeechBoundaryIngress）"]
+        Recognition["RecognitionPipeline + 零拷贝 AudioSegment Channel RecognitionSession"]
         Response["ResponseCoordinator + ConversationResponseAdapter + BackgroundBridge"]
         Playback["SpeechPlaybackCoordinator（BoundedPlaybackQueue + TtsPlaybackPump）"]
         Wakeup["WakeupSessionGate + 解耦 WakeupDetectorAdapter（可选）"]
@@ -93,10 +93,11 @@ flowchart TB
         Llm["VoiceBox LLM providers"]
     end
 
-    subgraph Data["实时数据面：高频、零/低分配"]
+    subgraph Data["实时数据面：共享 AudioBuffer + 坐标流转"]
         Audio["AudioFrontend（Duplex / Split 统一适配器）"]
+        Buffer["AudioBuffer（AudioTrack.Processed 单点写入 / 多游标只读）"]
         Router["AudioFrameRouter + CapturePipeline + RenderReferencePipeline"]
-        DSP["DNR / AEC / VAD / DTD / Timeline / Evidence"]
+        DSP["DNR / AEC / VAD / DTD / Evidence"]
     end
 
     Host --> Composition --> Factory --> Facade
@@ -120,8 +121,9 @@ flowchart TB
     Tools -.->|IConversationToolProvider| McpAdapter
     McpAdapter --> McpServers
     Response --> Playback
-    Audio --> Router --> DSP
-    Router -->|typed frame ports| Modules
+    Audio --> Router --> Buffer
+    Router --> DSP
+    Buffer -->|AudioSegment / AudioTrackReader| Modules
     DSP -->|无锁 0-alloc Critical ControlMessage| Mailbox
 ```
 
@@ -135,8 +137,8 @@ flowchart TB
 |---|---|---|---|
 | `Public API`（`VoiceAssistant`、`Api/*`、`VoiceAssistantBuilder`） | 唯一公开门面、冻结的公开配置/事件/状态/播放返回模型与类型化构建根；负责 disposed 保护（`ObjectDisposedException.ObjectName` 指向 `VoiceAssistant`） | `Composition`、公开值类型、`Runtime` 最小门面引用 | 拥有业务模块状态、直接驱动控制面/数据面流程、引入 `IServiceProvider` |
 | `TurnStateMachine`（纯状态转移核） | 定义不可变 `TurnState`（引用类）、`TurnOnceFlags` 回合幂等位、状态转移不变量与纯校验/转移函数 | `Api` 公开状态/事件枚举、不可变值类型 | 生命周期、线程、Task、CTS、I/O、日志、Provider、可变模块状态 |
-| `Runtime`（控制面 + 生命周期 + 数据管线 + 发布器） | 由 `ControlMailbox`、`ControlLoop`、`TurnEngine`（含 `Listening/BargeIn/Response` Flows 与 `Active/Retiring` 回合槽）、`VadSpeakerGate`、`AssistantLifecycle`、`AssistantTaskSupervisor`、`AudioPipelines`、`AssistantEventPublisher` 承担串行控制、资源监管、数据面路由与有序发布 | `TurnStateMachine`、能力模块、共享时间线设施 | 堆回单一上帝类、引入 4 层同构消息翻译、service locator、动态插件发现 |
-| `Capability Modules` | 实现音频前端、边界入口、流式识别、回复生成、TTS 与播放、唤醒、说话人验证和打断检测；各自唯一拥有模块私有状态、缓冲与算法 | `Api`、`VoiceBox.Core` / `Conversation.Abstractions`、只读 `ITurnStateView`、共享时间线缓冲、回调委托 | 直接写 `TurnStateStore`、直接调用用户事件订阅者、反向引用 `Runtime` 具体控制器或跨模块横向操作私有状态 |
+| `Runtime`（控制面 + 生命周期 + 数据管线 + 发布器） | 由 `ControlMailbox`、`ControlLoop`、`TurnEngine`（含 `Listening/BargeIn/Response` Flows 与 `Active/Retiring` 回合槽）、`VadSpeakerGate`、`AssistantLifecycle`、`AssistantTaskSupervisor`、`AudioPipelines`、`AssistantEventPublisher` 承担串行控制、资源监管、数据面路由与有序发布 | `TurnStateMachine`、能力模块、`AudioBuffer.Processed` 共享音频环 | 堆回单一上帝类、引入 4 层同构消息翻译、service locator、动态插件发现 |
+| `Capability Modules` | 实现音频前端、边界入口、流式识别、回复生成、TTS 与播放、唤醒、说话人验证和打断检测；各自唯一拥有模块私有状态、缓冲与算法 | `Api`、`VoiceBox.Core` / `Conversation.Abstractions`、只读 `ITurnStateView`、`AudioBuffer.Processed` 共享音频环、回调委托 | 直接写 `TurnStateStore`、直接调用用户事件订阅者、反向引用 `Runtime` 具体控制器或跨模块横向操作私有状态 |
 | `Composition` | 解析类型化输入，执行 `VoiceAssistantValidator` 构建期校验与 `VoiceAssistantOptionsCloner` 快照冻结，并由 `AssistantRuntimeFactory` 一次性完成不可变装配（构造失败逆序清理） | `Runtime`、`Modules`、Provider 适配器 | 参与运行时决策或音频热路径、暴露 `Get<T>()` 或运行时重装配 |
 
 ---
@@ -206,8 +208,8 @@ internal sealed record TurnState(
 3. **唯一物理停播**：先执行 `SpeechPlaybackCoordinator.StopOwnedPlayback(ownerTurnId)`（原子校验 owner 并清理设备队列，区分 `Stopped` 与 `AlreadyStopped`），再调用 `ResponseCoordinator.Cancel(ownerTurnId)` 将旧回合移入 `Retiring` 槽。
 4. **发布 `Accepted`（EO-12 / EO-13）**：入队 `BargeInValidation(Accepted, reason)` 至单线程 FIFO `AssistantEventPublisher`。
 5. **提交新 `TurnState` 并发布 `StateChanged(Speaking → Listening)`（EO-13）**：原子发布 `TurnState(Listening, newTurnId, IsPlaybackBargeIn: true, CompletedFlags: None)` 到 `TurnStateStore`，随即入队 `StateChanged(Speaking → Listening)`。
-6. **提交近端采集并清空候选**：在 `TurnStateStore` 已公开为新回合后，提交 `NearEndCoordinator.CommitCapture(lease, newTurnId)`（使数据面按新回合路由），并原子清空 `SpeechCandidate` 避免 `Thinking → Speaking` 遗留候选泄漏。
-7. **启动 ASR 与受控解锁预览（EO-21）**：启动 `RecognitionPipeline.PrepareAsync(newTurnId)`；会话就绪后在 `RecognitionSession._previewLock` 内调用 `OpenPreview()`，确保本轮任何 `UserSpeaking` 严格晚于已入 FIFO 队列的 `Accepted`。
+6. **同步创建 `RecognitionSession` 与预滚段绑定（EO-21）**：在 `NearEnd.TryCommit` 前同步按 `AudioBuffer.Processed.GetBounds()` 校验/裁剪 `lease.InitialSegment` 并打开 `RecognitionSession`（若轨代际已切则降级为空段），随后启动云端会话，会话就绪后在 `RecognitionSession._previewLock` 内 `OpenPreview()`，确保任何 `UserSpeaking` 严格晚于已入 FIFO 队列的 `Accepted`。
+7. **提交近端采集并清空候选**：在 `TurnStateStore` 与 `RecognitionSession` 均就绪后，提交 `NearEndCoordinator.TryCommit(lease, newTurnId, ...)`（同步感知 Step 6 降级并在需要时 rebase 至新流末端，保证直喂段严格落在初始段之后），并原子清空 `SpeechCandidate` 避免 `Thinking → Speaking` 遗留候选泄漏。
 
 停播发生在端点与 ASR 整句文本之前；端点后 ASR 识别完成时：
 - 若 `IsPlaybackBargeIn == true`，直接执行文本有效性检查（`AsrTextNormalizer.IsMeaningfulPlaybackBargeInText` 与 `PlaybackTextEchoGuard.Match`）：有效则发布 `UserSpoke` 进入 `Thinking → GenerateResponse`；为空、语气词或播放回声文本则直接完成回合回到 `Idle`，不再发射第二次 `BargeInValidation`。
@@ -243,8 +245,8 @@ Module observation / async completion
 |---|---|:---:|
 | PCM、render reference、DNR/AEC/DTD frame、resampler 输出 | `AudioFrontend` / `AudioPipelines` 的直接 typed pipeline | 否 |
 | VAD / KWS / Speaker / Barge-in 内部连续证据与候选缓冲 | 各模块私有状态 | 否 |
-| Speech boundary、唤醒检出/超时、单讲声纹结果、打断确认 | 0-allocation `ControlMessage` → `ControlMailbox`（Critical 无锁通道） | 是 |
-| ASR session 音频 Feed、LLM delta、TTS PCM、playback queue | 执行中的直接 typed stream / 池化单 Channel | 否 |
+| Speech boundary、唤醒检出/超时、单讲声纹结果、打断确认 | 0-allocation `ControlMessage` → `ControlMailbox`（Critical 有界通道） | 是 |
+| ASR session 音频 Feed、LLM delta、TTS PCM、playback queue | 零拷贝 `AudioSegment` 单 `Channel<QueuedSegment>` / 直接 typed stream | 否 |
 | Recognition / Response / Playback 完成、失败、取消、后台回复启动 | 带 `TurnId` 的 `ControlMessage` → `ControlMailbox`（Normal 配额通道） | 是 |
 | 状态、wake mode、UserSpoke、BargeInValidation、Reply 等状态型公开事件 | `TurnEngine` / `AssistantLifecycle` → `AssistantEventPublisher` | 是 |
 | `AssistantText`、`UserSpeaking` 非状态型流式增量 | Module → `AssistantEventPublisher` | 否；不得反向修改 `TurnState` |
@@ -263,10 +265,10 @@ Module observation / async completion
 | `Runtime / Lifecycle` | `Runtime/Lifecycle/`：`AssistantLifecycle`、`AssistantTaskSupervisor` | 统一生命周期状态机、运行取消作用域、事件订阅、唯一故障闩锁、固定拓扑启停回滚与后台任务监管 |
 | `Runtime / Pipelines` | `Runtime/Pipelines/`：`CaptureConversationPipeline`、`RenderReferencePipeline`、`SpeakerCapturePipeline` | 采集、声纹与双讲实时帧处理管线 |
 | `Runtime / Publications` | `Runtime/Publications/`：`AssistantEventPublisher` | 单专用线程 FIFO 有序发布边界（含 `DrainAsync`、`WaitUntilDeliveredAsync` 与订阅者异常隔离） |
-| `Realtime` | `Realtime/Routing/AudioFrameRouter.cs`、`Realtime/Timeline/CaptureTimelineReservoir.cs` | 共享音频帧路由器与由 `NearEndTimeline` / `ProcessedSpeechTimelineLocator` 共享的采集时间线缓冲 |
-| `Modules / AudioFrontend` | `Modules/AudioFrontend/`：`DuplexAssistantAudioFrontend`、`SplitAssistantAudioFrontend`、`AudioRecordInputAdapter`、`AudioPlayOutputAdapter`、`AssistantAudioFormat`、`SpeakerCaptureDescriptor`（public）、`SpeakerCaptureFrame`（public）、`SpeakerCaptureFrameFactory`（public） | 纯叶音频前端：统一双工/分离音频输入输出与身份采点描述符 |
-| `Modules / TurnBoundary` | `Modules/TurnBoundary/`：`SpeechBoundaryIngress`、`ProcessedSpeechTimelineLocator`、`ISpeechTimelineLocator` | 直接订阅 `IVoiceActivityDetectService` 的零额外封装语音边界入口 |
-| `Modules / Recognition` | `Modules/Recognition/`：`RecognitionPipeline`、`RecognitionSession`（池化单 `Channel<PooledAudioChunk>` + `_previewLock` + 统一终态机）、`AsrTextNormalizer` | 直接消费 `IStreamASRService` 的流式识别引擎 |
+| `Realtime` | `Realtime/Routing/AudioFrameRouter.cs`、`Realtime/Buffering/AudioBuffer.cs`、`Realtime/Buffering/AudioBufferCapacityCalculator.cs` | 单点写入的共享音频帧路由器与处理后采集轨道缓冲容器（封装 `VoiceBox.Core` 的 `AudioTrack` / `AudioTrackReader` / `AudioSegment`），由 Wakeup、CapturePipeline、BargeInDetector、NearEndTimeline、RecognitionSession 共享只读坐标消费 |
+| `Modules / AudioFrontend` | `Modules/AudioFrontend/`：`DuplexAssistantAudioFrontend`、`SplitAssistantAudioFrontend`、`AudioRecordInputAdapter`、`AudioPlayOutputAdapter`、`AssistantAudioFormat`、`SpeakerCaptureDescriptor`（internal）、`SpeakerCaptureFrame`（internal）、`SpeakerCaptureFrameFactory`（internal） | 纯叶音频前端：统一双工/分离音频输入输出与身份采点描述符 |
+| `Modules / TurnBoundary` | `Modules/TurnBoundary/`：`SpeechBoundaryIngress` | 直接订阅 `IVoiceActivityDetectService`（`VadSpeechEventArgs` 携带 `AudioSegment` 坐标）的零拷贝语音边界入口 |
+| `Modules / Recognition` | `Modules/Recognition/`：`RecognitionPipeline`、`RecognitionSession`（无锁 `Channel<QueuedSegment>` + `AudioTrackReader.TryReadExact` 按段读轨 + 单写者热缓存快照 + `_previewLock` + 统一终态机）、`AsrTextNormalizer` | 直接消费 `IStreamASRService` 的流式识别引擎 |
 | `Modules / Response` | `Modules/Response/`：`ResponseCoordinator`、`ConversationResponseAdapter`（单类型单文件）、`ConversationBackgroundBridge` | 前台/后台会话流消费与播放编排 |
 | `Modules / Playback` | `Modules/Playback/`：`SpeechPlaybackCoordinator`、`BoundedPlaybackQueue`、`TtsPlaybackPump`、`PrerollGate`、`BoundedPlaybackWriter`、`PlaybackDrainWaiter`、`PlaybackStartupGuard`、`SentenceSplitter`、`TtsTextSanitizer` | 纯叶播放引擎：直接消费 `IStreamTTSService`，自持单 `AudioResampleService`，支持 owner-scoped 停播与压低增益 |
 | `Modules / Wakeup` | `Modules/Wakeup/`：`WakeupSessionGate`、`WakeupDetectorAdapter`（独立门控标志无跨锁嵌套）、`WakeupPreRollTimeline`、`WakeupSpeakerAuthorization`、`WakeupModeState` | 唤醒门控、预滚切片与唤醒声纹授权 |
@@ -291,7 +293,7 @@ Module observation / async completion
 ```text
 Composition ──▶ Runtime ──▶ TurnStateMachine (pure)
      │            │
-     │            ├──▶ Modules (leaf capabilities) ──▶ Shared (CaptureTimelineReservoir / ITurnStateView)
+     │            ├──▶ Modules (leaf capabilities) ──▶ Shared (AudioTrack / AudioBuffer / ITurnStateView)
      │            └──▶ Diagnostics
      └──▶ Modules / Providers
 
@@ -335,25 +337,26 @@ Conversation.Mcp ──▶ Conversation.Abstractions + ModelContextProtocol.*
 
 ### 9.1 `ControlMailbox`（双通道有界控制邮箱）
 
-控制入口采用**双物理通道 + 单专用非音频消费线程（`voicebox-assistant-control-loop`）**：
+控制入口采用**双逻辑通道 + 单同步门锁 `_gate` + 单专用非音频消费线程（`voicebox-assistant-control-loop`）**：
 
-- **Critical 通道（音频回调专用）**：无锁、0-allocation 的有界 `BoundedMpscQueue<ControlMessage>`（独立容量 **8**）。音频线程调用 `TryEnqueueCritical` 零 monitor 竞争、零堆分配；若已触发 Stop barrier 或已终止直接返回 `false`；若队满原子记录 `VBX-CTRL-001` terminal fault 并唤醒消费者，严禁静默丢弃。
-- **Normal + Lifecycle 通道（非实时异步完成与生命周期屏障）**：独立有界 `BoundedMpscQueue<NormalEnvelope>`（总容量 **32**，通过独立配额信号量严格隔离为 **24 完成槽 + 8 生命周期保留槽**）。`NormalEnvelope` 可携带 `TaskCompletionSource<ControlVerdict>` 完成回执（`Accepted / StateChanged / PublicationSequence`），支撑 EO-08 等确定性等待；若异步生产者拿到配额后发现已过 barrier，立即归还配额并返回 `ControlVerdict.Rejected`（不升级为致命故障）。
-- **单通道严格 FIFO，零跨通道重排开销**：音频侧与线程池异步完成本身属于显式无序对（UO-01），因此不再使用跨通道全局 `IngressSequence` + `SortedDictionary` + 40ms gap 看门狗；单通道内由 `BoundedMpscQueue` 原生保证严格 FIFO。
-- **Stop / Dispose Barrier**：在 Normal 通道写入 `Barrier` 哨兵并原子置位 `_barrierLatched`；消费者消费到哨兵时先排空 Critical 通道中所有 pre-barrier 条目再完成 barrier 回执，随后停机。
-- **Terminal Fault 收敛（EO-16）**：原子闩锁 `_terminalFault` 并唤醒消费者；消费者在每次当前决策完整提交后的循环顶部检查并收敛故障，确保 `Faulted ≺ StateChanged(→Stopped)`。
-- **单消费者无丢唤醒**：通过原子通知标志 `_wakeupSignaled` + 全内存屏障 + 二次空检配合单 waiter `SemaphoreSlim(0, 1)`，确保零丢唤醒且避免每次入队都进内核。
+- **Critical 通道（音频回调专用）**：稳态 0-allocation 的有界 `Queue<CriticalItem>`（独立容量 **`CriticalCapacity = 64`**，由极短叶级 `_gate` 保护）。若已触发 Stop barrier 或已终止直接返回 `false`；若队满记录 `VBX-CTRL-001` terminal fault 并唤醒消费者，严禁静默丢弃。
+- **Normal + Lifecycle 通道（非实时异步完成与生命周期屏障）**：有界 `Queue<NormalItem>`，通过独立配额信号量 `SemaphoreSlim` 严格限定为 **`CompletionCapacity = 24` 完成槽** 并为生命周期屏障预留独立槽位。`NormalItem` 携带 `TaskCompletionSource<ControlVerdict>` 完成回执（`Accepted / StateChanged / PublicationSequence`），支撑 EO-08 等确定性等待；若异步生产者拿到配额后发现已过 barrier，立即归还配额并返回 `ControlVerdict.Rejected`（不升级为致命故障）。
+- **单通道严格 FIFO，零跨通道重排开销**：音频侧与线程池异步完成本身属于显式无序对（UO-01），单通道内原生保证严格 FIFO，且每次消费最多批处理 16 条 Critical 项后穿插 Normal 项，防止异步完成饥饿。
+- **Stop / Dispose Barrier**：在 Normal 通道写入 `Barrier` 哨兵并置位 `_barrierLatched`；消费者消费到哨兵时先排空 Critical 通道中所有 pre-barrier 条目再完成 barrier 回执，随后停机。
+- **Terminal Fault 收敛（EO-16）**：闩锁 `_terminalFault` 并唤醒消费者；消费者在每次当前决策完整提交后的循环顶部检查并收敛故障，确保 `Faulted ≺ StateChanged(→Stopped)`。
 - **Benchmark 观测**：`ControlMailbox` 原生维护原子 `_pendingInterruptionAdmissions` 计数，实现 `IInterruptionAdmissionProgressView`。
 
 实时性能预算（160 / 256 / 320 samples 回调）：
 
-1. 音频生产者入队路径严格 0 allocation、零 monitor 锁；
+1. 音频生产者入队路径稳态 0 allocation、仅持极短内存叶锁；
 2. `enqueue accepted → control dispatch` 的 p99 ≤ 1 个对应 capture callback period，最大值 ≤ 2 个 period；
 3. `capacity-1`、`capacity`、`capacity+1`、Stop barrier 与 fatal 并发到达均有确定性回归测试。
 
 ### 9.2 锁顺序（4 级无环锁序）
 
 实时数据面严禁获取生命周期锁；任何路径获取多把锁时必须严格从外到内，严禁反向嵌套；严禁持锁调用 `await`、用户委托或日志 I/O：
+
+> **无锁共享音频环（不参与锁序）**：`AudioTrack` 采用 **Wait-Free SWMR Seqlock**（单写者递增 `_writeSeq` + 内存屏障 + 读侧序列重试），无锁竞争、不阻塞写者且不嵌套于任何业务锁顺序中。
 
 1. **Level 1 — 生命周期锁**：`AssistantLifecycle._lock`（仅 `StartAsync` / `StopAsync` / `Dispose` / 故障收敛获取）。
 2. **Level 2 — 近端顺序操作门**（三门互斥，互不嵌套）：
@@ -362,7 +365,7 @@ Conversation.Mcp ──▶ Conversation.Abstractions + ModelContextProtocol.*
    - `PlaybackDuckingExecutor._playbackGate`（在释放全部近端状态锁与 `_feedGate` 后获取，随后可进入 Level 3 `SpeechPlaybackCoordinator._gate`）
 3. **Level 3 — 模块私有短锁**（纯内存快速读写，互不交叉）：
    - `NearEndCoordinator._stateLock`：近端复合状态（Timeline / CaptureState / ConfirmationJournal / Ducking / Trigger）的唯一私有状态锁；所有外部端口调用、定时器释放与 CTS 取消均经栈上值类型 intent 移出锁外执行，并在锁外使用 `(StreamEpoch, Generation)` 复核。
-   - `RecognitionPipeline._lock` → `RecognitionSession._previewLock`：会话传输采用池化有界单 `Channel<PooledAudioChunk>` + 原子在途写入 quiescence，音频线程零锁写入；`_previewLock` 仅同步 `OpenPreview` / `TryPublishPreview` / 终态关闭，确保 EO-20 与 EO-21。
+   - `RecognitionPipeline._lock` → `RecognitionSession._previewLock`：会话传输采用有界单 `Channel<QueuedSegment>(256)` + `AudioTrackReader` 无锁按坐标读轨 + 原子在途写入 quiescence，音频线程零锁零分配写入；`_previewLock` 仅同步 `OpenPreview` / `TryPublishPreview` / 终态关闭，确保 EO-20 与 EO-21。
    - `SpeechPlaybackCoordinator._gate`：保护逻辑播报队列、owner 停播屏障与增益设置。
    - `WakeupSessionGate._lock`：与 `WakeupDetectorAdapter._stateLock` 完全解耦（互不嵌套）；detector provider 在独立串行门内且在所有状态锁外调用。
    - `StreamingSpeakerLane`（内部固定锁序 `_lifecycleLock → _ingressLock → _ringLock → _signalLock`）与 `NearEndQualityRing`：音频/质量帧入环为轻量短锁，ONNX 因果推理、区间池化与 AS-Norm 打分全部在锁外由专用单工作线程（`voicebox-speaker-stream-lane`）或调用侧完成，不阻塞双讲音频回调线程。
@@ -445,7 +448,7 @@ Conversation.Mcp ──▶ Conversation.Abstractions + ModelContextProtocol.*
 | Functional Core / Imperative Shell | `TurnStateMachine` + `TurnEngine`；`ProgressiveDecisionPolicy` + `SpeakerVerifier` |
 | Actor / Single-Consumer Mailbox | `ControlMailbox` + `ControlLoop` 串行控制面 |
 | Strategy | `INearEndTriggerStrategy`（Acoustic / Speaker 双模式触发）、`IAssistantAudioFrontend`（Duplex / Split） |
-| Pipeline | AudioFrontend 采集/双讲路由、`TtsPlaybackPump`、池化单 Channel `RecognitionSession` |
+| Pipeline | AudioFrontend 采集/双讲路由、共享 `AudioBuffer`、`TtsPlaybackPump`、零拷贝坐标单 Channel `RecognitionSession` |
 | Observer (FIFO) | `AssistantEventPublisher` 单线程有序事件发布 |
 | Supervisor | `AssistantLifecycle` + `AssistantTaskSupervisor` |
 | Anti-Corruption Layer | `ConversationResponseAdapter`（隔离 `IConversationSession` 协议）；`Conversation.Mcp`（隔离 MCP SDK DTO） |

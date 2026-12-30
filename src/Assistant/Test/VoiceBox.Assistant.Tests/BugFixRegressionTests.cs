@@ -147,7 +147,7 @@ public sealed class BugFixRegressionTests
     {
         var record = new FakeAudioRecordService();
         var play = new FakeAudioPlayService();
-        var vad = new FakeVadService();
+        var vad = new FakeVadService { WriteAudioToPipeline = samples => record.EmitData(samples) };
         var asr = new FakeAsrService();
         var conversation = new ForegroundAndBackgroundConversationSession();
         var tts = new SequentialGatedTtsService();

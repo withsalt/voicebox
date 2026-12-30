@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using VoiceBox.APM.WebRtc;
 using VoiceBox.APM.WebRtc.Models;
 using VoiceBox.Core.Onnx;
+using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.DNRService;
 using VoiceBox.DNR.DeepFilterNet;
 using VoiceBox.DNR.DeepFilterNet.Models;
@@ -117,6 +118,7 @@ namespace VoiceBox.DNR.Benchmark
         private const int FlushSamples = 480; // 排空 cleanedFifo 内滞后的真实尾部
 
         private readonly WebRtcApmService _apm;
+        private long _streamEpoch;
         public override string Label { get; }
         public override int FrameSize => BlockSamples;
 
@@ -128,27 +130,35 @@ namespace VoiceBox.DNR.Benchmark
 
         public override float[] Run(float[] input, List<double>? perFrameMs)
         {
-            var outBuf = new List<float>(input.Length + FlushSamples);
+            _apm.Reset();
+            var outBuf = new List<float>(checked(input.Length + FlushSamples));
             var work = new float[BlockSamples];
             var zero = new float[BlockSamples];
 
-            int pos = 0;
+            long epoch = ++_streamEpoch;
+            long seq = 0;
+            long pos = 0;
             var sw = new Stopwatch();
             while (pos < input.Length)
             {
-                int len = Math.Min(BlockSamples, input.Length - pos);
+                int len = (int)Math.Min(BlockSamples, input.Length - pos);
                 Array.Copy(input, pos, work, 0, len);
+                long frameSeq = ++seq;
+                long end = checked(pos + len);
+                var range = new CaptureRange(epoch, frameSeq, frameSeq, pos, end, 0);
                 sw.Restart();
-                _apm.Process(work.AsSpan(0, len), zero.AsSpan(0, len), 1, SampleRate);
+                _apm.Process(work.AsSpan(0, len), zero.AsSpan(0, len), 1, SampleRate, in range);
                 sw.Stop();
                 perFrameMs?.Add(sw.Elapsed.TotalMilliseconds);
                 for (int i = 0; i < len; i++) outBuf.Add(work[i]);
-                pos += len;
+                pos = end;
             }
 
             var flush = new float[FlushSamples];
             var flushRender = new float[FlushSamples];
-            _apm.Process(flush.AsSpan(), flushRender.AsSpan(), 1, SampleRate);
+            long flushSeq = ++seq;
+            var flushRange = new CaptureRange(epoch, flushSeq, flushSeq, pos, checked(pos + FlushSamples), 0);
+            _apm.Process(flush.AsSpan(), flushRender.AsSpan(), 1, SampleRate, in flushRange);
             outBuf.AddRange(flush);
 
             return outBuf.ToArray();

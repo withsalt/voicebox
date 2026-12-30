@@ -19,6 +19,7 @@ using VoiceBox.Assistant.Modules.Playback.Controllers;
 using VoiceBox.Assistant.Modules.Playback.Models;
 using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
+using VoiceBox.Assistant.Realtime.Buffering;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -28,6 +29,7 @@ using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Assistant.Tests.Fakes;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using Xunit;
 
@@ -110,11 +112,16 @@ public sealed class NearEndCoordinatorConcurrencyTests
         using var frontend = new SplitAssistantAudioFrontend(record, play);
         var audioFormat = new AssistantAudioFormat(frontend.Input, 16000, 1);
         var stateStore = new TurnStateStore();
-        var candidates = new SpeechCandidateOwner(new BargeInDetector(100, 0.01f, 16000, 1), new BargeInConfirmationSettings(100, 0.01f), null, stateStore);
+        var track = new AudioTrack(16000 * 35);
+        var candidates = new SpeechCandidateOwner(
+            new BargeInDetector(track, 100, 0.01f, 16000, 1),
+            new BargeInConfirmationSettings(100, 0.01f),
+            null,
+            stateStore);
         var conversation = new ActiveNearEndConversationView(stateStore, candidates);
         using var mailbox = new ControlMailbox();
         using var lifecycle = new AssistantLifecycle();
-        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance);
+        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, track, NullLogger.Instance);
         using var playback = new SpeechPlaybackCoordinator(
             new FakeTtsService(),
             frontend.Output,
@@ -129,6 +136,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         var bargeInTuning = new BargeInTuning { ActiveNearEndCooldownMs = 300 };
         NearEndCoordinator coordinator = NearEndCoordinator.Create(
             bargeInOptions,
+            track,
             conversation,
             detector,
             audioFormat,
@@ -142,29 +150,35 @@ public sealed class NearEndCoordinatorConcurrencyTests
 
         // 1. Ingest continuous epoch-1 frame and open an endpoint VAD candidate.
         float[] chunk1 = [0.11f, 0.22f, 0.33f, 0.44f];
-        var frame1 = new ProcessedCaptureFrame(new CaptureRange(StreamEpoch: 1, 1, 1, 0, 4, fakeClock.GetTimestamp()), 16000, 1, chunk1, 0, HasDiscontinuity: false);
-        MainAudioObservation obs1 = coordinator.ObserveRecognitionAudio(in frame1);
-        coordinator.ObserveEndpointSpeechStarted();
+        var seg1 = new AudioSegment(1, 0, 4);
+        AudioWriteResult w1 = track.Write(chunk1, in seg1);
+        MainAudioObservation obs1 = coordinator.ObserveRecognitionAudio(in seg1, w1.TimelineGeneration, hasDiscontinuity: false);
+        coordinator.ObserveEndpointSpeechStarted(seg1);
         Assert.True(coordinator.GetProcessingState().HasPendingCandidate);
-        Assert.True(coordinator.TryLocate(chunk1, out long locatedEpoch, out long start, out long end));
-        Assert.Equal(1, locatedEpoch);
-        Assert.Equal(0, start);
-        Assert.Equal(4, end);
 
         // 2. Discontinuity + StreamEpoch change (1 -> 2) must advance Generation and clear endpoint candidate.
         float[] chunk2 = [0.55f, 0.66f, 0.77f, 0.88f];
-        var frame2 = new ProcessedCaptureFrame(new CaptureRange(StreamEpoch: 2, 2, 2, 0, 4, fakeClock.GetTimestamp()), 16000, 1, chunk2, 0, HasDiscontinuity: true);
-        MainAudioObservation obs2 = coordinator.ObserveRecognitionAudio(in frame2);
+        var seg2 = new AudioSegment(2, 0, 4);
+        AudioWriteResult w2 = track.Write(chunk2, in seg2, hasDiscontinuity: true);
+        MainAudioObservation obs2 = coordinator.ObserveRecognitionAudio(in seg2, w2.TimelineGeneration, hasDiscontinuity: true);
 
         Assert.True(obs2.HasDiscontinuity);
         Assert.Equal(2, obs2.StreamEpoch);
         Assert.True(obs2.Generation > obs1.Generation);
         Assert.False(coordinator.GetProcessingState().HasPendingCandidate);
-        Assert.False(coordinator.TryLocate(chunk1, out _, out _, out _));
-        Assert.True(coordinator.TryLocate(chunk2, out long epoch2, out long start2, out long end2));
-        Assert.Equal(2, epoch2);
-        Assert.Equal(0, start2);
-        Assert.Equal(4, end2);
+
+        // Verify AudioTrack bounds shifted cleanly to epoch 2 and old epoch 1 audio is no longer readable.
+        AudioTrackBounds bounds = track.GetBounds();
+        Assert.Equal(2, bounds.StreamEpoch);
+        Assert.Equal(0, bounds.RetainedStartSample);
+        Assert.Equal(4, bounds.EndSampleExclusive);
+        float[] readBuf = new float[4];
+        Assert.False(track.TryReadRange(in seg1, 0, readBuf, out _, out AudioReadStatus oldStatus));
+        Assert.Equal(AudioReadStatus.EpochChanged, oldStatus);
+        Assert.True(track.TryReadRange(in seg2, 0, readBuf, out int readNew, out AudioReadStatus newStatus));
+        Assert.Equal(AudioReadStatus.Ok, newStatus);
+        Assert.Equal(4, readNew);
+        Assert.Equal(chunk2, readBuf);
 
         // 3. Bug #9a verification: cooldown strictly obeys fakeClock without wall-clock sleep.
         Assert.False(coordinator.IsInCooldown());
@@ -189,7 +203,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         capture.RebaseDirectFeedOnDiscontinuity(streamEpoch: 2, endSample: 320);
         Assert.Equal(320, capture.DirectFeedNextSample);
 
-        var nextObs = new MainAudioObservation(Generation: 2, StreamEpoch: 2, StartSample: 320, EndSample: 640, HasDiscontinuity: false);
+        var nextObs = new MainAudioObservation(Generation: 2, TrackGeneration: 2, StreamEpoch: 2, StartSample: 320, EndSample: 640, HasDiscontinuity: false);
         Modules.BargeIn.State.NearEndCaptureState.FeedDecision decision = capture.ReserveFeed(in nextObs, currentGeneration: 2, currentStreamEpoch: 2);
         Assert.True(decision.Handled);
         Assert.True(decision.Reservation.IsValid);
@@ -214,7 +228,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
 
         // Epoch 2 starts from sample 0, which is strictly below Epoch 1's _nextSample (48000).
         // ReserveFeed must still detect stream-epoch-changed and force finalization rather than returning early.
-        var epoch2Obs = new MainAudioObservation(Generation: 2, StreamEpoch: 2, StartSample: 0, EndSample: 320, HasDiscontinuity: false);
+        var epoch2Obs = new MainAudioObservation(Generation: 2, TrackGeneration: 2, StreamEpoch: 2, StartSample: 0, EndSample: 320, HasDiscontinuity: false);
         Modules.BargeIn.State.NearEndCaptureState.FeedDecision decision = capture.ReserveFeed(in epoch2Obs, currentGeneration: 2, currentStreamEpoch: 2);
 
         Assert.True(decision.Handled);
@@ -237,7 +251,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         Assert.False(capture.TryClaimEndFinalization(out _, out _));
 
         // When Epoch 2 main audio arrives, ReserveFeed rebases watermark to Epoch 2 and feeds [0, 640).
-        var obs = new MainAudioObservation(Generation: 2, StreamEpoch: 2, StartSample: 0, EndSample: 640, HasDiscontinuity: false);
+        var obs = new MainAudioObservation(Generation: 2, TrackGeneration: 2, StreamEpoch: 2, StartSample: 0, EndSample: 640, HasDiscontinuity: false);
         Modules.BargeIn.State.NearEndCaptureState.FeedDecision decision = capture.ReserveFeed(in obs, currentGeneration: 2, currentStreamEpoch: 2);
         Assert.True(decision.Handled);
         Assert.True(decision.Reservation.IsValid);
@@ -269,7 +283,8 @@ public sealed class NearEndCoordinatorConcurrencyTests
             OwnerTurnId: 1,
             CapturePlan: plan,
             Selection: ActiveNearEndPreRollSelection.Empty("main-vad-timeline"),
-            InitialAudio: [],
+            InitialSegment: AudioSegment.Empty,
+            InitialTrackGeneration: 0,
             Decision: default,
             EndpointVadCandidate: true,
             IdentityRequired: false,
@@ -300,8 +315,11 @@ public sealed class NearEndCoordinatorConcurrencyTests
             audioFormat,
             identityRequired: false,
             tuning: cappedTuning);
-        var timeline = new Modules.BargeIn.State.NearEndTimeline(cappedRuntime.ReservoirSamples);
-        timeline.Add(new float[16000], new CaptureRange(1, 1, 1, 0, 16000, 1), hasDiscontinuity: false);
+        var track = new AudioTrack(cappedRuntime.ReservoirSamples);
+        var timeline = new Modules.BargeIn.State.NearEndTimeline(track);
+        var seg0 = new AudioSegment(1, 0, 16000);
+        AudioWriteResult w0 = track.Write(new float[16000], in seg0);
+        timeline.Observe(in seg0, w0.TimelineGeneration, hasDiscontinuity: false);
 
         var decision = new BargeInDecision(
             BargeInAction.Interrupt,
@@ -332,12 +350,13 @@ public sealed class NearEndCoordinatorConcurrencyTests
         Assert.True(NearEndCaptureState.TryBuildPlan(in decision, timeline, 0, -1, cappedRuntime, audioFormat, out NearEndCapturePlan dtdPlan));
         Assert.Equal("main-timeline", dtdPlan.Source);
         Assert.Equal(14400, dtdPlan.StartSample);
-        bool dtdSnapped = NearEndCaptureState.TrySnapshotPlan(
+        bool dtdSnapped = NearEndCaptureState.TryResolvePlanSegment(
             in dtdPlan,
             in decision,
             timeline,
             cappedRuntime.TimelineAlignedAudioLimitSamples,
             out ActiveNearEndPreRollSelection dtdSelection,
+            out _,
             out _);
         Assert.True(dtdSnapped);
         Assert.Equal(1600, dtdSelection.Samples);
@@ -354,12 +373,13 @@ public sealed class NearEndCoordinatorConcurrencyTests
         Assert.True(candidateBuilt);
         Assert.Equal("main-candidate", candidatePlan.Source);
         Assert.Equal(14400, candidatePlan.StartSample);
-        bool candidateSnapped = NearEndCaptureState.TrySnapshotPlan(
+        bool candidateSnapped = NearEndCaptureState.TryResolvePlanSegment(
             in candidatePlan,
             in decision,
             timeline,
             cappedRuntime.TimelineAlignedAudioLimitSamples,
             out ActiveNearEndPreRollSelection candidateSelection,
+            out _,
             out _);
         Assert.True(candidateSnapped);
         Assert.Equal(1600, candidateSelection.Samples);
@@ -370,24 +390,28 @@ public sealed class NearEndCoordinatorConcurrencyTests
         Assert.True(NearEndCaptureState.TryBuildPlan(in decision, timeline, 0, -1, cappedRuntime, audioFormat, out NearEndCapturePlan vadPlan));
         Assert.Equal("main-vad-timeline", vadPlan.Source);
         Assert.Equal(14400, vadPlan.StartSample);
-        bool vadSnapped = NearEndCaptureState.TrySnapshotPlan(
+        bool vadSnapped = NearEndCaptureState.TryResolvePlanSegment(
             in vadPlan,
             in decision,
             timeline,
             cappedRuntime.TimelineAlignedAudioLimitSamples,
             out ActiveNearEndPreRollSelection vadSelection,
+            out _,
             out _);
         Assert.True(vadSnapped);
         Assert.Equal(1600, vadSelection.Samples);
 
         // 4. Post-confirmation live audio [16000, 19200) (200 ms) must NOT be truncated in immediate snapshot or delayed activation!
-        timeline.Add(new float[3200], new CaptureRange(1, 2, 2, 16000, 19200, 2), hasDiscontinuity: false);
-        bool postConfirmSnapped = NearEndCaptureState.TrySnapshotPlan(
+        var segPost = new AudioSegment(1, 16000, 19200);
+        AudioWriteResult wPost = track.Write(new float[3200], in segPost);
+        timeline.Observe(in segPost, wPost.TimelineGeneration, hasDiscontinuity: false);
+        bool postConfirmSnapped = NearEndCaptureState.TryResolvePlanSegment(
             in vadPlan,
             in decision,
             timeline,
             cappedRuntime.TimelineAlignedAudioLimitSamples,
             out ActiveNearEndPreRollSelection postConfirmSnap,
+            out _,
             out _);
         Assert.True(postConfirmSnapped);
         Assert.Equal(14400, postConfirmSnap.SelectedStartSample);
@@ -406,7 +430,8 @@ public sealed class NearEndCoordinatorConcurrencyTests
             OwnerTurnId: 1,
             CapturePlan: pendingPlan,
             Selection: NearEndCaptureState.CreatePendingSelection(in pendingPlan, in decision),
-            InitialAudio: [],
+            InitialSegment: AudioSegment.Empty,
+            InitialTrackGeneration: 0,
             Decision: decision,
             EndpointVadCandidate: false,
             IdentityRequired: false,
@@ -415,6 +440,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         NearEndCaptureState.CommitIntent commitIntent = NearEndCaptureState.PlanCommit(
             in pendingLease,
             committedStreamEpoch: 1,
+            committedTrackGeneration: timeline.TrackGeneration,
             timelineGeneration: timeline.Generation,
             timelineEndSample: 19200,
             locatedVadStart: (timeline.Generation, 3200),
@@ -494,6 +520,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         NearEndCaptureState.CommitIntent clampedNoVadCommit = NearEndCaptureState.PlanCommit(
             in unclampedLease,
             committedStreamEpoch: 1,
+            committedTrackGeneration: timeline.TrackGeneration,
             timelineGeneration: timeline.Generation,
             timelineEndSample: 19200,
             locatedVadStart: null,
@@ -579,8 +606,11 @@ public sealed class NearEndCoordinatorConcurrencyTests
             FirstAcceptedStartSample = 10240,
         };
 
-        var timeline = new Modules.BargeIn.State.NearEndTimeline(explicitZero.ReservoirSamples);
-        timeline.Add(new float[16000], new CaptureRange(1, 1, 1, 0, 16000, 1), hasDiscontinuity: false);
+        var track = new AudioTrack(explicitZero.ReservoirSamples);
+        var timeline = new Modules.BargeIn.State.NearEndTimeline(track);
+        var tSeg = new AudioSegment(1, 0, 16000);
+        AudioWriteResult tw = track.Write(new float[16000], in tSeg);
+        timeline.Observe(in tSeg, tw.TimelineGeneration, hasDiscontinuity: false);
         timeline.BeginCandidate();
         timeline.ExtendCandidate(streamEpoch: 1, startSample: 3200, endSample: 16000);
 
@@ -601,8 +631,11 @@ public sealed class NearEndCoordinatorConcurrencyTests
             audioFormat,
             identityRequired: false,
             tuning: fullyUnlimitedTuning);
-        var longTimeline = new NearEndTimeline(fullyUnlimited.ReservoirSamples);
-        longTimeline.Add(new float[24000], new CaptureRange(1, 1, 1, 0, 24000, 1), hasDiscontinuity: false);
+        var longTrack = new AudioTrack(fullyUnlimited.ReservoirSamples);
+        var longTimeline = new NearEndTimeline(longTrack);
+        var longSeg = new AudioSegment(1, 0, 24000);
+        AudioWriteResult lw = longTrack.Write(new float[24000], in longSeg);
+        longTimeline.Observe(in longSeg, lw.TimelineGeneration, hasDiscontinuity: false);
         longTimeline.BeginCandidate();
         longTimeline.ExtendCandidate(streamEpoch: 1, startSample: 0, endSample: 24000);
         var longDecision = decision with
@@ -677,7 +710,12 @@ public sealed class NearEndCoordinatorConcurrencyTests
         using var frontend = new SplitAssistantAudioFrontend(record, play);
         var audioFormat = new AssistantAudioFormat(frontend.Input, 16000, 1);
         var stateStore = new TurnStateStore();
-        var candidates = new SpeechCandidateOwner(new BargeInDetector(100, 0.01f, 16000, 1), new BargeInConfirmationSettings(100, 0.01f), null, stateStore);
+        var track = new AudioTrack(16000 * 35);
+        var candidates = new SpeechCandidateOwner(
+            new BargeInDetector(track, 100, 0.01f, 16000, 1),
+            new BargeInConfirmationSettings(100, 0.01f),
+            null,
+            stateStore);
         var conversation = new ActiveNearEndConversationView(stateStore, candidates);
         using var mailbox = new ControlMailbox();
         var messages = new ConcurrentQueue<ControlMessage>();
@@ -687,7 +725,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         mailbox.EnsureStarted();
 
         using var lifecycle = new AssistantLifecycle();
-        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance);
+        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, track, NullLogger.Instance);
         using var playback = new SpeechPlaybackCoordinator(
             new FakeTtsService(),
             frontend.Output,
@@ -705,6 +743,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         };
         NearEndCoordinator coordinator = NearEndCoordinator.Create(
             bargeInOptions,
+            track,
             conversation,
             detector,
             audioFormat,
@@ -723,16 +762,11 @@ public sealed class NearEndCoordinatorConcurrencyTests
             TurnId = 1,
         });
         float[] voiced = Enumerable.Repeat(0.2f, hop).ToArray();
-        var f0 = new ProcessedCaptureFrame(
-            new CaptureRange(StreamEpoch: 2, 1, 1, 0, hop, fakeClock.GetTimestamp()),
-            16000,
-            1,
-            voiced,
-            0,
-            HasDiscontinuity: false);
-        _ = coordinator.ObserveRecognitionAudio(in f0);
-        coordinator.ObserveEndpointSpeechStarted();
-        coordinator.ObserveEndpointSpeechAudio(voiced);
+        var seg0 = new AudioSegment(2, 0, hop);
+        AudioWriteResult w0 = track.Write(voiced, in seg0);
+        _ = coordinator.ObserveRecognitionAudio(in seg0, w0.TimelineGeneration, hasDiscontinuity: false);
+        coordinator.ObserveEndpointSpeechStarted(seg0);
+        coordinator.ObserveEndpointSpeechSegment(in seg0);
 
         var confirmDecision = new BargeInDecision(
             BargeInAction.Interrupt,
@@ -788,15 +822,10 @@ public sealed class NearEndCoordinatorConcurrencyTests
                 acousticPathChangeGuardActive: false,
                 out _,
                 out _);
-            var processed = new ProcessedCaptureFrame(
-                new CaptureRange(2, i + 1, i + 1, start, start + hop, fakeClock.GetTimestamp()),
-                16000,
-                1,
-                silence,
-                0,
-                HasDiscontinuity: false);
-            MainAudioObservation obs = coordinator.ObserveRecognitionAudio(in processed);
-            coordinator.FeedFromRecognitionAudio(silence, obs);
+            var seg = new AudioSegment(2, start, start + hop);
+            AudioWriteResult written = track.Write(silence, in seg);
+            MainAudioObservation obs = coordinator.ObserveRecognitionAudio(in seg, written.TimelineGeneration, hasDiscontinuity: false);
+            coordinator.AdvanceFromRecognitionAudio(obs);
         }
         Assert.True(coordinator.HasActiveCapture);
         Assert.False(nearEndEnded.Task.IsCompleted);
@@ -804,15 +833,10 @@ public sealed class NearEndCoordinatorConcurrencyTests
         // 3. Same-epoch capture discontinuity (e.g. capture queue drop -> VAD.Reset without OnSpeechEnded):
         //    must clear CaptureObserved so subsequent silent duplex frames finalize cleanly instead of deadlocking in Listening.
         long discStart = 12 * hop;
-        var discFrame = new ProcessedCaptureFrame(
-            new CaptureRange(2, 13, 13, discStart, discStart + hop, fakeClock.GetTimestamp()),
-            16000,
-            1,
-            silence,
-            0,
-            HasDiscontinuity: true);
-        MainAudioObservation discObs = coordinator.ObserveRecognitionAudio(in discFrame);
-        coordinator.FeedFromRecognitionAudio(silence, discObs);
+        var discSeg = new AudioSegment(2, discStart, discStart + hop);
+        AudioWriteResult wDisc = track.Write(silence, in discSeg, hasDiscontinuity: true);
+        MainAudioObservation discObs = coordinator.ObserveRecognitionAudio(in discSeg, wDisc.TimelineGeneration, hasDiscontinuity: true);
+        coordinator.AdvanceFromRecognitionAudio(discObs);
 
         for (int i = 13; i <= 25 && !nearEndEnded.Task.IsCompleted; i++)
         {
@@ -825,15 +849,10 @@ public sealed class NearEndCoordinatorConcurrencyTests
                 acousticPathChangeGuardActive: false,
                 out _,
                 out _);
-            var processed = new ProcessedCaptureFrame(
-                new CaptureRange(2, i + 1, i + 1, start, start + hop, fakeClock.GetTimestamp()),
-                16000,
-                1,
-                silence,
-                0,
-                HasDiscontinuity: false);
-            MainAudioObservation obs = coordinator.ObserveRecognitionAudio(in processed);
-            coordinator.FeedFromRecognitionAudio(silence, obs);
+            var seg = new AudioSegment(2, start, start + hop);
+            AudioWriteResult written = track.Write(silence, in seg);
+            MainAudioObservation obs = coordinator.ObserveRecognitionAudio(in seg, written.TimelineGeneration, hasDiscontinuity: false);
+            coordinator.AdvanceFromRecognitionAudio(obs);
         }
 
         long endedTurnId = await nearEndEnded.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -853,7 +872,12 @@ public sealed class NearEndCoordinatorConcurrencyTests
         using var frontend = new SplitAssistantAudioFrontend(record, play);
         var audioFormat = new AssistantAudioFormat(frontend.Input, 16000, 1);
         var stateStore = new TurnStateStore();
-        var candidates = new SpeechCandidateOwner(new BargeInDetector(100, 0.01f, 16000, 1), new BargeInConfirmationSettings(100, 0.01f), null, stateStore);
+        var audioBuffer = new AudioBuffer(16000 * 35);
+        var candidates = new SpeechCandidateOwner(
+            new BargeInDetector(audioBuffer.Processed, 100, 0.01f, 16000, 1),
+            new BargeInConfirmationSettings(100, 0.01f),
+            null,
+            stateStore);
         var conversation = new ActiveNearEndConversationView(stateStore, candidates);
         using var mailbox = new ControlMailbox();
         var messages = new ConcurrentQueue<ControlMessage>();
@@ -863,7 +887,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         mailbox.EnsureStarted();
 
         using var lifecycle = new AssistantLifecycle();
-        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance);
+        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, audioBuffer.Processed, NullLogger.Instance);
         using var playback = new SpeechPlaybackCoordinator(
             new FakeTtsService(),
             frontend.Output,
@@ -881,6 +905,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         };
         NearEndCoordinator coordinator = NearEndCoordinator.Create(
             bargeInOptions,
+            audioBuffer.Processed,
             conversation,
             detector,
             audioFormat,
@@ -900,16 +925,11 @@ public sealed class NearEndCoordinatorConcurrencyTests
             TurnId = 1,
         });
         float[] voiced = Enumerable.Repeat(0.2f, hop).ToArray();
-        var f0 = new ProcessedCaptureFrame(
-            new CaptureRange(StreamEpoch: 2, 1, 1, 0, hop, fakeClock.GetTimestamp()),
-            16000,
-            1,
-            voiced,
-            0,
-            HasDiscontinuity: false);
-        _ = coordinator.ObserveRecognitionAudio(in f0);
-        coordinator.ObserveEndpointSpeechStarted();
-        coordinator.ObserveEndpointSpeechAudio(voiced);
+        var seg0 = new AudioSegment(2, 0, hop);
+        AudioWriteResult w0 = audioBuffer.Processed.Write(voiced, in seg0);
+        _ = coordinator.ObserveRecognitionAudio(in seg0, w0.TimelineGeneration, hasDiscontinuity: false);
+        coordinator.ObserveEndpointSpeechStarted(seg0);
+        coordinator.ObserveEndpointSpeechSegment(in seg0);
 
         var decision = new BargeInDecision(
             BargeInAction.Interrupt,
@@ -942,9 +962,10 @@ public sealed class NearEndCoordinatorConcurrencyTests
         var gate = new InputGate();
         gate.Open();
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
-        var speakerGate = new VadSpeakerGate(null, mailbox, tasks, lifecycle, coordinator, NullLogger.Instance);
+        var speakerGate = new VadSpeakerGate(null, mailbox, tasks, lifecycle, NullLogger.Instance);
         var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningMinDurationMs: 200, listeningMinRms: 0.02f, coordinator, speakerGate);
         var capturePipeline = new CaptureConversationPipeline(
+            audioBuffer,
             wakeup: null,
             gate,
             vad,
@@ -984,15 +1005,10 @@ public sealed class NearEndCoordinatorConcurrencyTests
                 acousticPathChangeGuardActive: false,
                 out _,
                 out _);
-            var processed = new ProcessedCaptureFrame(
-                new CaptureRange(2, i + 1, i + 1, start, start + hop, fakeClock.GetTimestamp()),
-                16000,
-                1,
-                silence,
-                0,
-                HasDiscontinuity: false);
-            MainAudioObservation obs = coordinator.ObserveRecognitionAudio(in processed);
-            coordinator.FeedFromRecognitionAudio(silence, obs);
+            var seg = new AudioSegment(2, start, start + hop);
+            AudioWriteResult written = audioBuffer.Processed.Write(silence, in seg);
+            MainAudioObservation obs = coordinator.ObserveRecognitionAudio(in seg, written.TimelineGeneration, hasDiscontinuity: false);
+            coordinator.AdvanceFromRecognitionAudio(obs);
         }
 
         Assert.Equal(2, await nearEndEnded.Task.WaitAsync(TimeSpan.FromSeconds(5)));

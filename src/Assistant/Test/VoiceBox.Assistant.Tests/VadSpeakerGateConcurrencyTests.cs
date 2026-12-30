@@ -15,10 +15,10 @@ using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.Speaker.Profiles;
-using VoiceBox.Assistant.Modules.TurnBoundary.Contracts;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Controllers;
+using VoiceBox.Assistant.Realtime.Buffering;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Engine;
 using VoiceBox.Assistant.Runtime.Control.State;
@@ -29,6 +29,7 @@ using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.SpeakerService;
 using VoiceBox.Core.Services.SpeakerService.Models;
@@ -48,9 +49,8 @@ public sealed class VadSpeakerGateConcurrencyTests
         using CancellationTokenSource runCts = lifecycle.BeginStandaloneRunForTest();
 
         using var verifier = new StubSpeakerVerifier(SpeakerVerificationStatus.Pending);
-        var locator = new FixedTimelineLocator();
-        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
-        float[] chunk = new float[1600];
+        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, NullLogger.Instance);
+        long cursor = 0;
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         Task worker1 = Task.Run(() =>
@@ -58,7 +58,9 @@ public sealed class VadSpeakerGateConcurrencyTests
             for (int i = 0; i < 250 && !cts.IsCancellationRequested; i++)
             {
                 gate.BeginCandidate(i % 2 == 0 ? SpeakerVerificationPurpose.BargeInCommand : SpeakerVerificationPurpose.SingleTalk);
-                _ = gate.Evaluate(chunk);
+                long end = Interlocked.Add(ref cursor, 1600);
+                var seg = new AudioSegment(1, end - 1600, end);
+                _ = gate.Evaluate(in seg);
                 if (i % 50 == 0)
                     gate.CompleteInput(TimeSpan.FromMilliseconds(100));
             }
@@ -94,11 +96,11 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         var waitEntered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var verifier = new StubSpeakerVerifier(SpeakerVerificationStatus.Pending, waitEntered: waitEntered);
-        var locator = new FixedTimelineLocator();
-        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
+        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, NullLogger.Instance);
 
         gate.BeginCandidate(SpeakerVerificationPurpose.BargeInCommand);
-        Assert.Equal(BargeInSpeakerGateStatus.Pending, gate.Evaluate(new float[1600]));
+        var seg = new AudioSegment(1, 0, 1600);
+        Assert.Equal(BargeInSpeakerGateStatus.Pending, gate.Evaluate(in seg));
 
         gate.CompleteInput(TimeSpan.FromMilliseconds(100));
         CancellationToken waitToken = await waitEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -121,18 +123,19 @@ public sealed class VadSpeakerGateConcurrencyTests
         using CancellationTokenSource runCts = lifecycle.BeginStandaloneRunForTest();
 
         using var verifier = new StubSpeakerVerifier(SpeakerVerificationStatus.Pending);
-        var locator = new FixedTimelineLocator();
-        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
+        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, NullLogger.Instance);
 
         gate.BeginCandidate(SpeakerVerificationPurpose.SingleTalk);
-        Assert.Equal(BargeInSpeakerGateStatus.Pending, gate.Evaluate(new float[1600]));
+        var seg1 = new AudioSegment(1, 0, 1600);
+        Assert.Equal(BargeInSpeakerGateStatus.Pending, gate.Evaluate(in seg1));
         Assert.False(verifier.LastEvaluatedQuery.InputComplete);
 
         gate.CompleteInput(TimeSpan.FromMilliseconds(100));
         Assert.True(verifier.LastEvaluatedQuery.InputComplete);
 
         // Trailing Evaluate while CompleteInput wait is active must NOT clobber InputComplete back to false.
-        _ = gate.Evaluate(new float[1600]);
+        var seg2 = new AudioSegment(1, 1600, 3200);
+        _ = gate.Evaluate(in seg2);
         Assert.True(verifier.LastEvaluatedQuery.InputComplete);
 
         gate.Reset();
@@ -146,8 +149,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
         using var verifier = new StubSpeakerVerifier(SpeakerVerificationStatus.Pending);
-        var locator = new FixedTimelineLocator();
-        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
+        var gate = new VadSpeakerGate(verifier, mailbox, tasks, lifecycle, NullLogger.Instance);
 
         long gen1 = gate.BeginCandidate(SpeakerVerificationPurpose.SingleTalk);
         Assert.True(gen1 > 0);
@@ -235,15 +237,15 @@ public sealed class VadSpeakerGateConcurrencyTests
 
             // Utterance 1: non-owner speaks; ASR emits streaming previews while PendingSpeaker.
             float[] speech = CreateSpeechWave(14400);
-            duplex.EmitIdentityAndProcessed(speech);
-            vad.EmitSpeechStarted();
-            vad.EmitSpeaking(speech);
+            AudioSegment nonOwnerSeg = duplex.EmitIdentityAndProcessed(speech);
+            vad.EmitSpeechStarted(nonOwnerSeg);
+            vad.EmitSpeaking(nonOwnerSeg, nonOwnerSeg);
             await nonOwnerPreviewEmitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await Task.Delay(50);
             lock (eventLock)
                 Assert.Empty(previews);
 
-            vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(900));
+            vad.EmitSpeechEnded(nonOwnerSeg, TimeSpan.FromMilliseconds(900));
             await nonOwnerReturnedIdle.Task.WaitAsync(TimeSpan.FromSeconds(5));
             lock (eventLock)
             {
@@ -262,20 +264,22 @@ public sealed class VadSpeakerGateConcurrencyTests
             asr.ResultText = "owner final";
             asr.StreamPreviewEmitted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            duplex.EmitIdentityAndProcessed(speech);
-            vad.EmitSpeechStarted();
-            vad.EmitSpeaking(speech);
+            AudioSegment ownerSeg = duplex.EmitIdentityAndProcessed(speech);
+            vad.EmitSpeechStarted(ownerSeg);
+            vad.EmitSpeaking(ownerSeg, ownerSeg);
             float[] ownerContinuation = CreateSpeechWave(1600);
-            duplex.EmitIdentityAndProcessed(ownerContinuation);
+            AudioSegment ownerRunning = ownerSeg;
             for (int attempt = 0; attempt < 20 && !ownerPreviewReceived.Task.IsCompleted; attempt++)
             {
-                vad.EmitSpeaking(ownerContinuation);
+                AudioSegment contSeg = duplex.EmitIdentityAndProcessed(ownerContinuation);
+                ownerRunning = new AudioSegment(contSeg.StreamEpoch, ownerRunning.StartSample, contSeg.EndSampleExclusive);
+                vad.EmitSpeaking(ownerRunning, contSeg);
                 await Task.WhenAny(ownerPreviewReceived.Task, Task.Delay(25));
             }
             string ownerPreview = await ownerPreviewReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal("owner draft", ownerPreview);
 
-            vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(900));
+            vad.EmitSpeechEnded(ownerRunning, TimeSpan.FromMilliseconds(900));
             string ownerFinal = await ownerFinalReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal("owner final", ownerFinal);
             await ownerTurnDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -348,9 +352,9 @@ public sealed class VadSpeakerGateConcurrencyTests
             try
             {
                 float[] speech = CreateSpeechWave(14400);
-                duplex.EmitIdentityAndProcessed(speech);
-                vad.EmitSpeechStarted();
-                vad.EmitSpeaking(speech);
+                AudioSegment speechSeg = duplex.EmitIdentityAndProcessed(speech);
+                vad.EmitSpeechStarted(speechSeg);
+                vad.EmitSpeaking(speechSeg, speechSeg);
 
                 // Both ASR streaming previews arrive while speaker verification is still PendingSpeaker.
                 await extractEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -362,16 +366,18 @@ public sealed class VadSpeakerGateConcurrencyTests
                 // immediately flush ONLY the latest buffered preview ("草稿二") while still speaking.
                 releaseExtract.TrySetResult(true);
                 float[] continuation = CreateSpeechWave(1600);
-                duplex.EmitIdentityAndProcessed(continuation);
+                AudioSegment runningSeg = speechSeg;
                 for (int attempt = 0; attempt < 20 && !previewPublished.Task.IsCompleted; attempt++)
                 {
-                    vad.EmitSpeaking(continuation);
+                    AudioSegment contSeg = duplex.EmitIdentityAndProcessed(continuation);
+                    runningSeg = new AudioSegment(contSeg.StreamEpoch, runningSeg.StartSample, contSeg.EndSampleExclusive);
+                    vad.EmitSpeaking(runningSeg, contSeg);
                     await Task.WhenAny(previewPublished.Task, Task.Delay(25));
                 }
                 string flushedPreview = await previewPublished.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal("草稿二", flushedPreview);
 
-                vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(900));
+                vad.EmitSpeechEnded(runningSeg, TimeSpan.FromMilliseconds(900));
                 string finalText = await finalPublished.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal("最终文本", finalText);
 
@@ -428,8 +434,22 @@ public sealed class VadSpeakerGateConcurrencyTests
         var journal = new BargeInDecisionJournal(options.ListeningMinDurationMs, options.ListeningMinRms, audioFormat, NullLogger.Instance);
         var conversation = new ConversationResponseAdapter(new FakeConversationSession(), 16000, 1);
         var bargeInDataPlane = new BargeInDataPlaneController(detector: null, mailbox, lifecycle);
-        var candidates = new SpeechCandidateOwner(new BargeInDetector(180, 0.03f, 16000, 1), new BargeInConfirmationSettings(180, 0.03f), null, snapshots);
-        var recognition = new RecognitionPipeline(asr, mailbox, NullLogger.Instance, slots, tasks, events);
+        var audioBuffer = new AudioBuffer(16000 * 35);
+        long trackCursor = 0;
+        AudioSegment WriteChunk(float[] samples)
+        {
+            var seg = new AudioSegment(1, trackCursor, trackCursor + samples.Length);
+            trackCursor += samples.Length;
+            audioBuffer.Processed.Write(samples, in seg);
+            return seg;
+        }
+
+        var candidates = new SpeechCandidateOwner(
+            new BargeInDetector(audioBuffer.Processed, 180, 0.03f, 16000, 1),
+            new BargeInConfirmationSettings(180, 0.03f),
+            null,
+            snapshots);
+        var recognition = new RecognitionPipeline(asr, mailbox, audioBuffer.Processed, NullLogger.Instance, slots, tasks, events);
         var conversationView = new ActiveNearEndConversationView(snapshots, candidates);
         using var playback = new SpeechPlaybackCoordinator(new FakeTtsService(), frontend.Output, startupGuard, NullLogger.Instance, options, 16000, 1);
         using var responses = new ResponseCoordinator(
@@ -449,10 +469,10 @@ public sealed class VadSpeakerGateConcurrencyTests
             echoGuard);
 
         var controllableVerifier = new ControllableSpeakerVerifier();
-        var locator = new FixedTimelineLocator();
-        var speakerGate = new VadSpeakerGate(controllableVerifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
+        var speakerGate = new VadSpeakerGate(controllableVerifier, mailbox, tasks, lifecycle, NullLogger.Instance);
         var speechIngress = new SpeechBoundaryIngress(mailbox, snapshots, options.ListeningMinDurationMs, options.ListeningMinRms, nearEnd: null, speakerGate);
         var capturePipeline = new CaptureConversationPipeline(
+            audioBuffer,
             wakeup: null,
             gate,
             vad,
@@ -468,6 +488,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         var engine = new TurnEngine(new TurnEngineDependencies
         {
             Mailbox = mailbox,
+            AudioBuffer = audioBuffer,
             StateStore = snapshots,
             Slots = slots,
             Lifecycle = lifecycle,
@@ -505,8 +526,9 @@ public sealed class VadSpeakerGateConcurrencyTests
         };
 
         // Start utterance while verifier returns Pending; ASR starts and buffers preview without publishing.
-        speechIngress.OnSpeechStarted(this, EventArgs.Empty);
-        speechIngress.OnSpeaking(this, new VADEventArgs(CreateSpeechWave(1600), VADEventDataType.Chunk));
+        AudioSegment seg1 = WriteChunk(CreateSpeechWave(1600));
+        speechIngress.OnSpeechStarted(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, seg1, seg1, TimeSpan.Zero));
+        speechIngress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, seg1, seg1, TimeSpan.Zero));
         await asr.StreamPreviewEmitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await events.DrainAsync();
         Assert.Empty(previews);
@@ -514,7 +536,9 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         // Next chunk triggers synchronous mid-utterance Mismatch: must immediately cancel ASR (FinishCount == 0), discard preview, and return to Idle.
         controllableVerifier.NextStatus = SpeakerVerificationStatus.Mismatch;
-        speechIngress.OnSpeaking(this, new VADEventArgs(CreateSpeechWave(1600), VADEventDataType.Chunk));
+        AudioSegment seg2 = WriteChunk(CreateSpeechWave(1600));
+        var full12 = new AudioSegment(1, seg1.StartSample, seg2.EndSampleExclusive);
+        speechIngress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, full12, seg2, TimeSpan.Zero));
         await returnedIdle.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await tasks.WaitForCompletionAsync();
         await events.DrainAsync();
@@ -527,8 +551,10 @@ public sealed class VadSpeakerGateConcurrencyTests
         Assert.Equal(AssistantState.Idle, snapshots.ConversationState);
 
         // Trailing chunks + OnSpeechEnded of the same rejected utterance must remain clean no-ops.
-        speechIngress.OnSpeaking(this, new VADEventArgs(CreateSpeechWave(1600), VADEventDataType.Chunk));
-        speechIngress.OnSpeechEnded(this, new VADEventArgs([], VADEventDataType.End, TimeSpan.FromMilliseconds(300)));
+        AudioSegment seg3 = WriteChunk(CreateSpeechWave(1600));
+        AudioSegment full1 = new(1, seg1.StartSample, seg3.EndSampleExclusive);
+        speechIngress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, full1, seg3, TimeSpan.Zero));
+        speechIngress.OnSpeechEnded(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, full1, AudioSegment.Empty, TimeSpan.FromMilliseconds(300)));
         await Task.Delay(50);
         await events.DrainAsync();
 
@@ -553,21 +579,24 @@ public sealed class VadSpeakerGateConcurrencyTests
         events.UserSpoke += (_, e) => authorizedFinal.TrySetResult(e.Text);
 
         controllableVerifier.NextStatus = SpeakerVerificationStatus.Pending;
-        speechIngress.OnSpeechStarted(this, EventArgs.Empty);
-        speechIngress.OnSpeaking(this, new VADEventArgs(CreateSpeechWave(1600), VADEventDataType.Chunk));
+        AudioSegment t2Seg1 = WriteChunk(CreateSpeechWave(1600));
+        speechIngress.OnSpeechStarted(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, t2Seg1, t2Seg1, TimeSpan.Zero));
+        speechIngress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, t2Seg1, t2Seg1, TimeSpan.Zero));
         await asr.StartSessionEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(AssistantState.Listening, snapshots.ConversationState);
 
         // Authorize while ASR is still Opening (IsAcceptedByControl == false), wait deterministically for Authorized commit,
         // then release ASR start so HandleRecognitionStarted opens the preview.
         controllableVerifier.NextStatus = SpeakerVerificationStatus.Match;
-        speechIngress.OnSpeaking(this, new VADEventArgs(CreateSpeechWave(1600), VADEventDataType.Chunk));
+        AudioSegment t2Seg2 = WriteChunk(CreateSpeechWave(1600));
+        AudioSegment t2Full = new(1, t2Seg1.StartSample, t2Seg2.EndSampleExclusive);
+        speechIngress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, t2Full, t2Seg2, TimeSpan.Zero));
         Assert.True(SpinWait.SpinUntil(() => snapshots.Snapshot.Authorization == TurnAuthorizationStatus.Authorized, TimeSpan.FromSeconds(5)));
         asr.StartSessionGate.TrySetResult(true);
 
         string previewText = await authorizedPreview.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("authorized after start", previewText);
-        speechIngress.OnSpeechEnded(this, new VADEventArgs([], VADEventDataType.End, TimeSpan.FromMilliseconds(200)));
+        speechIngress.OnSpeechEnded(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, t2Full, AudioSegment.Empty, TimeSpan.FromMilliseconds(200)));
         string finalText = await authorizedFinal.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("authorized final", finalText);
 
@@ -590,19 +619,22 @@ public sealed class VadSpeakerGateConcurrencyTests
             "late denied preview",
         ];
         controllableVerifier.NextStatus = SpeakerVerificationStatus.Pending;
-        speechIngress.OnSpeechStarted(this, EventArgs.Empty);
-        speechIngress.OnSpeaking(this, new VADEventArgs(CreateSpeechWave(1600), VADEventDataType.Chunk));
+        AudioSegment t3Seg1 = WriteChunk(CreateSpeechWave(1600));
+        speechIngress.OnSpeechStarted(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, t3Seg1, t3Seg1, TimeSpan.Zero));
+        speechIngress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, t3Seg1, t3Seg1, TimeSpan.Zero));
         await asr.StartSessionEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         controllableVerifier.NextStatus = SpeakerVerificationStatus.Mismatch;
-        speechIngress.OnSpeaking(this, new VADEventArgs(CreateSpeechWave(1600), VADEventDataType.Chunk));
+        AudioSegment t3Seg2 = WriteChunk(CreateSpeechWave(1600));
+        AudioSegment t3Full = new(1, t3Seg1.StartSample, t3Seg2.EndSampleExclusive);
+        speechIngress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, t3Full, t3Seg2, TimeSpan.Zero));
         await turn3ReturnedIdle.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Release the blocked StartSessionAsync after denial: late provider session must be torn down/cancelled with zero previews.
         asr.StartSessionGate.TrySetResult(true);
         await tasks.WaitForCompletionAsync();
         await events.DrainAsync();
-        speechIngress.OnSpeechEnded(this, new VADEventArgs([], VADEventDataType.End, TimeSpan.FromMilliseconds(200)));
+        speechIngress.OnSpeechEnded(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, t3Full, AudioSegment.Empty, TimeSpan.FromMilliseconds(200)));
 
         Assert.Equal(cancelCountBeforeTurn3 + 1, asr.CancelCount);
         Assert.Equal(previewCountBeforeTurn3, previews.Count);
@@ -625,13 +657,14 @@ public sealed class VadSpeakerGateConcurrencyTests
         asr.ResultText = "unavailable final";
         asr.StreamPreviewEmitted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         controllableVerifier.NextStatus = SpeakerVerificationStatus.Unavailable;
-        speechIngress.OnSpeechStarted(this, EventArgs.Empty);
-        speechIngress.OnSpeaking(this, new VADEventArgs(CreateSpeechWave(1600), VADEventDataType.Chunk));
+        AudioSegment t4Seg1 = WriteChunk(CreateSpeechWave(1600));
+        speechIngress.OnSpeechStarted(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, t4Seg1, t4Seg1, TimeSpan.Zero));
+        speechIngress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, t4Seg1, t4Seg1, TimeSpan.Zero));
         await asr.StreamPreviewEmitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await events.DrainAsync();
         Assert.Equal(previewCountBeforeTurn3, previews.Count);
 
-        speechIngress.OnSpeechEnded(this, new VADEventArgs([], VADEventDataType.End, TimeSpan.FromMilliseconds(200)));
+        speechIngress.OnSpeechEnded(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, t4Seg1, AudioSegment.Empty, TimeSpan.FromMilliseconds(200)));
         await turn4ReturnedIdle.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await tasks.WaitForCompletionAsync();
         await events.DrainAsync();
@@ -662,14 +695,15 @@ public sealed class VadSpeakerGateConcurrencyTests
         asr.ResultText = "post-end final";
         asr.StreamPreviewEmitted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        speechIngress.OnSpeechStarted(this, EventArgs.Empty);
-        speechIngress.OnSpeaking(this, new VADEventArgs(CreateSpeechWave(1600), VADEventDataType.Chunk));
+        AudioSegment t5Seg1 = WriteChunk(CreateSpeechWave(1600));
+        speechIngress.OnSpeechStarted(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, t5Seg1, t5Seg1, TimeSpan.Zero));
+        speechIngress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, t5Seg1, t5Seg1, TimeSpan.Zero));
         await asr.StreamPreviewEmitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await events.DrainAsync();
         Assert.Equal(previewsBeforeTurn5, previews.Count);
 
         int finishCountBeforeTurn5 = asr.FinishCount;
-        speechIngress.OnSpeechEnded(this, new VADEventArgs([], VADEventDataType.End, TimeSpan.FromMilliseconds(200)));
+        speechIngress.OnSpeechEnded(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, t5Seg1, AudioSegment.Empty, TimeSpan.FromMilliseconds(200)));
         await postEndWaitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(SpinWait.SpinUntil(() => asr.FinishCount > finishCountBeforeTurn5, TimeSpan.FromSeconds(5)));
 
@@ -727,8 +761,13 @@ public sealed class VadSpeakerGateConcurrencyTests
         var journal = new BargeInDecisionJournal(options.ListeningMinDurationMs, options.ListeningMinRms, audioFormat, NullLogger.Instance);
         var conversation = new ConversationResponseAdapter(new FakeConversationSession(), 16000, 1);
         var bargeInDataPlane = new BargeInDataPlaneController(detector: null, mailbox, lifecycle);
-        var candidates = new SpeechCandidateOwner(new BargeInDetector(180, 0.03f, 16000, 1), new BargeInConfirmationSettings(180, 0.03f), null, snapshots);
-        var recognition = new RecognitionPipeline(asr, mailbox, NullLogger.Instance, slots, tasks, events);
+        var audioBuffer = new AudioBuffer(16000 * 35);
+        var candidates = new SpeechCandidateOwner(
+            new BargeInDetector(audioBuffer.Processed, 180, 0.03f, 16000, 1),
+            new BargeInConfirmationSettings(180, 0.03f),
+            null,
+            snapshots);
+        var recognition = new RecognitionPipeline(asr, mailbox, audioBuffer.Processed, NullLogger.Instance, slots, tasks, events);
         var conversationView = new ActiveNearEndConversationView(snapshots, candidates);
         using var playback = new SpeechPlaybackCoordinator(new FakeTtsService(), frontend.Output, startupGuard, NullLogger.Instance, options, 16000, 1);
         using var responses = new ResponseCoordinator(
@@ -748,10 +787,10 @@ public sealed class VadSpeakerGateConcurrencyTests
             echoGuard);
 
         var controllableVerifier = new ControllableSpeakerVerifier();
-        var locator = new FixedTimelineLocator();
-        var speakerGate = new VadSpeakerGate(controllableVerifier, mailbox, tasks, lifecycle, locator, NullLogger.Instance);
+        var speakerGate = new VadSpeakerGate(controllableVerifier, mailbox, tasks, lifecycle, NullLogger.Instance);
         var speechIngress = new SpeechBoundaryIngress(mailbox, snapshots, options.ListeningMinDurationMs, options.ListeningMinRms, nearEnd: null, speakerGate);
         var capturePipeline = new CaptureConversationPipeline(
+            audioBuffer,
             wakeup,
             gate,
             vad,
@@ -767,6 +806,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         var engine = new TurnEngine(new TurnEngineDependencies
         {
             Mailbox = mailbox,
+            AudioBuffer = audioBuffer,
             StateStore = snapshots,
             Slots = slots,
             Lifecycle = lifecycle,
@@ -796,8 +836,11 @@ public sealed class VadSpeakerGateConcurrencyTests
         // Enter active conversation mode via initial wake word (without consuming replay speech).
         wakeup.Start();
         wakeupService.EmitOnNextFeed = true;
+        float[] wakeWave = CreateSpeechWave(1600);
         var wakeRange = new CaptureRange(1, 1, 1, 0, 1600, 1);
-        var wakeFrame = new ProcessedCaptureFrame(wakeRange, 16000, 1, CreateSpeechWave(1600), DelaySamples: 0, HasDiscontinuity: false);
+        var wakeSeg = AudioSegment.From(in wakeRange);
+        audioBuffer.Processed.Write(wakeWave, in wakeSeg);
+        var wakeFrame = new ProcessedCaptureFrame(wakeRange, 16000, 1, wakeWave, DelaySamples: 0, HasDiscontinuity: false);
         _ = wakeup.OnAudio(in wakeFrame);
         snapshots.Publish(snapshots.Snapshot with
         {
@@ -813,12 +856,16 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         int resetsBeforeDeny = vad.ResetCount;
         controllableVerifier.NextStatus = SpeakerVerificationStatus.Pending;
-        speechIngress.OnSpeechStarted(this, EventArgs.Empty);
-        speechIngress.OnSpeaking(this, new VADEventArgs(CreateSpeechWave(1600), VADEventDataType.Chunk));
+        var chunk1Seg = new AudioSegment(1, 1600, 3200);
+        audioBuffer.Processed.Write(CreateSpeechWave(1600), in chunk1Seg);
+        speechIngress.OnSpeechStarted(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, chunk1Seg, chunk1Seg, TimeSpan.Zero));
+        speechIngress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, chunk1Seg, chunk1Seg, TimeSpan.Zero));
         await asr.StreamPreviewEmitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         controllableVerifier.NextStatus = SpeakerVerificationStatus.Mismatch;
-        speechIngress.OnSpeaking(this, new VADEventArgs(CreateSpeechWave(1600), VADEventDataType.Chunk));
+        var chunk2Seg = new AudioSegment(1, 3200, 4800);
+        audioBuffer.Processed.Write(CreateSpeechWave(1600), in chunk2Seg);
+        speechIngress.OnSpeaking(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, new AudioSegment(1, 1600, 4800), chunk2Seg, TimeSpan.Zero));
 
         await returnedToWakeWord.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await tasks.WaitForCompletionAsync();
@@ -831,20 +878,6 @@ public sealed class VadSpeakerGateConcurrencyTests
 
         runCts.Cancel();
         await mailbox.DrainAndCloseIngressAsync();
-    }
-
-    private sealed class FixedTimelineLocator : ISpeechTimelineLocator
-    {
-        private long _cursor;
-
-        public bool TryLocate(ReadOnlySpan<float> speechChunk, out long streamEpoch, out long startSample, out long endSampleExclusive)
-        {
-            streamEpoch = 1;
-            long start = Interlocked.Add(ref _cursor, speechChunk.Length) - speechChunk.Length;
-            startSample = start;
-            endSampleExclusive = start + speechChunk.Length;
-            return true;
-        }
     }
 
     private sealed class StubSpeakerVerifier : ISpeakerVerifier
@@ -965,7 +998,7 @@ public sealed class VadSpeakerGateConcurrencyTests
         public event DuplexAudioFrameHandler? OnDuplexAudioFrame;
         public event ProcessedCaptureFrameHandler? OnProcessedCaptureFrame;
 
-        public void EmitIdentityAndProcessed(float[] audio)
+        public AudioSegment EmitIdentityAndProcessed(float[] audio)
         {
             long seq = Interlocked.Increment(ref _sequence);
             long start = Interlocked.Add(ref _sampleCursor, audio.Length) - audio.Length;
@@ -990,6 +1023,7 @@ public sealed class VadSpeakerGateConcurrencyTests
 
             var processedFrame = new ProcessedCaptureFrame(range, 16000, 1, audio, DelaySamples: 0, HasDiscontinuity: false);
             OnProcessedCaptureFrame?.Invoke(in processedFrame);
+            return AudioSegment.From(in range);
         }
 
         public IReadOnlyList<AudioDevice> ListAudioDevices(AudioDeviceType? deviceType = null, bool enumAllDevices = false) => [];

@@ -167,6 +167,7 @@ internal sealed class EndToEndEvaluator : IDisposable
         _tts.BeginCase(ttsResult);
         _llm.SetResponse(testCase.PromptText);
         _asr.BeginCase();
+        _vad.Reset();
         _timeProvider.Reset();
 
         PreparedSpeechAsset? speech = testCase.SpeechAssetId is null
@@ -234,10 +235,15 @@ internal sealed class EndToEndEvaluator : IDisposable
             assistant.UserSpoke += OnUserSpoke;
             assistant.Faulted += OnFaulted;
             await assistant.StartAsync(cancellationToken).ConfigureAwait(false);
-            _vad.EmitBootstrapUtterance();
+            var bootstrapAudio = new float[EvaluationOptions.TargetSampleRate * 400 / 1000];
+            Array.Fill(bootstrapAudio, 0.1f);
+            _vad.ArmBootstrapUtterance(_audio.PeekNextBootstrapSegment(bootstrapAudio.Length), TimeSpan.FromMilliseconds(400));
+            _audio.PushBootstrapProcessedFrame(bootstrapAudio);
             await WaitUntilAsync(
                 () => assistant.State == AssistantState.Speaking && _audio.IsPlaying && _audio.CapturedPlaybackSampleCount > 0,
                 cancellationToken).ConfigureAwait(false);
+            if (!_vad.IsBootstrapConsumed)
+                throw new InvalidOperationException("Bootstrap utterance was not consumed before measured frames began.");
 
             float[] capturedRender = await WaitForRenderAsync(ttsResult, cancellationToken).ConfigureAwait(false);
             // The scene resolves onset truth itself, so it needs the same eligibility rules the

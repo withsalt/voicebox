@@ -29,7 +29,6 @@ using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.Speaker.Profiles;
 using VoiceBox.Assistant.Modules.Speaker.Streaming;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
-using VoiceBox.Assistant.Realtime.Timeline;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
@@ -40,8 +39,10 @@ using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Audio.Common.Resampling.Service;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.SpeakerService;
+using VoiceBox.Core.Services.VadService.Models;
 using VoiceBox.DTD.RenderAware;
 using VoiceBox.DTD.RenderAware.Models;
 using Xunit;
@@ -309,12 +310,18 @@ public sealed class Wave1AndBugFixRegressionTests
         await using var events = new AssistantEventPublisher(this, stateStore, NullLogger.Instance, startWorker: false);
         var startupGuard = new PlaybackStartupGuard(fakeClock);
         using var playback = new SpeechPlaybackCoordinator(new FakeTtsService(), frontend.Output, startupGuard, NullLogger.Instance, options, 16000, 1, timeProvider: fakeClock);
-        var candidates = new SpeechCandidateOwner(new BargeInDetector(180, 0.03f, 16000, 1), new BargeInConfirmationSettings(180, 0.03f), null, stateStore);
+        var track = new AudioTrack(16000 * 35);
+        var candidates = new SpeechCandidateOwner(
+            new BargeInDetector(track, 180, 0.03f, 16000, 1),
+            new BargeInConfirmationSettings(180, 0.03f),
+            null,
+            stateStore);
         var conversation = new ActiveNearEndConversationView(stateStore, candidates);
-        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance, slots, tasks, events);
+        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, track, NullLogger.Instance, slots, tasks, events);
         using var spyDetector = new CountingPlaybackDetector();
         NearEndCoordinator nearEnd = NearEndCoordinator.Create(
             options.BargeIn,
+            track,
             conversation,
             spyDetector,
             audioFormat,
@@ -342,8 +349,9 @@ public sealed class Wave1AndBugFixRegressionTests
         // Start active capture (simulating post-barge-in after playback was stopped).
         stateStore.Publish(TurnState.Initial with { ConversationState = AssistantState.Speaking, TurnId = 1 });
         float[] voiced = CreateTone(hop, 0.25f, 500f);
-        var f0 = new ProcessedCaptureFrame(new CaptureRange(1, 1, 1, 0, hop, fakeClock.GetTimestamp()), 16000, 1, voiced, 0, false);
-        _ = nearEnd.ObserveRecognitionAudio(in f0);
+        var seg0 = new AudioSegment(1, 0, hop);
+        AudioWriteResult w0 = track.Write(voiced, in seg0);
+        _ = nearEnd.ObserveRecognitionAudio(in seg0, w0.TimelineGeneration, hasDiscontinuity: false);
         var confirmDecision = new BargeInDecision(BargeInAction.Interrupt, 1, 1, 0, 0, 20, 20, 180, 180, 180, 0.25, 0, 0, 0, "confirmed", 1, 0, hop, false, LatestFrameAccepted: true);
         nearEnd.QueueAcousticConfirmation(ownerTurnId: 1, in confirmDecision);
         long opId = await bargeInConfirmed.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -361,9 +369,10 @@ public sealed class Wave1AndBugFixRegressionTests
             long start = i * hop;
             var duplex = new DuplexAudioFrame(i + 1, fakeClock.GetTimestamp(), 16000, 1, hop, true, silence, silence, silence, silence, StreamEpoch: 1, StartSample: start);
             pipeline.OnRenderReference(in duplex);
-            var processed = new ProcessedCaptureFrame(new CaptureRange(1, i + 1, i + 1, start, start + hop, fakeClock.GetTimestamp()), 16000, 1, silence, 0, false);
-            MainAudioObservation obs = nearEnd.ObserveRecognitionAudio(in processed);
-            nearEnd.FeedFromRecognitionAudio(silence, obs);
+            var seg = new AudioSegment(1, start, start + hop);
+            AudioWriteResult written = track.Write(silence, in seg);
+            MainAudioObservation obs = nearEnd.ObserveRecognitionAudio(in seg, written.TimelineGeneration, hasDiscontinuity: false);
+            nearEnd.AdvanceFromRecognitionAudio(obs);
         }
 
         // Assert
@@ -612,44 +621,15 @@ public sealed class Wave1AndBugFixRegressionTests
         stateStore.Publish(TurnState.Initial with { ConversationState = state, WakeMode = wakeMode });
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
-        var speakerGate = new VadSpeakerGate(null, mailbox, tasks, lifecycle, null, NullLogger.Instance);
+        var speakerGate = new VadSpeakerGate(null, mailbox, tasks, lifecycle, NullLogger.Instance);
         var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningMinDurationMs: 0, listeningMinRms: 0f, nearEnd: null, speakerGate, guard);
+        var startSeg = new AudioSegment(1, 0, 160);
 
         // Act
-        ingress.OnSpeechStarted(this, EventArgs.Empty);
+        ingress.OnSpeechStarted(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, startSeg, startSeg, TimeSpan.Zero));
 
         // Assert
         Assert.Equal(expectedProjection, ingress.HasPendingListeningProjection);
-    }
-
-    // --- Bug #9: CaptureTimelineReservoir.TryLocateExpected binds interior silence contiguously ------
-
-    [Fact]
-    public void CaptureTimelineReservoir_TryLocateExpected_MatchesInteriorSilenceContiguouslyInsteadOfTail()
-    {
-        // Arrange: [speechA(0..320), zeros(320..640), speechB(640..960), zeros(960..1280)]
-        var reservoir = new CaptureTimelineReservoir(capacitySamples: 2048);
-        float[] speechA = CreateTone(320, 0.3f, 400f);
-        float[] zeros = new float[320];
-        float[] speechB = CreateTone(320, 0.3f, 700f);
-        reservoir.Add(speechA, new CaptureRange(1, 1, 1, 0, 320, 1));
-        reservoir.Add(zeros, new CaptureRange(1, 2, 2, 320, 640, 2));
-        reservoir.Add(speechB, new CaptureRange(1, 3, 3, 640, 960, 3));
-        reservoir.Add(zeros, new CaptureRange(1, 4, 4, 960, 1280, 4));
-
-        // Act
-        bool plainOk = reservoir.TryLocate(zeros, out _, out long plainStart, out long plainEnd);
-        bool expectedOk = reservoir.TryLocateExpected(zeros, expectedStreamEpoch: 1, expectedStartSample: 320, out long epoch, out long expectedStart, out long expectedEnd);
-
-        // Assert: Plain TryLocate returns newest tail [960..1280); TryLocateExpected returns exact contiguous [320..640).
-        Assert.True(plainOk);
-        Assert.Equal(960L, plainStart);
-        Assert.Equal(1280L, plainEnd);
-
-        Assert.True(expectedOk);
-        Assert.Equal(1L, epoch);
-        Assert.Equal(320L, expectedStart);
-        Assert.Equal(640L, expectedEnd);
     }
 
     // --- Bug #11: ConversationAudio.FromOwned reuses backing array without copying -------------------

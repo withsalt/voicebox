@@ -1,4 +1,4 @@
-using VoiceBox.Assistant.Speaker.Benchmark.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;
 
@@ -8,6 +8,9 @@ internal sealed class BootstrapVadWrapper : IVoiceActivityDetectService
 {
     private readonly IVoiceActivityDetectService _inner;
     private int _realSpeechEvents;
+    private int _bootstrapArmed;
+    private AudioSegment _expectedBootstrapSegment;
+    private TimeSpan _bootstrapDuration = TimeSpan.FromMilliseconds(400);
 
     public BootstrapVadWrapper(IVoiceActivityDetectService inner)
     {
@@ -23,27 +26,46 @@ internal sealed class BootstrapVadWrapper : IVoiceActivityDetectService
     }
 
     public bool SawRealSpeechStart => Volatile.Read(ref _realSpeechEvents) > 0;
+    public bool IsBootstrapConsumed => Volatile.Read(ref _bootstrapArmed) == 0;
 
-    public event EventHandler<EventArgs>? OnSpeechStarted;
-    public event EventHandler<VADEventArgs>? OnSpeaking;
-    public event EventHandler<VADEventArgs>? OnSpeechEnded;
+    public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
+    public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
+    public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
     public event EventHandler<VadProbabilityEventArgs>? OnProbability;
 
-    public void Predict(ReadOnlySpan<float> audioData) => _inner.Predict(audioData);
+    public void ArmBootstrapUtterance(AudioSegment expectedSegment, TimeSpan? duration = null)
+    {
+        if (!expectedSegment.IsNonEmpty)
+            throw new ArgumentException("Expected bootstrap segment must be non-empty.", nameof(expectedSegment));
+
+        _expectedBootstrapSegment = expectedSegment;
+        _bootstrapDuration = duration ?? TimeSpan.FromMilliseconds(400);
+        Volatile.Write(ref _bootstrapArmed, 1);
+    }
+
+    public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
+    {
+        if (segment.IsNonEmpty &&
+            Volatile.Read(ref _bootstrapArmed) == 1 &&
+            segment == _expectedBootstrapSegment &&
+            Interlocked.CompareExchange(ref _bootstrapArmed, 0, 1) == 1)
+        {
+            OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, segment, segment, TimeSpan.Zero));
+            OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, segment, segment, TimeSpan.Zero));
+            OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, segment, AudioSegment.Empty, _bootstrapDuration));
+            return;
+        }
+
+        _inner.Predict(audioData, in segment);
+    }
 
     public void Reset()
     {
-        Interlocked.Exchange(ref _realSpeechEvents, 0);
+        // Do not wipe _realSpeechEvents: pipeline/barge-in resets during a trial must not erase
+        // real speech detections already observed for SawRealSpeechStart telemetry.
+        Volatile.Write(ref _bootstrapArmed, 0);
+        _expectedBootstrapSegment = AudioSegment.Empty;
         _inner.Reset();
-    }
-
-    public void EmitBootstrapUtterance()
-    {
-        var audio = new float[SpeakerBenchmarkOptions.TargetSampleRate * 400 / 1000];
-        Array.Fill(audio, 0.1f);
-        OnSpeechStarted?.Invoke(this, EventArgs.Empty);
-        OnSpeaking?.Invoke(this, new VADEventArgs(audio, VADEventDataType.Chunk));
-        OnSpeechEnded?.Invoke(this, new VADEventArgs([], VADEventDataType.End, TimeSpan.FromMilliseconds(400)));
     }
 
     public void Dispose() => _inner.Dispose();

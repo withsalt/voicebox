@@ -45,10 +45,12 @@ internal sealed class TestAssistantHarness : IDisposable
         {
             Duplex = new FakeAudioDuplexService();
             builder.UseAudio(Duplex);
+            Vad.WriteAudioToPipeline = Duplex.EmitProcessedCapture;
         }
         else
         {
             builder.UseAudio(Record, Play);
+            Vad.WriteAudioToPipeline = samples => Record.EmitData(samples);
         }
 
         builder.UseVad(Vad).UseAsr(Asr).UseConversation(Conversation).UseTts(Tts);

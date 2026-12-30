@@ -8,7 +8,6 @@ using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
-using VoiceBox.Assistant.Realtime.Timeline;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
@@ -16,6 +15,7 @@ using VoiceBox.Assistant.Runtime.Lifecycle;
 using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;
@@ -26,135 +26,6 @@ namespace VoiceBox.Assistant.Tests;
 
 public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 {
-    [Fact]
-    public void CaptureTimelineReservoir_TryLocate_CoversUnwrappedWrappedCrossBoundaryAndBitExactEdges()
-    {
-        var reservoir = new CaptureTimelineReservoir(capacitySamples: 16);
-
-        // 1. Unwrapped: add [0..10), duplicate pattern [1, 2, 3] at offsets 1 and 6 -> newest (6) must win.
-        float[] first = [0f, 1f, 2f, 3f, 4f, 5f, 1f, 2f, 3f, 9f];
-        Assert.False(reservoir.Add(first, Range(1, 0, first.Length)));
-        Assert.True(reservoir.TryLocate([1f, 2f, 3f], out long epoch, out long start, out long end));
-        Assert.Equal(1, epoch);
-        Assert.Equal(6, start);
-        Assert.Equal(9, end);
-
-        // Miss in unwrapped buffer.
-        Assert.False(reservoir.TryLocate([1f, 2f, 4f], out _, out _, out _));
-
-        // 2. Wrap around: add 10 more samples -> total 20, retained [4..20), oldestIndex = 4, writeIndex = 4.
-        // Retained sequence: [4, 5, 1, 2, 3, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
-        // Physical layout: indices [4..15] = [4, 5, 1, 2, 3, 9, 10, 11, 12, 13, 14, 15], indices [0..3] = [16, 17, 18, 19].
-        float[] second = [10f, 11f, 12f, 13f, 14f, 15f, 16f, 17f, 18f, 19f];
-        Assert.False(reservoir.Add(second, Range(1, 10, 20)));
-
-        // Match strictly in tail segment [0..3].
-        Assert.True(reservoir.TryLocate([17f, 18f, 19f], out _, out start, out end));
-        Assert.Equal(17, start);
-        Assert.Equal(20, end);
-
-        // Match crossing physical wrap boundary (physical 14,15 -> 0,1 = logical 14,15,16,17).
-        Assert.True(reservoir.TryLocate([14f, 15f, 16f, 17f], out _, out start, out end));
-        Assert.Equal(14, start);
-        Assert.Equal(18, end);
-
-        // Match strictly in head segment [4..15].
-        Assert.True(reservoir.TryLocate([1f, 2f, 3f], out _, out start, out end));
-        Assert.Equal(6, start);
-        Assert.Equal(9, end);
-
-        // Single-sample match in tail, boundary, head.
-        Assert.True(reservoir.TryLocate([19f], out _, out start, out end));
-        Assert.Equal(19, start);
-        Assert.Equal(20, end);
-        Assert.True(reservoir.TryLocate([15f], out _, out start, out end));
-        Assert.Equal(15, start);
-        Assert.Equal(16, end);
-        Assert.True(reservoir.TryLocate([4f], out _, out start, out end));
-        Assert.Equal(4, start);
-        Assert.Equal(5, end);
-
-        // Exact full-capacity match across wrap boundary.
-        float[] fullRetained = [4f, 5f, 1f, 2f, 3f, 9f, 10f, 11f, 12f, 13f, 14f, 15f, 16f, 17f, 18f, 19f];
-        Assert.True(reservoir.TryLocate(fullRetained, out _, out start, out end));
-        Assert.Equal(4, start);
-        Assert.Equal(20, end);
-
-        // Duplicate across head, cross-boundary, and tail -> newest wins.
-        var dupReservoir = new CaptureTimelineReservoir(capacitySamples: 12);
-        // Add 16 samples -> retained [4..16), oldestIndex = 4, physical [4..11] + [0..3].
-        // Retained logical: [7, 8, 9, 0, 7, 8, 9, 7, 8, 9, 7, 8] -> [7,8] appears at logical 4, 8, 11(boundary), 14(tail).
-        float[] dupData = [0f, 0f, 0f, 0f, 7f, 8f, 9f, 0f, 7f, 8f, 9f, 7f, 8f, 9f, 7f, 8f];
-        dupReservoir.Add(dupData[..10], Range(1, 0, 10));
-        dupReservoir.Add(dupData[10..], Range(1, 10, 16));
-        Assert.True(dupReservoir.TryLocate([7f, 8f], out _, out start, out end));
-        Assert.Equal(14, start);
-        Assert.Equal(16, end);
-        // [7, 8, 9] appears at logical 4 (head), 8 (head), and 11 (crosses physical boundary 11->0->1): newest is 11!
-        Assert.True(dupReservoir.TryLocate([7f, 8f, 9f], out _, out start, out end));
-        Assert.Equal(11, start);
-        Assert.Equal(14, end);
-
-        // Bit-exactness: -0.0f != +0.0f, and identical NaN bit pattern matches while distinct NaN payload does not.
-        float negZero = -0.0f;
-        float posZero = 0.0f;
-        float nanA = BitConverter.Int32BitsToSingle(unchecked((int)0x7FC00001));
-        float nanB = BitConverter.Int32BitsToSingle(unchecked((int)0x7FC00002));
-        var bitReservoir = new CaptureTimelineReservoir(capacitySamples: 8);
-        bitReservoir.Add([posZero, negZero, nanA, 1f], Range(1, 0, 4));
-        Assert.True(bitReservoir.TryLocate([negZero], out _, out start, out end));
-        Assert.Equal(1, start);
-        Assert.True(bitReservoir.TryLocate([posZero], out _, out start, out end));
-        Assert.Equal(0, start);
-        Assert.True(bitReservoir.TryLocate([nanA], out _, out start, out end));
-        Assert.Equal(2, start);
-        Assert.False(bitReservoir.TryLocate([nanB], out _, out _, out _));
-    }
-
-    [Fact]
-    public void CaptureTimelineReservoir_TryLocate_BenchmarkAndZeroAlloc()
-    {
-        // Realistic 5s @ 16kHz ring buffer wrapped around, locating a 512-sample VAD chunk 500ms behind tail and a miss.
-        const int capacity = 80_000;
-        const int chunkLen = 512;
-        var reservoir = new CaptureTimelineReservoir(capacity);
-        var rng = new Random(42);
-        var stream = new float[capacity + 25_000];
-        for (int i = 0; i < stream.Length; i++)
-            stream[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
-
-        for (int pos = 0; pos < stream.Length; pos += 256)
-        {
-            int len = Math.Min(256, stream.Length - pos);
-            reservoir.Add(stream.AsSpan(pos, len), Range(1, pos, pos + len));
-        }
-
-        // Chunk 8,000 samples (500ms) behind tail.
-        int targetStart = stream.Length - 8_000 - chunkLen;
-        float[] hitChunk = stream.AsSpan(targetStart, chunkLen).ToArray();
-        // Miss chunk (triggers full scan across wrapped 80k buffer).
-        float[] missChunk = new float[chunkLen];
-        Array.Fill(missChunk, 99.0f);
-
-        // Warmup.
-        Assert.True(reservoir.TryLocate(hitChunk, out _, out long foundStart, out _));
-        Assert.Equal(targetStart, foundStart);
-        Assert.False(reservoir.TryLocate(missChunk, out _, out _, out _));
-
-        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-        long startTs = Stopwatch.GetTimestamp();
-        for (int i = 0; i < 200; i++)
-        {
-            Assert.True(reservoir.TryLocate(hitChunk, out _, out _, out _));
-            Assert.False(reservoir.TryLocate(missChunk, out _, out _, out _));
-        }
-        double elapsedMs = Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
-        long allocAfter = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-
-        output.WriteLine($"TryLocate (200 hit + 200 miss on 80k wrapped buffer): {elapsedMs:F3} ms, alloc={allocAfter} B");
-        Assert.Equal(0, allocAfter);
-    }
-
     [Fact]
     public void SpeakerCaptureFrameFactory_ComputeRms_MatchesScalarForFiniteAndNonFiniteInputs()
     {
@@ -264,13 +135,11 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         vad.AllowSecondReset.Set();
 
         DateTime deadline = DateTime.UtcNow.AddSeconds(5);
-        while (DateTime.UtcNow < deadline && vad.RecordedChunks.Count < 3)
+        while (DateTime.UtcNow < deadline && vad.RecordedSamples < 6400 + 6400 + 320)
             await Task.Delay(10);
 
-        float[][] chunks = vad.RecordedChunks.ToArray();
-        Assert.Equal(3, chunks.Length);
-        Assert.Equal([0.1f, 0.2f, 0.3f], chunks.Select(static c => c[0]).ToArray());
-        Assert.Equal([6400, 6400, 320], chunks.Select(static c => c.Length).ToArray());
+        (float Value, int Count)[] runs = CompressRuns(vad.RecordedChunks);
+        Assert.Equal([(0.1f, 6400), (0.2f, 6400), (0.3f, 320)], runs);
         await assistant.StopAsync();
     }
 
@@ -281,20 +150,22 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         var stateStore = new TurnStateStore();
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
-        var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, timeline: null, NullLogger.Instance);
+        var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, NullLogger.Instance);
         var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningMinDurationMs: 200, listeningMinRms: 0.02f, nearEnd: null, speakerGate);
+        var startSeg = new AudioSegment(1, 0, 160);
+        var startArgs = new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, startSeg, startSeg, TimeSpan.Zero);
 
         ingress.BeginWakeupReplay();
         try
         {
             // Another thread observing SpeechStarted while replay is active must NOT steal wakeup replay auth.
-            var otherThread = new Thread(() => ingress.OnSpeechStarted(this, EventArgs.Empty));
+            var otherThread = new Thread(() => ingress.OnSpeechStarted(this, startArgs));
             otherThread.Start();
             otherThread.Join();
             // Replay thread itself DOES receive authorization once.
-            ingress.OnSpeechStarted(this, EventArgs.Empty);
+            ingress.OnSpeechStarted(this, startArgs);
             // Subsequent SpeechStarted on the same thread after consumption must NOT reuse auth.
-            ingress.OnSpeechStarted(this, EventArgs.Empty);
+            ingress.OnSpeechStarted(this, startArgs);
         }
         finally
         {
@@ -544,12 +415,11 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         vad.AllowSecondReset.Set();
 
         DateTime deadline = DateTime.UtcNow.AddSeconds(5);
-        while (DateTime.UtcNow < deadline && vad.RecordedChunks.Count < 3)
+        while (DateTime.UtcNow < deadline && vad.RecordedSamples < 6400 + 6400 + 320)
             await Task.Delay(10);
 
-        float[][] chunks = vad.RecordedChunks.ToArray();
-        Assert.Equal([0.1f, 0.2f, 0.3f], chunks.Select(static c => c[0]).ToArray());
-        Assert.Equal([6400, 6400, 320], chunks.Select(static c => c.Length).ToArray());
+        (float Value, int Count)[] runs = CompressRuns(vad.RecordedChunks);
+        Assert.Equal([(0.1f, 6400), (0.2f, 6400), (0.3f, 320)], runs);
         await assistant.StopAsync();
     }
 
@@ -613,7 +483,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         Assert.Equal("第二次唤醒生效", recognized);
         Assert.Equal(1, asr.StartCount);
         Assert.NotEmpty(asr.FedChunks);
-        Assert.All(asr.FedChunks, static chunk => Assert.Equal(0.4f, chunk[0]));
+        Assert.All(asr.FedChunks, static chunk => Assert.All(chunk, static s => Assert.Equal(0.4f, s)));
         await assistant.StopAsync();
     }
 
@@ -621,17 +491,18 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
     {
         private readonly object _gate = new();
         private bool _speaking;
+        private AudioSegment _speechSegment;
 
         public float PauseOnSample { get; set; } = -1f;
         public ManualResetEventSlim PausedInPredict { get; } = new(false);
         public ManualResetEventSlim AllowPausedPredict { get; } = new(true);
 
-        public event EventHandler<EventArgs>? OnSpeechStarted;
-        public event EventHandler<VADEventArgs>? OnSpeaking;
-        public event EventHandler<VADEventArgs>? OnSpeechEnded;
+        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
+        public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
+        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
         public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
 
-        public void Predict(ReadOnlySpan<float> audioData)
+        public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
         {
             if (audioData.IsEmpty || MathF.Abs(audioData[0]) < 0.01f)
                 return;
@@ -648,10 +519,15 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
                 if (!_speaking)
                 {
                     _speaking = true;
-                    OnSpeechStarted?.Invoke(this, EventArgs.Empty);
+                    _speechSegment = segment;
+                    OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, segment, segment, TimeSpan.Zero));
+                }
+                else
+                {
+                    _speechSegment = new AudioSegment(segment.StreamEpoch, _speechSegment.StartSample, segment.EndSampleExclusive);
                 }
 
-                OnSpeaking?.Invoke(this, new VADEventArgs(audioData.ToArray(), VADEventDataType.Chunk));
+                OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, _speechSegment, segment, TimeSpan.Zero));
             }
         }
 
@@ -662,14 +538,19 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
                 if (!_speaking)
                     return;
                 _speaking = false;
-                OnSpeechEnded?.Invoke(this, new VADEventArgs([], VADEventDataType.End, duration));
+                AudioSegment full = _speechSegment.IsNonEmpty ? _speechSegment : new AudioSegment(1, 0, 1);
+                _speechSegment = AudioSegment.Empty;
+                OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, full, AudioSegment.Empty, duration));
             }
         }
 
         public void Reset()
         {
             lock (_gate)
+            {
                 _speaking = false;
+                _speechSegment = AudioSegment.Empty;
+            }
         }
 
         public void Dispose() { }
@@ -738,20 +619,23 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
     {
         private readonly object _gate = new();
         private int _resetCount;
+        private int _recordedSamples;
 
         public ManualResetEventSlim InsideSecondReset { get; } = new(false);
         public ManualResetEventSlim AllowSecondReset { get; } = new(true);
         public ConcurrentQueue<float[]> RecordedChunks { get; } = new();
+        public int RecordedSamples => Volatile.Read(ref _recordedSamples);
 
-        public event EventHandler<EventArgs>? OnSpeechStarted { add { } remove { } }
-        public event EventHandler<VADEventArgs>? OnSpeaking { add { } remove { } }
-        public event EventHandler<VADEventArgs>? OnSpeechEnded { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? OnSpeaking { add { } remove { } }
+        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded { add { } remove { } }
         public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
 
-        public void Predict(ReadOnlySpan<float> audioData)
+        public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
         {
             lock (_gate)
                 RecordedChunks.Enqueue(audioData.ToArray());
+            Interlocked.Add(ref _recordedSamples, audioData.Length);
         }
 
         public void Reset()
@@ -774,16 +658,17 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
     {
         private readonly object _gate = new();
         private bool _speaking;
+        private AudioSegment _speechSegment;
         private int _resetCount;
 
         public int ResetCount => Volatile.Read(ref _resetCount);
 
-        public event EventHandler<EventArgs>? OnSpeechStarted;
-        public event EventHandler<VADEventArgs>? OnSpeaking;
-        public event EventHandler<VADEventArgs>? OnSpeechEnded;
+        public event EventHandler<VadSpeechEventArgs>? OnSpeechStarted;
+        public event EventHandler<VadSpeechEventArgs>? OnSpeaking;
+        public event EventHandler<VadSpeechEventArgs>? OnSpeechEnded;
         public event EventHandler<VadProbabilityEventArgs>? OnProbability { add { } remove { } }
 
-        public void Predict(ReadOnlySpan<float> audioData)
+        public void Predict(ReadOnlySpan<float> audioData, in AudioSegment segment)
         {
             const int window = 512;
             lock (_gate)
@@ -795,13 +680,19 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
                     if (!voiced)
                         continue;
 
+                    var chunkSeg = new AudioSegment(segment.StreamEpoch, segment.StartSample + offset, segment.StartSample + offset + window);
                     if (!_speaking)
                     {
                         _speaking = true;
-                        OnSpeechStarted?.Invoke(this, EventArgs.Empty);
+                        _speechSegment = chunkSeg;
+                        OnSpeechStarted?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, chunkSeg, chunkSeg, TimeSpan.Zero));
+                    }
+                    else
+                    {
+                        _speechSegment = new AudioSegment(chunkSeg.StreamEpoch, _speechSegment.StartSample, chunkSeg.EndSampleExclusive);
                     }
 
-                    OnSpeaking?.Invoke(this, new VADEventArgs(slice.ToArray(), VADEventDataType.Chunk));
+                    OnSpeaking?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.Speaking, _speechSegment, chunkSeg, TimeSpan.Zero));
                 }
             }
         }
@@ -813,7 +704,9 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
                 if (!_speaking)
                     return;
                 _speaking = false;
-                OnSpeechEnded?.Invoke(this, new VADEventArgs([], VADEventDataType.End, duration));
+                AudioSegment full = _speechSegment.IsNonEmpty ? _speechSegment : new AudioSegment(1, 0, 1);
+                _speechSegment = AudioSegment.Empty;
+                OnSpeechEnded?.Invoke(this, new VadSpeechEventArgs(VadSpeechEventKind.SpeechEnded, full, AudioSegment.Empty, duration));
             }
         }
 
@@ -822,11 +715,29 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
             lock (_gate)
             {
                 _speaking = false;
+                _speechSegment = AudioSegment.Empty;
                 Interlocked.Increment(ref _resetCount);
             }
         }
 
         public void Dispose() { }
+    }
+
+    private static (float Value, int Count)[] CompressRuns(ConcurrentQueue<float[]> chunks)
+    {
+        var runs = new List<(float Value, int Count)>();
+        foreach (float[] chunk in chunks)
+        {
+            for (int i = 0; i < chunk.Length; i++)
+            {
+                float val = chunk[i];
+                if (runs.Count > 0 && MathF.Abs(runs[^1].Value - val) < 1e-6f)
+                    runs[^1] = (runs[^1].Value, runs[^1].Count + 1);
+                else
+                    runs.Add((val, 1));
+            }
+        }
+        return runs.ToArray();
     }
 
     private static CaptureRange Range(long epoch, long start, long end)

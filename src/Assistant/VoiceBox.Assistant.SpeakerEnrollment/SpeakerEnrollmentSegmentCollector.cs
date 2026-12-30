@@ -1,4 +1,5 @@
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService.Models;
 
@@ -187,21 +188,12 @@ internal sealed class SpeakerEnrollmentSegmentCollector
 
             long origin = _originSample.Value;
             long bufferEnd = origin + _pcmBuffer.Count;
-            long frameStart;
-            long frameEnd;
-            if (args.SourceRange.IsValid)
-            {
-                if (args.SourceRange.StreamEpoch != _previousRange.Value.StreamEpoch)
-                    return;
-                frameStart = args.SourceRange.StartSample;
-                frameEnd = args.SourceRange.EndSampleExclusive;
-            }
-            else
-            {
-                int shiftSamples = Math.Max(1, (int)Math.Round(args.FrameDuration.TotalSeconds * _sampleRate));
-                frameStart = origin + (args.FrameIndex - 1) * shiftSamples;
-                frameEnd = frameStart + shiftSamples;
-            }
+            AudioSegment segment = args.Segment;
+            if (segment.StreamEpoch != _previousRange.Value.StreamEpoch)
+                return;
+
+            long frameStart = segment.StartSample;
+            long frameEnd = segment.EndSampleExclusive;
 
             if (frameStart < origin || frameEnd <= frameStart || frameEnd > bufferEnd)
                 return;

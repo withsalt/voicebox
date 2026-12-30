@@ -29,6 +29,7 @@ using VoiceBox.Assistant.Runtime.Pipelines;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AcousticProcessing;
+using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.DTD.RenderAware;
 using VoiceBox.DTD.RenderAware.Models;
@@ -420,11 +421,17 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         using var playback = new SpeechPlaybackCoordinator(new FakeTtsService(), frontend.Output, startupGuard, NullLogger.Instance, options, 16000, 1);
         using var playbackCts = new CancellationTokenSource();
         Task playbackWorker = playback.Start(playbackCts.Token);
-        var candidates = new SpeechCandidateOwner(new BargeInDetector(180, 0.03f, 16000, 1), new BargeInConfirmationSettings(180, 0.03f), null, snapshots);
+        var track = new AudioTrack(16000 * 35);
+        var candidates = new SpeechCandidateOwner(
+            new BargeInDetector(track, 180, 0.03f, 16000, 1),
+            new BargeInConfirmationSettings(180, 0.03f),
+            null,
+            snapshots);
         var conversationView = new ActiveNearEndConversationView(snapshots, candidates);
-        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance, slots, tasks, events);
+        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, track, NullLogger.Instance, slots, tasks, events);
         var nearEnd = NearEndCoordinator.Create(
             options.BargeIn,
+            track,
             conversationView,
             multiDetector,
             audioFormat,
@@ -696,11 +703,17 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             using var playback = new SpeechPlaybackCoordinator(new FakeTtsService(), frontend.Output, startupGuard, NullLogger.Instance, options, 16000, 1);
             using var playbackCts = new CancellationTokenSource();
             Task playbackWorker = playback.Start(playbackCts.Token);
-            var candidates = new SpeechCandidateOwner(new BargeInDetector(180, 0.03f, 16000, 1), new BargeInConfirmationSettings(180, 0.03f), null, snapshots);
+            var track = new AudioTrack(16000 * 35);
+            var candidates = new SpeechCandidateOwner(
+                new BargeInDetector(track, 180, 0.03f, 16000, 1),
+                new BargeInConfirmationSettings(180, 0.03f),
+                null,
+                snapshots);
             var conversationView = new ActiveNearEndConversationView(snapshots, candidates);
-            var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance, slots, tasks, events);
+            var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, track, NullLogger.Instance, slots, tasks, events);
             var nearEnd = NearEndCoordinator.Create(
                 options.BargeIn,
+                track,
                 conversationView,
                 detector,
                 audioFormat,
@@ -877,11 +890,17 @@ public sealed class RenderAwarePathGuardAndDuckingTests
         using var playback = new SpeechPlaybackCoordinator(new FakeTtsService(), frontend.Output, startupGuard, NullLogger.Instance, options, 16000, 1);
         using var playbackCts = new CancellationTokenSource();
         Task playbackWorker = playback.Start(playbackCts.Token);
-        var candidates = new SpeechCandidateOwner(new BargeInDetector(180, 0.03f, 16000, 1), new BargeInConfirmationSettings(180, 0.03f), null, snapshots);
+        var track = new AudioTrack(16000 * 35);
+        var candidates = new SpeechCandidateOwner(
+            new BargeInDetector(track, 180, 0.03f, 16000, 1),
+            new BargeInConfirmationSettings(180, 0.03f),
+            null,
+            snapshots);
         var conversationView = new ActiveNearEndConversationView(snapshots, candidates);
-        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, NullLogger.Instance, slots, tasks, events);
+        var recognition = new RecognitionPipeline(new FakeAsrService(), mailbox, track, NullLogger.Instance, slots, tasks, events);
         var nearEnd = NearEndCoordinator.Create(
             options.BargeIn,
+            track,
             conversationView,
             detector,
             audioFormat,
@@ -974,10 +993,11 @@ public sealed class RenderAwarePathGuardAndDuckingTests
 
             // While guard stays active, even a located endpoint-VAD candidate must NOT open a new speaker candidate.
             float[] leakedEcho = Enumerable.Repeat(0.05f, hop).ToArray();
-            var processed = new ProcessedCaptureFrame(new CaptureRange(1, 4, 4, 3 * hop, 4 * hop, 4), 16000, 1, leakedEcho, 0, HasDiscontinuity: false);
-            _ = nearEnd.ObserveRecognitionAudio(in processed);
-            nearEnd.ObserveEndpointSpeechStarted();
-            nearEnd.ObserveEndpointSpeechAudio(leakedEcho);
+            var leakedSeg = new AudioSegment(1, 3 * hop, 4 * hop);
+            AudioWriteResult written = track.Write(leakedEcho, in leakedSeg);
+            _ = nearEnd.ObserveRecognitionAudio(in leakedSeg, written.TimelineGeneration, hasDiscontinuity: false);
+            nearEnd.ObserveEndpointSpeechStarted(leakedSeg);
+            nearEnd.ObserveEndpointSpeechSegment(in leakedSeg);
             detector.CurrentDecision = CreateDecision(acceptedFrames: 1, acceptedMs: 20, endSample: 4 * hop);
             DuplexAudioFrame frame4 = CreateFrame(seq: 4, startSample: 3 * hop);
             nearEnd.ObserveDuplexAudio(

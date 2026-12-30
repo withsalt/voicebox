@@ -276,13 +276,18 @@ internal static class SpeakerProfileEnrollmentRunner
         var capBuf = new float[FrameChunkSamples];
         var renBuf = new float[FrameChunkSamples];
         int written = 0;
+        long captureOffset = 0;
+        long sequence = 0;
 
         void ProcessChunk(ReadOnlySpan<float> micChunk, ReadOnlySpan<float> renChunk, ref int skippedDelay)
         {
             int len = micChunk.Length;
             micChunk.CopyTo(capBuf.AsSpan(0, len));
             renChunk.CopyTo(renBuf.AsSpan(0, len));
-            apm.Process(capBuf.AsSpan(0, len), renBuf.AsSpan(0, len), channels: 1, sampleRate: SampleRate);
+            long seq = ++sequence;
+            var captureRange = new CaptureRange(1, seq, seq, captureOffset, captureOffset + len, 0);
+            captureOffset += len;
+            apm.Process(capBuf.AsSpan(0, len), renBuf.AsSpan(0, len), channels: 1, sampleRate: SampleRate, in captureRange);
 
             int start = 0;
             if (skippedDelay < delay)
