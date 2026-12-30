@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Configuration;
+using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Diagnostics;
@@ -103,7 +103,7 @@ public sealed class SpeakerScoringAndVerifierTests
             MinimumSpeechMs = 400,
             Threshold = new(1.60f),
         };
-        var internalOptions = new SpeakerInternalOptions
+        var speakerTuning = new SpeakerTuning
         {
             HighConfidenceThreshold = 2.40f,
             IndeterminateScoreMargin = 0.40f,
@@ -115,7 +115,7 @@ public sealed class SpeakerScoringAndVerifierTests
             16000,
             1,
             new SpeakerPurposeSet(false, true, false),
-            internalOptions: internalOptions);
+            tuning: speakerTuning);
         OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
 
         using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
@@ -155,7 +155,7 @@ public sealed class SpeakerScoringAndVerifierTests
             MinimumSpeechMs = 400,
             Threshold = new(1.60f),
         };
-        var internalOptions = new SpeakerInternalOptions { HighConfidenceThreshold = 2.40f };
+        var speakerTuning = new SpeakerTuning { HighConfidenceThreshold = 2.40f };
 
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(
             service,
@@ -163,7 +163,7 @@ public sealed class SpeakerScoringAndVerifierTests
             16000,
             1,
             new SpeakerPurposeSet(false, false, true),
-            internalOptions: internalOptions);
+            tuning: speakerTuning);
         OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
 
         using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
@@ -222,7 +222,7 @@ public sealed class SpeakerScoringAndVerifierTests
             MinimumSpeechMs = 400,
             Threshold = new(1.60f),
         };
-        var internalOptions = new SpeakerInternalOptions { HighConfidenceThreshold = 2.25f };
+        var speakerTuning = new SpeakerTuning { HighConfidenceThreshold = 2.25f };
 
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(
             service,
@@ -230,7 +230,7 @@ public sealed class SpeakerScoringAndVerifierTests
             16000,
             1,
             new SpeakerPurposeSet(false, true, false),
-            internalOptions: internalOptions);
+            tuning: speakerTuning);
         OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
 
         using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
@@ -368,7 +368,7 @@ public sealed class SpeakerScoringAndVerifierTests
             Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance));
 
             service.ModelDigest = digest;
-            VoiceAssistantSpeakerOptions missingOptions = SpeakerInternalOptions.ClonePublic(options);
+            VoiceAssistantSpeakerOptions missingOptions = VoiceAssistantOptionsCloner.Clone(options);
             missingOptions.AsNormCohortPath = Path.Combine(tempDir, "does-not-exist.bin");
             Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(
                 service,
@@ -377,7 +377,7 @@ public sealed class SpeakerScoringAndVerifierTests
                 descriptor,
                 NullLogger.Instance));
 
-            VoiceAssistantSpeakerOptions noCohortOptions = SpeakerInternalOptions.ClonePublic(options);
+            VoiceAssistantSpeakerOptions noCohortOptions = VoiceAssistantOptionsCloner.Clone(options);
             noCohortOptions.AsNormCohortPath = null;
             Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(
                 service,
@@ -386,10 +386,10 @@ public sealed class SpeakerScoringAndVerifierTests
                 descriptor,
                 NullLogger.Instance));
 
-            var highMinStdInternal = new SpeakerInternalOptions { AsNormMinStd = 0.99f };
+            var highMinStdTuning = new SpeakerTuning { AsNormMinStd = 0.99f };
             Assert.Throws<InvalidOperationException>(() => new SpeakerVerifier(
                 service,
-                SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true), internalOptions: highMinStdInternal),
+                SpeakerDecisionPolicy.Create(service, options, 16000, 1, new SpeakerPurposeSet(false, false, true), tuning: highMinStdTuning),
                 variant,
                 descriptor,
                 NullLogger.Instance));
@@ -464,7 +464,7 @@ public sealed class SpeakerScoringAndVerifierTests
             Threshold = new(borderlineZ + 0.15f),
             RecentOwnerPriorMs = 1000,
         };
-        var internalOptions = new SpeakerInternalOptions
+        var speakerTuning = new SpeakerTuning
         {
             HighConfidenceThreshold = borderlineZ + 1.00f,
             ShortUtterancePriorThresholdRelaxation = 0.40f,
@@ -476,7 +476,7 @@ public sealed class SpeakerScoringAndVerifierTests
             16000,
             1,
             new SpeakerPurposeSet(false, true, true),
-            internalOptions: internalOptions);
+            tuning: speakerTuning);
         using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance);
         verifier.Start();
         try
@@ -567,7 +567,7 @@ public sealed class SpeakerScoringAndVerifierTests
                 MinimumSpeechMs = 400,
                 Threshold = new(strictThreshold),
             };
-            var internalOptions = new SpeakerInternalOptions { HighConfidenceThreshold = strictThreshold + 0.80f };
+            var speakerTuning = new SpeakerTuning { HighConfidenceThreshold = strictThreshold + 0.80f };
 
             SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(
                 service,
@@ -575,7 +575,7 @@ public sealed class SpeakerScoringAndVerifierTests
                 16000,
                 1,
                 new SpeakerPurposeSet(true, true, false),
-                internalOptions: internalOptions);
+                tuning: speakerTuning);
             using var verifier = new SpeakerVerifier(service, policy, reloadedVariant, descriptor, NullLogger.Instance);
             verifier.Start();
             try
@@ -712,22 +712,7 @@ public sealed class SpeakerScoringAndVerifierTests
     }
 
     private static SpeakerDecisionPolicy.ScoringPolicy CreateDefaultScoringPolicy()
-    {
-        var defaults = new SpeakerInternalOptions();
-        return new SpeakerDecisionPolicy.ScoringPolicy(
-            defaults.TtsOrthogonalFloor,
-            defaults.TtsEchoDominanceMinScore,
-            defaults.TtsEchoDominanceMargin,
-            defaults.TtsCompetitorPenaltyWeight,
-            defaults.QmfDurationReferenceSeconds,
-            defaults.QmfDurationFloor,
-            MaxEvaluationWindowSamples: 64000,
-            MinPooledSpeechSamples: 3840,
-            defaults.NearEndMaskMinProbability,
-            defaults.RenderActiveRms,
-            defaults.LinearAecMinCoverageRatio,
-            defaults.MaxCompetitorPrototypes);
-    }
+        => SpeakerDecisionPolicy.ScoringPolicy.CreateDefault();
 
     private static float[] CreateSpeechSamples(int count, float amplitude)
     {

@@ -3,7 +3,6 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Composition.Exceptions;
 using VoiceBox.Assistant.Composition.Wiring.Models;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
@@ -49,7 +48,7 @@ internal static class AssistantRuntimeFactory
         ArgumentNullException.ThrowIfNull(eventSender);
 
         VoiceAssistantOptions options = context.Options;
-        AssistantInternalOptions internalOptions = context.InternalOptions;
+        AssistantTuning tuning = context.Tuning;
         ILogger logger = context.Logger;
         TimeProvider timeProvider = context.TimeProvider;
 
@@ -63,7 +62,7 @@ internal static class AssistantRuntimeFactory
         {
             SpeakerPurposeSet effectivePurposes = VoiceAssistantValidator.ValidateComposition(context);
             var audioFormat = new AssistantAudioFormat(context.Audio.Input, context.SpeechSynthesis.OutputSampleRate, context.SpeechSynthesis.OutputChannels);
-            detector = CreateBargeInDetector(context, options, internalOptions, effectivePurposes, logger, timeProvider);
+            detector = CreateBargeInDetector(context, options, tuning.BargeIn, effectivePurposes, logger, timeProvider);
             if (effectivePurposes.Any)
             {
                 SpeakerCaptureDescriptor identityTap = context.Audio.SpeakerCapture
@@ -78,12 +77,12 @@ internal static class AssistantRuntimeFactory
                     logger,
                     timeProvider,
                     options.WakeupPreRollMs,
-                    internalOptions.Speaker);
+                    tuning.Speaker);
                 ConfigureSpeakerConditionedDtd(detector, speaker, logger);
             }
 
             if (context.Wakeup is not null)
-                wakeup = WakeupSessionGate.Create(context.Wakeup, audioFormat, options, speaker, timeProvider, logger, internalOptions);
+                wakeup = WakeupSessionGate.Create(context.Wakeup, audioFormat, options, speaker, timeProvider, logger);
 
             return WireRuntime(context, eventSender, audioFormat, wakeup, speaker, detector, ownedResources, out eventsForCleanup);
         }
@@ -103,16 +102,16 @@ internal static class AssistantRuntimeFactory
     private static IPlaybackBargeInDetector? CreateBargeInDetector(
         VoiceAssistantBuildContext context,
         VoiceAssistantOptions options,
-        AssistantInternalOptions internalOptions,
+        BargeInTuning bargeInTuning,
         SpeakerPurposeSet effectivePurposes,
         ILogger logger,
         TimeProvider timeProvider)
     {
         IPlaybackBargeInDetectorFactory? detectorFactory = context.PlaybackBargeInDetectorFactory;
-        if (detectorFactory is null && internalOptions.BargeInEnabled)
+        if (detectorFactory is null && context.BargeInEnabled)
         {
             bool enableSpeakerConditioning = effectivePurposes.BargeInCommand;
-            bool enableLinearAecForSpeaker = effectivePurposes.BargeInCommand && internalOptions.BargeIn.EnableLinearAecForSpeakerVerification;
+            bool enableLinearAecForSpeaker = effectivePurposes.BargeInCommand && bargeInTuning.EnableLinearAecForSpeakerVerification;
             detectorFactory = new RenderAwarePlaybackBargeInDetectorFactory(
                 options.BargeIn,
                 context.AcousticPathDelayEstimatorFactory!,
@@ -120,7 +119,7 @@ internal static class AssistantRuntimeFactory
                 timeProvider,
                 enableSpeakerConditioning,
                 enableLinearAecForSpeaker,
-                internalOptions.BargeIn);
+                bargeInTuning);
         }
 
         if (detectorFactory is null)
@@ -191,9 +190,8 @@ internal static class AssistantRuntimeFactory
     {
         eventsForCleanup = null;
         VoiceAssistantOptions options = context.Options;
-        AssistantInternalOptions internalOptions = context.InternalOptions;
         VoiceAssistantBargeInOptions bargeInOptions = options.BargeIn;
-        BargeInInternalOptions bargeInInternal = internalOptions.BargeIn;
+        BargeInTuning bargeInTuning = context.Tuning.BargeIn;
         ILogger logger = context.Logger;
         TimeProvider timeProvider = context.TimeProvider;
 
@@ -219,7 +217,7 @@ internal static class AssistantRuntimeFactory
         BargeInDataPlaneController bargeInDataPlane = new(detector, mailbox, lifecycle);
 
         // --- Turn observation owners & capability modules. -----------------------------------------
-        int bargeInMinDurationMs = BargeInInternalOptions.NormalizeMinDurationMs(bargeInOptions.MinDurationMs);
+        int bargeInMinDurationMs = BargeInTuning.NormalizeMinDurationMs(bargeInOptions.MinDurationMs);
         BargeInDetector candidateDetector = new(bargeInMinDurationMs, bargeInOptions.MinRms, audioFormat.AudioSampleRate, audioFormat.AudioChannels);
         BargeInConfirmationSettings thinkingGate = new(bargeInMinDurationMs, bargeInOptions.MinRms);
         BargeInConfirmationSettings? listeningGate =
@@ -271,7 +269,7 @@ internal static class AssistantRuntimeFactory
                 : null;
 
         // --- Data-plane near-end & speaker-gate collaborators. -------------------------------------
-        int minIdentityCandidateMs = speaker is not null ? Math.Max(options.Speaker.MinimumSpeechMs, internalOptions.Speaker.HalfSplitMinSpeechMs) : 0;
+        int minIdentityCandidateMs = speaker is not null ? Math.Max(options.Speaker.MinimumSpeechMs, SpeakerDecisionPolicy.HalfSplitMinSpeechMs) : 0;
         NearEndCoordinator? nearEnd = detector is null
             ? null
             : NearEndCoordinator.Create(
@@ -288,10 +286,10 @@ internal static class AssistantRuntimeFactory
                 timeProvider,
                 tasks,
                 minIdentityCandidateMs,
-                bargeInInternal);
+                bargeInTuning);
 
         bool singleTalkEffective = speaker is not null && speaker.Policy.IsEnabled(SpeakerVerificationPurpose.SingleTalk);
-        int standaloneRetentionMs = Math.Max(internalOptions.Speaker.AudioRetentionMs, options.Speaker.MinimumSpeechMs);
+        int standaloneRetentionMs = Math.Max(SpeakerDecisionPolicy.AudioRetentionMs, options.Speaker.MinimumSpeechMs);
         ProcessedSpeechTimelineLocator? standaloneSpeechTimeline = detector is null && singleTalkEffective
             ? new ProcessedSpeechTimelineLocator(
                 audioFormat.SamplesFromMillisecondsToInt32(standaloneRetentionMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels))
@@ -363,7 +361,6 @@ internal static class AssistantRuntimeFactory
                 renderDetector,
                 aecMetrics,
                 startupGuard,
-                bargeInOptions,
                 conversationView,
                 nearEnd!,
                 context.BenchmarkProbe,
@@ -372,8 +369,7 @@ internal static class AssistantRuntimeFactory
                 playbackSessions,
                 bargeInDataPlane,
                 speaker,
-                timeProvider,
-                bargeInInternal)]
+                timeProvider)]
             : [];
         AudioFrameRouter router = new(captureSinks, renderSinks, speakerSinks, speakerFrames);
 

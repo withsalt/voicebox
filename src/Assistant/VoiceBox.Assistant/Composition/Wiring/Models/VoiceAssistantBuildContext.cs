@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Configuration;
+using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
@@ -26,7 +26,10 @@ internal sealed class VoiceAssistantBuildContext
     public ISpeakerService? Speaker { get; init; }
     public IAcousticProcessingMetricsSource? AcousticDiagnostics { get; init; }
     public required VoiceAssistantOptions Options { get; init; }
-    public AssistantInternalOptions InternalOptions { get; init; } = new();
+    public AssistantTuning Tuning { get; init; } = AssistantTuning.Default;
+    public bool BargeInEnabled { get; init; }
+    public bool WakeupEnabled => Wakeup is not null;
+    public bool SpeakerVerificationEnabled => Speaker is not null;
     public required ILogger Logger { get; init; }
     public ILogger? DetectorLogger { get; init; }
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;

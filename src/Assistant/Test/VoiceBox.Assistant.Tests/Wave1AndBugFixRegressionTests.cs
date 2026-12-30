@@ -5,7 +5,6 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Kernel.Models;
@@ -168,12 +167,12 @@ public sealed class Wave1AndBugFixRegressionTests
 
         using var dtd = new CountingStubDtdService { NearProb = 0.05f };
         var bargeInOptions = new VoiceAssistantBargeInOptions();
-        var bargeInInternal = new BargeInInternalOptions
+        var bargeInTuning = new BargeInTuning
         {
             EnableLinearAecFrontend = true,
             EnableLinearAecForSpeakerVerification = true,
         };
-        using var detector = new RenderAwarePlaybackBargeInDetector(bargeInOptions, dtd, enableLinearAecForSpeaker: true, internalOptions: bargeInInternal);
+        using var detector = new RenderAwarePlaybackBargeInDetector(bargeInOptions, dtd, enableLinearAecForSpeaker: true, tuning: bargeInTuning);
 
         using var encoder = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(encoder, new VoiceAssistantSpeakerOptions(), 16000, 1, new SpeakerPurposeSet(false, true, false));
@@ -284,7 +283,7 @@ public sealed class Wave1AndBugFixRegressionTests
                 StartupGuardMs = 0,
             },
         };
-        var bargeInInternal = new BargeInInternalOptions
+        var bargeInTuning = new BargeInTuning
         {
             ActiveNearEndEndSilenceMs = 80,
             ActiveNearEndAudioDrainTimeoutMs = 80,
@@ -325,13 +324,12 @@ public sealed class Wave1AndBugFixRegressionTests
             lifecycle,
             NullLogger.Instance,
             timeProvider: fakeClock,
-            internalOptions: bargeInInternal);
+            tuning: bargeInTuning);
         var faults = new BargeInDataPlaneController(spyDetector, mailbox, lifecycle);
         var pipeline = new RenderReferencePipeline(
             spyDetector,
             new AecMetricsSampler(null, NullLogger.Instance, fakeClock),
             startupGuard,
-            options.BargeIn,
             conversation,
             nearEnd,
             null,
@@ -339,8 +337,7 @@ public sealed class Wave1AndBugFixRegressionTests
             lifecycle,
             playback,
             faults,
-            timeProvider: fakeClock,
-            internalOptions: bargeInInternal);
+            timeProvider: fakeClock);
 
         // Start active capture (simulating post-barge-in after playback was stopped).
         stateStore.Publish(TurnState.Initial with { ConversationState = AssistantState.Speaking, TurnId = 1 });

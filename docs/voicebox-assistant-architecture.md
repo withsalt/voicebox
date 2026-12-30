@@ -137,7 +137,7 @@ flowchart TB
 | `TurnStateMachine`（纯状态转移核） | 定义不可变 `TurnState`（引用类）、`TurnOnceFlags` 回合幂等位、状态转移不变量与纯校验/转移函数 | `Api` 公开状态/事件枚举、不可变值类型 | 生命周期、线程、Task、CTS、I/O、日志、Provider、可变模块状态 |
 | `Runtime`（控制面 + 生命周期 + 数据管线 + 发布器） | 由 `ControlMailbox`、`ControlLoop`、`TurnEngine`（含 `Listening/BargeIn/Response` Flows 与 `Active/Retiring` 回合槽）、`VadSpeakerGate`、`AssistantLifecycle`、`AssistantTaskSupervisor`、`AudioPipelines`、`AssistantEventPublisher` 承担串行控制、资源监管、数据面路由与有序发布 | `TurnStateMachine`、能力模块、共享时间线设施 | 堆回单一上帝类、引入 4 层同构消息翻译、service locator、动态插件发现 |
 | `Capability Modules` | 实现音频前端、边界入口、流式识别、回复生成、TTS 与播放、唤醒、说话人验证和打断检测；各自唯一拥有模块私有状态、缓冲与算法 | `Api`、`VoiceBox.Core` / `Conversation.Abstractions`、只读 `ITurnStateView`、共享时间线缓冲、回调委托 | 直接写 `TurnStateStore`、直接调用用户事件订阅者、反向引用 `Runtime` 具体控制器或跨模块横向操作私有状态 |
-| `Composition` | 解析类型化输入，执行 `VoiceAssistantOptionsValidator` 与 `VoiceAssistantCompositionValidator` 构建期校验，并由 `AssistantRuntimeFactory` 一次性完成不可变装配（构造失败逆序清理） | `Runtime`、`Modules`、Provider 适配器 | 参与运行时决策或音频热路径、暴露 `Get<T>()` 或运行时重装配 |
+| `Composition` | 解析类型化输入，执行 `VoiceAssistantValidator` 构建期校验与 `VoiceAssistantOptionsCloner` 快照冻结，并由 `AssistantRuntimeFactory` 一次性完成不可变装配（构造失败逆序清理） | `Runtime`、`Modules`、Provider 适配器 | 参与运行时决策或音频热路径、暴露 `Get<T>()` 或运行时重装配 |
 
 ---
 
@@ -257,7 +257,7 @@ Module observation / async completion
 | 逻辑边界 | 目标目录 / 核心类型 | 说明 |
 |---|---|---|
 | `Public API` | `VoiceAssistant.cs`、`Api/Configuration/`、`Api/Events/`、`Api/Playback/`、`Api/State/` | 唯一公开门面、全部公开配置/事件/状态/主动播报模型 |
-| `Composition` | `Composition/Builder/VoiceAssistantBuilder.cs`、`Composition/Configuration/`、`Composition/Wiring/AssistantRuntimeFactory.cs`、`Composition/Exceptions/AssistantCompositionException.cs` | 顺序无关的类型化 Builder、构建期校验与一次性装配 |
+| `Composition` | `Composition/Builder/VoiceAssistantBuilder.cs`、`Composition/Configuration/`（`VoiceAssistantValidator`、`VoiceAssistantOptionsCloner`、`AssistantTuning`）、`Composition/Wiring/AssistantRuntimeFactory.cs`、`Composition/Exceptions/AssistantCompositionException.cs` | 顺序无关的类型化 Builder、构建期校验、公开配置深拷贝冻结、内部调优聚合与一次性装配 |
 | `Kernel` | `Kernel/`：`TurnStateMachine`、`TurnState`、`TurnOnceFlags`、`TurnAuthorizationStatus`、`BargeInDecisionDiagnostics`、`AssistantFailure` | 零外部依赖的纯静态状态转移核与不可变状态值模型 |
 | `Runtime / Control` | `Runtime/Control/`：`ControlMailbox`、`ControlLoop`、`ControlMessage`、`TurnStateStore`、`ITurnStateView`、`TurnEngine`（含 `ListeningTurnFlow` / `BargeInTurnFlow` / `ResponseTurnFlow` 与 `TurnSlots` `Active/Retiring`）、`VadSpeakerGate`、`VadSpeakerGateHost`、`InputGate` | 双通道控制邮箱、单消费者控制引擎与单讲/VAD 声纹门控 |
 | `Runtime / Lifecycle` | `Runtime/Lifecycle/`：`AssistantLifecycle`、`AssistantTaskSupervisor` | 统一生命周期状态机、运行取消作用域、事件订阅、唯一故障闩锁、固定拓扑启停回滚与后台任务监管 |
@@ -270,10 +270,10 @@ Module observation / async completion
 | `Modules / Response` | `Modules/Response/`：`ResponseCoordinator`、`ConversationResponseAdapter`（单类型单文件）、`ConversationBackgroundBridge` | 前台/后台会话流消费与播放编排 |
 | `Modules / Playback` | `Modules/Playback/`：`SpeechPlaybackCoordinator`、`BoundedPlaybackQueue`、`TtsPlaybackPump`、`PrerollGate`、`BoundedPlaybackWriter`、`PlaybackDrainWaiter`、`PlaybackStartupGuard`、`SentenceSplitter`、`TtsTextSanitizer` | 纯叶播放引擎：直接消费 `IStreamTTSService`，自持单 `AudioResampleService`，支持 owner-scoped 停播与压低增益 |
 | `Modules / Wakeup` | `Modules/Wakeup/`：`WakeupSessionGate`、`WakeupDetectorAdapter`（独立门控标志无跨锁嵌套）、`WakeupPreRollTimeline`、`WakeupSpeakerAuthorization`、`WakeupModeState` | 唤醒门控、预滚切片与唤醒声纹授权 |
-| `Modules / Speaker` | `Modules/Speaker/`：`SpeakerVerifier`、`Streaming/StreamingSpeakerLane`（专用单线程 80/120ms 真因果单流/播放期 `batch=2` 双流 ONNX 车道 + `(StreamEpoch, ResetGen)` 栅栏）、`Streaming/StreamingFrameRing`、`Streaming/StreamingIntervalPooler`、`Buffering/NearEndQualityRing`、`Policies/ProgressiveDecisionPolicy`（静态纯核：300–400ms 高置信早停 + ≥800ms 0%-重叠 H1/H2 半段校验）、`Policies/SpeakerConfirmationEvaluator`、`Policies/SpeakerScoringBackend` / `SpeakerAsNormScorer` / `SpeakerAsNormCohort`（纯 AS-Norm Z-score 打分、背景库 fail-closed 绑定与双讲向量正交去回声）、`BoundedInferenceDeadline`、`State/SpeakerCompetitorTracker`/`Bank`、`State/RecentOwnerMatchState`、`State/SessionOwnerPrototypeBank`、`Profiles/SpeakerProfileStore`（`owner-speaker-profile-v4` 与公开声纹契约类型） | 纯叶原生真因果流式在线声纹验证引擎（强制 `IStreamSpeakerService` + AS-Norm，无滑动窗口与余弦回退），零依赖 `Runtime` 与其他业务模块 |
-| `Modules / BargeIn` | `Modules/BargeIn/`：`NearEndCoordinator`（唯一状态锁 + 5 协作体：`NearEndTimeline`、`NearEndCaptureState`、`NearEndConfirmationJournal`、`PlaybackDuckingPolicy`、`NearEndSpeakerCandidate` + `Acoustic/SpeakerNearEndTrigger`）、`PlaybackDuckingExecutor`、`SpeechCandidateOwner`、`BargeInDetector`、`BargeInDecisionJournal`、`PlaybackTextEchoGuard`；`RenderAware/`（`RenderAwarePlaybackBargeInDetector`、`CompositeRenderDelayEstimator`、`Timeline/` 5 个 DTD 对齐与重采样组件、`RuntimeEchoProfile`、`RenderAwareDtdEvidencePolicy`、`AcousticPathChangeGuard`、`RenderAwareDetectorMetrics`、`DspHopMath`） | 完整自包含的双讲检测、近端采集与回声守卫模块 |
+| `Modules / Speaker` | `Modules/Speaker/`：`SpeakerVerifier`、`Models/SpeakerTuning`、`Streaming/StreamingSpeakerLane`（专用单线程 80/120ms 真因果单流/播放期 `batch=2` 双流 ONNX 车道 + `(StreamEpoch, ResetGen)` 栅栏）、`Streaming/StreamingFrameRing`、`Streaming/SpeakerIntervalPooler`、`Buffering/NearEndQualityRing`、`Policies/SpeakerDecisionPolicy`（统一阈值校验 + 静态纯决策核：300–400ms 高置信早停 + ≥800ms 0%-重叠 H1/H2 半段校验 + 离线注册确认）、`Policies/SpeakerScorer` / `SpeakerAsNormCohort`（纯 AS-Norm Z-score 打分、背景库 fail-closed 绑定与双讲向量正交去回声）、`State/SpeakerCompetitorBank`、`State/RecentOwnerMatchState`、`Profiles/SpeakerProfileStore`（`owner-speaker-profile-v4`） | 纯叶原生真因果流式在线声纹验证引擎（强制 `IStreamSpeakerService` + AS-Norm，无滑动窗口与余弦回退），零依赖 `Runtime` 与其他业务模块 |
+| `Modules / BargeIn` | `Modules/BargeIn/`：`NearEndCoordinator`（唯一状态锁 + 5 协作体：`NearEndTimeline`、`NearEndCaptureState`、`NearEndConfirmationJournal`、`PlaybackDuckingPolicy`、`NearEndSpeakerCandidate` + `Acoustic/SpeakerNearEndTrigger`）、`Models/BargeInTuning`、`Models/BargeInRuntimeOptions`（冻结运行时配置）、`PlaybackDuckingExecutor`、`SpeechCandidateOwner`、`BargeInDetector`、`BargeInDecisionJournal`、`PlaybackTextEchoGuard`；`RenderAware/`（`RenderAwarePlaybackBargeInDetector`、`Models/RenderAlignmentTuning`、`CompositeRenderDelayEstimator`、`Timeline/` 5 个 DTD 对齐与重采样组件、`RuntimeEchoProfile`、`RenderAwareDtdEvidencePolicy`、`AcousticPathChangeGuard`、`RenderAwareDetectorMetrics`、`DspHopMath`） | 完整自包含的双讲检测、近端采集与回声守卫模块 |
 | `Diagnostics` | `Diagnostics/`：`VoiceAssistantBenchmarkProbe`、`AecMetricsSampler` | 轻量评测探针与 AEC 延迟指标采样（`RecognitionAudioRecordingService` 归属 Demo） |
-| `SpeakerEnrollment` | `src/Assistant/VoiceBox.Assistant.SpeakerEnrollment/` | 独立声纹注册程序集，仅引用 `VoiceBox.Assistant` 公开 API（无 `InternalsVisibleTo`） |
+| `SpeakerEnrollment` | `src/Assistant/VoiceBox.Assistant.SpeakerEnrollment/` | 独立声纹注册程序集，通过 `InternalsVisibleTo` 复用 `VoiceBox.Assistant` 内部声纹采点、策略与 profile 存储，同时保持 `VoiceBox.Assistant` 对外公开 API 仅收敛于 `Api/*` 与 Builder |
 | `Conversation/*` | `VoiceBox.Assistant.Conversation.Abstractions`、`Conversation`、`Conversation.Mcp` | 会话抽象、默认 LLM/工具会话与 MCP 适配器 |
 
 ### 7.1 程序集与依赖边界
@@ -281,7 +281,8 @@ Module observation / async completion
 `VoiceBox.Assistant` 保持单一程序集，依赖边界由编译引用与 `ArchitectureBoundaryTests` 锁定：
 
 - `VoiceBox.Assistant` **不引用** `VoiceBox.Assistant.Conversation`、`VoiceBox.Assistant.Conversation.Mcp`、`VoiceBox.APM.WebRtc`、`VoiceBox.Assistant.SpeakerEnrollment`、`Microsoft.Extensions.Hosting.Abstractions` 或 `Microsoft.Extensions.Options`；
-- `VoiceBox.Assistant.SpeakerEnrollment` 只通过公开 API（14 个模块公开类型 + `Api/Configuration`）引用 `VoiceBox.Assistant`，`VoiceBox.Assistant` 不对其开放 `InternalsVisibleTo`；
+- `VoiceBox.Assistant` 对外仅暴露 `VoiceAssistant`、`VoiceAssistantBuilder`、`AssistantCompositionException` 及 `Api/*`（唯一顶层配置命名空间 `Api/Configuration`，零 `internal` 成员，不设并行顶层 `Configuration/` 目录）；模块私有调优参数以不可变 `internal sealed record`（`*Tuning`）归属对应模块 `Models/`；
+- `VoiceBox.Assistant.SpeakerEnrollment` 独立分包并通过 `InternalsVisibleTo` 复用 `Modules/AudioFrontend` 与 `Modules/Speaker` 内部实现，避免为注册工具污染 `VoiceBox.Assistant` 的公开 API 基线；
 - `IAudioServiceManager` 与 `IServiceProvider` **禁止出现在 `VoiceBox.Assistant` 的任何位置**；
 - `Kernel`（`TurnStateMachine` 纯核）不依赖线程、Task、CTS、I/O、Provider、日志、配置或任何 `Runtime`/`Modules`/`Composition`/`Realtime`/`Diagnostics` 类型；
 - `Modules/AudioFrontend`、`Modules/Speaker`、`Modules/Playback` 均为严格校验的纯叶模块（零 `Runtime` 依赖、零跨模块反向依赖），`Realtime` 零依赖 `Modules/BargeIn/RenderAware` 与 `Composition`，全部 `Modules/*` 与 `Runtime/*` 零依赖 `Composition`；
@@ -294,7 +295,7 @@ Composition ──▶ Runtime ──▶ TurnStateMachine (pure)
      │            └──▶ Diagnostics
      └──▶ Modules / Providers
 
-SpeakerEnrollment ──▶ VoiceBox.Assistant (public API only, no IVT)
+SpeakerEnrollment ──▶ VoiceBox.Assistant (Api/* + internal Speaker/AudioFrontend via IVT)
 VoiceBox.Assistant ──▶ Conversation.Abstractions (BCL only)
 Conversation ──▶ Conversation.Abstractions + Core
 Conversation.Mcp ──▶ Conversation.Abstractions + ModelContextProtocol.*
@@ -497,7 +498,8 @@ var assistant = VoiceAssistant.CreateBuilder()
 组合规则：
 
 - `UseAudio`、`UseVad`、`UseAsr`、`UseTts`、`UseConversation`、`UseLoggerFactory`、`UseOptions` 均为显式单次注册，重复设置同一角色抛出 `AssistantCompositionException`；**`UseOptions` 与 `Add*` 方法可按任意顺序调用**，不再设置人为调用顺序陷阱；
-- 完整保留 `Api/Configuration/` 全部公开配置项；`Wakeup.Enable` 与 `BargeIn.Enable` 仍由构建期依据是否注册模块推导，在线本人确认由 `Speaker.Confirmation.Enable` 统一开关（开启时必须已注册 `IStreamSpeakerService` 与身份采点时间线，且与打断同时开启时自动启用说话人条件 DTD；关闭时忽略在线身份验证并关闭说话人条件 DTD）；
+- `Api/Configuration/` 仅保留外部必需的公开配置项（`VoiceAssistantOptions`、`VoiceAssistantBargeInOptions`、`VoiceAssistantSpeakerOptions`、`VoiceAssistantSpeakerThresholds`）；是否启用唤醒、打断与在线本人声纹验证分别由是否调用 `AddWakeup`、`AddBargeIn`、`AddSpeakerVerification` 决定（启用在线声纹验证时必须提供 `IStreamSpeakerService` 与身份采点时间线，与打断同时开启时自动启用说话人条件 DTD）；
+- 内部算法调优参数通过不可变 `AssistantTuning` / `BargeInTuning` / `RenderAlignmentTuning` / `SpeakerTuning` 记录归属对应模块与装配层，仅用于测试与离线评测通过 `UseTuning(...)` 覆写；
 - `VoiceAssistantBuilder` 是唯一 composition root，不接收 `IServiceProvider`、`IAudioServiceManager` 或反射扫描结果；
 - `Build()` 在订阅事件、创建后台任务或启动 provider 前同步完成全部选项范围校验、音频格式校验与能力依赖校验，随后一次性构造不可变运行期对象（中途异常按逆序清理）；
 - 未装配的可选模块在运行期完全不存在（零订阅、零 task/CTS、零空 worker）。
@@ -505,7 +507,7 @@ var assistant = VoiceAssistant.CreateBuilder()
 ### 12.4 构建期组合校验
 
 1. 所有必填角色恰好注册一次（缺失 `VBX-COMP-001`、重复 `VBX-COMP-002`）；
-2. `VoiceAssistantOptionsValidator` 验证选项范围与启用在线声纹时的窗口几何；
+2. `VoiceAssistantValidator` 验证公开选项与内部调优范围，以及启用在线声纹时的窗口几何；
 3. 音频输入/输出声明非零采样率与声道数（`VBX-COMP-005`），分离模式下录音与播放格式一致（`VBX-COMP-006`）；
 4. 可选模块依赖满足：
    - `Wakeup` 需要可定位处理采集时间线（`VBX-COMP-009`）；

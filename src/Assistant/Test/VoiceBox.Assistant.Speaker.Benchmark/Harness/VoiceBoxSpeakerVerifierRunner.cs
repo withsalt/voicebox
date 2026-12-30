@@ -2,7 +2,6 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.APM.WebRtc;
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
@@ -12,6 +11,7 @@ using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Wakeup.Controllers;
 using VoiceBox.Assistant.Speaker.Benchmark.Audio;
 using VoiceBox.Assistant.Speaker.Benchmark.Models;
 using VoiceBox.Core.Services.AcousticProcessing;
@@ -46,7 +46,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
         return opts;
     }
 
-    public static SpeakerInternalOptions CreateSpeakerInternalOptions(SpeakerBenchmarkOptions benchmarkOptions)
+    public static SpeakerTuning CreateSpeakerTuning(SpeakerBenchmarkOptions benchmarkOptions)
         => new()
         {
             HighConfidenceThreshold = benchmarkOptions.HighConfidenceThresholdOverride,
@@ -101,7 +101,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
             : SpeakerProfileEnrollmentRunner.DefaultCaptureDeviceId;
         SpeakerCaptureDescriptor descriptor = SpeakerProfileEnrollmentRunner.CreateBenchmarkDescriptor(captureDeviceId);
         VoiceAssistantSpeakerOptions speakerOptions = CreateSpeakerOptions(options, profilePath);
-        SpeakerInternalOptions speakerInternalOptions = CreateSpeakerInternalOptions(options);
+        SpeakerTuning speakerTuning = CreateSpeakerTuning(options);
 
         var purposes = new SpeakerPurposeSet(
             Wakeup: purpose == SpeakerVerificationPurpose.Wakeup,
@@ -124,12 +124,11 @@ internal static class VoiceBoxSpeakerVerifierRunner
             audioChannels: 1,
             NullLogger.Instance,
             clock,
-            internalOptions: speakerInternalOptions);
+            tuning: speakerTuning);
 
         IPlaybackBargeInDetector? detector = null;
         bool speakerCondActive = false;
         var bargeInOpts = new VoiceAssistantBargeInOptions();
-        var bargeInInternalOpts = new BargeInInternalOptions();
 
         try
         {
@@ -171,7 +170,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
             var qualityBatch = new ResolvedNearEndQuality[32];
             var linearScratch = new float[320];
 
-            long postTriggerSamples = (long)speakerInternalOptions.WakeupPostTriggerEvidenceMs * SampleRate / 1000;
+            long postTriggerSamples = (long)WakeupSessionGate.DefaultPostTriggerEvidenceMs * SampleRate / 1000;
             long effectiveCandEnd = purpose == SpeakerVerificationPurpose.Wakeup
                 ? Math.Min(totalSamples, Math.Max(scene.CandidateEndSampleExclusive, scene.OracleSpeechEndSampleExclusive + postTriggerSamples))
                 : scene.CandidateEndSampleExclusive;
@@ -310,8 +309,8 @@ internal static class VoiceBoxSpeakerVerifierRunner
                     if (decisionEnabled && processedEnd >= scene.CandidateStartSample)
                     {
                         BargeInDecision dtdDec = detector.GetRecentDecision(
-                            TimeSpan.FromMilliseconds(bargeInInternalOpts.ActiveNearEndWindowMs),
-                            BargeInInternalOptions.NormalizeMinDurationMs(bargeInOpts.MinDurationMs),
+                            TimeSpan.FromMilliseconds(BargeInTuning.DefaultActiveNearEndWindowMs),
+                            BargeInTuning.NormalizeMinDurationMs(bargeInOpts.MinDurationMs),
                             bargeInOpts.MinRms);
                         if (dtdDec.Action == BargeInAction.Interrupt)
                             dtdInterrupted = true;

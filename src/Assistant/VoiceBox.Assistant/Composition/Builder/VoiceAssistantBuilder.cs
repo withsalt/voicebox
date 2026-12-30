@@ -4,7 +4,6 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Composition.Exceptions;
 using VoiceBox.Assistant.Composition.Wiring.Models;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
@@ -40,7 +39,7 @@ public sealed class VoiceAssistantBuilder
     private IAcousticPathDelayEstimatorFactory? _acousticPathDelayEstimatorFactory;
     private ILoggerFactory? _loggerFactory;
     private VoiceAssistantOptions _options = new();
-    private AssistantInternalOptions _internalOptions = new();
+    private AssistantTuning _tuning = AssistantTuning.Default;
     private bool _optionsSpecified;
     private bool _bargeInSpecified;
     private bool _configuring;
@@ -122,13 +121,13 @@ public sealed class VoiceAssistantBuilder
         if (_options.Speaker is null)
             throw new InvalidOperationException("VoiceAssistantOptions.Speaker cannot be null.");
 
-        VoiceAssistantSpeakerOptions options = SpeakerInternalOptions.ClonePublic(_options.Speaker);
+        VoiceAssistantSpeakerOptions options = VoiceAssistantOptionsCloner.Clone(_options.Speaker);
         if (configure is not null)
         {
             _configuring = true;
             try { configure(options); }
             finally { _configuring = false; }
-            options = SpeakerInternalOptions.ClonePublic(options);
+            options = VoiceAssistantOptionsCloner.Clone(options);
         }
 
         _options.Speaker = options;
@@ -151,13 +150,13 @@ public sealed class VoiceAssistantBuilder
         if (_options.BargeIn is null)
             throw new InvalidOperationException("VoiceAssistantOptions.BargeIn cannot be null.");
 
-        VoiceAssistantBargeInOptions options = BargeInInternalOptions.ClonePublic(_options.BargeIn);
+        VoiceAssistantBargeInOptions options = VoiceAssistantOptionsCloner.Clone(_options.BargeIn);
         if (configure is not null)
         {
             _configuring = true;
             try { configure(options); }
             finally { _configuring = false; }
-            options = BargeInInternalOptions.ClonePublic(options);
+            options = VoiceAssistantOptionsCloner.Clone(options);
         }
 
         _options.BargeIn = options;
@@ -172,26 +171,21 @@ public sealed class VoiceAssistantBuilder
         EnsureNotConfiguring();
         EnsureOptionsUnset();
 
-        VoiceAssistantOptions options = AssistantInternalOptions.ClonePublic(_options);
+        VoiceAssistantOptions options = VoiceAssistantOptionsCloner.Clone(_options);
         _configuring = true;
         try { configure(options); }
         finally { _configuring = false; }
         EnsureOptionsUnset();
-        _options = AssistantInternalOptions.ClonePublic(options);
+        _options = VoiceAssistantOptionsCloner.Clone(options);
         _optionsSpecified = true;
         return this;
     }
 
-    internal VoiceAssistantBuilder UseInternalOptions(Action<AssistantInternalOptions> configure)
+    internal VoiceAssistantBuilder UseTuning(AssistantTuning tuning)
     {
-        ArgumentNullException.ThrowIfNull(configure);
+        ArgumentNullException.ThrowIfNull(tuning);
         EnsureNotConfiguring();
-
-        AssistantInternalOptions internalOptions = _internalOptions.Clone();
-        _configuring = true;
-        try { configure(internalOptions); }
-        finally { _configuring = false; }
-        _internalOptions = internalOptions.Clone();
+        _tuning = tuning;
         return this;
     }
 
@@ -202,18 +196,17 @@ public sealed class VoiceAssistantBuilder
         VoiceAssistantBenchmarkProbe benchmarkProbe,
         ILogger<VoiceAssistant>? logger = null,
         IPlaybackBargeInDetectorFactory? playbackBargeInDetectorFactory = null,
-        SpeakerPurposeSet? speakerPurposesOverride = null,
-        VoiceAssistantBenchmarkProbe.BenchmarkTuningOverrides? tuningOverrides = null)
+        SpeakerPurposeSet? speakerPurposesOverride = null)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(benchmarkProbe);
-        return new VoiceAssistant(BuildContext(timeProvider, benchmarkProbe, logger, playbackBargeInDetectorFactory, speakerPurposesOverride, tuningOverrides));
+        return new VoiceAssistant(BuildContext(timeProvider, benchmarkProbe, logger, playbackBargeInDetectorFactory, speakerPurposesOverride));
     }
 
     public static void ValidateOptions(VoiceAssistantOptions options)
     {
         VoiceAssistantValidator.ValidateOptions(options, nameof(options));
-        VoiceAssistantValidator.ValidateInternalOptions(new AssistantInternalOptions(), options, nameof(options));
+        VoiceAssistantValidator.ValidateTuning(AssistantTuning.Default, options, nameof(options));
     }
 
     private VoiceAssistantBuildContext BuildContext(
@@ -221,8 +214,7 @@ public sealed class VoiceAssistantBuilder
         VoiceAssistantBenchmarkProbe? benchmarkProbe = null,
         ILogger<VoiceAssistant>? logger = null,
         IPlaybackBargeInDetectorFactory? playbackBargeInDetectorFactory = null,
-        SpeakerPurposeSet? speakerPurposesOverride = null,
-        VoiceAssistantBenchmarkProbe.BenchmarkTuningOverrides? tuningOverrides = null)
+        SpeakerPurposeSet? speakerPurposesOverride = null)
     {
         EnsureNotConfiguring();
         TimeProvider effectiveTimeProvider = timeProvider ?? TimeProvider.System;
@@ -233,12 +225,7 @@ public sealed class VoiceAssistantBuilder
             IStreamASRService recognition = Require(_recognition, "VBX-COMP-001", "SpeechRecognition");
             IConversationSession conversation = Require(_conversation, "VBX-COMP-001", "Conversation");
             IStreamTTSService synthesis = Require(_speechSynthesis, "VBX-COMP-001", "SpeechSynthesis");
-            VoiceAssistantOptions options = AssistantInternalOptions.ClonePublic(_options);
-            AssistantInternalOptions internalOptions = _internalOptions.Clone();
-            internalOptions.WakeupEnabled = _wakeup is not null;
-            internalOptions.BargeInEnabled = _bargeInSpecified;
-            internalOptions.SpeakerVerificationEnabled = _speaker is not null;
-            tuningOverrides?.ApplyTo(internalOptions);
+            VoiceAssistantOptions options = VoiceAssistantOptionsCloner.Clone(_options);
             return new VoiceAssistantBuildContext
             {
                 Audio = audio,
@@ -250,7 +237,8 @@ public sealed class VoiceAssistantBuilder
                 Speaker = _speaker,
                 AcousticDiagnostics = _acousticMetricsSource,
                 Options = options,
-                InternalOptions = internalOptions,
+                Tuning = _tuning,
+                BargeInEnabled = _bargeInSpecified,
                 Logger = logger ?? _loggerFactory?.CreateLogger<VoiceAssistant>() ?? NullLogger<VoiceAssistant>.Instance,
                 DetectorLogger = _bargeInSpecified ? _loggerFactory?.CreateLogger<RenderAwarePlaybackBargeInDetector>() : null,
                 TimeProvider = effectiveTimeProvider,

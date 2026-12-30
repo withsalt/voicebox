@@ -4,7 +4,6 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Composition.Configuration;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
@@ -176,7 +175,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
             MinimumSpeechMs = 400,
             Threshold = new(1.60f),
         };
-        var internalOptions = new SpeakerInternalOptions { HighConfidenceThreshold = 2.40f };
+        var speakerTuning = new SpeakerTuning { HighConfidenceThreshold = 2.40f };
 
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(
             speakerService,
@@ -184,7 +183,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
             16000,
             1,
             new SpeakerPurposeSet(false, true, true),
-            internalOptions: internalOptions);
+            tuning: speakerTuning);
         var cleanBank = new SpeakerPrototypeBank(ownerEmb, [new SpeakerPrototype("c1", ownerEmb, 1f), new SpeakerPrototype("c2", ownerEmb, 1f)]);
         var dtBank = new SpeakerPrototypeBank(ownerEmb, [new SpeakerPrototype("d1", ownerEmb, 1f), new SpeakerPrototype("d2", ownerEmb, 1f)]);
         var variant = new OwnerSpeakerProfileVariant(
@@ -274,12 +273,12 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
         const int hop = 320;
         var stubDtd = new ControlledSpeakerDtdService { NearProb = 0.05f, TargetProb = 0.02f };
         var bargeInOptions = new VoiceAssistantBargeInOptions();
-        var bargeInInternal = new BargeInInternalOptions
+        var bargeInTuning = new BargeInTuning
         {
             EnableLinearAecFrontend = true,
             EnableLinearAecForSpeakerVerification = true,
         };
-        using var detector = new RenderAwarePlaybackBargeInDetector(bargeInOptions, stubDtd, enableLinearAecForSpeaker: true, internalOptions: bargeInInternal);
+        using var detector = new RenderAwarePlaybackBargeInDetector(bargeInOptions, stubDtd, enableLinearAecForSpeaker: true, tuning: bargeInTuning);
 
         float[] renderStream = GenerateLcg(hop * 90, 777UL, 0.25f);
         var micStream = new float[renderStream.Length];
@@ -345,33 +344,42 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
     public void VoiceAssistantValidator_ValidatesSpeakerConditionedDtdThresholds()
     {
         var validPublic = new VoiceAssistantOptions();
-        var validInternal = new AssistantInternalOptions();
-        validInternal.BargeIn.SpeakerImpostorRejectThreshold = 0.25f;
-        validInternal.BargeIn.SpeakerSpeculativeDuckThreshold = 0.35f;
-        validInternal.BargeIn.SpeakerFastConfirmThreshold = 0.775f;
+        var validTuning = new AssistantTuning
+        {
+            BargeIn = new BargeInTuning
+            {
+                SpeakerImpostorRejectThreshold = 0.25f,
+                SpeakerSpeculativeDuckThreshold = 0.35f,
+                SpeakerFastConfirmThreshold = 0.775f,
+            },
+        };
         VoiceAssistantValidator.ValidateOptions(validPublic, "options");
-        VoiceAssistantValidator.ValidateInternalOptions(validInternal, validPublic, "options");
+        VoiceAssistantValidator.ValidateTuning(validTuning, validPublic, "options");
 
-        // Cloned options preserve TargetThreshold and all 3-tier settings.
-        VoiceAssistantBargeInOptions clonedPublic = BargeInInternalOptions.ClonePublic(validPublic.BargeIn);
-        BargeInInternalOptions clonedInternal = validInternal.BargeIn.Clone();
+        // Cloned public options preserve TargetThreshold and immutable tuning record preserves 3-tier settings.
+        VoiceAssistantBargeInOptions clonedPublic = VoiceAssistantOptionsCloner.Clone(validPublic.BargeIn);
+        BargeInTuning copiedTuning = validTuning.BargeIn with { };
         Assert.Equal(validPublic.BargeIn.DtdModel.TargetThreshold, clonedPublic.DtdModel.TargetThreshold);
-        Assert.Equal(0.775f, clonedInternal.SpeakerFastConfirmThreshold);
-        Assert.Equal(0.35f, clonedInternal.SpeakerSpeculativeDuckThreshold);
-        Assert.Equal(0.25f, clonedInternal.SpeakerImpostorRejectThreshold);
-        Assert.True(clonedInternal.EnableLinearAecFrontend);
-        Assert.True(clonedInternal.EnableLinearAecForSpeakerVerification);
+        Assert.Equal(0.775f, copiedTuning.SpeakerFastConfirmThreshold);
+        Assert.Equal(0.35f, copiedTuning.SpeakerSpeculativeDuckThreshold);
+        Assert.Equal(0.25f, copiedTuning.SpeakerImpostorRejectThreshold);
+        Assert.True(copiedTuning.EnableLinearAecFrontend);
+        Assert.True(copiedTuning.EnableLinearAecForSpeakerVerification);
 
         // Invalid threshold ordering (ImpostorReject > SpeculativeDuck) must be rejected.
-        var badOrder = new AssistantInternalOptions();
-        badOrder.BargeIn.SpeakerImpostorRejectThreshold = 0.50f;
-        badOrder.BargeIn.SpeakerSpeculativeDuckThreshold = 0.35f;
-        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateInternalOptions(badOrder, validPublic, "options"));
+        var badOrder = new AssistantTuning
+        {
+            BargeIn = new BargeInTuning
+            {
+                SpeakerImpostorRejectThreshold = 0.50f,
+                SpeakerSpeculativeDuckThreshold = 0.35f,
+            },
+        };
+        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateTuning(badOrder, validPublic, "options"));
 
         // Invalid min hops (0) must be rejected.
-        var badHops = new AssistantInternalOptions();
-        badHops.BargeIn.SpeakerFastConfirmMinHops = 0;
-        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateInternalOptions(badHops, validPublic, "options"));
+        var badHops = new AssistantTuning { BargeIn = new BargeInTuning { SpeakerFastConfirmMinHops = 0 } };
+        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateTuning(badHops, validPublic, "options"));
     }
 
     private static float[] CreateTone(int samples, float amplitude, float frequencyHz)
@@ -566,13 +574,13 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
                     EnableSpeculativeDucking = enableSpeculativeDucking,
                 },
             };
-            var bargeInInternal = new BargeInInternalOptions
+            var bargeInTuning = new BargeInTuning
             {
                 SpeakerSpeculativeDuckGain = 0.30f,
                 EnableLinearAecFrontend = false,
             };
 
-            var detector = new RenderAwarePlaybackBargeInDetector(options.BargeIn, dtd, internalOptions: bargeInInternal);
+            var detector = new RenderAwarePlaybackBargeInDetector(options.BargeIn, dtd, tuning: bargeInTuning);
             var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
             var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
             var mailbox = new ControlMailbox();
@@ -597,7 +605,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
                 lifecycle,
                 NullLogger.Instance,
                 speaker,
-                internalOptions: bargeInInternal);
+                tuning: bargeInTuning);
             var faults = new BargeInDataPlaneController(detector, mailbox, lifecycle);
             var metrics = new FixedDelayMetrics();
             var aecMetrics = new AecMetricsSampler(metrics, NullLogger.Instance);
@@ -605,7 +613,6 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
                 detector,
                 aecMetrics,
                 startupGuard,
-                options.BargeIn,
                 conversationView,
                 nearEnd,
                 null,
@@ -613,8 +620,7 @@ public sealed class PlaybackSpeakerConditionedBargeInTests
                 lifecycle,
                 playback,
                 faults,
-                speaker,
-                internalOptions: bargeInInternal);
+                speaker);
 
             snapshots.Publish(TurnState.Initial with { ConversationState = AssistantState.Speaking, TurnId = 1 });
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

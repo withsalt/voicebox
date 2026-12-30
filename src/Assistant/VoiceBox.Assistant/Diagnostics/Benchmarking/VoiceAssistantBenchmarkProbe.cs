@@ -1,5 +1,4 @@
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -25,26 +24,6 @@ internal sealed class VoiceAssistantBenchmarkProbe
         ActiveNearEndDiagnosticSnapshot Coordinator,
         AssistantState AssistantState,
         bool IsSpeakingWithoutPendingCandidate);
-
-    internal sealed record BenchmarkTuningOverrides
-    {
-        public float? HighConfidenceThreshold { get; init; }
-        public int? InferenceTimeoutMs { get; init; }
-        public int? ActiveNearEndWindowMs { get; init; }
-        public bool? EnableLinearAecForSpeakerVerification { get; init; }
-
-        public void ApplyTo(AssistantInternalOptions options)
-        {
-            if (HighConfidenceThreshold is { } high)
-                options.Speaker.HighConfidenceThreshold = high;
-            if (InferenceTimeoutMs is { } timeout)
-                options.Speaker.InferenceTimeoutMs = timeout;
-            if (ActiveNearEndWindowMs is { } window)
-                options.BargeIn.ActiveNearEndWindowMs = window;
-            if (EnableLinearAecForSpeakerVerification is { } linearAec)
-                options.BargeIn.EnableLinearAecForSpeakerVerification = linearAec;
-        }
-    }
 
     private readonly object _lock = new();
     private readonly List<ControlTraceEntry> _controlTrace = [];

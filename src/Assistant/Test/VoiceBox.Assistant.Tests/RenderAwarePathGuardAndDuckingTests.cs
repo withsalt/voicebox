@@ -3,7 +3,6 @@ using System.Runtime.CompilerServices;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
@@ -176,9 +175,9 @@ public sealed class RenderAwarePathGuardAndDuckingTests
     {
         const int hop = 320;
         var options = new VoiceAssistantBargeInOptions();
-        var internalOptions = new BargeInInternalOptions { AcousticPathChangeGuardMs = 500 };
+        var bargeInTuning = new BargeInTuning { AcousticPathChangeGuardMs = 500 };
         using var dtd = new StubNearEndDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, internalOptions: internalOptions);
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, tuning: bargeInTuning);
 
         var render = new float[hop];
         var near = new float[hop];
@@ -310,9 +309,9 @@ public sealed class RenderAwarePathGuardAndDuckingTests
     {
         const int hop = 320;
         var options = new VoiceAssistantBargeInOptions();
-        var internalOptions = new BargeInInternalOptions { AcousticPathChangeGuardMs = 400 };
+        var bargeInTuning = new BargeInTuning { AcousticPathChangeGuardMs = 400 };
         using var dtd = new StubNearEndDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, internalOptions: internalOptions);
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, tuning: bargeInTuning);
         float[] mic = Enumerable.Repeat(0.15f, hop).ToArray();
         float[] render = new float[hop];
 
@@ -332,7 +331,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
 
         // Verify post-guard enabled frames still recover cleanly after the 400 ms path-change guard without leaking pre-gain (< 6*hop) frames.
         using var recoveryDtd = new StubNearEndDtd();
-        using var recoveryDetector = new RenderAwarePlaybackBargeInDetector(options, recoveryDtd, internalOptions: internalOptions);
+        using var recoveryDetector = new RenderAwarePlaybackBargeInDetector(options, recoveryDtd, tuning: bargeInTuning);
         for (int i = 0; i < 48; i++)
         {
             var raw = CreateSignalTimeline(i, hop);
@@ -441,7 +440,6 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             multiDetector,
             aecMetrics,
             startupGuard,
-            options.BargeIn,
             conversationView,
             nearEnd,
             benchmarkProbe: null,
@@ -687,7 +685,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
                     EnableSpeculativeDucking = enableSpeculativeDucking,
                 },
             };
-            var bargeInInternal = new BargeInInternalOptions { SpeakerSpeculativeDuckGain = 0.30f };
+            var bargeInTuning = new BargeInTuning { SpeakerSpeculativeDuckGain = 0.30f };
             var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
             using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
             using var mailbox = new ControlMailbox();
@@ -712,7 +710,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
                 lifecycle,
                 NullLogger.Instance,
                 speaker,
-                internalOptions: bargeInInternal);
+                tuning: bargeInTuning);
 
             snapshots.Publish(TurnState.Initial with
             {
@@ -801,13 +799,13 @@ public sealed class RenderAwarePathGuardAndDuckingTests
     {
         const int hop = 320;
         var options = new VoiceAssistantBargeInOptions();
-        var internalOptions = new BargeInInternalOptions { AcousticPathChangeGuardMs = 400 };
+        var bargeInTuning = new BargeInTuning { AcousticPathChangeGuardMs = 400 };
         float[] render = Enumerable.Range(0, hop).Select(static k => 0.2f * MathF.Sin(k * 0.065f)).ToArray();
         float[] cancelled = render.Select(static s => 0.05f * s).ToArray();
 
         // First 25 hops: clean cancelled echo to make RuntimeEchoProfile reliable;
         // subsequent hops: uncancelled coherent post-AEC echo break with high DTD probability.
-        using var detector = new RenderAwarePlaybackBargeInDetector(options, new AlternatingEchoSpeechDtd(echoCount: 25), internalOptions: internalOptions);
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, new AlternatingEchoSpeechDtd(echoCount: 25), tuning: bargeInTuning);
         var drained = new List<ResolvedNearEndQuality>();
         var batchBuffer = new ResolvedNearEndQuality[16];
         bool sawGuardBatch = false;
@@ -868,7 +866,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
                 EnableSpeculativeDucking = true,
             },
         };
-        var bargeInInternal = new BargeInInternalOptions { SpeakerSpeculativeDuckGain = 0.30f };
+        var bargeInTuning = new BargeInTuning { SpeakerSpeculativeDuckGain = 0.30f };
         var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
         using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
         using var mailbox = new ControlMailbox();
@@ -893,7 +891,7 @@ public sealed class RenderAwarePathGuardAndDuckingTests
             lifecycle,
             NullLogger.Instance,
             speaker,
-            internalOptions: bargeInInternal);
+            tuning: bargeInTuning);
 
         snapshots.Publish(TurnState.Initial with
         {

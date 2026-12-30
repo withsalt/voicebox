@@ -1,9 +1,10 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Configuration;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
+using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.DTD.RenderAware;
 
@@ -12,7 +13,7 @@ namespace VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 internal sealed class RenderAwarePlaybackBargeInDetectorFactory : IPlaybackBargeInDetectorFactory
 {
     private readonly VoiceAssistantBargeInOptions _options;
-    private readonly BargeInInternalOptions _internalOptions;
+    private readonly BargeInTuning _tuning;
     private readonly IAcousticPathDelayEstimatorFactory _delayEstimatorFactory;
     private readonly ILogger _logger;
     private readonly TimeProvider _timeProvider;
@@ -26,10 +27,10 @@ internal sealed class RenderAwarePlaybackBargeInDetectorFactory : IPlaybackBarge
         TimeProvider? timeProvider = null,
         bool enableSpeakerConditioning = false,
         bool enableLinearAecForSpeaker = false,
-        BargeInInternalOptions? internalOptions = null)
+        BargeInTuning? tuning = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _internalOptions = internalOptions ?? new BargeInInternalOptions();
+        _tuning = tuning ?? BargeInTuning.Default;
         _delayEstimatorFactory = delayEstimatorFactory ?? throw new ArgumentNullException(nameof(delayEstimatorFactory));
         _logger = logger ?? NullLogger.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -51,7 +52,7 @@ internal sealed class RenderAwarePlaybackBargeInDetectorFactory : IPlaybackBarge
                 _logger,
                 _timeProvider,
                 _enableLinearAecForSpeaker,
-                _internalOptions);
+                _tuning);
         }
         catch
         {
@@ -63,7 +64,7 @@ internal sealed class RenderAwarePlaybackBargeInDetectorFactory : IPlaybackBarge
 
     private IRenderAwareDtdService CreateDtd()
     {
-        VoiceBox.DTD.RenderAware.Models.RenderAwareDtdOptions modelOptions = BargeInInternalOptions.CloneModel(_options.DtdModel);
+        VoiceBox.DTD.RenderAware.Models.RenderAwareDtdOptions modelOptions = BargeInTuning.CloneModel(_options.DtdModel);
         modelOptions.EnableSpeakerConditioning = _enableSpeakerConditioning;
         return new RenderAwareDtdService(modelOptions);
     }
@@ -72,6 +73,6 @@ internal sealed class RenderAwarePlaybackBargeInDetectorFactory : IPlaybackBarge
         => new CompositeRenderDelayEstimator(
             _delayEstimatorFactory.Create(sampleRate: 16000, channelCount: 1)
                 ?? throw new InvalidOperationException("The acoustic-path delay estimator factory returned null."),
-            _internalOptions.RenderAlignment.MaxTrackedDelayMs,
-            minimumCorrelationConfidence: _internalOptions.RenderAlignment.MinimumAlignmentConfidence);
+            _tuning.RenderAlignment.MaxTrackedDelayMs,
+            minimumCorrelationConfidence: RenderAlignmentTuning.MinimumAlignmentConfidence);
 }

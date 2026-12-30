@@ -1,4 +1,3 @@
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.RenderAware.Timeline;
@@ -9,11 +8,11 @@ internal sealed class AdaptiveRenderDelayTracker
 
     private const int RequiredConsistentObservations = 3;
     private const double UnverifiedCorrectionThresholdSamples = 160;
+    private const double PathChangeSamples = RenderAlignmentTuning.PathChangeThresholdMs * 16.0;
+    private const long MinimumUpdateSamples = RenderAlignmentTuning.DelayUpdateIntervalMs * 16L;
+    private const long HoldoverSamples = RenderAlignmentTuning.EstimateHoldoverMs * 16L;
 
-    private readonly RenderAlignmentOptions _options;
     private readonly double _maximumDelaySamples;
-    private readonly double _pathChangeSamples;
-    private readonly long _minimumUpdateSamples;
 
     private bool _hasEstimate;
     private double _delaySamples;
@@ -29,12 +28,10 @@ internal sealed class AdaptiveRenderDelayTracker
     private DelayConsensusWindow _coarseCandidate;
     private DelayConsensusWindow _pathChangeCandidate;
 
-    public AdaptiveRenderDelayTracker(RenderAlignmentOptions? options = null)
+    public AdaptiveRenderDelayTracker(RenderAlignmentTuning? tuning = null)
     {
-        _options = options ?? new RenderAlignmentOptions();
-        _maximumDelaySamples = (double)_options.MaxTrackedDelayMs * 16.0;
-        _pathChangeSamples = (double)_options.PathChangeThresholdMs * 16.0;
-        _minimumUpdateSamples = Math.Max(1L, checked((long)Math.Round((double)_options.DelayUpdateIntervalMs * 16.0)));
+        RenderAlignmentTuning effectiveTuning = tuning ?? RenderAlignmentTuning.Default;
+        _maximumDelaySamples = (double)effectiveTuning.MaxTrackedDelayMs * 16.0;
     }
 
     public long Generation => _generation;
@@ -68,9 +65,17 @@ internal sealed class AdaptiveRenderDelayTracker
         }
         else
         {
-            long coarseHoldoverSamples = checked((long)Math.Round((double)_options.EstimateHoldoverMs * 16.0));
-            if (!_coarseCandidate.TryPromote(samplePosition, promotedDelay, promotedConfidence, coarseHoldoverSamples, Math.Max(1.0, _pathChangeSamples), out promotedDelay, out promotedConfidence))
+            if (!_coarseCandidate.TryPromote(
+                samplePosition,
+                promotedDelay,
+                promotedConfidence,
+                HoldoverSamples,
+                Math.Max(1.0, PathChangeSamples),
+                out promotedDelay,
+                out promotedConfidence))
+            {
                 return Advance(samplePosition);
+            }
         }
 
         if (!_hasEstimate)
@@ -115,10 +120,16 @@ internal sealed class AdaptiveRenderDelayTracker
 
         checked
         {
-            if (promotedConfidence >= _options.MinimumAlignmentConfidence && Math.Abs(delayError) >= _pathChangeSamples)
+            if (promotedConfidence >= RenderAlignmentTuning.MinimumAlignmentConfidence && Math.Abs(delayError) >= PathChangeSamples)
             {
-                long pathHoldoverSamples = checked((long)Math.Max(1, _options.EstimateHoldoverMs) * SampleRate / 1000);
-                if (!_pathChangeCandidate.TryPromote(samplePosition, promotedDelay, promotedConfidence, pathHoldoverSamples, Math.Max(1.0, _pathChangeSamples), out double stableDelay, out double stableConfidence))
+                if (!_pathChangeCandidate.TryPromote(
+                    samplePosition,
+                    promotedDelay,
+                    promotedConfidence,
+                    HoldoverSamples,
+                    Math.Max(1.0, PathChangeSamples),
+                    out double stableDelay,
+                    out double stableConfidence))
                 {
                     _delaySamples = predictedDelay;
                     _estimatePosition = samplePosition;
@@ -147,15 +158,15 @@ internal sealed class AdaptiveRenderDelayTracker
         if (observationDeltaSamples > 0)
         {
             double observedDriftPpm = (promotedDelay - _lastObservedDelay) / (double)observationDeltaSamples * 1000000.0;
-            observedDriftPpm = Math.Clamp(observedDriftPpm, 0.0 - _options.MaximumDriftPpm, _options.MaximumDriftPpm);
+            observedDriftPpm = Math.Clamp(observedDriftPpm, 0.0 - RenderAlignmentTuning.MaximumDriftPpm, RenderAlignmentTuning.MaximumDriftPpm);
             double driftAlpha = 0.08 + 0.22 * promotedConfidence;
             _driftPpm += (observedDriftPpm - _driftPpm) * driftAlpha;
         }
 
-        if (samplePosition - _lastCorrectionPosition >= _minimumUpdateSamples || promotedConfidence > _confidence)
+        if (samplePosition - _lastCorrectionPosition >= MinimumUpdateSamples || promotedConfidence > _confidence)
         {
             long elapsedSinceEstimate = Math.Max(1L, samplePosition - _estimatePosition);
-            double maxSlewSamples = Math.Max(0.25, _options.MaximumDelaySlewPerSecond * (double)elapsedSinceEstimate / 16000.0);
+            double maxSlewSamples = Math.Max(0.25, RenderAlignmentTuning.MaximumDelaySlewPerSecond * (double)elapsedSinceEstimate / 16000.0);
             double correctionAlpha = 0.15 + 0.35 * promotedConfidence;
             double clampedStep = Math.Clamp(delayError * correctionAlpha, 0.0 - maxSlewSamples, maxSlewSamples);
             _delaySamples = Math.Clamp(predictedDelay + clampedStep, 0.0, _maximumDelaySamples);
@@ -209,10 +220,16 @@ internal sealed class AdaptiveRenderDelayTracker
     private RenderAlignmentUpdate Snapshot(double delaySamples, long samplePosition)
     {
         double ageMs = _hasEstimate ? (double)Math.Max(0L, samplePosition - _lastObservationPosition) * 1000.0 / 16000.0 : double.PositiveInfinity;
-        double effectiveConfidence = ageMs <= (double)_options.EstimateHoldoverMs
+        double effectiveConfidence = ageMs <= (double)RenderAlignmentTuning.EstimateHoldoverMs
             ? _confidence
-            : _confidence * Math.Max(0.0, 1.0 - (ageMs - (double)_options.EstimateHoldoverMs) / (double)_options.EstimateHoldoverMs);
-        return new RenderAlignmentUpdate(_hasEstimate && effectiveConfidence >= _options.MinimumAlignmentConfidence, PathChanged: false, delaySamples, _driftPpm, effectiveConfidence, _generation);
+            : _confidence * Math.Max(0.0, 1.0 - (ageMs - (double)RenderAlignmentTuning.EstimateHoldoverMs) / (double)RenderAlignmentTuning.EstimateHoldoverMs);
+        return new RenderAlignmentUpdate(
+            _hasEstimate && effectiveConfidence >= RenderAlignmentTuning.MinimumAlignmentConfidence,
+            PathChanged: false,
+            delaySamples,
+            _driftPpm,
+            effectiveConfidence,
+            _generation);
     }
 
     private struct DelayConsensusWindow

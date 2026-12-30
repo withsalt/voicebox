@@ -5,7 +5,6 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Composition.Configuration;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Kernel.Models;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
@@ -127,7 +126,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         using var detector = new StubPlaybackBargeInDetector();
 
         var bargeInOptions = new VoiceAssistantBargeInOptions();
-        var bargeInInternal = new BargeInInternalOptions { ActiveNearEndCooldownMs = 300 };
+        var bargeInTuning = new BargeInTuning { ActiveNearEndCooldownMs = 300 };
         NearEndCoordinator coordinator = NearEndCoordinator.Create(
             bargeInOptions,
             conversation,
@@ -139,7 +138,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             lifecycle,
             NullLogger.Instance,
             timeProvider: fakeClock,
-            internalOptions: bargeInInternal);
+            tuning: bargeInTuning);
 
         // 1. Ingest continuous epoch-1 frame and open an endpoint VAD candidate.
         float[] chunk1 = [0.11f, 0.22f, 0.33f, 0.44f];
@@ -291,7 +290,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
     public void NearEndCaptureState_PlaybackRecognitionAudioLimitMs_CapsPreConfirmationAcrossAllPathsWithoutTruncatingPostConfirmationAudio()
     {
         var audioFormat = new AssistantAudioFormat(new AudioRecordInputAdapter(new FakeAudioRecordService()), 16000, 1);
-        var cappedInternal = new BargeInInternalOptions
+        var cappedTuning = new BargeInTuning
         {
             PlaybackRecognitionAudioLimitMs = 100,
             ActiveNearEndPreRollMs = 0,
@@ -300,7 +299,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             new VoiceAssistantBargeInOptions(),
             audioFormat,
             identityRequired: false,
-            internalOptions: cappedInternal);
+            tuning: cappedTuning);
         var timeline = new Modules.BargeIn.State.NearEndTimeline(cappedRuntime.ReservoirSamples);
         timeline.Add(new float[16000], new CaptureRange(1, 1, 1, 0, 16000, 1), hasDiscontinuity: false);
 
@@ -444,7 +443,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         Assert.Equal(19200, activationIntent.EndSampleExclusive);
 
         // 7. Unlimited (PlaybackRecognitionAudioLimitMs = 0) preserves full VAD start 3200.
-        var unlimitedLimitInternal = new BargeInInternalOptions
+        var unlimitedLimitTuning = new BargeInTuning
         {
             PlaybackRecognitionAudioLimitMs = 0,
             ActiveNearEndPreRollMs = 0,
@@ -453,7 +452,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             new VoiceAssistantBargeInOptions(),
             audioFormat,
             identityRequired: false,
-            internalOptions: unlimitedLimitInternal);
+            tuning: unlimitedLimitTuning);
         bool unlimitedBuilt = NearEndCaptureState.TryBuildPlan(
             in decision,
             timeline,
@@ -467,7 +466,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
         Assert.Equal(3200, unlimitedLimitPlan.StartSample);
 
         // 8. ActiveNearEndPreRollMs (360 ms) > PlaybackRecognitionAudioLimitMs (100 ms): pre-roll must NOT exceed recognition limit.
-        var largePreRollInternal = new BargeInInternalOptions
+        var largePreRollTuning = new BargeInTuning
         {
             PlaybackRecognitionAudioLimitMs = 100,
             ActiveNearEndPreRollMs = 360,
@@ -476,7 +475,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             new VoiceAssistantBargeInOptions(),
             audioFormat,
             identityRequired: false,
-            internalOptions: largePreRollInternal);
+            tuning: largePreRollTuning);
         Assert.True(NearEndCaptureState.TryBuildPlan(in decision, timeline, 0, -1, largePreRollRuntime, audioFormat, out NearEndCapturePlan preRollPlan));
         Assert.Equal(14400, preRollPlan.StartSample);
 
@@ -531,20 +530,20 @@ public sealed class NearEndCoordinatorConcurrencyTests
         // MinDurationMs: omitted (180), explicit 0 (-> 180), explicit positive (260).
         var omittedOptions = new VoiceAssistantBargeInOptions();
         var explicitZeroOptions = new VoiceAssistantBargeInOptions { MinDurationMs = 0 };
-        var explicitZeroInternal = new BargeInInternalOptions { PlaybackMaxCandidateMs = 0 };
+        var explicitZeroTuning = new BargeInTuning { PlaybackMaxCandidateMs = 0 };
         var explicitPositiveOptions = new VoiceAssistantBargeInOptions { MinDurationMs = 260 };
-        var explicitPositiveInternal = new BargeInInternalOptions { PlaybackMaxCandidateMs = 500 };
+        var explicitPositiveTuning = new BargeInTuning { PlaybackMaxCandidateMs = 500 };
         BargeInRuntimeOptions omitted = BargeInRuntimeOptions.From(omittedOptions, audioFormat, identityRequired: false);
         BargeInRuntimeOptions explicitZero = BargeInRuntimeOptions.From(
             explicitZeroOptions,
             audioFormat,
             identityRequired: false,
-            internalOptions: explicitZeroInternal);
+            tuning: explicitZeroTuning);
         BargeInRuntimeOptions explicitPositive = BargeInRuntimeOptions.From(
             explicitPositiveOptions,
             audioFormat,
             identityRequired: false,
-            internalOptions: explicitPositiveInternal);
+            tuning: explicitPositiveTuning);
 
         Assert.Equal(180, omitted.MinDurationMs);
         Assert.Equal(180, explicitZero.MinDurationMs);
@@ -591,7 +590,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
 
         // Also test 1500 ms age (24000 samples > default 1200 ms) with PlaybackMaxCandidateMs=0 and PlaybackRecognitionAudioLimitMs=0:
         // must still select main-vad-timeline, bounded only by physical reservoir retention.
-        var fullyUnlimitedInternal = new BargeInInternalOptions
+        var fullyUnlimitedTuning = new BargeInTuning
         {
             PlaybackMaxCandidateMs = 0,
             PlaybackRecognitionAudioLimitMs = 0,
@@ -601,7 +600,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             new VoiceAssistantBargeInOptions(),
             audioFormat,
             identityRequired: false,
-            internalOptions: fullyUnlimitedInternal);
+            tuning: fullyUnlimitedTuning);
         var longTimeline = new NearEndTimeline(fullyUnlimited.ReservoirSamples);
         longTimeline.Add(new float[24000], new CaptureRange(1, 1, 1, 0, 24000, 1), hasDiscontinuity: false);
         longTimeline.BeginCandidate();
@@ -648,13 +647,12 @@ public sealed class NearEndCoordinatorConcurrencyTests
         {
             BargeIn = new VoiceAssistantBargeInOptions { MinDurationMs = 0 },
         };
-        var noSpeakerInternal = new AssistantInternalOptions
+        var noSpeakerTuning = new AssistantTuning
         {
-            BargeInEnabled = true,
-            BargeIn = new BargeInInternalOptions { PlaybackMaxCandidateMs = 0 },
+            BargeIn = new BargeInTuning { PlaybackMaxCandidateMs = 0 },
         };
         VoiceAssistantValidator.ValidateOptions(noSpeakerOptions, nameof(noSpeakerOptions));
-        VoiceAssistantValidator.ValidateInternalOptions(noSpeakerInternal, noSpeakerOptions, nameof(noSpeakerInternal));
+        VoiceAssistantValidator.ValidateTuning(noSpeakerTuning, noSpeakerOptions, nameof(noSpeakerTuning));
 
         var duplex = new FakeAudioDuplexService();
         VoiceBox.Assistant.Composition.Builder.VoiceAssistantBuilder invalidBuilder = VoiceAssistant.CreateBuilder()
@@ -665,7 +663,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             .UseTts(new FakeTtsService())
             .AddSpeakerVerification(new FakeSpeakerService())
             .AddBargeIn(new FakeDelayEstimatorFactory())
-            .UseInternalOptions(i => i.BargeIn.PlaybackMaxCandidateMs = 0);
+            .UseTuning(new AssistantTuning { BargeIn = new BargeInTuning { PlaybackMaxCandidateMs = 0 } });
         Assert.Throws<ArgumentException>(() => invalidBuilder.Build());
     }
 
@@ -700,7 +698,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             1);
         using var detector = new StubPlaybackBargeInDetector();
         var bargeInOptions = new VoiceAssistantBargeInOptions();
-        var bargeInInternal = new BargeInInternalOptions
+        var bargeInTuning = new BargeInTuning
         {
             ActiveNearEndEndSilenceMs = 100,
             ActiveNearEndAudioDrainTimeoutMs = 100,
@@ -716,7 +714,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             lifecycle,
             NullLogger.Instance,
             timeProvider: fakeClock,
-            internalOptions: bargeInInternal);
+            tuning: bargeInTuning);
 
         // 1. Start Speaking turn 1, feed audio on epoch 2, and open an active endpoint-VAD candidate (main-vad-timeline).
         stateStore.Publish(TurnState.Initial with
@@ -876,7 +874,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             1);
         using var detector = new StubPlaybackBargeInDetector();
         var bargeInOptions = new VoiceAssistantBargeInOptions();
-        var bargeInInternal = new BargeInInternalOptions
+        var bargeInTuning = new BargeInTuning
         {
             ActiveNearEndEndSilenceMs = 100,
             ActiveNearEndAudioDrainTimeoutMs = 100,
@@ -892,7 +890,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             lifecycle,
             NullLogger.Instance,
             timeProvider: fakeClock,
-            internalOptions: bargeInInternal);
+            tuning: bargeInTuning);
 
         // Part A: VAD resets (via CaptureConversationPipeline.ResetVad / ObserveEndpointVadReset) AFTER TryAcquire
         //         and BEFORE TryCommit — the committed lease must NOT inherit stale EndpointVadCandidate=true.

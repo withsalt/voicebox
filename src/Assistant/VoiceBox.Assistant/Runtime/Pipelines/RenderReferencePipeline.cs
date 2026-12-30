@@ -1,7 +1,5 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Diagnostics.Metrics;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
@@ -30,8 +28,8 @@ internal sealed class RenderReferencePipeline
     private readonly IPlaybackBargeInDetector _detector;
     private readonly AecMetricsSampler _aecMetrics;
     private readonly PlaybackStartupGuard _playbackStartupGuard;
-    private readonly VoiceAssistantBargeInOptions _bargeInOptions;
     private readonly int _bargeInMinDurationMs;
+    private readonly float _bargeInMinRms;
     private readonly TimeSpan _activeNearEndWindow;
     private readonly ActiveNearEndConversationView _conversation;
     private readonly NearEndCoordinator _nearEnd;
@@ -52,7 +50,6 @@ internal sealed class RenderReferencePipeline
         IPlaybackBargeInDetector detector,
         AecMetricsSampler aecMetrics,
         PlaybackStartupGuard playbackStartupGuard,
-        VoiceAssistantBargeInOptions bargeInOptions,
         ActiveNearEndConversationView conversation,
         NearEndCoordinator nearEnd,
         VoiceAssistantBenchmarkProbe? benchmarkProbe,
@@ -61,18 +58,17 @@ internal sealed class RenderReferencePipeline
         SpeechPlaybackCoordinator playback,
         BargeInDataPlaneController faults,
         ISpeakerVerifier? speaker = null,
-        TimeProvider? timeProvider = null,
-        BargeInInternalOptions? internalOptions = null)
+        TimeProvider? timeProvider = null)
     {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _aecMetrics = aecMetrics ?? throw new ArgumentNullException(nameof(aecMetrics));
         _playbackStartupGuard = playbackStartupGuard ?? throw new ArgumentNullException(nameof(playbackStartupGuard));
-        _bargeInOptions = bargeInOptions ?? throw new ArgumentNullException(nameof(bargeInOptions));
-        BargeInInternalOptions tuning = internalOptions ?? new BargeInInternalOptions();
-        _bargeInMinDurationMs = BargeInInternalOptions.NormalizeMinDurationMs(_bargeInOptions.MinDurationMs);
-        _activeNearEndWindow = TimeSpan.FromMilliseconds(tuning.ActiveNearEndWindowMs);
         _conversation = conversation ?? throw new ArgumentNullException(nameof(conversation));
         _nearEnd = nearEnd ?? throw new ArgumentNullException(nameof(nearEnd));
+        BargeInRuntimeOptions runtimeOptions = _nearEnd.RuntimeOptions;
+        _bargeInMinDurationMs = runtimeOptions.MinDurationMs;
+        _bargeInMinRms = runtimeOptions.MinRms;
+        _activeNearEndWindow = TimeSpan.FromMilliseconds(runtimeOptions.ActiveNearEndWindowMs);
         _benchmarkProbe = benchmarkProbe;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
@@ -216,7 +212,7 @@ internal sealed class RenderReferencePipeline
         {
             try
             {
-                decision = _detector.GetRecentDecision(_activeNearEndWindow, _bargeInMinDurationMs, _bargeInOptions.MinRms);
+                decision = _detector.GetRecentDecision(_activeNearEndWindow, _bargeInMinDurationMs, _bargeInMinRms);
             }
             catch (ObjectDisposedException ex) when (_runtime.IsStopping)
             {

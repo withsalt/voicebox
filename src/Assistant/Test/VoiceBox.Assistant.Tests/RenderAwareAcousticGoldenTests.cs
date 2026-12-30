@@ -1,5 +1,5 @@
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Configuration;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Policies;
@@ -152,13 +152,13 @@ public sealed class RenderAwareAcousticGoldenTests
     {
         const int hop = 320;
         var options = new VoiceAssistantBargeInOptions();
-        var internalOptions = new BargeInInternalOptions { AcousticPathChangeGuardMs = 400 };
+        var bargeInTuning = new BargeInTuning { AcousticPathChangeGuardMs = 400 };
         using var dtd = new DeterministicStubDtdService
         {
             NextNearEnd = true,
             NextProbability = 0.99f,
         };
-        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, internalOptions: internalOptions);
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, tuning: bargeInTuning);
         var render = new float[hop];
         var postAec = new float[hop];
         for (int i = 0; i < hop; i++)

@@ -2,7 +2,6 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
@@ -23,6 +22,10 @@ namespace VoiceBox.Assistant.Modules.Wakeup.Controllers;
 /// </summary>
 internal sealed class WakeupSessionGate : IDisposable
 {
+    public const int DefaultReplayLeadInMs = 400;
+    public const int DefaultStrongScoreMargin = 15;
+    public const int DefaultPostTriggerEvidenceMs = 300;
+
     private readonly WakeupModeState _modeState;
     private readonly WakeupPreRollTimeline _timeline;
     private readonly SpeakerCandidateSession? _speakerSession;
@@ -53,7 +56,7 @@ internal sealed class WakeupSessionGate : IDisposable
         int replayLeadInMs,
         ISpeakerVerifier? speakerEvidence,
         TimeProvider? timeProvider = null,
-        int wakeupStrongScoreMargin = 15,
+        int wakeupStrongScoreMargin = DefaultStrongScoreMargin,
         int postTriggerEvidenceSamples = 0,
         ILogger? logger = null)
     {
@@ -93,15 +96,13 @@ internal sealed class WakeupSessionGate : IDisposable
         VoiceAssistantOptions options,
         ISpeakerVerifier? speakerEvidence,
         TimeProvider timeProvider,
-        ILogger logger,
-        AssistantInternalOptions? internalOptions = null)
+        ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(wakeup);
         ArgumentNullException.ThrowIfNull(audioFormat);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(logger);
-        AssistantInternalOptions tuning = internalOptions ?? new AssistantInternalOptions();
         int preRollSamples = options.WakeupPreRollMs <= 0
             ? 0
             : audioFormat.SamplesFromMillisecondsToInt32(options.WakeupPreRollMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels);
@@ -111,11 +112,11 @@ internal sealed class WakeupSessionGate : IDisposable
             options.ContinuousConversationIdleTimeout,
             audioFormat.WakeupSampleRate,
             audioFormat.WakeupChannels,
-            tuning.WakeupReplayLeadInMs,
+            DefaultReplayLeadInMs,
             speakerEvidence,
             timeProvider,
-            tuning.Speaker.WakeupStrongScoreMargin,
-            audioFormat.SamplesFromMillisecondsToInt32(tuning.Speaker.WakeupPostTriggerEvidenceMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels),
+            DefaultStrongScoreMargin,
+            audioFormat.SamplesFromMillisecondsToInt32(DefaultPostTriggerEvidenceMs, audioFormat.WakeupSampleRate, audioFormat.WakeupChannels),
             logger);
     }
 

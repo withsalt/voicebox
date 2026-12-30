@@ -1,5 +1,5 @@
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Configuration;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
 using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
@@ -135,7 +135,7 @@ public sealed class RenderAwareDelayAlignmentTests
     [Fact]
     public void AdaptiveRenderDelayTracker_RefinedEstimateSnapsOverEarlierCorrelationFallback()
     {
-        var tracker = new AdaptiveRenderDelayTracker(new RenderAlignmentOptions());
+        var tracker = new AdaptiveRenderDelayTracker(RenderAlignmentTuning.Default);
         var fallback = new RenderDelayEstimate(HasEstimate: true, DelaySamples: 46.0 * 16.0, Confidence: 0.85, IsRefined: false, IsCorrelationFallback: true);
         RenderAlignmentUpdate initial = tracker.Observe(samplePosition: 3200, in fallback);
         Assert.True(initial.IsAligned);
@@ -162,9 +162,8 @@ public sealed class RenderAwareDelayAlignmentTests
     [Fact]
     public void RenderAlignmentStage_DeduplicatesCachedExternalHintTimestamp()
     {
-        var alignmentOptions = new RenderAlignmentOptions();
-        var stage = new RenderAlignmentStage(TimeProvider.System, alignmentOptions.DelayHintMaxAgeMs, 480000);
-        var tracker = new AdaptiveRenderDelayTracker(alignmentOptions);
+        var stage = new RenderAlignmentStage(TimeProvider.System, RenderAlignmentTuning.DelayHintMaxAgeMs, 480000);
+        var tracker = new AdaptiveRenderDelayTracker(RenderAlignmentTuning.Default);
         long cachedTimestamp = TimeSpan.TicksPerMillisecond * 100;
 
         // Repeating the same cached coarse hint across 5 hops must NOT satisfy the 3-observation consensus.
@@ -195,9 +194,9 @@ public sealed class RenderAwareDelayAlignmentTests
     {
         const int hop = 320;
         var options = new VoiceAssistantBargeInOptions();
-        var internalOptions = new BargeInInternalOptions { RenderAlignment = { MaxTrackedDelayMs = 100 } };
+        var bargeInTuning = new BargeInTuning { RenderAlignment = new RenderAlignmentTuning { MaxTrackedDelayMs = 100 } };
         using var dtd = new StubDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, internalOptions: internalOptions);
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, tuning: bargeInTuning);
 
         float[] render = GenerateSpeechLikeSignal(16000 * 2, seed: 404);
         float[] nearSpeech = GenerateSpeechLikeSignal(16000 * 2, seed: 808);
@@ -249,9 +248,9 @@ public sealed class RenderAwareDelayAlignmentTests
     {
         const int hop = 320;
         var options = new VoiceAssistantBargeInOptions();
-        var internalOptions = new BargeInInternalOptions { RenderAlignment = { MaxTrackedDelayMs = 100 } };
+        var bargeInTuning = new BargeInTuning { RenderAlignment = new RenderAlignmentTuning { MaxTrackedDelayMs = 100 } };
         using var dtd = new StubDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, internalOptions: internalOptions);
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, tuning: bargeInTuning);
 
         float[] render = GenerateSpeechLikeSignal(16000 * 2, seed: 505);
         float[] echoCapture = GenerateSpeechLikeSignal(16000 * 2, seed: 606);

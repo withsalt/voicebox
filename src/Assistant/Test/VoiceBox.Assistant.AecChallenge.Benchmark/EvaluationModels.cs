@@ -1,5 +1,5 @@
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Configuration;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
 
 namespace VoiceBox.Assistant.AecChallenge.Benchmark;
 
@@ -48,9 +48,8 @@ internal sealed class EvaluationOptions
     public EvaluationOptions()
     {
         var defaults = new VoiceAssistantBargeInOptions();
-        var internalDefaults = new BargeInInternalOptions();
         PlaybackStartupGuardMs = defaults.StartupGuardMs;
-        ActiveNearEndWindowMs = internalDefaults.ActiveNearEndWindowMs;
+        ActiveNearEndWindowMs = BargeInTuning.DefaultActiveNearEndWindowMs;
         MinDurationMs = defaults.MinDurationMs;
         MinRms = defaults.MinRms;
     }

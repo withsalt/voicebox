@@ -1,7 +1,6 @@
 using System.Buffers;
 using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Contracts;
 using VoiceBox.Assistant.Modules.Speaker.Diagnostics;
@@ -112,7 +111,7 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         ILogger logger,
         TimeProvider? timeProvider = null,
         int wakeupPreRollMs = 0,
-        SpeakerInternalOptions? internalOptions = null)
+        SpeakerTuning? tuning = null)
     {
         ArgumentNullException.ThrowIfNull(encoder);
         ArgumentNullException.ThrowIfNull(options);
@@ -121,7 +120,14 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
         if (!effectivePurposes.Any)
             throw new InvalidOperationException("SpeakerVerifier must not be created without an effective online purpose.");
 
-        SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(encoder, options, audioSampleRate, audioChannels, effectivePurposes, wakeupPreRollMs, internalOptions);
+        SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(
+            encoder,
+            options,
+            audioSampleRate,
+            audioChannels,
+            effectivePurposes,
+            wakeupPreRollMs,
+            tuning);
         if (policy.SampleRate != descriptor.SampleRate || descriptor.Channels != 1)
         {
             throw new InvalidOperationException(

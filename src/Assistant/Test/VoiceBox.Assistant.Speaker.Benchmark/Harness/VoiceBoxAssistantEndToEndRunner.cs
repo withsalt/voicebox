@@ -6,7 +6,7 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Composition.Builder;
-using VoiceBox.Assistant.Configuration;
+using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
@@ -120,10 +120,10 @@ internal static class VoiceBoxAssistantEndToEndRunner
             && options.EnableSpeakerConditionedDtd
             && VoiceBoxSpeakerVerifierRunner.IsSpeakerConditionedDtdContractCompatible(streamingEncoder);
         VoiceAssistantSpeakerOptions speakerOpts = VoiceBoxSpeakerVerifierRunner.CreateSpeakerOptions(options, profilePath);
-        SpeakerInternalOptions speakerInternalOpts = VoiceBoxSpeakerVerifierRunner.CreateSpeakerInternalOptions(options);
+        SpeakerTuning speakerTuning = VoiceBoxSpeakerVerifierRunner.CreateSpeakerTuning(options);
 
         var purposes = new SpeakerPurposeSet(Wakeup: isWakeup, BargeInCommand: isBargeIn, SingleTalk: purpose == SpeakerVerificationPurpose.SingleTalk);
-        SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(streamingEncoder, speakerOpts, SampleRate, 1, purposes, internalOptions: speakerInternalOpts);
+        SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(streamingEncoder, speakerOpts, SampleRate, 1, purposes, tuning: speakerTuning);
         SpeakerAuthMetadata metadata = SpeakerAuthMetadataInspector.Inspect(
             speaker,
             policy,
@@ -132,14 +132,9 @@ internal static class VoiceBoxAssistantEndToEndRunner
             realVadEnabled: true,
             realKwsEnabled: realKwsEnabled);
 
-        var tuningOverrides = new VoiceAssistantBenchmarkProbe.BenchmarkTuningOverrides
-        {
-            HighConfidenceThreshold = options.HighConfidenceThresholdOverride,
-            InferenceTimeoutMs = options.InferenceTimeoutMs,
-        };
-
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
             .UseLoggerFactory(NullLoggerFactory.Instance)
+            .UseTuning(new AssistantTuning { Speaker = speakerTuning })
             .UseOptions(o =>
             {
                 o.MinSentenceChars = 1;
@@ -202,7 +197,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
         };
 
         Exception? assistantFault = null;
-        using VoiceAssistant assistant = builder.BuildForBenchmark(clock, probe, speakerPurposesOverride: purposes, tuningOverrides: tuningOverrides);
+        using VoiceAssistant assistant = builder.BuildForBenchmark(clock, probe, speakerPurposesOverride: purposes);
         assistant.Faulted += (_, args) => Volatile.Write(ref assistantFault, args.Exception);
         assistant.WakeupDetected += (_, _) =>
         {

@@ -2,7 +2,6 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Builder;
 using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Composition.Exceptions;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Diagnostics.Benchmarking;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Models;
@@ -11,6 +10,7 @@ using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Speaker.Profiles;
 using VoiceBox.Assistant.Tests.Fakes;
+using VoiceBox.Core.Onnx;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AudioService.Models;
 using Xunit;
@@ -277,12 +277,17 @@ public sealed class CompositionTests
         // Valid Z-score thresholds beyond [-1, 1] are accepted.
         var valid = new VoiceAssistantOptions();
         valid.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(2.10f);
-        var validInternal = new AssistantInternalOptions();
-        validInternal.Speaker.HighConfidenceThreshold = 3.00f;
-        validInternal.Speaker.IndeterminateScoreMargin = 0.50f;
-        validInternal.Speaker.ShortUtterancePriorThresholdRelaxation = 0.45f;
+        var validTuning = new AssistantTuning
+        {
+            Speaker = new SpeakerTuning
+            {
+                HighConfidenceThreshold = 3.00f,
+                IndeterminateScoreMargin = 0.50f,
+                ShortUtterancePriorThresholdRelaxation = 0.45f,
+            },
+        };
         VoiceAssistantBuilder.ValidateOptions(valid);
-        VoiceAssistantValidator.ValidateInternalOptions(validInternal, valid, nameof(validInternal));
+        VoiceAssistantValidator.ValidateTuning(validTuning, valid, nameof(validTuning));
 
         // Null/default thresholds fall back to DefaultThreshold and pass validation.
         var defaultStruct = new VoiceAssistantOptions();
@@ -292,22 +297,18 @@ public sealed class CompositionTests
         // HighConfidenceThreshold <= max(Wakeup, BargeIn, SingleTalk) is rejected even if greater than other fields.
         var mixedPublic = new VoiceAssistantOptions();
         mixedPublic.Speaker.Threshold = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, 3.00f);
-        var belowMaxHigh = new AssistantInternalOptions();
-        belowMaxHigh.Speaker.HighConfidenceThreshold = 3.20f;
-        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateInternalOptions(belowMaxHigh, mixedPublic, nameof(belowMaxHigh)));
+        var belowMaxHigh = new AssistantTuning { Speaker = new SpeakerTuning { HighConfidenceThreshold = 3.20f } };
+        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateTuning(belowMaxHigh, mixedPublic, nameof(belowMaxHigh)));
 
-        var equalMaxHigh = new AssistantInternalOptions();
-        equalMaxHigh.Speaker.HighConfidenceThreshold = 3.40f;
-        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateInternalOptions(equalMaxHigh, mixedPublic, nameof(equalMaxHigh)));
+        var equalMaxHigh = new AssistantTuning { Speaker = new SpeakerTuning { HighConfidenceThreshold = 3.40f } };
+        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateTuning(equalMaxHigh, mixedPublic, nameof(equalMaxHigh)));
 
-        var aboveAllHigh = new AssistantInternalOptions();
-        aboveAllHigh.Speaker.HighConfidenceThreshold = 3.50f;
-        VoiceAssistantValidator.ValidateInternalOptions(aboveAllHigh, mixedPublic, nameof(aboveAllHigh));
+        var aboveAllHigh = new AssistantTuning { Speaker = new SpeakerTuning { HighConfidenceThreshold = 3.50f } };
+        VoiceAssistantValidator.ValidateTuning(aboveAllHigh, mixedPublic, nameof(aboveAllHigh));
 
         // HighConfidenceThreshold <= Threshold (default 3.00) is rejected.
-        var lowHigh = new AssistantInternalOptions();
-        lowHigh.Speaker.HighConfidenceThreshold = 1.50f;
-        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateInternalOptions(lowHigh, new VoiceAssistantOptions(), nameof(lowHigh)));
+        var lowHigh = new AssistantTuning { Speaker = new SpeakerTuning { HighConfidenceThreshold = 1.50f } };
+        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateTuning(lowHigh, new VoiceAssistantOptions(), nameof(lowHigh)));
 
         // Out-of-range Z-score threshold is rejected.
         var tooHigh = new VoiceAssistantOptions();
@@ -324,9 +325,8 @@ public sealed class CompositionTests
         Assert.Throws<ArgumentException>(() => VoiceAssistantBuilder.ValidateOptions(implicitOverflow));
 
         // AsNormTopK == 1 is rejected consistently with cohort TopK >= 2 requirement.
-        var badTopK = new AssistantInternalOptions();
-        badTopK.Speaker.AsNormTopK = 1;
-        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateInternalOptions(badTopK, new VoiceAssistantOptions(), nameof(badTopK)));
+        var badTopK = new AssistantTuning { Speaker = new SpeakerTuning { AsNormTopK = 1 } };
+        Assert.Throws<ArgumentException>(() => VoiceAssistantValidator.ValidateTuning(badTopK, new VoiceAssistantOptions(), nameof(badTopK)));
     }
 
     [Theory]
@@ -370,6 +370,60 @@ public sealed class CompositionTests
             SpeakerProfileStore.DescribeProvider(speaker),
             [variant]);
         await SpeakerProfileStore.SaveAsync(speaker, profilePath, profile);
+    }
+
+    [Fact]
+    public void VoiceAssistantOptionsCloner_Clone_IsolatesNestedListsAndCudaTuning()
+    {
+        var original = new VoiceAssistantOptions
+        {
+            MinSentenceChars = 12,
+            EndConversationKeywords = ["再见"],
+            BargeIn = new VoiceAssistantBargeInOptions
+            {
+                MinDurationMs = 240,
+                DtdModel = new VoiceBox.DTD.RenderAware.Models.RenderAwareDtdOptions
+                {
+                    Threshold = 0.62f,
+                    TargetThreshold = 0.78f,
+                    CudaTuning = new CudaExecutionTuning
+                    {
+                        GpuMemLimitBytes = 1024,
+                        AdditionalOptions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["k1"] = "v1" },
+                    },
+                },
+            },
+            Speaker = new VoiceAssistantSpeakerOptions
+            {
+                ProfilePath = "custom.json",
+                Threshold = new VoiceAssistantSpeakerThresholds(2.5f, 3.2f, 2.9f),
+            },
+        };
+
+        VoiceAssistantOptions cloned = VoiceAssistantOptionsCloner.Clone(original);
+        original.EndConversationKeywords.Add("结束");
+        original.BargeIn.MinDurationMs = 500;
+        original.BargeIn.DtdModel.Threshold = 0.90f;
+        original.BargeIn.DtdModel.CudaTuning!.GpuMemLimitBytes = 2048;
+        original.BargeIn.DtdModel.CudaTuning.AdditionalOptions!["k1"] = "mutated";
+        original.Speaker.ProfilePath = "mutated.json";
+
+        Assert.Equal(12, cloned.MinSentenceChars);
+        Assert.Equal(["再见"], cloned.EndConversationKeywords);
+        Assert.Equal(240, cloned.BargeIn.MinDurationMs);
+        Assert.Equal(0.62f, cloned.BargeIn.DtdModel.Threshold);
+        Assert.Equal(0.78f, cloned.BargeIn.DtdModel.TargetThreshold);
+        Assert.Equal(1024, cloned.BargeIn.DtdModel.CudaTuning!.GpuMemLimitBytes);
+        Assert.Equal("v1", cloned.BargeIn.DtdModel.CudaTuning.AdditionalOptions!["K1"]);
+        Assert.Equal("custom.json", cloned.Speaker.ProfilePath);
+        Assert.Equal(new VoiceAssistantSpeakerThresholds(2.5f, 3.2f, 2.9f), cloned.Speaker.Threshold);
+    }
+
+    [Fact]
+    public void UseTuning_NullTuning_ThrowsArgumentNullException()
+    {
+        VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder();
+        Assert.Throws<ArgumentNullException>(() => builder.UseTuning(null!));
     }
 
     private sealed class StubBargeInDetectorFactory : IPlaybackBargeInDetectorFactory

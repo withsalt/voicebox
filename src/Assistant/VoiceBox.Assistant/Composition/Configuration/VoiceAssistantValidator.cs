@@ -1,11 +1,11 @@
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Exceptions;
 using VoiceBox.Assistant.Composition.Wiring.Models;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
+using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Core.Services.SpeakerService;
-using VoiceBox.Core.Services.WakeupService;
 
 namespace VoiceBox.Assistant.Composition.Configuration;
 
@@ -43,25 +43,23 @@ internal static class VoiceAssistantValidator
         ValidatePublicSpeaker(options.Speaker, optionsParameterName);
     }
 
-    public static void ValidateInternalOptions(AssistantInternalOptions internalOptions, VoiceAssistantOptions publicOptions, string optionsParameterName)
+    public static void ValidateTuning(AssistantTuning tuning, VoiceAssistantOptions publicOptions, string optionsParameterName)
     {
-        ArgumentNullException.ThrowIfNull(internalOptions);
+        ArgumentNullException.ThrowIfNull(tuning);
         ArgumentNullException.ThrowIfNull(publicOptions);
 
-        if (internalOptions.WakeupReplayLeadInMs < 0)
-            throw new ArgumentException("WakeupReplayLeadInMs must be >= 0.", optionsParameterName);
-        ValidateInternalBargeIn(internalOptions.BargeIn, optionsParameterName);
-        ValidateInternalSpeaker(internalOptions.Speaker, publicOptions.Speaker, optionsParameterName);
+        ValidateBargeInTuning(tuning.BargeIn, optionsParameterName);
+        ValidateSpeakerTuning(tuning.Speaker, publicOptions.Speaker, optionsParameterName);
     }
 
     public static SpeakerPurposeSet ValidateComposition(VoiceAssistantBuildContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         ValidateOptions(context.Options, nameof(context.Options));
-        ValidateInternalOptions(context.InternalOptions, context.Options, nameof(context.InternalOptions));
+        ValidateTuning(context.Tuning, context.Options, nameof(context.Tuning));
         ValidateAudioFormat(context.Audio);
-        SpeakerPurposeSet effectivePurposes = ResolveSpeakerPurposes(context.InternalOptions, context.SpeakerPurposesOverride);
-        ValidateOptionalCapabilities(context.Audio, context.Options, context.InternalOptions, context.Wakeup, context.Speaker, effectivePurposes);
+        SpeakerPurposeSet effectivePurposes = ResolveSpeakerPurposes(context);
+        ValidateOptionalCapabilities(context, effectivePurposes);
         return effectivePurposes;
     }
 
@@ -81,10 +79,10 @@ internal static class VoiceAssistantValidator
             throw new ArgumentException("BargeIn.DtdModel.Threshold must be finite and within (0, 1).", optionsParameterName);
     }
 
-    private static void ValidateInternalBargeIn(BargeInInternalOptions bargeIn, string optionsParameterName)
+    private static void ValidateBargeInTuning(BargeInTuning bargeIn, string optionsParameterName)
     {
         if (bargeIn is null)
-            throw new ArgumentException("InternalOptions.BargeIn must not be null.", optionsParameterName);
+            throw new ArgumentException("Tuning.BargeIn must not be null.", optionsParameterName);
         if (bargeIn.ActiveNearEndWindowMs is <= 0 or > 60000)
             throw new ArgumentException("BargeIn.ActiveNearEndWindowMs must be within [1, 60000].", optionsParameterName);
         if (!float.IsFinite(bargeIn.SpeakerImpostorRejectThreshold)
@@ -97,7 +95,7 @@ internal static class VoiceAssistantValidator
         {
             throw new ArgumentException("BargeIn speaker-conditioned DTD thresholds must be finite, within [0, 1], and ordered.", optionsParameterName);
         }
-        if (bargeIn.SpeakerFastConfirmMinHops < 1 || bargeIn.SpeakerImpostorRejectMinHops < 1)
+        if (bargeIn.SpeakerFastConfirmMinHops < 1)
             throw new ArgumentException("BargeIn speaker-conditioned DTD min hops must be >= 1.", optionsParameterName);
     }
 
@@ -107,58 +105,22 @@ internal static class VoiceAssistantValidator
             throw new ArgumentException("Speaker must not be null.", optionsParameterName);
         if (string.IsNullOrWhiteSpace(speaker.ProfilePath))
             throw new ArgumentException("Speaker.ProfilePath cannot be null or empty.", optionsParameterName);
-        (float wakeup, float bargeIn, float singleTalk) = SpeakerInternalOptions.ResolveThresholds(speaker.Threshold);
-        ValidateSpeakerThreshold(wakeup, "Speaker.Threshold.WakeupThreshold", optionsParameterName);
-        ValidateSpeakerThreshold(bargeIn, "Speaker.Threshold.BargeInThreshold", optionsParameterName);
-        ValidateSpeakerThreshold(singleTalk, "Speaker.Threshold.SingleTalkThreshold", optionsParameterName);
+        SpeakerDecisionPolicy.ValidatePublicThresholds(speaker.Threshold, optionsParameterName);
         if (speaker.MinimumSpeechMs is < 240 or > 60000)
             throw new ArgumentException("Speaker.MinimumSpeechMs must be within [240, 60000].", optionsParameterName);
         if (speaker.RecentOwnerPriorMs is < 0 or > 60000)
             throw new ArgumentException("Speaker.RecentOwnerPriorMs must be within [0, 60000].", optionsParameterName);
     }
 
-    private static void ValidateInternalSpeaker(SpeakerInternalOptions internalSpeaker, VoiceAssistantSpeakerOptions publicSpeaker, string optionsParameterName)
+    private static void ValidateSpeakerTuning(SpeakerTuning speakerTuning, VoiceAssistantSpeakerOptions publicSpeaker, string optionsParameterName)
     {
-        if (internalSpeaker is null)
-            throw new ArgumentException("InternalOptions.Speaker must not be null.", optionsParameterName);
-        (float wakeup, float bargeIn, float singleTalk) = SpeakerInternalOptions.ResolveThresholds(publicSpeaker.Threshold);
-        if (internalSpeaker.HighConfidenceThreshold is { } high)
-        {
-            float maxThreshold = Math.Max(wakeup, Math.Max(bargeIn, singleTalk));
-            if (!float.IsFinite(high) || high is < -5f or > 20f || high <= maxThreshold)
-            {
-                throw new ArgumentException(
-                    "Speaker high-confidence threshold must be finite, within [-5, 20], and greater than all thresholds.",
-                    optionsParameterName);
-            }
-        }
-        else
-        {
-            ValidateImplicitHighConfidenceThreshold(wakeup, "Wakeup", optionsParameterName);
-            ValidateImplicitHighConfidenceThreshold(bargeIn, "BargeIn", optionsParameterName);
-            ValidateImplicitHighConfidenceThreshold(singleTalk, "SingleTalk", optionsParameterName);
-        }
-        if (internalSpeaker.InferenceTimeoutMs <= 0)
+        if (speakerTuning is null)
+            throw new ArgumentException("Tuning.Speaker must not be null.", optionsParameterName);
+        SpeakerDecisionPolicy.ValidateThresholds(publicSpeaker.Threshold, speakerTuning.HighConfidenceThreshold, optionsParameterName);
+        if (speakerTuning.InferenceTimeoutMs <= 0)
             throw new ArgumentException("Speaker.InferenceTimeoutMs must be > 0.", optionsParameterName);
-        if (internalSpeaker.AsNormTopK is < 0 or 1 or > 4096)
+        if (speakerTuning.AsNormTopK is < 0 or 1 or > 4096)
             throw new ArgumentException("Speaker.AsNormTopK must be 0 or within [2, 4096].", optionsParameterName);
-    }
-
-    private static void ValidateSpeakerThreshold(float threshold, string name, string optionsParameterName)
-    {
-        if (!float.IsFinite(threshold) || threshold is < -5f or > 20f)
-            throw new ArgumentException($"{name} must be finite and within [-5, 20].", optionsParameterName);
-    }
-
-    private static void ValidateImplicitHighConfidenceThreshold(float threshold, string name, string optionsParameterName)
-    {
-        float high = threshold + SpeakerInternalOptions.DefaultHighConfidenceMargin;
-        if (!float.IsFinite(high) || high is < -5f or > 20f || high <= threshold)
-        {
-            throw new ArgumentException(
-                $"Speaker {name} high-confidence threshold must be finite, within [-5, 20], and greater than threshold.",
-                optionsParameterName);
-        }
     }
 
     private static void ValidateAudioFormat(IAssistantAudioFrontend audio)
@@ -175,29 +137,24 @@ internal static class VoiceAssistantValidator
         }
     }
 
-    private static SpeakerPurposeSet ResolveSpeakerPurposes(AssistantInternalOptions internalOptions, SpeakerPurposeSet? @override)
-        => internalOptions.SpeakerVerificationEnabled
-            ? @override is { } configured
+    private static SpeakerPurposeSet ResolveSpeakerPurposes(VoiceAssistantBuildContext context)
+        => context.SpeakerVerificationEnabled
+            ? context.SpeakerPurposesOverride is { } configured
                 ? new SpeakerPurposeSet(
-                    configured.Wakeup && internalOptions.WakeupEnabled,
-                    configured.BargeInCommand && internalOptions.BargeInEnabled,
+                    configured.Wakeup && context.WakeupEnabled,
+                    configured.BargeInCommand && context.BargeInEnabled,
                     configured.SingleTalk)
-                : new SpeakerPurposeSet(Wakeup: internalOptions.WakeupEnabled, BargeInCommand: internalOptions.BargeInEnabled, SingleTalk: true)
+                : new SpeakerPurposeSet(Wakeup: context.WakeupEnabled, BargeInCommand: context.BargeInEnabled, SingleTalk: true)
             : SpeakerPurposeSet.None;
 
-    private static void ValidateOptionalCapabilities(
-        IAssistantAudioFrontend audio,
-        VoiceAssistantOptions options,
-        AssistantInternalOptions internalOptions,
-        IWakeupService? wakeup,
-        ISpeakerService? speaker,
-        SpeakerPurposeSet effectivePurposes)
+    private static void ValidateOptionalCapabilities(VoiceAssistantBuildContext context, SpeakerPurposeSet effectivePurposes)
     {
-        if (internalOptions.SpeakerVerificationEnabled)
+        IAssistantAudioFrontend audio = context.Audio;
+        if (context.SpeakerVerificationEnabled)
         {
-            if (speaker is not IStreamSpeakerService streamingEncoder)
+            if (context.Speaker is not IStreamSpeakerService streamingEncoder)
             {
-                string actual = speaker?.GetType().FullName ?? "null";
+                string actual = context.Speaker?.GetType().FullName ?? "null";
                 throw new AssistantCompositionException(
                     "VBX-COMP-004",
                     $"Online speaker verification requires an IStreamSpeakerService implementation (e.g., VoiceBox.Speaker.Streaming), got '{actual}'.");
@@ -210,10 +167,10 @@ internal static class VoiceAssistantValidator
                     + "with its own source timeline; the selected audio frontend does not provide it.");
             }
             if (effectivePurposes.Any)
-                ValidateSpeakerGeometry(audio, options, internalOptions, streamingEncoder, effectivePurposes, "options");
+                ValidateSpeakerGeometry(context, streamingEncoder, effectivePurposes, "options");
         }
 
-        if (internalOptions.BargeInEnabled
+        if (context.BargeInEnabled
             && (!audio.SupportsSimultaneousCapturePlayback || !audio.SupportsRenderReference || !audio.SupportsProcessedCaptureTimeline))
         {
             throw new AssistantCompositionException(
@@ -221,18 +178,19 @@ internal static class VoiceAssistantValidator
                 "Barge-in requires simultaneous capture/playback, render reference, and processed capture timeline.");
         }
 
-        if (wakeup is not null && !audio.SupportsProcessedCaptureTimeline)
+        if (context.WakeupEnabled && !audio.SupportsProcessedCaptureTimeline)
             throw new AssistantCompositionException("VBX-COMP-009", "Wakeup requires the declared processed capture timeline.");
     }
 
     private static void ValidateSpeakerGeometry(
-        IAssistantAudioFrontend audio,
-        VoiceAssistantOptions options,
-        AssistantInternalOptions internalOptions,
+        VoiceAssistantBuildContext context,
         IStreamSpeakerService encoder,
         SpeakerPurposeSet effective,
         string optionsParameterName)
     {
+        IAssistantAudioFrontend audio = context.Audio;
+        VoiceAssistantOptions options = context.Options;
+        AssistantTuning tuning = context.Tuning;
         bool invalidGeometry = encoder.SampleRate <= 0
             || encoder.StepSamples <= 0
             || encoder.FeatureDim <= 0
@@ -262,14 +220,14 @@ internal static class VoiceAssistantValidator
                 + $"got {audio.Input.SampleRate}Hz/{audio.Input.ChannelCount}ch.");
         }
 
-        int effectiveEarlyExitMs = Math.Min(internalOptions.Speaker.EarlyExitMinSpeechMs, options.Speaker.MinimumSpeechMs);
+        int effectiveEarlyExitMs = Math.Min(tuning.Speaker.EarlyExitMinSpeechMs, options.Speaker.MinimumSpeechMs);
         if (effective.Wakeup && options.WakeupPreRollMs < effectiveEarlyExitMs)
         {
             throw new ArgumentException(
                 $"WakeupPreRollMs must be >= {effectiveEarlyExitMs} when wakeup speaker verification is enabled.",
                 optionsParameterName);
         }
-        if (effective.BargeInCommand && internalOptions.BargeInEnabled && internalOptions.BargeIn.PlaybackMaxCandidateMs == 0)
+        if (effective.BargeInCommand && context.BargeInEnabled && tuning.BargeIn.PlaybackMaxCandidateMs == 0)
             throw new ArgumentException("BargeIn.PlaybackMaxCandidateMs must be > 0 when owner-speaker barge-in is enabled.", optionsParameterName);
     }
 }

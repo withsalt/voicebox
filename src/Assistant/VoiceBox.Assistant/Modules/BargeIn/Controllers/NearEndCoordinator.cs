@@ -2,7 +2,6 @@ using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Kernel.Signals;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Contracts;
@@ -117,7 +116,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
         TimeProvider? timeProvider = null,
         IRuntimeTaskTracker? taskTracker = null,
         int minIdentityCandidateMs = 0,
-        BargeInInternalOptions? internalOptions = null)
+        BargeInTuning? tuning = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(conversation);
@@ -134,7 +133,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             audioFormat,
             identityRequired: speaker is not null,
             minIdentityCandidateMs,
-            internalOptions);
+            tuning);
         return new NearEndCoordinator(
             runtimeOptions,
             audioFormat,
@@ -149,6 +148,8 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
             taskTracker,
             logger);
     }
+
+    internal BargeInRuntimeOptions RuntimeOptions => _options;
 
     internal bool IsStateLockHeld => Monitor.IsEntered(_stateLock);
 
@@ -233,7 +234,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
     {
         decisionEvaluated = false;
         decision = default;
-        if (playbackStartupGuardActive || !_options.Enable || _runtime.IsStopping)
+        if (playbackStartupGuardActive || _runtime.IsStopping)
         {
             _trigger.OnTriggerSuspended();
             return;
@@ -797,7 +798,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 return default;
             if (_speaker is not null && (_speakerCandidate is not { Active: true, Authorized: false } sc || !sc.IsCurrent(speakerCandidateGeneration)))
                 return default;
-            float duckGain = _speaker is not null ? _options.SpeakerSpeculativeDuckGain : _options.PlaybackDuckGain;
+            float duckGain = _speaker is not null ? _options.SpeakerSpeculativeDuckGain : BargeInTuning.PlaybackDuckGain;
             bool allowDuckOnInterrupt = _speaker is not null;
             return _duckingPolicy.Update(
                 in frame,
@@ -805,7 +806,7 @@ internal sealed class NearEndCoordinator : ISpeechTimelineLocator
                 _journal.HasPending,
                 ownerTurnId,
                 duckGain,
-                _options.PlaybackDuckReleaseMs,
+                BargeInTuning.PlaybackDuckReleaseMs,
                 allowDuckOnInterrupt);
         }
     }

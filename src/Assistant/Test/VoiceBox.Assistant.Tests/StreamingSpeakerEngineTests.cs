@@ -5,7 +5,6 @@ using Microsoft.Extensions.Options;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Composition.Builder;
 using VoiceBox.Assistant.Composition.Exceptions;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
@@ -186,27 +185,27 @@ public sealed class StreamingSpeakerEngineTests
         Assert.Equal(3.60f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).HighConfidenceThreshold, precision: 5);
 
         // Explicit HighConfidenceThreshold must be strictly greater than all three purpose thresholds.
-        var explicitHighInternal = new SpeakerInternalOptions { HighConfidenceThreshold = 3.90f };
+        var explicitHighTuning = new SpeakerTuning { HighConfidenceThreshold = 3.90f };
         SpeakerDecisionPolicy explicitHighPolicy = SpeakerDecisionPolicy.Create(
             service,
             options,
             SampleRate,
             1,
             new SpeakerPurposeSet(true, true, true),
-            internalOptions: explicitHighInternal);
+            tuning: explicitHighTuning);
 
         Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).HighConfidenceThreshold, precision: 5);
         Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).HighConfidenceThreshold, precision: 5);
         Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).HighConfidenceThreshold, precision: 5);
 
-        var belowMaxInternal = new SpeakerInternalOptions { HighConfidenceThreshold = 3.40f };
+        var belowMaxTuning = new SpeakerTuning { HighConfidenceThreshold = 3.40f };
         Assert.Throws<InvalidOperationException>(() => SpeakerDecisionPolicy.Create(
             service,
             options,
             SampleRate,
             1,
             new SpeakerPurposeSet(true, true, true),
-            internalOptions: belowMaxInternal));
+            tuning: belowMaxTuning));
 
         options.Threshold = options.Threshold with { BargeInThreshold = 25.0f };
         Assert.Throws<InvalidOperationException>(() => SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(true, true, true)));
@@ -493,14 +492,14 @@ public sealed class StreamingSpeakerEngineTests
         var fakeClock = new ManualTimeProvider();
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, false, "TestAec");
         var options = new VoiceAssistantSpeakerOptions();
-        var internalOptions = new SpeakerInternalOptions { InferenceTimeoutMs = 150 };
+        var speakerTuning = new SpeakerTuning { InferenceTimeoutMs = 150 };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(
             service,
             options,
             SampleRate,
             1,
             new SpeakerPurposeSet(false, true, false),
-            internalOptions: internalOptions);
+            tuning: speakerTuning);
         OwnerSpeakerProfileVariant variant = CreateVariant(descriptor);
 
         using var verifier = new SpeakerVerifier(service, policy, variant, descriptor, NullLogger.Instance, fakeClock);
@@ -784,22 +783,7 @@ public sealed class StreamingSpeakerEngineTests
             AllowStrongUpstreamOneVote: true);
 
     private static SpeakerDecisionPolicy.ScoringPolicy CreateScoringPolicy()
-    {
-        var d = new SpeakerInternalOptions();
-        return new SpeakerDecisionPolicy.ScoringPolicy(
-            d.TtsOrthogonalFloor,
-            d.TtsEchoDominanceMinScore,
-            d.TtsEchoDominanceMargin,
-            d.TtsCompetitorPenaltyWeight,
-            d.QmfDurationReferenceSeconds,
-            d.QmfDurationFloor,
-            MaxEvaluationWindowSamples: 64000,
-            MinPooledSpeechSamples: 3840,
-            d.NearEndMaskMinProbability,
-            d.RenderActiveRms,
-            d.LinearAecMinCoverageRatio,
-            d.MaxCompetitorPrototypes);
-    }
+        => SpeakerDecisionPolicy.ScoringPolicy.CreateDefault();
 
     private static OwnerSpeakerProfileVariant CreateVariant(SpeakerCaptureDescriptor descriptor)
     {

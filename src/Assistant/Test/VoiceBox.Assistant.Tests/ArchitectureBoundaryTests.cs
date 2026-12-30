@@ -80,10 +80,27 @@ public sealed class ArchitectureBoundaryTests
                 || n.Contains(".Runtime.", StringComparison.Ordinal)
                 || n.Contains(".Kernel.", StringComparison.Ordinal)
                 || n.Contains(".Realtime.", StringComparison.Ordinal)
-                || n.Contains(".Diagnostics.", StringComparison.Ordinal))
+                || n.Contains(".Diagnostics.", StringComparison.Ordinal)
+                || n.StartsWith("VoiceBox.Assistant.Configuration.", StringComparison.Ordinal))
             .ToArray();
 
         Assert.Empty(leaked);
+    }
+
+    [Fact]
+    public void VoiceBoxAssistant_HasSingleTopLevelConfigurationNamespace()
+    {
+        string[] stray = AssistantAssembly.GetTypes()
+            .Where(static t => t.Namespace is not null
+                && (t.Namespace.Equals("VoiceBox.Assistant.Configuration", StringComparison.Ordinal)
+                    || t.Namespace.StartsWith("VoiceBox.Assistant.Configuration.", StringComparison.Ordinal)))
+            .Select(static t => t.FullName ?? string.Empty)
+            .ToArray();
+
+        Assert.Empty(stray);
+        AssertNamespaceDoesNotDependOn(
+            "VoiceBox.Assistant.Api.Configuration",
+            ["VoiceBox.Assistant.Composition", "VoiceBox.Assistant.Modules", "VoiceBox.Assistant.Runtime", "VoiceBox.Assistant.Diagnostics"]);
     }
 
     private static void AssertNamespaceDoesNotDependOn(string sourcePrefix, string[] forbiddenPrefixes)

@@ -6,6 +6,7 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
 using VoiceBox.Assistant.Composition.Builder;
+using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
@@ -102,7 +103,7 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
             await using IConversationSession conversation = new ConversationBuilder(_llm).Build();
             VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
                 .UseOptions(ConfigureAssistantOptions)
-                .UseInternalOptions(i => i.BargeIn.ActiveNearEndWindowMs = _options.ActiveNearEndWindowMs)
+                .UseTuning(new AssistantTuning { BargeIn = new BargeInTuning { ActiveNearEndWindowMs = _options.ActiveNearEndWindowMs } })
                 .UseAudio(_audio)
                 .UseVad(_vad)
                 .UseAsr(_asr)

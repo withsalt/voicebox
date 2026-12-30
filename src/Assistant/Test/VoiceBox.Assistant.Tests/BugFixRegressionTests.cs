@@ -6,7 +6,6 @@ using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Contracts;
@@ -428,14 +427,14 @@ public sealed class BugFixRegressionTests
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
         service.SetCaptureEmbedding([1f, 0f, 0f, 0f]);
         var options = new VoiceAssistantSpeakerOptions { MinimumSpeechMs = 500 };
-        var internalOptions = new SpeakerInternalOptions { EarlyExitMinSpeechMs = 280 };
+        var speakerTuning = new SpeakerTuning { EarlyExitMinSpeechMs = 280 };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(
             service,
             options,
             16000,
             1,
             new SpeakerPurposeSet(false, false, true),
-            internalOptions: internalOptions);
+            tuning: speakerTuning);
         SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         OwnerSpeakerProfileVariant variant = CreateVariant(descriptor, [1f, 0f, 0f, 0f]);
 

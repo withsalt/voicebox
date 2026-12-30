@@ -1,5 +1,4 @@
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Configuration;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Models;
@@ -13,7 +12,7 @@ internal sealed class BargeInRuntimeOptions
 {
     private BargeInRuntimeOptions(
         VoiceAssistantBargeInOptions options,
-        BargeInInternalOptions tuning,
+        BargeInTuning tuning,
         int effectiveMaxCandidateMs,
         int reservoirSamples,
         int preRollSamples,
@@ -23,18 +22,15 @@ internal sealed class BargeInRuntimeOptions
         long recognitionAudioLimitSamples,
         int drainTimeoutSamples)
     {
-        Enable = true;
-        MinDurationMs = BargeInInternalOptions.NormalizeMinDurationMs(options.MinDurationMs);
+        MinDurationMs = BargeInTuning.NormalizeMinDurationMs(options.MinDurationMs);
         MinRms = options.MinRms;
         ActiveNearEndWindowMs = tuning.ActiveNearEndWindowMs;
         PlaybackMaxCandidateMs = effectiveMaxCandidateMs;
         PlaybackRecognitionAudioLimitMs = tuning.PlaybackRecognitionAudioLimitMs;
         ActiveNearEndEndSilenceMs = tuning.ActiveNearEndEndSilenceMs;
         ActiveNearEndCooldownMs = tuning.ActiveNearEndCooldownMs;
-        PlaybackDuckGain = tuning.PlaybackDuckGain;
         EnableSpeakerSpeculativeDucking = options.EnableSpeculativeDucking;
         SpeakerSpeculativeDuckGain = tuning.SpeakerSpeculativeDuckGain;
-        PlaybackDuckReleaseMs = tuning.PlaybackDuckReleaseMs;
         SpeakerFastConfirmThreshold = tuning.SpeakerFastConfirmThreshold;
         ReservoirSamples = reservoirSamples;
         PreRollSamples = preRollSamples;
@@ -44,8 +40,6 @@ internal sealed class BargeInRuntimeOptions
         RecognitionAudioLimitSamples = recognitionAudioLimitSamples;
         DrainTimeoutSamples = drainTimeoutSamples;
     }
-
-    public bool Enable { get; }
 
     public int MinDurationMs { get; }
 
@@ -61,13 +55,9 @@ internal sealed class BargeInRuntimeOptions
 
     public int ActiveNearEndCooldownMs { get; }
 
-    public float PlaybackDuckGain { get; }
-
     public bool EnableSpeakerSpeculativeDucking { get; }
 
     public float SpeakerSpeculativeDuckGain { get; }
-
-    public int PlaybackDuckReleaseMs { get; }
 
     public float SpeakerFastConfirmThreshold { get; }
 
@@ -90,37 +80,43 @@ internal sealed class BargeInRuntimeOptions
         AssistantAudioFormat audioFormat,
         bool identityRequired,
         int minIdentityCandidateMs = 0,
-        BargeInInternalOptions? internalOptions = null)
+        BargeInTuning? tuning = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(audioFormat);
 
-        BargeInInternalOptions tuning = internalOptions ?? new BargeInInternalOptions();
-        int effectiveMaxCandidateMs = identityRequired && tuning.PlaybackMaxCandidateMs > 0
-            ? Math.Max(tuning.PlaybackMaxCandidateMs, minIdentityCandidateMs)
-            : tuning.PlaybackMaxCandidateMs;
-        int timelineAlignedAudioLimitMs = ComputeTimelineAlignedAudioLimitMs(tuning, identityRequired, effectiveMaxCandidateMs);
-        int reservoirMs = Math.Max(timelineAlignedAudioLimitMs, tuning.ActiveNearEndWindowMs);
+        BargeInTuning effectiveTuning = tuning ?? BargeInTuning.Default;
+        int effectiveMaxCandidateMs = identityRequired && effectiveTuning.PlaybackMaxCandidateMs > 0
+            ? Math.Max(effectiveTuning.PlaybackMaxCandidateMs, minIdentityCandidateMs)
+            : effectiveTuning.PlaybackMaxCandidateMs;
+        int timelineAlignedAudioLimitMs = ComputeTimelineAlignedAudioLimitMs(effectiveTuning, identityRequired, effectiveMaxCandidateMs);
+        int reservoirMs = Math.Max(timelineAlignedAudioLimitMs, effectiveTuning.ActiveNearEndWindowMs);
         long maxCandidateAgeSamples = effectiveMaxCandidateMs > 0
             ? AssistantAudioFormat.SamplesFromMilliseconds(effectiveMaxCandidateMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels)
             : long.MaxValue;
-        long recognitionAudioLimitSamples = tuning.PlaybackRecognitionAudioLimitMs > 0
-            ? AssistantAudioFormat.SamplesFromMilliseconds(tuning.PlaybackRecognitionAudioLimitMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels)
+        long recognitionAudioLimitSamples = effectiveTuning.PlaybackRecognitionAudioLimitMs > 0
+            ? AssistantAudioFormat.SamplesFromMilliseconds(
+                effectiveTuning.PlaybackRecognitionAudioLimitMs,
+                audioFormat.AudioSampleRate,
+                audioFormat.AudioChannels)
             : 0;
         return new BargeInRuntimeOptions(
             options,
-            tuning,
+            effectiveTuning,
             effectiveMaxCandidateMs,
             audioFormat.SamplesFromMillisecondsToInt32(reservoirMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
-            audioFormat.SamplesFromMillisecondsToInt32(tuning.ActiveNearEndPreRollMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
+            audioFormat.SamplesFromMillisecondsToInt32(effectiveTuning.ActiveNearEndPreRollMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
             audioFormat.SamplesFromMillisecondsToInt32(timelineAlignedAudioLimitMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
             audioFormat.SamplesFromMillisecondsToInt32(effectiveMaxCandidateMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels),
             maxCandidateAgeSamples,
             recognitionAudioLimitSamples,
-            audioFormat.SamplesFromMillisecondsToInt32(tuning.ActiveNearEndAudioDrainTimeoutMs, audioFormat.AudioSampleRate, audioFormat.AudioChannels));
+            audioFormat.SamplesFromMillisecondsToInt32(
+                effectiveTuning.ActiveNearEndAudioDrainTimeoutMs,
+                audioFormat.AudioSampleRate,
+                audioFormat.AudioChannels));
     }
 
-    private static int ComputeTimelineAlignedAudioLimitMs(BargeInInternalOptions tuning, bool identityRequired, int effectiveMaxCandidateMs)
+    private static int ComputeTimelineAlignedAudioLimitMs(BargeInTuning tuning, bool identityRequired, int effectiveMaxCandidateMs)
     {
         // 两条异步处理链共享同一 capture timeline。复用已有的跨链 drain 预算作为
         // 对齐保留上限，不引入任何由当前设备实验得到的常数。
