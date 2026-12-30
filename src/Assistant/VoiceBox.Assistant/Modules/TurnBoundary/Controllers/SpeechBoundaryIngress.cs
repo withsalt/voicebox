@@ -8,7 +8,7 @@ using VoiceBox.Assistant.Modules.Recognition.Controllers;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Contracts;
 using VoiceBox.Assistant.Runtime.Control.Models;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.VadService.Models;
 
 namespace VoiceBox.Assistant.Modules.TurnBoundary.Controllers;

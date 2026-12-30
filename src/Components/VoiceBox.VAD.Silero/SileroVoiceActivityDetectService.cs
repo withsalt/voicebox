@@ -1,5 +1,5 @@
-﻿using Microsoft.Extensions.Options;
-using VoiceBox.Core.Services.AudioService.Buffering;
+﻿﻿using Microsoft.Extensions.Options;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;
 using VoiceBox.VAD.Silero.Models;

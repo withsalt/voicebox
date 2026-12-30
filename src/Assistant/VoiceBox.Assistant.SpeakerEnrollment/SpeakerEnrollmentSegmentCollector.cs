@@ -1,5 +1,5 @@
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService.Models;
 

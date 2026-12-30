@@ -2,7 +2,7 @@ using Microsoft.Extensions.Logging;
 using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
 using VoiceBox.Assistant.Modules.AudioFrontend.Models;
 using VoiceBox.Core.Services.AudioService;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;

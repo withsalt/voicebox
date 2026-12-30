@@ -1,4 +1,4 @@
-namespace VoiceBox.Core.Services.AudioService.Buffering;
+namespace VoiceBox.Core.Models.Buffering;
 
 /// <summary>
 /// Single-consumer streaming cursor over an <see cref="AudioTrack"/>.

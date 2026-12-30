@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace VoiceBox.Core.Services.AudioService.Buffering;
+namespace VoiceBox.Core.Models.Buffering;
 
 /// <summary>
 /// Fixed-capacity single-writer, multi-reader (SWMR) audio ring track protected by a wait-free seqlock.

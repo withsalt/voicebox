@@ -7,7 +7,7 @@ using VoiceBox.Assistant.Modules.Speaker.Policies;
 using VoiceBox.Assistant.Modules.Speaker.Profiles;
 using VoiceBox.Assistant.SpeakerEnrollment;
 using VoiceBox.Assistant.Tests.Fakes;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;

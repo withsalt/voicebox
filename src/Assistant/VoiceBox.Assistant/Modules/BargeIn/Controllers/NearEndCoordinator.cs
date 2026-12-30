@@ -18,7 +18,7 @@ using VoiceBox.Assistant.Runtime.Contracts;
 using VoiceBox.Assistant.Runtime.Control;
 using VoiceBox.Assistant.Runtime.Control.Models;
 using VoiceBox.Assistant.Runtime.Control.State;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Controllers;

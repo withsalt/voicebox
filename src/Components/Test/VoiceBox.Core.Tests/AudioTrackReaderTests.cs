@@ -1,4 +1,4 @@
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using Xunit;
 
 namespace VoiceBox.Core.Tests;

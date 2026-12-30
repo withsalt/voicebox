@@ -1,5 +1,5 @@
 using VoiceBox.Assistant.Api.Events;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.WakeupService.Models;
 
 namespace VoiceBox.Assistant.Modules.Wakeup.Models;

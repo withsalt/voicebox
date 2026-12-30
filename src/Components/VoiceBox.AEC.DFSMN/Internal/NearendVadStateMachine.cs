@@ -1,5 +1,5 @@
 using VoiceBox.AEC.DFSMN.Models;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.VadService.Models;
 
 namespace VoiceBox.AEC.DFSMN.Internal;

@@ -1,4 +1,4 @@
-namespace VoiceBox.Core.Services.AudioService.Buffering;
+namespace VoiceBox.Core.Models.Buffering;
 
 /// <summary>
 /// Outcome of reading samples or computing metrics from an <see cref="AudioTrack"/>.

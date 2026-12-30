@@ -1,11 +1,11 @@
-using System.Buffers;
 using Microsoft.Extensions.Logging;
 using VoiceBox.ASR.Confucius4;
 using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Onnx;
+using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.ASRService.Models;
-using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.DNR.RNNoise;
 using VoiceBox.VAD.FireRed;
@@ -91,31 +91,6 @@ internal static class Program
         var finishingSessions = new HashSet<Task>();
         var stopRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Exception? pipelineFailure = null;
-
-        void FeedSegmentToAsr(string sessionId, in AudioSegment segment)
-        {
-            if (!segment.IsNonEmpty)
-                return;
-
-            float[] scratch = ArrayPool<float>.Shared.Rent(4096);
-            try
-            {
-                long cursor = segment.StartSample;
-                while (cursor < segment.EndSampleExclusive)
-                {
-                    int chunkLen = (int)Math.Min(4096, segment.EndSampleExclusive - cursor);
-                    var sub = new AudioSegment(segment.StreamEpoch, cursor, cursor + chunkLen);
-                    if (!audioTrack.TryReadRange(in sub, 0, scratch.AsSpan(0, chunkLen), out int read, out AudioReadStatus status))
-                        throw new InvalidOperationException($"AudioTrack 读取失败: {status}");
-                    asrService.FeedAudio(sessionId, scratch.AsSpan(0, read));
-                    cursor += read;
-                }
-            }
-            finally
-            {
-                ArrayPool<float>.Shared.Return(scratch);
-            }
-        }
 
         void ReportFailure(string message, Exception exception)
         {
@@ -203,7 +178,7 @@ internal static class Program
                     if (currentSession is { } session)
                     {
                         AudioSegment chunk = e.ChunkSegment;
-                        FeedSegmentToAsr(session.Id, in chunk);
+                        asrService.FeedAudio(session.Id, audioTrack, in chunk);
                     }
                 }
             }

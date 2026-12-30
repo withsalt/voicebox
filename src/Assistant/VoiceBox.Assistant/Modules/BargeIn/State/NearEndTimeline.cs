@@ -1,6 +1,6 @@
 using VoiceBox.Assistant.Modules.BargeIn.Models;
 using VoiceBox.Assistant.Modules.BargeIn.Policies;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.State;
 

@@ -20,7 +20,7 @@ using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.ASRService.Models;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.VadService.Models;
 using Xunit;
 

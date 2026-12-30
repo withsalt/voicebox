@@ -1,5 +1,5 @@
 using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 
 namespace VoiceBox.Assistant.Modules.BargeIn.Models;
 

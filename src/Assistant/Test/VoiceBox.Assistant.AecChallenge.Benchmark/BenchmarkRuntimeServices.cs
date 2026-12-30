@@ -4,7 +4,7 @@ using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AECService;
 using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.ASRService.Models;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.LLMService;
 using VoiceBox.Core.Services.LLMService.Models;

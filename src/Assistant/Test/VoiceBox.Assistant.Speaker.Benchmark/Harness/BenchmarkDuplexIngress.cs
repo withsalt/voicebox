@@ -1,6 +1,6 @@
 using VoiceBox.Core.Services.AECService;
 using VoiceBox.Core.Services.AudioService;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;

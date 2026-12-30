@@ -1,4 +1,4 @@
-namespace VoiceBox.Core.Services.AudioService.Buffering;
+namespace VoiceBox.Core.Models.Buffering;
 
 /// <summary>
 /// Metadata returned from a single <see cref="AudioTrack.Write"/> call.

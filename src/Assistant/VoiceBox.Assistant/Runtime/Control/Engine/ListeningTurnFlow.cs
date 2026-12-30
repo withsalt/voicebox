@@ -11,7 +11,7 @@ using VoiceBox.Assistant.Modules.Recognition.Models;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.TurnBoundary.Models;
 using VoiceBox.Assistant.Runtime.Control.Models;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 
 namespace VoiceBox.Assistant.Runtime.Control.Engine;
 

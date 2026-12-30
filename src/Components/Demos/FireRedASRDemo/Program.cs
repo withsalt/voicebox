@@ -1,11 +1,10 @@
-﻿using System.Buffers;
-using Microsoft.Extensions.Logging;
+﻿﻿using Microsoft.Extensions.Logging;
 using VoiceBox.ASR.FireRedASR2;
 using VoiceBox.Audio.PortAudio;
 using VoiceBox.Core;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Onnx;
 using VoiceBox.Core.Services.ASRService;
-using VoiceBox.Core.Services.AudioService.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService.Models;
 using VoiceBox.DNR.RNNoise;
@@ -263,49 +262,28 @@ namespace FireRedASRDemo
         private static bool TryFeedSegmentToAsr(IASRService asrService, string sessionId, in AudioSegment segment, out string? error)
         {
             error = null;
-            float[] scratch = ArrayPool<float>.Shared.Rent(4096);
             try
             {
-                long cursor = segment.StartSample;
-                bool warnedOverrun = false;
-                while (cursor < segment.EndSampleExclusive)
+                bool ok = asrService.TryFeedAudio(
+                    sessionId,
+                    _audioTrack,
+                    in segment,
+                    out AudioReadStatus status,
+                    out long skippedSamples,
+                    skipPartialOverrun: true);
+                if (skippedSamples > 0)
+                    Console.Error.WriteLine($"AudioTrack 覆盖部分旧音频，已跳过 {skippedSamples} 样本。");
+                if (!ok)
                 {
-                    int chunkLen = (int)Math.Min(4096, segment.EndSampleExclusive - cursor);
-                    var sub = new AudioSegment(segment.StreamEpoch, cursor, cursor + chunkLen);
-                    if (!_audioTrack.TryReadRange(in sub, 0, scratch.AsSpan(0, chunkLen), out int read, out AudioReadStatus status))
-                    {
-                        if (status == AudioReadStatus.Overrun)
-                        {
-                            AudioTrackBounds bounds = _audioTrack.GetBounds();
-                            if (bounds.StreamEpoch == segment.StreamEpoch && bounds.RetainedStartSample < segment.EndSampleExclusive)
-                            {
-                                if (!warnedOverrun)
-                                {
-                                    Console.Error.WriteLine($"AudioTrack 覆盖部分旧音频，跳过 [{cursor}, {bounds.RetainedStartSample})。");
-                                    warnedOverrun = true;
-                                }
-                                cursor = Math.Max(cursor + 1, bounds.RetainedStartSample);
-                                continue;
-                            }
-                        }
-                        error = $"AudioTrack 读取失败: {status}";
-                        return false;
-                    }
-
-                    asrService.FeedAudio(sessionId, scratch.AsSpan(0, read));
-                    cursor += read;
+                    error = $"AudioTrack 读取失败: {status}";
+                    return false;
                 }
-
                 return true;
             }
             catch (Exception ex)
             {
                 error = ex.Message;
                 return false;
-            }
-            finally
-            {
-                ArrayPool<float>.Shared.Return(scratch);
             }
         }
 

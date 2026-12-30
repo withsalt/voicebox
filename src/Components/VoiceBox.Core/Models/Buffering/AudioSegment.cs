@@ -1,6 +1,6 @@
 using VoiceBox.Core.Services.AudioService.Models;
 
-namespace VoiceBox.Core.Services.AudioService.Buffering;
+namespace VoiceBox.Core.Models.Buffering;
 
 /// <summary>
 /// Half-open sample interval [StartSample, EndSampleExclusive) on one uninterrupted stream epoch.

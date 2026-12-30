@@ -1,4 +1,4 @@
-namespace VoiceBox.Core.Services.AudioService.Buffering;
+namespace VoiceBox.Core.Models.Buffering;
 
 /// <summary>
 /// Atomic snapshot of an <see cref="AudioTrack"/>'s current stream epoch, timeline generation, and retained sample window.

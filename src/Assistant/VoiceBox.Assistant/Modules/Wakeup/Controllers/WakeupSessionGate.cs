@@ -8,7 +8,7 @@ using VoiceBox.Assistant.Modules.Speaker.Controllers;
 using VoiceBox.Assistant.Modules.Speaker.Models;
 using VoiceBox.Assistant.Modules.Wakeup.Adapters;
 using VoiceBox.Assistant.Modules.Wakeup.Models;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.WakeupService;
 using VoiceBox.Core.Services.WakeupService.Models;

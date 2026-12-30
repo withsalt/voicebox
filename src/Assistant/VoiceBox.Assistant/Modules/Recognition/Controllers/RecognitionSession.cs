@@ -5,7 +5,7 @@ using VoiceBox.Assistant.Modules.Recognition.Formatting;
 using VoiceBox.Assistant.Runtime.Publications.Dispatching;
 using VoiceBox.Core.Services.ASRService;
 using VoiceBox.Core.Services.ASRService.Models;
-using VoiceBox.Core.Services.AudioService.Buffering;
+using VoiceBox.Core.Models.Buffering;
 
 namespace VoiceBox.Assistant.Modules.Recognition.Controllers;
 
