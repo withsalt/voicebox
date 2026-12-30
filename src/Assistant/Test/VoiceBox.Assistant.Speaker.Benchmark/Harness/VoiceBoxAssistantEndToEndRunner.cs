@@ -158,7 +158,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
             .UseAudio(ingress)
             .UseVad(vad)
             .UseAsr(asr)
-            .UseConversationFactory(conversationFactory)
+            .UseConversation(conversationFactory)
             .UseTts(tts)
             .AddAcousticMetricsSource(clockedAec)
             .AddSpeakerVerification(speaker);

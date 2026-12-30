@@ -692,7 +692,7 @@ public sealed class NearEndCoordinatorConcurrencyTests
             .UseAudio(duplex)
             .UseVad(new FakeVadService())
             .UseAsr(new FakeAsrService())
-            .UseConversationFactory(new FakeConversationSessionFactory())
+            .UseConversation(new FakeConversationSessionFactory())
             .UseTts(new FakeTtsService())
             .AddSpeakerVerification(new FakeSpeakerService())
             .AddBargeIn(new FakeDelayEstimatorFactory())

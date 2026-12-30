@@ -793,7 +793,7 @@ public sealed class WakeupFollowUpAndReplayTests
                 .UseAudio(duplex)
                 .UseVad(vad)
                 .UseAsr(asr)
-                .UseConversationFactory(factory)
+                .UseConversation(factory)
                 .UseTts(new FakeTtsService())
                 .AddWakeup(wakeup)
                 .AddSpeakerVerification(speaker, s =>

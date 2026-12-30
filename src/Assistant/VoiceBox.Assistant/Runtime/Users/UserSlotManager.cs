@@ -291,7 +291,7 @@ internal sealed class UserSlotManager : IAsyncDisposable, IDisposable
                 return alreadyReady;
             }
 
-            IConversationSession session = slot.Session ?? await CreateOwnedSessionAsync(slot, effectiveCt).ConfigureAwait(false);
+            IConversationSession session = slot.Session ?? await CreateConversationSessionAsync(slot, effectiveCt).ConfigureAwait(false);
             bool newlyCreated = slot.Session is null;
             try
             {
@@ -366,7 +366,7 @@ internal sealed class UserSlotManager : IAsyncDisposable, IDisposable
         return half > max ? max : half;
     }
 
-    private async ValueTask<IConversationSession> CreateOwnedSessionAsync(UserSlot slot, CancellationToken cancellationToken)
+    private async ValueTask<IConversationSession> CreateConversationSessionAsync(UserSlot slot, CancellationToken cancellationToken)
     {
         IConversationSessionFactory factory = _sessionFactory
             ?? throw new InvalidOperationException("No IConversationSessionFactory is configured to create user sessions.");

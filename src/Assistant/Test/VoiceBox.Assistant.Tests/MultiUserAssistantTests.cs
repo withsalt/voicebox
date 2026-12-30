@@ -169,7 +169,7 @@ public sealed class MultiUserAssistantTests
             .UseAudio(record, play)
             .UseVad(vad)
             .UseAsr(asr)
-            .UseConversationFactory(factory)
+            .UseConversation(factory)
             .UseTts(new FakeTtsService())
             .Build();
 
@@ -613,7 +613,7 @@ public sealed class MultiUserAssistantTests
                 .UseAudio(duplex)
                 .UseVad(vad)
                 .UseAsr(asr)
-                .UseConversationFactory(factory)
+                .UseConversation(factory)
                 .UseTts(tts)
                 .AddSpeakerVerification(speaker, s =>
                 {
@@ -763,7 +763,7 @@ public sealed class MultiUserAssistantTests
                 .UseAudio(duplex)
                 .UseVad(vad)
                 .UseAsr(asr)
-                .UseConversationFactory(factory)
+                .UseConversation(factory)
                 .UseTts(new FakeTtsService())
                 .AddWakeup(wakeup)
                 .AddSpeakerVerification(speaker, s =>
@@ -895,7 +895,7 @@ public sealed class MultiUserAssistantTests
                 .UseAudio(duplex)
                 .UseVad(vad)
                 .UseAsr(asr)
-                .UseConversationFactory(factory)
+                .UseConversation(factory)
                 .UseTts(tts)
                 .AddSpeakerVerification(speaker, s =>
                 {
@@ -1062,7 +1062,7 @@ public sealed class MultiUserAssistantTests
                 .UseAudio(duplex)
                 .UseVad(vad)
                 .UseAsr(asr)
-                .UseConversationFactory(factory)
+                .UseConversation(factory)
                 .UseTts(tts)
                 .AddSpeakerVerification(speaker, s =>
                 {
@@ -1190,7 +1190,7 @@ public sealed class MultiUserAssistantTests
                 .UseAudio(duplex)
                 .UseVad(vad)
                 .UseAsr(asr)
-                .UseConversationFactory(factory)
+                .UseConversation(factory)
                 .UseTts(new FakeTtsService())
                 .AddSpeakerVerification(speaker, s =>
                 {
@@ -1515,7 +1515,7 @@ public sealed class MultiUserAssistantTests
                 .UseAudio(duplex)
                 .UseVad(vad)
                 .UseAsr(asr)
-                .UseConversationFactory(factory)
+                .UseConversation(factory)
                 .UseTts(tts)
                 .AddSpeakerVerification(speaker, s =>
                 {
@@ -1660,7 +1660,7 @@ public sealed class MultiUserAssistantTests
                 .UseAudio(duplex)
                 .UseVad(vad)
                 .UseAsr(asr)
-                .UseConversationFactory(factory)
+                .UseConversation(factory)
                 .UseTts(new FakeTtsService())
                 .AddSpeakerVerification(speaker, s =>
                 {
@@ -1747,7 +1747,7 @@ public sealed class MultiUserAssistantTests
                 .UseAudio(duplex)
                 .UseVad(vad)
                 .UseAsr(asr)
-                .UseConversationFactory(factory)
+                .UseConversation(factory)
                 .UseTts(new FakeTtsService())
                 .AddSpeakerVerification(speaker, s => s.RegistryDirectory = registryDir)
                 .AddBargeIn(new FakeDelayEstimatorFactory())

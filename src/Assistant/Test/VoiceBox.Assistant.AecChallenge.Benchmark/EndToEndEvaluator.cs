@@ -212,7 +212,7 @@ internal sealed class EndToEndEvaluator : IDisposable
             .UseAudio(_audio)
             .UseVad(_vad)
             .UseAsr(_asr)
-            .UseConversationFactory(conversationFactory)
+            .UseConversation(conversationFactory)
             .UseTts(_tts)
             .AddAcousticMetricsSource(_clockedMainAec)
             .AddBargeIn(new WebRtcAec3DelayEstimatorFactory());

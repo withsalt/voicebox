@@ -126,7 +126,7 @@ namespace VoiceAssistantDemo
                 .UseVad(services.Vad)
                 .UseAsr(asrRecording ?? services.Asr)
                 .UseTts(services.Tts)
-                .UseConversationFactory(conversationFactory)
+                .UseConversation(conversationFactory)
                 .AddWakeup(services.Wakeup)
                 .AddSpeakerVerification(services.Speaker)
                 .AddBargeIn(new WebRtcAec3DelayEstimatorFactory())

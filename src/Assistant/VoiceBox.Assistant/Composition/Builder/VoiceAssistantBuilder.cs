@@ -92,7 +92,7 @@ public sealed class VoiceAssistantBuilder
 
     /// <summary>
     /// 注册未开启声纹认证时默认用户槽使用的单会话实例（借用模式，不转移释放所有权）。
-    /// 开启声纹认证后禁止使用单会话实例，必须改用 <see cref="UseConversationFactory"/> 以保证多用户上下文隔离。
+    /// 开启声纹认证后禁止使用单会话实例，必须改用 <see cref="IConversationSessionFactory"/> 以保证多用户上下文隔离。
     /// </summary>
     public VoiceAssistantBuilder UseConversation(IConversationSession conversation)
     {
@@ -106,7 +106,7 @@ public sealed class VoiceAssistantBuilder
     /// 注册按用户槽创建独占 <see cref="IConversationSession"/> 的会话工厂。
     /// 开启声纹认证时为必需；未开启声纹认证时亦可使用该工厂创建默认用户槽会话。
     /// </summary>
-    public VoiceAssistantBuilder UseConversationFactory(IConversationSessionFactory factory)
+    public VoiceAssistantBuilder UseConversation(IConversationSessionFactory factory)
     {
         ArgumentNullException.ThrowIfNull(factory);
         EnsureConversationUnset();
