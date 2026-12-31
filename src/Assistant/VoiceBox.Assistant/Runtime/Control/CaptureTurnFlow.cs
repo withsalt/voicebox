@@ -165,8 +165,7 @@ internal sealed class CaptureTurnFlow(
 
         coordinator.VadIngress.ClearDirectSession(current.TurnId);
         string? abandonedAsr = coordinator.Recognition.AbandonTurn(current.TurnId);
-        state.ClearActiveTurnWakeup(current.TurnId);
-        state.ClearParkedForTurn(current.TurnId);
+        state.ClearTurnState(current.TurnId);
 
         AssistantState previousState = current.ConversationState;
         bool stateChanged = false;

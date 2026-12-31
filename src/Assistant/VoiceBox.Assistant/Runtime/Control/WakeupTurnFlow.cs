@@ -219,7 +219,7 @@ internal sealed class WakeupTurnFlow(TurnCoordinator coordinator, ListeningTurnS
         string? abandonedAsr = coordinator.Recognition.AbandonTurn(interruptedTurnId);
         coordinator.Candidates.Clear();
         coordinator.SpeakerGate.Reset();
-        coordinator.ClearCandidateAuthorizationState();
+        listeningState.ClearTurnState(interruptedTurnId);
         coordinator.NearEnd?.ResetDetectorDecisionState();
         coordinator.NearEnd?.Reset();
         coordinator.Wakeup?.MarkUserActivity();

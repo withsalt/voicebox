@@ -106,8 +106,11 @@ internal static class SpeakerIntervalPooler
         }
     }
 
-    public static IntervalSnapshot CaptureSnapshotLocked(
-        IStreamingSpeakerService encoder,
+    /// <summary>
+    /// 在 <c>_stateLock</c> 内仅执行步长元数据筛选与半切分规划（零 <c>H/W</c> 浮点大块拷贝），
+    /// 返回槽位索引与环版本栅栏供锁外无撕裂拷贝。
+    /// </summary>
+    public static IntervalSelection CaptureSelectionLocked(
         SpeakerDecisionPolicy policy,
         StreamingFrameRing primaryRing,
         StreamingFrameRing linearRing,
@@ -132,6 +135,7 @@ internal static class SpeakerIntervalPooler
         int[] primarySlots = ArrayPool<int>.Shared.Rent(maxSteps);
         int[] linearSlots = ArrayPool<int>.Shared.Rent(maxSteps);
         int[] keptSlots = ArrayPool<int>.Shared.Rent(maxSteps);
+        bool transferKeptSlots = false;
         try
         {
             int primaryCount = primaryRing.CollectMatchingSlots(streamEpoch, poolStart, poolEnd, primarySlots.AsSpan(0, maxSteps), out int primaryGen, out _);
@@ -206,22 +210,13 @@ internal static class SpeakerIntervalPooler
                 chosenRing = primaryRing;
             }
 
-            int dim = encoder.FrameEmbeddingDimension;
-            float[]? keptH = null;
-            float[]? keptW = null;
             int h1Count = 0, h2Start = 0, h2Count = 0;
+            long clearVersion = chosenRing.ClearVersion;
+            long oldestKeptOrd = -1;
+            int[]? transferredSlots = null;
             if (keptCount >= minPooledSteps)
             {
-                int hwLen = checked(keptCount * dim);
-                keptH = ArrayPool<float>.Shared.Rent(hwLen);
-                keptW = ArrayPool<float>.Shared.Rent(hwLen);
-                for (int i = 0; i < keptCount; i++)
-                {
-                    int slot = keptSlots[i];
-                    chosenRing.GetStepH(slot).CopyTo(keptH.AsSpan(i * dim, dim));
-                    chosenRing.GetStepW(slot).CopyTo(keptW.AsSpan(i * dim, dim));
-                }
-
+                oldestKeptOrd = chosenRing.GetStepOrdinal(keptSlots[0]);
                 if (keptCount >= halfSplitMinSteps)
                 {
                     ComputeZeroOverlapHalfSplitLocked(
@@ -232,16 +227,21 @@ internal static class SpeakerIntervalPooler
                         out h2Start,
                         out h2Count);
                 }
+
+                transferredSlots = keptSlots;
+                transferKeptSlots = true;
             }
 
             float meanQ = keptCount > 0 ? (float)(qualityQSum / keptCount) : 0f;
             float meanNearEnd = nearEndProbCount > 0 ? (float)(nearEndProbSum / nearEndProbCount) : float.NaN;
             float renderRatio = keptCount > 0 ? renderActiveKept / (float)keptCount : 0f;
             bool hasRange = keptCount > 0 && lastKeptEnd > firstKeptStart;
-            return new IntervalSnapshot(
-                keptH,
-                keptW,
+            return new IntervalSelection(
+                chosenRing,
+                transferredSlots,
                 keptCount,
+                clearVersion,
+                oldestKeptOrd,
                 totalActiveSteps,
                 echoMaskedSteps,
                 meanQ,
@@ -256,9 +256,206 @@ internal static class SpeakerIntervalPooler
         }
         finally
         {
-            ArrayPool<int>.Shared.Return(keptSlots);
+            if (!transferKeptSlots)
+                ArrayPool<int>.Shared.Return(keptSlots);
             ArrayPool<int>.Shared.Return(linearSlots);
             ArrayPool<int>.Shared.Return(primarySlots);
+        }
+    }
+
+    /// <summary>
+    /// 在 <c>_stateLock</c> 外拷贝选定槽位的 <c>H/W</c> 帧特征，并通过环序列屏障校验未发生清空或回绕覆盖。
+    /// 若校验失败（极罕见竞态），自动归还池数组并返回 <c>false</c> 交由调用方回退至锁内拷贝。
+    /// </summary>
+    public static bool TryMaterializeSnapshotLockFree(
+        IStreamingSpeakerService encoder,
+        in IntervalSelection selection,
+        out IntervalSnapshot snapshot)
+    {
+        if (selection.KeptSlots is null || selection.KeptCount <= 0)
+        {
+            snapshot = new IntervalSnapshot(
+                PackedH: null,
+                PackedW: null,
+                selection.KeptCount,
+                selection.TotalActiveSteps,
+                selection.EchoMaskedSteps,
+                selection.MeanQualityQ,
+                selection.MeanNearEndProbability,
+                selection.RenderActiveRatio,
+                selection.UsedLinearAec,
+                selection.EvidenceStartSample,
+                selection.EvidenceEndSampleExclusive,
+                selection.H1Count,
+                selection.H2Start,
+                selection.H2Count);
+            return true;
+        }
+
+        int dim = encoder.FrameEmbeddingDimension;
+        int hwLen = checked(selection.KeptCount * dim);
+        float[]? keptH = null;
+        float[]? keptW = null;
+        bool transferred = false;
+        try
+        {
+            keptH = ArrayPool<float>.Shared.Rent(hwLen);
+            keptW = ArrayPool<float>.Shared.Rent(hwLen);
+            StreamingFrameRing ring = selection.ChosenRing;
+            int[] slots = selection.KeptSlots;
+            for (int i = 0; i < selection.KeptCount; i++)
+            {
+                int slot = slots[i];
+                ring.GetStepH(slot).CopyTo(keptH.AsSpan(i * dim, dim));
+                ring.GetStepW(slot).CopyTo(keptW.AsSpan(i * dim, dim));
+            }
+
+            if (!ring.AreSlotsIntact(selection.ClearVersion, selection.OldestKeptOrd))
+            {
+                snapshot = default;
+                return false;
+            }
+
+            snapshot = new IntervalSnapshot(
+                keptH,
+                keptW,
+                selection.KeptCount,
+                selection.TotalActiveSteps,
+                selection.EchoMaskedSteps,
+                selection.MeanQualityQ,
+                selection.MeanNearEndProbability,
+                selection.RenderActiveRatio,
+                selection.UsedLinearAec,
+                selection.EvidenceStartSample,
+                selection.EvidenceEndSampleExclusive,
+                selection.H1Count,
+                selection.H2Start,
+                selection.H2Count);
+            transferred = true;
+            return true;
+        }
+        finally
+        {
+            if (!transferred)
+            {
+                if (keptW is not null)
+                    ArrayPool<float>.Shared.Return(keptW);
+                if (keptH is not null)
+                    ArrayPool<float>.Shared.Return(keptH);
+            }
+        }
+    }
+
+    public static IntervalSnapshot CaptureSnapshotLocked(
+        IStreamingSpeakerService encoder,
+        SpeakerDecisionPolicy policy,
+        StreamingFrameRing primaryRing,
+        StreamingFrameRing linearRing,
+        NearEndQualityRing qualityRing,
+        long streamEpoch,
+        long poolStart,
+        long poolEnd,
+        bool hasPrimaryStream,
+        long primaryEpoch,
+        int ingressPrimaryGen,
+        bool hasLinearStream,
+        long linearEpoch,
+        int ingressLinearGen,
+        int encodedLinearGen,
+        long encodedLinearWatermark,
+        bool useNearEndMask,
+        bool preferLinearAec,
+        int minPooledSteps,
+        int halfSplitMinSteps)
+    {
+        IntervalSelection selection = CaptureSelectionLocked(
+            policy,
+            primaryRing,
+            linearRing,
+            qualityRing,
+            streamEpoch,
+            poolStart,
+            poolEnd,
+            hasPrimaryStream,
+            primaryEpoch,
+            ingressPrimaryGen,
+            hasLinearStream,
+            linearEpoch,
+            ingressLinearGen,
+            encodedLinearGen,
+            encodedLinearWatermark,
+            useNearEndMask,
+            preferLinearAec,
+            minPooledSteps,
+            halfSplitMinSteps);
+        try
+        {
+            if (selection.KeptSlots is null || selection.KeptCount <= 0)
+            {
+                return new IntervalSnapshot(
+                    PackedH: null,
+                    PackedW: null,
+                    selection.KeptCount,
+                    selection.TotalActiveSteps,
+                    selection.EchoMaskedSteps,
+                    selection.MeanQualityQ,
+                    selection.MeanNearEndProbability,
+                    selection.RenderActiveRatio,
+                    selection.UsedLinearAec,
+                    selection.EvidenceStartSample,
+                    selection.EvidenceEndSampleExclusive,
+                    selection.H1Count,
+                    selection.H2Start,
+                    selection.H2Count);
+            }
+
+            int dim = encoder.FrameEmbeddingDimension;
+            int hwLen = checked(selection.KeptCount * dim);
+            float[]? keptH = null;
+            float[]? keptW = null;
+            bool transferred = false;
+            try
+            {
+                keptH = ArrayPool<float>.Shared.Rent(hwLen);
+                keptW = ArrayPool<float>.Shared.Rent(hwLen);
+                for (int i = 0; i < selection.KeptCount; i++)
+                {
+                    int slot = selection.KeptSlots[i];
+                    selection.ChosenRing.GetStepH(slot).CopyTo(keptH.AsSpan(i * dim, dim));
+                    selection.ChosenRing.GetStepW(slot).CopyTo(keptW.AsSpan(i * dim, dim));
+                }
+
+                transferred = true;
+                return new IntervalSnapshot(
+                    keptH,
+                    keptW,
+                    selection.KeptCount,
+                    selection.TotalActiveSteps,
+                    selection.EchoMaskedSteps,
+                    selection.MeanQualityQ,
+                    selection.MeanNearEndProbability,
+                    selection.RenderActiveRatio,
+                    selection.UsedLinearAec,
+                    selection.EvidenceStartSample,
+                    selection.EvidenceEndSampleExclusive,
+                    selection.H1Count,
+                    selection.H2Start,
+                    selection.H2Count);
+            }
+            finally
+            {
+                if (!transferred)
+                {
+                    if (keptW is not null)
+                        ArrayPool<float>.Shared.Return(keptW);
+                    if (keptH is not null)
+                        ArrayPool<float>.Shared.Return(keptH);
+                }
+            }
+        }
+        finally
+        {
+            selection.ReturnSlots();
         }
     }
 
@@ -349,8 +546,11 @@ internal static class SpeakerIntervalPooler
         try
         {
             int count = 0;
+            long clearVersion;
+            long oldestKeptOrd;
             lock (stateLock)
             {
+                clearVersion = primaryRing.ClearVersion;
                 int rawCount = primaryRing.CollectMatchingSlots(streamEpoch, startSample, endSampleExclusive, slots.AsSpan(0, maxSteps), out _, out _);
                 for (int i = 0; i < rawCount; i++)
                 {
@@ -362,14 +562,56 @@ internal static class SpeakerIntervalPooler
                 if (count < minSteps)
                     return false;
 
-                int hwLen = checked(count * dim);
-                packedH = ArrayPool<float>.Shared.Rent(hwLen);
-                packedW = ArrayPool<float>.Shared.Rent(hwLen);
-                for (int i = 0; i < count; i++)
+                oldestKeptOrd = primaryRing.GetStepOrdinal(slots[0]);
+            }
+
+            int hwLen = checked(count * dim);
+            packedH = ArrayPool<float>.Shared.Rent(hwLen);
+            packedW = ArrayPool<float>.Shared.Rent(hwLen);
+            for (int i = 0; i < count; i++)
+            {
+                int slot = slots[i];
+                primaryRing.GetStepH(slot).CopyTo(packedH.AsSpan(i * dim, dim));
+                primaryRing.GetStepW(slot).CopyTo(packedW.AsSpan(i * dim, dim));
+            }
+
+            if (!primaryRing.AreSlotsIntact(clearVersion, oldestKeptOrd))
+            {
+                lock (stateLock)
                 {
-                    int slot = slots[i];
-                    primaryRing.GetStepH(slot).CopyTo(packedH.AsSpan(i * dim, dim));
-                    primaryRing.GetStepW(slot).CopyTo(packedW.AsSpan(i * dim, dim));
+                    count = 0;
+                    int rawCount = primaryRing.CollectMatchingSlots(streamEpoch, startSample, endSampleExclusive, slots.AsSpan(0, maxSteps), out _, out _);
+                    for (int i = 0; i < rawCount; i++)
+                    {
+                        float rms = primaryRing.GetStepRms(slots[i]);
+                        if (float.IsFinite(rms) && rms >= policy.MinFrameRms)
+                            slots[count++] = slots[i];
+                    }
+
+                    if (count < minSteps)
+                        return false;
+
+                    int retryLen = checked(count * dim);
+                    if (packedH.Length < retryLen)
+                    {
+                        ArrayPool<float>.Shared.Return(packedH);
+                        packedH = null;
+                        packedH = ArrayPool<float>.Shared.Rent(retryLen);
+                    }
+
+                    if (packedW.Length < retryLen)
+                    {
+                        ArrayPool<float>.Shared.Return(packedW);
+                        packedW = null;
+                        packedW = ArrayPool<float>.Shared.Rent(retryLen);
+                    }
+
+                    for (int i = 0; i < count; i++)
+                    {
+                        int slot = slots[i];
+                        primaryRing.GetStepH(slot).CopyTo(packedH.AsSpan(i * dim, dim));
+                        primaryRing.GetStepW(slot).CopyTo(packedW.AsSpan(i * dim, dim));
+                    }
                 }
             }
 
@@ -555,6 +797,31 @@ internal static class SpeakerIntervalPooler
         h1Count = mid;
         h2Start = s2;
         h2Count = c2;
+    }
+
+    internal readonly record struct IntervalSelection(
+        StreamingFrameRing ChosenRing,
+        int[]? KeptSlots,
+        int KeptCount,
+        long ClearVersion,
+        long OldestKeptOrd,
+        int TotalActiveSteps,
+        int EchoMaskedSteps,
+        float MeanQualityQ,
+        float MeanNearEndProbability,
+        float RenderActiveRatio,
+        bool UsedLinearAec,
+        long EvidenceStartSample,
+        long EvidenceEndSampleExclusive,
+        int H1Count,
+        int H2Start,
+        int H2Count)
+    {
+        public void ReturnSlots()
+        {
+            if (KeptSlots is not null)
+                ArrayPool<int>.Shared.Return(KeptSlots);
+        }
     }
 
     internal readonly record struct IntervalSnapshot(

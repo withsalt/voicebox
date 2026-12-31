@@ -489,7 +489,7 @@ internal sealed class RecognitionPipeline
         catch (Exception ex)
         {
             _logger.LogError(ex, "ASR recognition failed: turnId={TurnId}, sessionId={SessionId}.", session.TurnId, sessionId);
-            await session.BeginCancelAndDrainAsync(CleanupTimeout).ConfigureAwait(false);
+            await session.BeginCancelAndDrainAsync(CleanupTimeout, skipFeedDrainWait: ex is TimeoutException).ConfigureAwait(false);
             await CancelProviderSafelyAsync(sessionId).ConfigureAwait(false);
             await StopAndJoinStreamReaderAsync(session, calledFromStreamReader: false).ConfigureAwait(false);
             return new RecognitionOutcome(

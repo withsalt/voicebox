@@ -55,14 +55,6 @@ internal static class VoiceAssistantOptionsCloner
         return copy;
     }
 
-    public static VoiceAssistantUserOptions CloneUsers(VoiceAssistantUserOptions source)
-    {
-        ArgumentNullException.ThrowIfNull(source);
-        var copy = new VoiceAssistantUserOptions();
-        CopyUsers(source, copy);
-        return copy;
-    }
-
     public static void CopyWakeup(VoiceAssistantWakeupOptions source, VoiceAssistantWakeupOptions target)
     {
         ArgumentNullException.ThrowIfNull(source);

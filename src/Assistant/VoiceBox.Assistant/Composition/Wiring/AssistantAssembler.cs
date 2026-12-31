@@ -225,11 +225,14 @@ internal static class AssistantAssembler
         TimeProvider timeProvider = context.TimeProvider;
 
         // --- Tier 1 & Tier 2 Contexts + Core Runtime Infrastructure ---
+        bool bargeInActive = detector is not null;
         int listeningMinDurationMs = checked((int)Math.Round(options.ListeningMinDuration.TotalMilliseconds));
-        int bargeInMinDurationMs = checked((int)Math.Round(bargeInOptions.MinDuration.TotalMilliseconds));
+        int bargeInMinDurationMs = bargeInActive ? checked((int)Math.Round(bargeInOptions.MinDuration.TotalMilliseconds)) : 0;
+        float bargeInMinRms = bargeInActive ? bargeInOptions.MinRms : 0f;
+        int startupGuardMs = bargeInActive ? checked((int)Math.Round(bargeInOptions.StartupGuard.TotalMilliseconds)) : 0;
         int minIdentityCandidateMs = speaker is not null ? speaker.Policy.EffectiveHalfSplitMinSpeechMs : 0;
 
-        BargeInRuntimeOptions? bargeInRuntimeOptions = detector is null
+        BargeInRuntimeOptions? bargeInRuntimeOptions = !bargeInActive
             ? null
             : BargeInRuntimeOptions.From(bargeInOptions, captureFormat, identityRequired: speaker is not null, minIdentityCandidateMs, bargeInTuning);
 
@@ -243,7 +246,9 @@ internal static class AssistantAssembler
         int processedCapacitySamples = AudioBufferCapacityCalculator.CalculateProcessedCapacitySamples(
             captureFormat,
             options,
-            retentionReqs[..reqCount]);
+            retentionReqs[..reqCount],
+            wakeupEnabled: context.Wakeup is not null,
+            bargeInEnabled: bargeInActive);
 
         var stopSignal = new AssistantStopSignal();
         ownedDisposables.Add(stopSignal);
@@ -318,10 +323,10 @@ internal static class AssistantAssembler
         var accumulator = new SpeechCandidateAccumulator(
             audioBuffer.Processed,
             bargeInMinDurationMs,
-            bargeInOptions.MinRms,
+            bargeInMinRms,
             captureFormat.SampleRate,
             captureFormat.Channels);
-        var thinkingGate = new BargeInConfirmationSettings(bargeInMinDurationMs, bargeInOptions.MinRms);
+        var thinkingGate = new BargeInConfirmationSettings(bargeInMinDurationMs, bargeInMinRms);
         BargeInConfirmationSettings? listeningGate = listeningMinDurationMs > 0 || options.ListeningMinRms > 0f
             ? new BargeInConfirmationSettings(listeningMinDurationMs, options.ListeningMinRms)
             : null;
@@ -347,7 +352,7 @@ internal static class AssistantAssembler
             PlaybackConfig.DefaultMaxSentenceChars,
             checked((int)Math.Round(options.PlaybackPreRoll.TotalMilliseconds)),
             checked((int)Math.Round(options.PlaybackTailBuffer.TotalMilliseconds)),
-            checked((int)Math.Round(bargeInOptions.StartupGuard.TotalMilliseconds)),
+            startupGuardMs,
             defaultTtsOptions);
         var playbackObserver = new PlaybackRuntimeObserver(control, startupGuard, echoGuard, speaker);
         var playback = new PlaybackCoordinator(
@@ -476,7 +481,7 @@ internal static class AssistantAssembler
         participants.Add(new AudioIngressParticipant(
             context.Audio,
             ownsAudioFrontend: context.Audio is SplitAssistantAudioFrontend,
-            subscribeDuplexFrames: router.HasDuplexSinks && context.Audio.SupportsRenderReference,
+            subscribeDuplexFrames: router.HasDuplexSinks && (context.Audio.SupportsRenderReference || context.Audio.SupportsIdentityCaptureTimeline),
             context.TurnBoundary,
             router,
             vadIngress));

@@ -85,6 +85,7 @@ internal sealed class UserSlotRegistry : IResponseUserResolver, IUserIdentityLoo
                 ownsSession: !isBorrowed,
                 borrowedSession: isBorrowed ? borrowedDefaultSession : null,
                 inboxCapacity: Math.Max(1, options.Users.PendingBackgroundInboxCapacity),
+                _tasks,
                 _logger);
             _slotsByUserId.Add(profile.UserId, slot);
             ordered[i] = profile;
@@ -620,6 +621,7 @@ internal sealed class UserSlotRegistry : IResponseUserResolver, IUserIdentityLoo
     private sealed class UserSlot : IUserSlotLeaseOwner
     {
         private readonly Lock _stateLock = new();
+        private readonly IRuntimeTaskTracker _tasks;
         private readonly ILogger _logger;
         private CancellationTokenSource? _slotCts;
         private TaskCompletionSource<Task>? _bridgePending;
@@ -635,6 +637,7 @@ internal sealed class UserSlotRegistry : IResponseUserResolver, IUserIdentityLoo
             bool ownsSession,
             IConversationSession? borrowedSession,
             int inboxCapacity,
+            IRuntimeTaskTracker tasks,
             ILogger logger)
         {
             Profile = profile;
@@ -643,6 +646,7 @@ internal sealed class UserSlotRegistry : IResponseUserResolver, IUserIdentityLoo
             OwnsSession = ownsSession;
             Session = borrowedSession;
             Inbox = new PendingBackgroundInbox(inboxCapacity);
+            _tasks = tasks;
             _logger = logger;
         }
 
@@ -700,11 +704,12 @@ internal sealed class UserSlotRegistry : IResponseUserResolver, IUserIdentityLoo
                 drained?.TrySetResult();
                 if (deferred is not null)
                 {
-                    _ = Task.Run(async () =>
+                    Task cleanupTask = Task.Run(async () =>
                     {
                         foreach ((IConversationSession session, bool started, bool disposeOwned) in deferred)
                             await CleanupDetachedSessionAsync(Profile.UserId, session, started, disposeOwned, _logger).ConfigureAwait(false);
                     });
+                    _tasks.Track(cleanupTask, "users.deferred-session-cleanup");
                 }
             }
         }

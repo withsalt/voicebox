@@ -153,12 +153,30 @@ internal sealed class BargeInSessionCoordinator
         if (!_decisions.SupportsSpeakerConditioning)
             return;
 
+        ReadOnlyMemory<float> embedding = ReadOnlyMemory<float>.Empty;
+        bool hasEmbedding = false;
+        if (_conditioningLookup is not null && !string.IsNullOrEmpty(userId))
+        {
+            try
+            {
+                hasEmbedding = _conditioningLookup.TryGetConditioningEmbedding(userId, out embedding) && !embedding.IsEmpty;
+            }
+            catch (ObjectDisposedException) when (_context.IsStopping)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                // BUG-18: 声纹条件向量查询异常仅降级告警并退回无条件态，绝不升级为 DTD 致命故障 VBX-CTRL-006。
+                _logger.LogWarning(ex, "查询活跃说话人条件向量失败，已降级清除 DTD 条件态: userId={UserId}.", userId);
+                hasEmbedding = false;
+                embedding = ReadOnlyMemory<float>.Empty;
+            }
+        }
+
         try
         {
-            if (_conditioningLookup is not null
-                && !string.IsNullOrEmpty(userId)
-                && _conditioningLookup.TryGetConditioningEmbedding(userId, out ReadOnlyMemory<float> embedding)
-                && !embedding.IsEmpty)
+            if (hasEmbedding)
             {
                 if (!string.Equals(Volatile.Read(ref _conditionedUserId), userId, StringComparison.Ordinal))
                 {
@@ -833,20 +851,23 @@ internal sealed class BargeInSessionCoordinator
         Volatile.Write(ref _dataPlaneFaultReported, 0);
         long turnId;
         NearEndCleanupIntents cleanup;
-        lock (_stateLock)
+        lock (_feedGate)
         {
-            PlaybackDuckingPolicy.Command restore = RestoreDuckingLocked();
-            turnId = _capture.ActiveTurnId;
-            _capture.Stop();
-            ITimer? timerToDispose = _capture.TakePendingTimerForDispose();
-            _timeline.ClearCaptureObservation();
-            _journal.Clear();
-            _timeline.ClearCandidate();
-            _timeline.ClearUnowned();
-            Volatile.Write(ref _cooldownArmed, 0);
-            Volatile.Write(ref _cooldownStartTimestamp, 0);
-            ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement);
-            cleanup = new NearEndCleanupIntents(retirement, timerToDispose, restore);
+            lock (_stateLock)
+            {
+                PlaybackDuckingPolicy.Command restore = RestoreDuckingLocked();
+                turnId = _capture.ActiveTurnId;
+                _capture.Stop();
+                ITimer? timerToDispose = _capture.TakePendingTimerForDispose();
+                _timeline.ClearCaptureObservation();
+                _journal.Clear();
+                _timeline.ClearCandidate();
+                _timeline.ClearUnowned();
+                Volatile.Write(ref _cooldownArmed, 0);
+                Volatile.Write(ref _cooldownStartTimestamp, 0);
+                ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement);
+                cleanup = new NearEndCleanupIntents(retirement, timerToDispose, restore);
+            }
         }
 
         ExecuteCleanup(in cleanup);
@@ -859,27 +880,30 @@ internal sealed class BargeInSessionCoordinator
     public void ClearAudioReservoirs(long playbackTurnId = 0)
     {
         NearEndCleanupIntents cleanup;
-        lock (_stateLock)
+        lock (_feedGate)
         {
-            if (_capture.HasPendingCapture || _capture.ActiveTurnId != 0)
-                return;
-
-            if (playbackTurnId > 0)
+            lock (_stateLock)
             {
-                bool sameOwner = (_speakerCandidate is { Active: true } sc && sc.OwnerTurnId == playbackTurnId)
-                    || (_journal.TryPeekActive(out NearEndConfirmationLease queued) && queued.OwnerTurnId == playbackTurnId);
-                if (sameOwner)
+                if (_capture.HasPendingCapture || _capture.ActiveTurnId != 0)
                     return;
-            }
 
-            ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement);
-            PlaybackDuckingPolicy.Command restore = RestoreDuckingLocked();
-            _timeline.Clear();
-            _capture.ResetFeedWatermark();
-            _journal.Clear();
-            _timeline.ClearCandidate();
-            _timeline.ClearUnowned();
-            cleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, restore);
+                if (playbackTurnId > 0)
+                {
+                    bool sameOwner = (_speakerCandidate is { Active: true } sc && sc.OwnerTurnId == playbackTurnId)
+                        || (_journal.TryPeekActive(out NearEndConfirmationLease queued) && queued.OwnerTurnId == playbackTurnId);
+                    if (sameOwner)
+                        return;
+                }
+
+                ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement);
+                PlaybackDuckingPolicy.Command restore = RestoreDuckingLocked();
+                _timeline.Clear();
+                _capture.ResetFeedWatermark();
+                _journal.Clear();
+                _timeline.ClearCandidate();
+                _timeline.ClearUnowned();
+                cleanup = new NearEndCleanupIntents(retirement, PendingTimerToDispose: null, restore);
+            }
         }
 
         ExecuteCleanup(in cleanup);
@@ -1930,24 +1954,27 @@ internal sealed class BargeInSessionCoordinator
     {
         stats = default;
         cleanup = NearEndCleanupIntents.None;
-        lock (_stateLock)
+        lock (_feedGate)
         {
-            if (_capture.ActiveTurnId != turnId)
-                return false;
+            lock (_stateLock)
+            {
+                if (_capture.ActiveTurnId != turnId)
+                    return false;
 
-            stats = new ActiveCaptureAudioStats(_capture.PreRollSource, _capture.PreRollSamples, _capture.DirectFeedSamples);
-            _capture.Stop();
-            ITimer? timerToDispose = _capture.TakePendingTimerForDispose();
-            _timeline.ClearCaptureObservation();
-            _journal.Clear();
-            _timeline.ClearCandidate();
-            _timeline.ClearUnowned();
-            ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement);
-            if (startCooldown)
-                StartCooldown();
+                stats = new ActiveCaptureAudioStats(_capture.PreRollSource, _capture.PreRollSamples, _capture.DirectFeedSamples);
+                _capture.Stop();
+                ITimer? timerToDispose = _capture.TakePendingTimerForDispose();
+                _timeline.ClearCaptureObservation();
+                _journal.Clear();
+                _timeline.ClearCandidate();
+                _timeline.ClearUnowned();
+                ClearCandidateAndAnchorLocked(out SpeakerCandidateRetirement retirement);
+                if (startCooldown)
+                    StartCooldown();
 
-            cleanup = new NearEndCleanupIntents(retirement, timerToDispose, PlaybackRestore: default);
-            return true;
+                cleanup = new NearEndCleanupIntents(retirement, timerToDispose, PlaybackRestore: default);
+                return true;
+            }
         }
     }
 

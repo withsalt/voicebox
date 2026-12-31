@@ -173,7 +173,6 @@ internal sealed class SpeakerVerifier : ISpeakerVerifier
     public SpeakerVerificationDiagnostics Diagnostics => _diagnostics;
     public SpeakerCompetitorBank Competitors => _competitors;
     internal bool HasPendingBackgroundWork => _lane.HasPendingBackgroundWork;
-    internal SpeakerAsNormCohort AsNormCohort => _asNormCohort;
     public IReadOnlyList<AssistantUserProfile> EnrolledUsers => _enrolledUsers;
     public string? ConditioningModelId => _conditioningModelId;
     public string? ConditioningModelDigest => _conditioningModelDigest;

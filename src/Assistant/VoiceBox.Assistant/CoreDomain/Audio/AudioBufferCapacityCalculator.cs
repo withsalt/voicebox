@@ -14,7 +14,9 @@ internal static class AudioBufferCapacityCalculator
     public static int CalculateProcessedCapacitySamples(
         PcmFormat format,
         VoiceAssistantOptions options,
-        ReadOnlySpan<AudioRetentionRequirement> capabilityRequirements = default)
+        ReadOnlySpan<AudioRetentionRequirement> capabilityRequirements = default,
+        bool wakeupEnabled = true,
+        bool bargeInEnabled = true)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (!format.IsValid)
@@ -23,9 +25,12 @@ internal static class AudioBufferCapacityCalculator
         Int128 marginSamples = SamplesFromMilliseconds(SafetyMarginMs, format);
         Int128 requiredSamples = SamplesFromMilliseconds(MinimumRetentionMs, format) + marginSamples;
 
-        requiredSamples = MaxWithDuration(requiredSamples, options.Wakeup.PreRoll, format, marginSamples);
+        if (wakeupEnabled)
+            requiredSamples = MaxWithDuration(requiredSamples, options.Wakeup.PreRoll, format, marginSamples);
 
-        TimeSpan gateDuration = options.ListeningMinDuration >= options.BargeIn.MinDuration ? options.ListeningMinDuration : options.BargeIn.MinDuration;
+        TimeSpan gateDuration = bargeInEnabled && options.BargeIn.MinDuration > options.ListeningMinDuration
+            ? options.BargeIn.MinDuration
+            : options.ListeningMinDuration;
         requiredSamples = MaxWithDuration(requiredSamples, gateDuration, format, marginSamples);
 
         for (int i = 0; i < capabilityRequirements.Length; i++)

@@ -49,6 +49,13 @@ internal sealed class ListeningTurnState
         ClearCandidateAuthorization();
     }
 
+    public void ClearTurnState(long turnId)
+    {
+        ClearActiveTurnWakeup(turnId);
+        ClearParkedForTurn(turnId);
+        ClearCandidateAuthorization();
+    }
+
     public void ClearCandidateAuthorization()
     {
         CandidateSingleTalkAuthorization = null;

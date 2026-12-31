@@ -9,14 +9,14 @@ using VoiceBox.Assistant.CoreDomain.Audio;
 using VoiceBox.Assistant.CoreDomain.Models;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.SpeakerService;
-using VoiceBox.Core.Services.SpeakerService.Models;
 
 namespace VoiceBox.Assistant.Capabilities.Speaker.Streaming;
 
 /// <summary>
-/// 实时因果流式声纹生产通道：零分配 PCM/质量入环、专用单工作线程锁外执行 <c>batch=1/2</c> ONNX 步长、
-/// 严格 <c>(StreamEpoch, ResetGen)</c> 屏障、<c>InputComplete</c> 尾刷与零 ONNX 回声竞争原型池化。
-/// 严守锁序：<c>_lifecycleLock</c>(L0) -&gt; <c>_stateLock</c>(L1) -&gt; <c>_signalLock</c>(L2)。
+/// 实时因果流式声纹生产通道：零分配 PCM/质量入环、严格 <c>(StreamEpoch, ResetGen)</c> 屏障、
+/// <c>InputComplete</c> 尾刷、锁外无撕裂 <c>H/W</c> 池化读取与等待器汇集。
+/// 后台 ONNX 推理线程由 <see cref="StreamingSpeakerWorker"/> 独占承载；
+/// 严守锁序：<c>_lifecycleLock</c>(L0) -&gt; <c>_stateLock</c>(L1) -&gt; <c>_waitHub._signalLock</c>(L2)。
 /// </summary>
 internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDisposable
 {
@@ -24,9 +24,7 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
 
     private readonly IStreamingSpeakerService _encoder;
     private readonly SpeakerDecisionPolicy _policy;
-    private readonly SpeakerCompetitorBank _competitors;
     private readonly SpeakerVerificationDiagnostics _diagnostics;
-    private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
 
     private readonly Lock _lifecycleLock = new();
@@ -38,12 +36,8 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
     private readonly NearEndQualityRing _qualityRing;
     private readonly StreamingFrameRing _primaryFrameRing;
     private readonly StreamingFrameRing _linearFrameRing;
-    private readonly IStreamingSpeakerState _primaryState;
-    private readonly IStreamingSpeakerState _linearState;
+    private readonly StreamingSpeakerWorker _worker;
 
-    private readonly AutoResetEvent _wakeEvent;
-
-    private Thread? _workerThread;
     private volatile bool _started;
     private volatile bool _stopping;
     private volatile bool _playbackActive;
@@ -71,10 +65,6 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
     private long _pendingEchoCompStart;
     private long _pendingEchoCompEnd;
 
-    // 仅工作线程访问的步长游标
-    private long _workerPrimaryNextStepSample;
-    private long _workerLinearNextStepSample;
-
     public StreamingSpeakerLane(
         IStreamingSpeakerService encoder,
         SpeakerDecisionPolicy policy,
@@ -85,9 +75,9 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
     {
         _encoder = encoder ?? throw new ArgumentNullException(nameof(encoder));
         _policy = policy ?? throw new ArgumentNullException(nameof(policy));
-        _competitors = competitors ?? throw new ArgumentNullException(nameof(competitors));
+        ArgumentNullException.ThrowIfNull(competitors);
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
-        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        ArgumentNullException.ThrowIfNull(timeProvider);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         int pcmCapacity = checked((int)Math.Max(policy.RetentionSamples, policy.SampleRate * 2L));
@@ -99,30 +89,12 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
         _qualityRing = new NearEndQualityRing(pcmCapacity, frameSamples);
         _primaryFrameRing = new StreamingFrameRing(stepCapacity, encoder.FrameEmbeddingDimension, policy.StepSamples, policy.StepSupportSamples);
         _linearFrameRing = new StreamingFrameRing(stepCapacity, encoder.FrameEmbeddingDimension, policy.StepSamples, policy.StepSupportSamples);
-
-        IStreamingSpeakerState? primaryState = null;
-        IStreamingSpeakerState? linearState = null;
-        AutoResetEvent? wakeEvent = null;
-        try
-        {
-            primaryState = encoder.CreateState();
-            linearState = encoder.CreateState();
-            wakeEvent = new AutoResetEvent(false);
-        }
-        catch
-        {
-            wakeEvent?.Dispose();
-            linearState?.Dispose();
-            primaryState?.Dispose();
-            throw;
-        }
-
-        _primaryState = primaryState;
-        _linearState = linearState;
-        _wakeEvent = wakeEvent;
+        _worker = new StreamingSpeakerWorker(this, encoder, policy, competitors, diagnostics, timeProvider, logger);
     }
 
     public bool IsStarted => _started && !_stopping && Volatile.Read(ref _disposed) == 0;
+
+    internal bool IsStopping => _stopping;
 
     public Task EvidenceChanged => _waitHub.EvidenceChanged;
 
@@ -187,7 +159,7 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             if (_started)
                 return;
-            if (_workerThread is { IsAlive: true })
+            if (_worker.IsThreadAlive)
                 throw new InvalidOperationException("Previous streaming speaker worker has not exited yet.");
 
             ResetState(resetWorkerStates: true);
@@ -198,12 +170,7 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
                 _workerExited = false;
             }
 
-            _workerThread = new Thread(WorkerLoop)
-            {
-                Name = "voicebox-speaker-stream-lane",
-                IsBackground = true,
-            };
-            _workerThread.Start();
+            _worker.StartThread();
         }
     }
 
@@ -211,7 +178,7 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
     {
         lock (_lifecycleLock)
         {
-            if (!_started && _workerThread is null)
+            if (!_started && !_worker.HasThread)
                 return Task.CompletedTask;
 
             if (StopWorkerLocked())
@@ -358,7 +325,7 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
                 && _linearPcm.RawEnd < _primaryPcm.RawEnd
                 && (_primaryPcm.RawEnd - _linearPcm.RawEnd) <= Math.Min(audio.Length, _policy.StepSamples);
             if (!waitPairedLinear && (unpopped >= activeChunk || flushDue))
-                _wakeEvent.Set();
+                _worker.SignalWake();
         }
 
         NotifyAudioProgress(streamEpoch, rawEnd);
@@ -416,7 +383,7 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
                     InvalidateLinearLocked(mappedStart);
                 _qualityRing.StampLinearAec(streamEpoch, mappedStart, mappedEnd, isConverged: false);
                 if (_primaryPcm.Active && _primaryPcm.Epoch == streamEpoch && _primaryPcm.UnpoppedSamples >= _policy.PlaybackChunkSamples)
-                    _wakeEvent.Set();
+                    _worker.SignalWake();
                 return;
             }
 
@@ -438,7 +405,7 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
             bool linearReady = _linearPcm.UnpoppedSamples >= _policy.PlaybackChunkSamples;
             bool primaryReady = _primaryPcm.Active && _linearPcm.Epoch == _primaryPcm.Epoch && _primaryPcm.UnpoppedSamples >= _policy.PlaybackChunkSamples;
             if (linearReady || primaryReady)
-                _wakeEvent.Set();
+                _worker.SignalWake();
         }
     }
 
@@ -458,7 +425,7 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
             }
 
             if (_primaryPcm.UnpoppedSamples > 0)
-                _wakeEvent.Set();
+                _worker.SignalWake();
         }
     }
 
@@ -486,7 +453,7 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
                 _pendingRenderCompEpoch = streamEpoch;
                 _pendingRenderCompPooled = pooledRenderAudio;
                 _pendingRenderCompLength = length;
-                _wakeEvent.Set();
+                _worker.SignalWake();
             }
         }
 
@@ -507,7 +474,7 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
             _pendingEchoCompEpoch = streamEpoch;
             _pendingEchoCompStart = startSample;
             _pendingEchoCompEnd = endSampleExclusive;
-            _wakeEvent.Set();
+            _worker.SignalWake();
         }
     }
 
@@ -544,11 +511,10 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
         Span<float> dstHalf1Embedding,
         Span<float> dstHalf2Embedding)
     {
-        SpeakerIntervalPooler.IntervalSnapshot snapshot;
+        SpeakerIntervalPooler.IntervalSelection selection;
         lock (_stateLock)
         {
-            snapshot = SpeakerIntervalPooler.CaptureSnapshotLocked(
-                _encoder,
+            selection = SpeakerIntervalPooler.CaptureSelectionLocked(
                 _policy,
                 _primaryFrameRing,
                 _linearFrameRing,
@@ -568,6 +534,45 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
                 preferLinearAec,
                 minPooledSteps,
                 halfSplitMinSteps);
+        }
+
+        SpeakerIntervalPooler.IntervalSnapshot snapshot;
+        bool materialized;
+        try
+        {
+            materialized = SpeakerIntervalPooler.TryMaterializeSnapshotLockFree(_encoder, in selection, out snapshot);
+        }
+        finally
+        {
+            selection.ReturnSlots();
+        }
+
+        if (!materialized)
+        {
+            lock (_stateLock)
+            {
+                snapshot = SpeakerIntervalPooler.CaptureSnapshotLocked(
+                    _encoder,
+                    _policy,
+                    _primaryFrameRing,
+                    _linearFrameRing,
+                    _qualityRing,
+                    streamEpoch,
+                    poolStart,
+                    poolEnd,
+                    _primaryPcm.Active,
+                    _primaryPcm.Epoch,
+                    _primaryPcm.Generation,
+                    _linearPcm.Active,
+                    _linearPcm.Epoch,
+                    _linearPcm.Generation,
+                    _encodedLinearGen,
+                    _encodedLinearWatermark,
+                    useNearEndMask,
+                    preferLinearAec,
+                    minPooledSteps,
+                    halfSplitMinSteps);
+            }
         }
 
         return SpeakerIntervalPooler.ProjectSnapshot(_encoder, snapshot, dstFullEmbedding, dstHalf1Embedding, dstHalf2Embedding);
@@ -594,117 +599,16 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
         return waiterTask;
     }
 
-    private bool StopWorkerLocked()
-    {
-        Thread? thread = _workerThread;
-        lock (_stateLock)
-        {
-            _stopping = true;
-            _started = false;
-            if (Volatile.Read(ref _disposed) == 0 || !_disposeResourcesOnWorkerExit)
-                _wakeEvent.Set();
-        }
-
-        bool exited = thread is null || !thread.IsAlive || thread == Thread.CurrentThread || thread.Join(TimeSpan.FromSeconds(5));
-        if (exited)
-            _workerThread = null;
-        return exited;
-    }
-
-    private void DisposeWorkerResources()
-    {
-        float[]? pendingRenderToReturn;
-        lock (_stateLock)
-        {
-            pendingRenderToReturn = _pendingRenderCompPooled;
-            _pendingRenderCompPooled = null;
-            _hasPendingRenderComp = false;
-            _pendingRenderCompLength = 0;
-            _hasPendingEchoComp = false;
-        }
-
-        if (pendingRenderToReturn is not null)
-            ArrayPool<float>.Shared.Return(pendingRenderToReturn);
-
-        _primaryState.Dispose();
-        _linearState.Dispose();
-        _wakeEvent.Dispose();
-    }
-
-    private void WorkerLoop()
-    {
-        int maxWorkSamples = Math.Max(_policy.SampleRate, Math.Max(_policy.ChunkSamples, _policy.PlaybackChunkSamples) * 4);
-        int maxWorkSteps = maxWorkSamples / _policy.StepSamples + 4;
-        int dim = _encoder.FrameEmbeddingDimension;
-
-        var pcm0 = new float[maxWorkSamples];
-        var pcm1 = new float[maxWorkSamples];
-        var h0 = new float[checked(maxWorkSteps * dim)];
-        var w0 = new float[checked(maxWorkSteps * dim)];
-        var q0 = new float[maxWorkSteps];
-        var rms0 = new float[maxWorkSteps];
-        var h1 = new float[checked(maxWorkSteps * dim)];
-        var w1 = new float[checked(maxWorkSteps * dim)];
-        var q1 = new float[maxWorkSteps];
-        var rms1 = new float[maxWorkSteps];
-        var echoEmb = new float[_encoder.EmbeddingDimension];
-
-        try
-        {
-            while (!_stopping)
-            {
-                try
-                {
-                    if (!RunSingleIteration(pcm0, pcm1, h0, w0, q0, rms0, h1, w1, q1, rms1, echoEmb) && !_stopping)
-                        _wakeEvent.WaitOne(25);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Streaming speaker worker iteration failed; resetting causal states.");
-                    lock (_stateLock)
-                    {
-                        _workerBusy = false;
-                        _primaryPcm.RequestReset();
-                        _linearPcm.RequestReset();
-                    }
-
-                    if (!_stopping)
-                        _wakeEvent.WaitOne(5);
-                }
-            }
-        }
-        finally
-        {
-            bool disposeResources;
-            lock (_stateLock)
-            {
-                _workerBusy = false;
-                _workerExited = true;
-                disposeResources = _disposeResourcesOnWorkerExit;
-            }
-
-            if (disposeResources)
-                DisposeWorkerResources();
-        }
-    }
-
-    private bool RunSingleIteration(
+    internal StreamingSpeakerWorker.WorkBatch DequeueWorkBatch(
+        IStreamingSpeakerState primaryState,
+        IStreamingSpeakerState linearState,
         float[] pcm0,
-        float[] pcm1,
-        float[] h0,
-        float[] w0,
-        float[] q0,
-        float[] rms0,
-        float[] h1,
-        float[] w1,
-        float[] q1,
-        float[] rms1,
-        float[] echoEmb)
+        float[] pcm1)
     {
         int len0 = 0, len1 = 0, gen0 = 0, gen1 = 0;
         long start0 = 0, start1 = 0, epoch0 = 0, epoch1 = 0;
-        bool reset0 = false, reset1 = false;
-        long resetPrimaryStart = 0, resetLinearStart = 0;
+        bool reset0, reset1;
+        long resetPrimaryStart, resetLinearStart;
 
         float[]? renderCompPooled = null;
         int renderCompLen = 0;
@@ -716,8 +620,8 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
             reset0 = _primaryPcm.TakeResetPending(out resetPrimaryStart);
             reset1 = _linearPcm.TakeResetPending(out resetLinearStart);
 
-            int buf0 = reset0 ? 0 : _primaryState.BufferedSampleCount;
-            int buf1 = reset1 ? 0 : _linearState.BufferedSampleCount;
+            int buf0 = reset0 ? 0 : primaryState.BufferedSampleCount;
+            int buf1 = reset1 ? 0 : linearState.BufferedSampleCount;
             int activeChunk = _playbackActive ? _policy.PlaybackChunkSamples : _policy.ChunkSamples;
             long avail0 = _primaryPcm.Active ? _primaryPcm.UnpoppedSamples : 0;
             bool flushDue = IsFlushDueLocked(avail0);
@@ -796,167 +700,28 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
                 _workerBusy = true;
         }
 
-        if (reset0)
-        {
-            _primaryState.Reset();
-            _workerPrimaryNextStepSample = resetPrimaryStart;
-        }
-
-        if (reset1)
-        {
-            _linearState.Reset();
-            _workerLinearNextStepSample = resetLinearStart;
-        }
-
-        if (len0 == 0 && len1 == 0 && renderCompPooled is null && !runEchoComp)
-            return reset0 || reset1;
-
-        try
-        {
-            if (len0 > 0 && len1 > 0)
-            {
-                long t0 = _timeProvider.GetTimestamp();
-                int emitted = _encoder.ProcessDualChunk(
-                    pcm0.AsSpan(0, len0),
-                    _primaryState,
-                    pcm1.AsSpan(0, len1),
-                    _linearState,
-                    new StreamingSpeakerChunkOutput(h0, w0, q0, rms0),
-                    new StreamingSpeakerChunkOutput(h1, w1, q1, rms1));
-                _diagnostics.RecordInferenceCompleted(_timeProvider.GetTimestamp() - t0);
-
-                long stepStart0 = _workerPrimaryNextStepSample;
-                long stepStart1 = _workerLinearNextStepSample;
-                _workerPrimaryNextStepSample += (long)emitted * _policy.StepSamples;
-                _workerLinearNextStepSample += (long)emitted * _policy.StepSamples;
-                CommitOutputs(
-                    hasPrimary: true,
-                    epoch0,
-                    gen0,
-                    stepStart0,
-                    start0 + len0,
-                    emitted,
-                    h0,
-                    w0,
-                    q0,
-                    rms0,
-                    hasLinear: true,
-                    epoch1,
-                    gen1,
-                    stepStart1,
-                    start1 + len1,
-                    emitted,
-                    h1,
-                    w1,
-                    q1,
-                    rms1);
-                return true;
-            }
-
-            if (len0 > 0)
-            {
-                long t0 = _timeProvider.GetTimestamp();
-                int emitted = _encoder.ProcessChunk(pcm0.AsSpan(0, len0), _primaryState, new StreamingSpeakerChunkOutput(h0, w0, q0, rms0));
-                if (emitted > 0)
-                    _diagnostics.RecordInferenceCompleted(_timeProvider.GetTimestamp() - t0);
-
-                long stepStart0 = _workerPrimaryNextStepSample;
-                _workerPrimaryNextStepSample += (long)emitted * _policy.StepSamples;
-                CommitOutputs(
-                    hasPrimary: true,
-                    epoch0,
-                    gen0,
-                    stepStart0,
-                    start0 + len0,
-                    emitted,
-                    h0,
-                    w0,
-                    q0,
-                    rms0,
-                    hasLinear: false,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    [],
-                    [],
-                    [],
-                    []);
-                return true;
-            }
-
-            if (len1 > 0)
-            {
-                long t0 = _timeProvider.GetTimestamp();
-                int emitted = _encoder.ProcessChunk(pcm1.AsSpan(0, len1), _linearState, new StreamingSpeakerChunkOutput(h1, w1, q1, rms1));
-                if (emitted > 0)
-                    _diagnostics.RecordInferenceCompleted(_timeProvider.GetTimestamp() - t0);
-
-                long stepStart1 = _workerLinearNextStepSample;
-                _workerLinearNextStepSample += (long)emitted * _policy.StepSamples;
-                CommitOutputs(
-                    hasPrimary: false,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    [],
-                    [],
-                    [],
-                    [],
-                    hasLinear: true,
-                    epoch1,
-                    gen1,
-                    stepStart1,
-                    start1 + len1,
-                    emitted,
-                    h1,
-                    w1,
-                    q1,
-                    rms1);
-                return true;
-            }
-
-            if (renderCompPooled is not null)
-            {
-                try { TryExtractRenderCompetitor(renderCompPooled.AsSpan(0, renderCompLen)); }
-                finally { ArrayPool<float>.Shared.Return(renderCompPooled); }
-                return true;
-            }
-
-            if (runEchoComp)
-            {
-                int minEchoSteps = Math.Max(1, _policy.Scoring.MinPooledSpeechSamples / _policy.StepSamples);
-                if (SpeakerIntervalPooler.TryPoolEchoEmbedding(
-                        _stateLock,
-                        _encoder,
-                        _policy,
-                        _primaryFrameRing,
-                        echoCompEpoch,
-                        echoCompStart,
-                        echoCompEnd,
-                        minEchoSteps,
-                        echoEmb)
-                    && SpeakerEmbeddingMath.IsFiniteNonZero(echoEmb))
-                {
-                    _competitors.ObservePrototype(echoEmb, isAcousticEcho: true);
-                }
-
-                return true;
-            }
-
-            return false;
-        }
-        finally
-        {
-            lock (_stateLock)
-                _workerBusy = false;
-        }
+        return new StreamingSpeakerWorker.WorkBatch(
+            reset0,
+            resetPrimaryStart,
+            reset1,
+            resetLinearStart,
+            len0,
+            epoch0,
+            gen0,
+            start0,
+            len1,
+            epoch1,
+            gen1,
+            start1,
+            renderCompPooled,
+            renderCompLen,
+            runEchoComp,
+            echoCompEpoch,
+            echoCompStart,
+            echoCompEnd);
     }
 
-    private void CommitOutputs(
+    internal void CommitWorkerOutputs(
         bool hasPrimary,
         long epoch0,
         int gen0,
@@ -1004,23 +769,77 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
             PulseEvidenceChanged();
     }
 
-    private void TryExtractRenderCompetitor(ReadOnlySpan<float> pcm)
+    internal void ClearWorkerBusy()
     {
-        if (pcm.Length < _policy.StepSupportSamples)
-            return;
-        try
+        lock (_stateLock)
+            _workerBusy = false;
+    }
+
+    internal void OnWorkerIterationFailed()
+    {
+        lock (_stateLock)
         {
-            float[] emb = _encoder.ExtractUtteranceEmbedding(pcm);
-            if (emb is { Length: > 0 } && SpeakerEmbeddingMath.IsFiniteNonZero(emb))
-                _competitors.ObservePrototype(emb, isAcousticEcho: false);
+            _workerBusy = false;
+            _primaryPcm.RequestReset();
+            _linearPcm.RequestReset();
         }
-        catch (ArgumentException ex)
+    }
+
+    internal void OnWorkerThreadExiting()
+    {
+        bool disposeResources;
+        lock (_stateLock)
         {
-            _logger.LogTrace(ex, "TTS render competitor extraction skipped (degenerate audio).");
+            _workerBusy = false;
+            _workerExited = true;
+            disposeResources = _disposeResourcesOnWorkerExit;
         }
-        catch (ObjectDisposedException)
+
+        if (disposeResources)
+            DisposeWorkerResources();
+    }
+
+    internal bool TryPoolEchoEmbedding(long streamEpoch, long startSample, long endSampleExclusive, int minSteps, Span<float> dstEmbedding)
+        => SpeakerIntervalPooler.TryPoolEchoEmbedding(
+            _stateLock,
+            _encoder,
+            _policy,
+            _primaryFrameRing,
+            streamEpoch,
+            startSample,
+            endSampleExclusive,
+            minSteps,
+            dstEmbedding);
+
+    private bool StopWorkerLocked()
+    {
+        lock (_stateLock)
         {
+            _stopping = true;
+            _started = false;
+            if (Volatile.Read(ref _disposed) == 0 || !_disposeResourcesOnWorkerExit)
+                _worker.SignalWake();
         }
+
+        return _worker.JoinThread(TimeSpan.FromSeconds(5));
+    }
+
+    private void DisposeWorkerResources()
+    {
+        float[]? pendingRenderToReturn;
+        lock (_stateLock)
+        {
+            pendingRenderToReturn = _pendingRenderCompPooled;
+            _pendingRenderCompPooled = null;
+            _hasPendingRenderComp = false;
+            _pendingRenderCompLength = 0;
+            _hasPendingEchoComp = false;
+        }
+
+        if (pendingRenderToReturn is not null)
+            ArrayPool<float>.Shared.Return(pendingRenderToReturn);
+
+        _worker.DisposeResources();
     }
 
     private bool IsFlushDueLocked(long avail0)
@@ -1094,12 +913,7 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
             ArrayPool<float>.Shared.Return(pendingComp);
 
         if (resetWorkerStates)
-        {
-            _primaryState.Reset();
-            _linearState.Reset();
-            _workerPrimaryNextStepSample = 0;
-            _workerLinearNextStepSample = 0;
-        }
+            _worker.ResetStates();
     }
 
     internal readonly record struct Bounds(

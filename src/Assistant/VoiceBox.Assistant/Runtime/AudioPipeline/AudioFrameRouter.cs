@@ -58,17 +58,31 @@ internal sealed class AudioFrameRouter
     public void RouteDuplexFrame(in DuplexAudioFrame frame)
     {
         IIdentityCaptureSink[] identitySinks = _identitySinks;
-        if (identitySinks.Length > 0 && _identityFrames!.TryCreate(in frame, out IdentityCaptureFrame identity))
+        if (identitySinks.Length > 0)
         {
-            for (int i = 0; i < identitySinks.Length; i++)
+            bool hasIdentity = false;
+            IdentityCaptureFrame identity = default;
+            try
             {
-                try
+                hasIdentity = _identityFrames!.TryCreate(in frame, out identity);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "双工身份抽头帧构造异常，已隔离继续执行渲染参考汇。");
+            }
+
+            if (hasIdentity)
+            {
+                for (int i = 0; i < identitySinks.Length; i++)
                 {
-                    identitySinks[i].OnIdentityCapture(in identity);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "双工身份抽头汇 #{SinkIndex} 执行异常，已隔离继续执行其余汇。", i);
+                    try
+                    {
+                        identitySinks[i].OnIdentityCapture(in identity);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "双工身份抽头汇 #{SinkIndex} 执行异常，已隔离继续执行其余汇。", i);
+                    }
                 }
             }
         }

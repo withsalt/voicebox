@@ -321,10 +321,10 @@ internal sealed class RecognitionSession : IAudioSegmentSink
             feedTask = _feedTask;
 
         if (!feedTask.IsCompleted)
-            await feedTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await feedTask.WaitAsync(quiescenceTimeout, _timeProvider, cancellationToken).ConfigureAwait(false);
     }
 
-    internal async Task BeginCancelAndDrainAsync(TimeSpan quiescenceTimeout)
+    internal async Task BeginCancelAndDrainAsync(TimeSpan quiescenceTimeout, bool skipFeedDrainWait = false)
     {
         CancellationTokenSource? ctsToCancel;
         ClosePreviewPermanently();
@@ -343,14 +343,17 @@ internal sealed class RecognitionSession : IAudioSegmentSink
         await quiesceTask.ConfigureAwait(false);
         _channel.Writer.TryComplete();
 
-        Task feedTask;
-        lock (_stateLock)
-            feedTask = _feedTask;
-
-        if (!feedTask.IsCompleted)
+        if (!skipFeedDrainWait)
         {
-            try { await feedTask.WaitAsync(quiescenceTimeout, _timeProvider).ConfigureAwait(false); }
-            catch (TimeoutException) { }
+            Task feedTask;
+            lock (_stateLock)
+                feedTask = _feedTask;
+
+            if (!feedTask.IsCompleted)
+            {
+                try { await feedTask.WaitAsync(quiescenceTimeout, _timeProvider).ConfigureAwait(false); }
+                catch (TimeoutException) { }
+            }
         }
 
         DrainChannel();

@@ -46,9 +46,8 @@ internal sealed class BargeInTurnFlow(TurnCoordinator coordinator)
 
         TurnState current = coordinator.CurrentState;
         bool identityRequired = coordinator.IdentityRequired || lease.IdentityRequired;
-        bool identityPermits = !identityRequired || (lease.IdentityRequired && lease.IdentityAuthorized);
         bool acousticallyConfirmed = lease.Decision.Action == BargeInAction.Interrupt;
-        bool authorized = identityPermits && (acousticallyConfirmed || (lease.IdentityRequired && lease.IdentityAuthorized));
+        bool authorized = identityRequired ? (lease.IdentityRequired && lease.IdentityAuthorized) : acousticallyConfirmed;
         long newTurnId = current.NextTurnOrdinal;
         string? newUserId = identityRequired ? lease.SpeakerResult.MatchedUserId : coordinator.UserSlots.DefaultUserId;
         bool userValid = !identityRequired || (!string.IsNullOrWhiteSpace(newUserId) && coordinator.UserSlots.ContainsUser(newUserId));

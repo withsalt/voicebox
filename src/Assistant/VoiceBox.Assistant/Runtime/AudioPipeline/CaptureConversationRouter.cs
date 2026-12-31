@@ -348,7 +348,7 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
                 _ = _nearEnd.ObserveRecognitionAudio(in suppressedSeg, segment.TrackGeneration, segment.HasDiscontinuity);
             }
 
-            return segment.HasDiscontinuity ? VadLiveFeedDirective.SkipAndDiscontinuityReset : VadLiveFeedDirective.SkipAndInterruptCapture;
+            return VadLiveFeedDirective.SkipAndInterruptCapture;
         }
 
         if (!_runtime.InputGate.IsOpen)
