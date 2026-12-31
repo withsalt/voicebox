@@ -1,6 +1,6 @@
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Timeline;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Estimation;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Models;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Timeline;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
@@ -15,7 +15,6 @@ public sealed class RenderAwareCoherenceAndEchoProfileTests
         Array.Fill(dcOnly, 0.25f);
         Assert.InRange(CausalEchoCoherenceAnalyzer.ComputeHighPassRms(dcOnly), 0, 1e-6);
 
-        // Compare 50 Hz hum vs 500 Hz speech tone through the 90 Hz HPF helper.
         double humRms = CausalEchoCoherenceAnalyzer.ComputeHighPassRms(GenerateSineHop(50.0, amplitude: 0.20, startSample: 0, length: hop));
         double speechToneRms = CausalEchoCoherenceAnalyzer.ComputeHighPassRms(GenerateSineHop(500.0, amplitude: 0.20, startSample: 0, length: hop));
 
@@ -88,28 +87,13 @@ public sealed class RenderAwareCoherenceAndEchoProfileTests
     public void RuntimeEchoProfile_ScaleInvariantGain_GeneralizesToUnseenLoudRenderLevel()
     {
         var profile = new RuntimeEchoProfile();
-        // Observe 20 frames (400 ms) of echo at quiet render level (0.02) with 0.50 capture coupling and 0.10 post-AEC coupling.
         for (int f = 0; f < 20; f++)
         {
             profile.Advance(20.0, renderRms: 0.02);
-            var evidence = new RenderAwareDtdFrameEvidence(
-                DecisionEnabled: true,
-                EchoLearningEnabled: true,
-                IsNearEndSpeech: false,
-                Probability: 0.10f,
-                SmoothedProbability: 0.10f,
-                CaptureRms: 0.01,
-                RenderRms: 0.02,
-                RenderCorrelation: 0.80,
-                AlignmentConfidence: 0.95,
-                HasPostAecEvidence: true,
-                PostAecRms: 0.002,
-                PostAecResidualRatio: 0.20,
-                PostAecRenderCorrelation: 0.40);
+            var evidence = new RenderAwareDtdFrameEvidence(true, true, false, 0.10f, 0.10f, 0.01, 0.02, 0.80, 0.95, true, 0.002, 0.20, 0.40);
             profile.ObserveEcho(in evidence, trustedEcho: true, frameDurationMs: 20.0);
         }
 
-        // Query at an unseen 10x louder render level (0.20): transfer gain must scale linearly and remain reliable.
         profile.Advance(20.0, renderRms: 0.20);
         RuntimeEchoProfileSnapshot loud = profile.Snapshot(renderRms: 0.20);
 
@@ -125,30 +109,15 @@ public sealed class RenderAwareCoherenceAndEchoProfileTests
         for (int f = 0; f < 20; f++)
         {
             profile.Advance(20.0, renderRms: 0.20);
-            var evidence = new RenderAwareDtdFrameEvidence(
-                DecisionEnabled: true,
-                EchoLearningEnabled: true,
-                IsNearEndSpeech: false,
-                Probability: 0.08f,
-                SmoothedProbability: 0.08f,
-                CaptureRms: 0.10,
-                RenderRms: 0.20,
-                RenderCorrelation: 0.85,
-                AlignmentConfidence: 0.95,
-                HasPostAecEvidence: true,
-                PostAecRms: 0.02,
-                PostAecResidualRatio: 0.20,
-                PostAecRenderCorrelation: 0.35);
+            var evidence = new RenderAwareDtdFrameEvidence(true, true, false, 0.08f, 0.08f, 0.10, 0.20, 0.85, 0.95, true, 0.02, 0.20, 0.35);
             profile.ObserveEcho(in evidence, trustedEcho: true, frameDurationMs: 20.0);
         }
 
-        // 40 ms into a sudden far-end pause: reverberant tail keeps predicted echo envelope well above silence.
         profile.Advance(20.0, renderRms: 0.001);
         profile.Advance(20.0, renderRms: 0.001);
         RuntimeEchoProfileSnapshot duringTail = profile.Snapshot(renderRms: 0.001);
         Assert.True(duringTail.PredictedCaptureRms > 0.04, $"Expected reverberant tail capture prediction > 0.04, got {duringTail.PredictedCaptureRms:F4}.");
 
-        // After 1000 ms of silence, the reverberant tail decays cleanly so quiet near-end speech is not suppressed.
         for (int f = 0; f < 50; f++)
             profile.Advance(20.0, renderRms: 0.001);
         RuntimeEchoProfileSnapshot afterSilence = profile.Snapshot(renderRms: 0.001);
@@ -165,26 +134,13 @@ public sealed class RenderAwareCoherenceAndEchoProfileTests
             double postAec = f == 0 ? 0.40 : 0.016;
             double ratio = postAec / capture;
             profile.Advance(20.0, renderRms: 0.20);
-            var evidence = new RenderAwareDtdFrameEvidence(
-                DecisionEnabled: true,
-                EchoLearningEnabled: true,
-                IsNearEndSpeech: false,
-                Probability: 0.10f,
-                SmoothedProbability: 0.10f,
-                CaptureRms: capture,
-                RenderRms: 0.20,
-                RenderCorrelation: 0.80,
-                AlignmentConfidence: 0.95,
-                HasPostAecEvidence: true,
-                PostAecRms: postAec,
-                PostAecResidualRatio: ratio,
-                PostAecRenderCorrelation: 0.30);
+            var evidence = new RenderAwareDtdFrameEvidence(true, true, false, 0.10f, 0.10f, capture, 0.20, 0.80, 0.95, true, postAec, ratio, 0.30);
             profile.ObserveEcho(in evidence, trustedEcho: true, frameDurationMs: 20.0);
         }
 
         RuntimeEchoProfileSnapshot snapshot = profile.Snapshot(renderRms: 0.20);
-        Assert.True(snapshot.PredictedCaptureRms < 0.12, $"Expected 95th percentile to reject single 10x startup spike, got {snapshot.PredictedCaptureRms:F3}.");
-        Assert.True(snapshot.PredictedPostAecRms < 0.025, $"Expected 95th percentile post-AEC to reject startup spike, got {snapshot.PredictedPostAecRms:F3}.");
+        Assert.True(snapshot.PredictedCaptureRms < 0.12, $"Expected 99th percentile to reject spike, got {snapshot.PredictedCaptureRms:F3}.");
+        Assert.True(snapshot.PredictedPostAecRms < 0.025, $"Expected 99th percentile post-AEC to reject spike, got {snapshot.PredictedPostAecRms:F3}.");
     }
 
     private static float[] GenerateSineHop(double freqHz, double amplitude, int startSample, int length)

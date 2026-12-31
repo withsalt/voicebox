@@ -60,7 +60,6 @@ public sealed class SpeakerConditionedRenderAwareDtdTests(ITestOutputHelper outp
             maxNearDiffNoSpk = Math.Max(maxNearDiffNoSpk, Math.Abs(o1.Value.Probability - o2No.Value.Probability));
             maxNearDiffWithSpk = Math.Max(maxNearDiffWithSpk, Math.Abs(o1.Value.Probability - o2Spk.Value.Probability));
 
-            // has_speaker=0 strictly outputs 0 target probability.
             Assert.False(o2No.Value.HasSpeakerConditioning);
             Assert.Equal(0f, o2No.Value.TargetProbability);
             Assert.Equal(0f, o2No.Value.SmoothedTargetProbability);
@@ -72,10 +71,9 @@ public sealed class SpeakerConditionedRenderAwareDtdTests(ITestOutputHelper outp
         }
 
         output.WriteLine($"v1 vs v2 p_near maxAbsDiff: has_spk=0 -> {maxNearDiffNoSpk:E3}, has_spk=1+postAec -> {maxNearDiffWithSpk:E3}");
-        Assert.True(maxNearDiffNoSpk < 1e-5f, $"Expected zero regression on p_near (has_spk=0), diff={maxNearDiffNoSpk:E3}.");
-        Assert.True(maxNearDiffWithSpk < 1e-5f, $"Expected zero regression on p_near (has_spk=1), diff={maxNearDiffWithSpk:E3}.");
+        Assert.Equal(0f, maxNearDiffNoSpk);
+        Assert.Equal(0f, maxNearDiffWithSpk);
 
-        // Exact Python ONNXRuntime parity checkpoints (tolerance 1e-5).
         (int frameIndex, float expectedNear, float expectedTarget)[] golden =
         [
             (1, 0.1850888f, 0.0430940f),
@@ -120,7 +118,6 @@ public sealed class SpeakerConditionedRenderAwareDtdTests(ITestOutputHelper outp
                 firstPass.Add(o.Value);
         }
 
-        // Reset() resets streaming state while PRESERVING the active speaker profile -> bit-exact replay!
         dtd.Reset();
         Assert.True(dtd.HasActiveSpeakerProfile);
         for (int h = 0; h < hopCount; h++)
@@ -134,7 +131,6 @@ public sealed class SpeakerConditionedRenderAwareDtdTests(ITestOutputHelper outp
             }
         }
 
-        // Mid-stream speaker switch + ResetSpeakerState + ClearSpeakerEmbedding NEVER perturb p_near.
         dtd.Reset();
         baseline.Reset();
         for (int h = 0; h < hopCount; h++)
@@ -196,10 +192,7 @@ public sealed class SpeakerConditionedRenderAwareDtdTests(ITestOutputHelper outp
         ulong state = seed;
         for (int i = 0; i < length; i++)
         {
-            unchecked
-            {
-                state = state * 6364136223846793005UL + 1442695040888963407UL;
-            }
+            unchecked { state = state * 6364136223846793005UL + 1442695040888963407UL; }
             double u = (state >> 40) / (double)(1UL << 24);
             result[i] = (float)((u * 2.0 - 1.0) * scale);
         }

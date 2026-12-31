@@ -1,0 +1,32 @@
+namespace VoiceBox.Assistant.CoreDomain.Models;
+
+internal enum SpeakerVerificationReason
+{
+    None = 0,
+    TimelineGap = 1,
+    StreamEpochMismatch = 2,
+    AudioExpired = 3,
+    CandidateRangeInvalid = 4,
+    MissingPurposeBank = 5,
+    InferenceTimeout = 6,
+    ProviderError = 7,
+    InvalidEmbedding = 8,
+    InsufficientSpeech = 9,
+    LowEnergy = 10,
+    Clipping = 11,
+    DcOffset = 12,
+    NotReady = 13,
+    CollectingCandidate = 14,
+    WaitingForEvidence = 15,
+    WaitingForInference = 16,
+    AmbiguousEvidence = 17,
+    AmbiguousSpeakerConflict = 18,
+    HighConfidenceMatch = 19,
+    StrongUpstreamMatch = 20,
+    RecentSpeakerPriorMatch = 21,
+    MajorityMatch = 22,
+    MajorityMismatch = 23,
+    CompactedUtteranceMatch = 24,
+    EchoDominatedMismatch = 25,
+    SpeakerConditionedDtdFastConfirm = 26,
+}

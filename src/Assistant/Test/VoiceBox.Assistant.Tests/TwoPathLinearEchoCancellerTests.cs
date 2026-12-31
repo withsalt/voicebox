@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Estimation;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -24,7 +24,6 @@ public sealed class TwoPathLinearEchoCancellerTests(ITestOutputHelper output)
         for (int h = 60; h < 90; h++)
             pNearHops[h] = 0.92f;
 
-        // 1. Exact 256-sample block parity against Python linear_aec_frontend.two_path_linear_pbfdaf.
         var blockCanceller = new TwoPathLinearEchoCanceller();
         var blockOut = new float[totalSamples];
         for (int s = 0; s < totalSamples; s += TwoPathLinearEchoCanceller.BlockSize)
@@ -45,7 +44,6 @@ public sealed class TwoPathLinearEchoCancellerTests(ITestOutputHelper output)
         Assert.InRange(erleDb, 21.0, 22.0);
         Assert.True(dtCorr > 0.999, $"Expected near-end DT correlation > 0.999, got {dtCorr:F6}.");
 
-        // Exact sample checkpoints from Python linear_aec_frontend.py (float32 vs double FFT tolerance 1e-4).
         (int index, float expected)[] pythonCheckpoints =
         [
             (255, -0.030272909f),
@@ -63,7 +61,6 @@ public sealed class TwoPathLinearEchoCancellerTests(ITestOutputHelper output)
                 $"Sample[{index}] mismatch: expected {expected:F6}, got {blockOut[index]:F6} (diff={Math.Abs(blockOut[index] - expected):E3}).");
         }
 
-        // 2. Zero-latency 320-sample DTD hop streaming produces mathematically equivalent echo cancellation and DT preservation.
         var hopCanceller = new TwoPathLinearEchoCanceller();
         var hopOut = new float[totalSamples];
         for (int h = 0; h < pNearHops.Length; h++)
@@ -89,7 +86,6 @@ public sealed class TwoPathLinearEchoCancellerTests(ITestOutputHelper output)
         const int totalSamples = 16000 * 4;
         float[] render = GenerateLcgSignal(totalSamples, seed: 999UL);
 
-        // 200 ms (3200 samples) coarse delay + multi-tap tail in first 2s, then abrupt phase-inverted RIR change at 2.0s.
         float[] mic = new float[totalSamples];
         for (int i = 0; i < totalSamples; i++)
         {
@@ -100,7 +96,6 @@ public sealed class TwoPathLinearEchoCancellerTests(ITestOutputHelper output)
             }
             else
             {
-                // Abrupt sign-flip RIR change (worst case for linear filter before reconvergence).
                 if (i >= 3240) mic[i] -= 0.60f * render[i - 3240];
                 if (i >= 3400) mic[i] += 0.25f * render[i - 3400];
             }
@@ -111,18 +106,17 @@ public sealed class TwoPathLinearEchoCancellerTests(ITestOutputHelper output)
         for (int s = 0; s < totalSamples; s += 320)
         {
             int? delayHint = s >= 1600 ? 3240 : null;
-            canceller.Process(mic.AsSpan(s, 320), render.AsSpan(s, 320), outAudio.AsSpan(s, 320), previousNearEndProbability: 0.02f, delayEstimateSamples: delayHint);
+            canceller.Process(mic.AsSpan(s, 320), render.AsSpan(s, 320), outAudio.AsSpan(s, 320), 0.02f, delayHint);
         }
 
         Assert.True(canceller.IsMainFilterActive);
         Assert.Equal(3240 - TwoPathLinearEchoCanceller.DelayHeadroomSamples, canceller.MainDelaySamples);
         double erleBeforeChange = ComputeErleDb(mic.AsSpan(19200, 12800), outAudio.AsSpan(19200, 12800));
-        // Right after abrupt RIR inversion [32000..33600), bypass prevents runaway energy (> 1.4x mic energy).
         double micPostEnergy = MeanSquare(mic.AsSpan(32000, 1600));
         double outPostEnergy = MeanSquare(outAudio.AsSpan(32000, 1600));
-        // After reconvergence [51200..64000), echo is cancelled again.
         double erleAfterReconverge = ComputeErleDb(mic.AsSpan(51200, 12800), outAudio.AsSpan(51200, 12800));
-        output.WriteLine($"Delayed ERLE before={erleBeforeChange:F2} dB, post-flip ratio={outPostEnergy / micPostEnergy:F3}, after reconverge={erleAfterReconverge:F2} dB");
+        output.WriteLine(
+            $"Delayed ERLE before={erleBeforeChange:F2} dB, post-flip ratio={outPostEnergy / micPostEnergy:F3}, after={erleAfterReconverge:F2} dB");
 
         Assert.True(erleBeforeChange >= 15.0, $"Expected delayed ERLE >= 15 dB, got {erleBeforeChange:F2} dB.");
         Assert.True(outPostEnergy <= 1.45 * micPostEnergy, $"Bypass guard failed after abrupt RIR flip: ratio={outPostEnergy / micPostEnergy:F3}.");
@@ -144,7 +138,6 @@ public sealed class TwoPathLinearEchoCancellerTests(ITestOutputHelper output)
         var canceller = new TwoPathLinearEchoCanceller();
         var outHop = new float[hop];
 
-        // Warm up JIT and promote Main filter.
         for (int h = 0; h < 60; h++)
             canceller.Process(mic.AsSpan(h * hop, hop), render.AsSpan(h * hop, hop), outHop, 0.02f, 32);
         Assert.True(canceller.IsMainFilterActive);
@@ -159,7 +152,7 @@ public sealed class TwoPathLinearEchoCancellerTests(ITestOutputHelper output)
         output.WriteLine($"TwoPathLinearEchoCanceller 320-hop: {msPerHop:F4} ms/hop, steadyAlloc={allocBytes} B");
 
         Assert.Equal(0, allocBytes);
-        Assert.True(msPerHop < 1.0, $"Expected < 1.0 ms/hop even in Debug, got {msPerHop:F4} ms/hop.");
+        Assert.True(msPerHop < 1.0, $"Expected < 1.0 ms/hop, got {msPerHop:F4} ms/hop.");
     }
 
     private static float[] GenerateLcgSignal(int length, ulong seed)
@@ -168,10 +161,7 @@ public sealed class TwoPathLinearEchoCancellerTests(ITestOutputHelper output)
         ulong state = seed;
         for (int i = 0; i < length; i++)
         {
-            unchecked
-            {
-                state = state * 6364136223846793005UL + 1442695040888963407UL;
-            }
+            unchecked { state = state * 6364136223846793005UL + 1442695040888963407UL; }
             double u = (state >> 40) / (double)(1UL << 24);
             result[i] = (float)((u * 2.0 - 1.0) * 0.25);
         }

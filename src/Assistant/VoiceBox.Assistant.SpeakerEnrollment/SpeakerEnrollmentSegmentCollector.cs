@@ -1,4 +1,4 @@
-using VoiceBox.Assistant.Modules.AudioFrontend.Models;
+using VoiceBox.Assistant.CoreDomain.Audio;
 using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService.Models;
@@ -107,7 +107,7 @@ internal sealed class SpeakerEnrollmentSegmentCollector
         completion?.TrySetException(exception);
     }
 
-    public bool TryAcceptIdentityFrame(long attemptId, in SpeakerCaptureFrame frame, bool renderActive, out bool timelineGap)
+    public bool TryAcceptIdentityFrame(long attemptId, in IdentityCaptureFrame frame, bool renderActive, out bool timelineGap)
     {
         TaskCompletionSource<Capture>? failedCompletion = null;
         SpeakerEnrollmentReasonCode failureReason = SpeakerEnrollmentReasonCode.None;

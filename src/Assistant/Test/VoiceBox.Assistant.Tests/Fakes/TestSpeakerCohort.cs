@@ -1,12 +1,10 @@
 using System.Collections.Concurrent;
-using VoiceBox.Assistant.Modules.Speaker.Policies;
+using VoiceBox.Assistant.Capabilities.Speaker.Policies;
 
 namespace VoiceBox.Assistant.Tests.Fakes;
 
 /// <summary>
-/// Deterministic isotropic unit-sphere AS-Norm cohorts for unit tests. Generates and caches
-/// binary VBXC cohort files per <c>(embeddingSize, modelDigest)</c> atomically so fake speaker
-/// services satisfy fail-closed AS-Norm startup while remaining fast and deterministic.
+/// 确定性各向同性单位球 AS-Norm 测试队列，按 <c>(embeddingSize, modelDigest)</c> 原子缓存二进制 VBXC 文件。
 /// </summary>
 internal static class TestSpeakerCohort
 {
@@ -58,8 +56,10 @@ internal static class TestSpeakerCohort
         }
         finally
         {
-            try { File.Delete(tempPath); } catch { }
+            try { File.Delete(tempPath); }
+            catch { }
         }
+
         return (cohort, finalPath);
     }
 

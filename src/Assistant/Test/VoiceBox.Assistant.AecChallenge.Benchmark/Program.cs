@@ -298,7 +298,7 @@ internal static class Program
                     options.ActiveNearEndWindowMs = ParsePositiveInt(Required(args, ref i, argument), argument);
                     break;
                 case "--min-duration-ms":
-                    options.MinDurationMs = ParseNonNegativeInt(Required(args, ref i, argument), argument);
+                    options.MinDurationMs = ParsePositiveInt(Required(args, ref i, argument), argument);
                     break;
                 case "--min-rms":
                     options.MinRms = ParseNonNegativeFloat(Required(args, ref i, argument), argument);
@@ -626,8 +626,8 @@ internal static class Program
               --callback-samples <N[,N,...]>    Default: 256, matching the current demo maximum.
               --seed <N>                        Sampling seed. Default: 42.
               --guard-ms <N>                    Default comes from VoiceAssistantBargeInOptions.
-              --window-ms <N>                   Default comes from VoiceAssistantBargeInOptions.
-              --min-duration-ms <N>             Default comes from VoiceAssistantBargeInOptions.
+              --window-ms <N>                   Default comes from BargeInTuning.DefaultActiveNearEndWindowMs.
+              --min-duration-ms <N>             Positive ms (>= 1). Default comes from VoiceAssistantBargeInOptions.
               --min-rms <value>                 Default comes from VoiceAssistantBargeInOptions.
               --noise-suppression               Enable WebRTC NS in addition to AEC3.
               --output, -o <path>               JSON path; a sibling .cases.csv is also written.

@@ -141,7 +141,7 @@ internal static class SpeakerBenchmarkSelfTests
 
             using AudioServiceManager manager = SpeakerBenchmarkEvaluator.BuildSpeakerServiceManager(options);
             using var sharedCtx = new BenchmarkTrialContext();
-            ISpeakerService speaker = manager.GetSpeakerService();
+            IStreamingSpeakerService speaker = SpeakerBenchmarkEvaluator.ResolveStreamingSpeakerService(manager);
             string registryDir = Path.Combine(tempDir, "speaker-registry");
             SpeakerEnrollmentOutcome enroll = await SpeakerProfileEnrollmentRunner
                 .EnrollOwnerAsync(speaker, tempDir, owner, registryDir, options, sharedCtx, cancellationToken)

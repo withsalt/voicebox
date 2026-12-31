@@ -1,8 +1,7 @@
-using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.BargeIn.Policies;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Policies;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Estimation;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Models;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Policies;
+using VoiceBox.Assistant.CoreDomain.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
@@ -15,15 +14,12 @@ public sealed class RenderAwareSequentialDecisionTests
         var accumulator = new BargeInDecisionAccumulator(capacity: 18);
         long sample = 0;
 
-        // 9 pre-onset pure echo frames (180 ms) fill the first half of the 360 ms window.
         for (int i = 0; i < 9; i++)
         {
             accumulator.Add(Frame(sample, accepted: false, echoLike: true, captureRms: 0.15, postAecRms: 0.01));
             sample += 320;
         }
 
-        // 9 consecutive clean near-end frames (180 ms) must confirm immediately without waiting
-        // an extra 60 ms to evict pre-onset echo frames from the 360 ms window.
         for (int i = 0; i < 9; i++)
         {
             accumulator.Add(Frame(sample, accepted: true, echoLike: false, captureRms: 0.15, postAecRms: 0.12));
@@ -40,9 +36,6 @@ public sealed class RenderAwareSequentialDecisionTests
     {
         var accumulator = new BargeInDecisionAccumulator(capacity: 18);
         long sample = 0;
-
-        // Pattern inside an active candidate: 4 accepted (+80 ms), 1 echo (-20 ms => 60), 2 accepted (100),
-        // 3 echoes (40), 2 accepted (80), 3 echoes (20), 3 accepted (80) — 7 echoes out of 18 candidate frames (38.9% > 33.3%).
         bool[] echoPattern = [false, false, false, false, true, false, false, true, true, true, false, false, true, true, true, false, false, false];
         for (int i = 0; i < echoPattern.Length; i++)
         {
@@ -62,7 +55,6 @@ public sealed class RenderAwareSequentialDecisionTests
         var policy = new RenderAwareDtdEvidencePolicy(decisionThreshold: 0.55f);
         var unreliable = default(RuntimeEchoProfileSnapshot);
 
-        // Strong unambiguous speech (p=0.98) should confirm in 7 hops (140 ms).
         var strongAcc = new BargeInDecisionAccumulator(capacity: 18);
         for (int i = 0; i < 7; i++)
         {
@@ -75,7 +67,6 @@ public sealed class RenderAwareSequentialDecisionTests
         BargeInDecision strongDecision = strongAcc.AggregateRecent(360, 180, 0.03f, BargeInDecisionParameters.Default);
         Assert.Equal(BargeInAction.Interrupt, strongDecision.Action);
 
-        // Even 18 continuous hops of weak borderline echo jitter (p=0.58) must NOT reach 180 ms score.
         var weakAcc = new BargeInDecisionAccumulator(capacity: 18);
         for (int i = 0; i < 18; i++)
         {
@@ -117,10 +108,7 @@ public sealed class RenderAwareSequentialDecisionTests
     public void SustainedSpeechUsesWindowMeansWithoutAllocatingOrBridgingDiscontinuities()
     {
         var accumulator = new BargeInDecisionAccumulator(18);
-        accumulator.Add(Frame(0, true, false, 0.10, 0.04, weight: 0.35) with
-        {
-            RenderCorrelation = 0.25,
-        });
+        accumulator.Add(Frame(0, true, false, 0.10, 0.04, weight: 0.35) with { RenderCorrelation = 0.25 });
         for (int i = 1; i < 9; i++)
             accumulator.Add(Frame(i * 320L, true, false, 0.10, 0.04, weight: 0.6));
 
@@ -174,11 +162,9 @@ public sealed class RenderAwareSequentialDecisionTests
         var policy = new RenderAwareDtdEvidencePolicy(decisionThreshold: 0.55f);
         var unreliable = default(RuntimeEchoProfileSnapshot);
 
-        // First onset hop after silence: raw p=0.92, 3-hop smoothed=(0.05+0.05+0.92)/3=0.34 -> accepted immediately!
         var onset = Evidence(prob: 0.92f, smoothed: 0.34f, isNearEnd: false, captureRms: 0.15, postAecRms: 0.12);
         Assert.True(policy.Evaluate(in onset, in unreliable).Accepted);
 
-        // Isolated weak glitch: raw p=0.70, 3-hop smoothed=0.25 (< 0.55 * 0.60 = 0.33) -> rejected.
         var glitch = Evidence(prob: 0.70f, smoothed: 0.25f, isNearEnd: false, captureRms: 0.15, postAecRms: 0.12);
         Assert.False(policy.Evaluate(in glitch, in unreliable).Accepted);
     }
@@ -187,18 +173,15 @@ public sealed class RenderAwareSequentialDecisionTests
     public void AdaptivePostAecNoiseFloorEstimator_TracksDownFastAndIgnoresNearEndSpeech()
     {
         var floor = new AdaptivePostAecNoiseFloorEstimator();
-        // Speech before initialization must not seed the noise floor.
         floor.Observe(postAecRms: 0.20, nearEndLikely: true);
         Assert.False(floor.IsInitialized);
 
-        // Initialize on stationary room noise (0.02), then drop rapidly to quieter floor (0.002).
         floor.Observe(postAecRms: 0.02, nearEndLikely: false);
         Assert.True(floor.IsInitialized);
         for (int i = 0; i < 15; i++)
             floor.Observe(postAecRms: 0.002, nearEndLikely: false);
         Assert.InRange(floor.NoiseFloorRms, 0.0018, 0.0030);
 
-        // Loud near-end speech bursts must NOT inflate the noise floor.
         double beforeSpeech = floor.NoiseFloorRms;
         for (int i = 0; i < 30; i++)
             floor.Observe(postAecRms: 0.25, nearEndLikely: true);
@@ -208,14 +191,12 @@ public sealed class RenderAwareSequentialDecisionTests
     [Fact]
     public void BargeInDecisionAccumulator_AdaptivePostAecEnergyGate_AdmitsQuietHighSnrSpeechAndBlocksSilentCancelledEcho()
     {
-        // Case A: Loud echo completely cancelled by AEC3 (CaptureRms=0.35, PostAecRms=0.003) -> BLOCKED!
         var cancelledEchoAcc = new BargeInDecisionAccumulator(capacity: 18);
         for (int i = 0; i < 10; i++)
             cancelledEchoAcc.Add(Frame(i * 320L, accepted: true, echoLike: false, captureRms: 0.35, postAecRms: 0.003, weight: 1.0, requiredRms: 0.004));
         BargeInDecision echoDecision = cancelledEchoAcc.AggregateRecent(360, 180, minRms: 0.03f, BargeInDecisionParameters.Default);
         Assert.Equal(BargeInAction.Continue, echoDecision.Action);
 
-        // Case B: Quiet low-gain microphone with clean high-SNR speech (CaptureRms=0.011, PostAecRms=0.010, noiseFloor->req=0.002) -> ADMITTED!
         var quietSpeechAcc = new BargeInDecisionAccumulator(capacity: 18);
         for (int i = 0; i < 10; i++)
             quietSpeechAcc.Add(Frame(i * 320L, accepted: true, echoLike: false, captureRms: 0.011, postAecRms: 0.010, weight: 1.0, requiredRms: 0.002));
@@ -251,18 +232,5 @@ public sealed class RenderAwareSequentialDecisionTests
             FrameEvidenceWeight: weight);
 
     private static RenderAwareDtdFrameEvidence Evidence(float prob, float smoothed, bool isNearEnd, double captureRms, double postAecRms)
-        => new(
-            DecisionEnabled: true,
-            EchoLearningEnabled: true,
-            IsNearEndSpeech: isNearEnd,
-            Probability: prob,
-            SmoothedProbability: smoothed,
-            CaptureRms: captureRms,
-            RenderRms: 0.12,
-            RenderCorrelation: 0.10,
-            AlignmentConfidence: 0.90,
-            HasPostAecEvidence: true,
-            PostAecRms: postAecRms,
-            PostAecResidualRatio: postAecRms / captureRms,
-            PostAecRenderCorrelation: 0.08);
+        => new(true, true, isNearEnd, prob, smoothed, captureRms, 0.12, 0.10, 0.90, true, postAecRms, postAecRms / captureRms, 0.08);
 }

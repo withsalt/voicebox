@@ -1,14 +1,13 @@
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.State;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Timeline;
-using VoiceBox.Core.Services.AcousticProcessing;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Controllers;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Estimation;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Models;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.State;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Timeline;
+using VoiceBox.Assistant.CoreDomain.Configuration;
+using VoiceBox.Assistant.CoreDomain.Models;
+using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.Dtd.RenderAware;
-using VoiceBox.Dtd.RenderAware.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
@@ -84,7 +83,6 @@ public sealed class RenderAwareDelayAlignmentTests
         int delaySamples = trueDelayMs * 16;
         float[] render = GenerateSpeechLikeSignal(16000 * 2, seed: 202);
 
-        // Inverted polarity + nonlinear saturation + multi-path room reflections.
         var speaker = new float[render.Length];
         for (int i = 0; i < render.Length; i++)
             speaker[i] = -MathF.Tanh(render[i] * 2.5f) / MathF.Tanh(2.5f);
@@ -162,11 +160,10 @@ public sealed class RenderAwareDelayAlignmentTests
     [Fact]
     public void RenderAlignmentStage_DeduplicatesCachedExternalHintTimestamp()
     {
-        var stage = new RenderAlignmentStage(TimeProvider.System, RenderAlignmentTuning.DelayHintMaxAgeMs, 480000);
+        var stage = new RenderAlignmentStage(new ManualTimeProvider(), RenderAlignmentTuning.DelayHintMaxAgeMs, 480000);
         var tracker = new AdaptiveRenderDelayTracker(RenderAlignmentTuning.Default);
         long cachedTimestamp = TimeSpan.TicksPerMillisecond * 100;
 
-        // Repeating the same cached coarse hint across 5 hops must NOT satisfy the 3-observation consensus.
         RenderAlignmentUpdate update = default;
         for (int hop = 0; hop < 5; hop++)
         {
@@ -177,7 +174,6 @@ public sealed class RenderAwareDelayAlignmentTests
         }
         Assert.False(update.IsAligned);
 
-        // Two additional fresh timestamps complete the 3-observation consensus.
         for (int refresh = 1; refresh <= 2; refresh++)
         {
             long samplePos = (5 + refresh) * 320L;
@@ -195,32 +191,19 @@ public sealed class RenderAwareDelayAlignmentTests
         const int hop = 320;
         var options = new VoiceAssistantBargeInOptions();
         var bargeInTuning = new BargeInTuning { RenderAlignment = new RenderAlignmentTuning { MaxTrackedDelayMs = 100 } };
-        using var dtd = new StubDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, tuning: bargeInTuning);
+        using var dtd = new DeterministicDtdService();
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, new ManualTimeProvider(), tuning: bargeInTuning);
 
         float[] render = GenerateSpeechLikeSignal(16000 * 2, seed: 404);
         float[] nearSpeech = GenerateSpeechLikeSignal(16000 * 2, seed: 808);
-        int hops = 40;
         int observations = 0;
-        for (int f = 0; f < hops; f++)
+        for (int f = 0; f < 40; f++)
         {
             int offset = f * hop;
             float[] r = render.AsSpan(offset, hop).ToArray();
             float[] m = nearSpeech.AsSpan(offset, hop).ToArray();
             long ticks = (f + 1) * TimeSpan.TicksPerMillisecond * 20;
-            var frame = new DuplexAudioFrame(
-                SequenceNumber: f + 1,
-                TimestampTicks: ticks,
-                SampleRate: 16000,
-                Channels: 1,
-                FrameCount: hop,
-                CaptureProcessed: true,
-                RenderReference: r,
-                CaptureRaw: m,
-                CaptureBeforeAec: m,
-                CaptureAfterAec: m,
-                StreamEpoch: 1,
-                StartSample: offset);
+            var frame = new DuplexAudioFrame(f + 1, ticks, 16000, 1, hop, true, r, m, m, m, 1, offset);
             DtdProcessBatch batch = detector.Push(in frame, primaryAecDelay: null, decisionEnabled: true, echoLearningEnabled: true);
             observations += batch.ObservationCount;
         }
@@ -228,13 +211,13 @@ public sealed class RenderAwareDelayAlignmentTests
         RenderAwareBargeInSnapshot snapshot = detector.GetSnapshot();
         Assert.True(observations >= 10, $"Expected zero-echo headphone fallback to produce DTD observations, got {observations}.");
         Assert.Equal(0, snapshot.TrustedEchoObservationCount);
-        Assert.True(detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0f).Action == Modules.BargeIn.Models.BargeInAction.Interrupt);
+        Assert.Equal(BargeInAction.Interrupt, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), minDurationMs: 180, minRms: 0f).Action);
     }
 
     [Fact]
     public void RenderAlignmentStage_RecentRefinedEstimate_BlocksCorrelationFallbackOverride()
     {
-        var stage = new RenderAlignmentStage(TimeProvider.System, delayHintMaxAgeMs: 500, refinedEstimateHoldoverSamples: 480000);
+        var stage = new RenderAlignmentStage(new ManualTimeProvider(), delayHintMaxAgeMs: 500, refinedEstimateHoldoverSamples: 480000);
         stage.LastRefinedEstimateSample = 3200;
 
         var fallback = new RenderDelayEstimate(HasEstimate: true, DelaySamples: 4800, Confidence: 0.80, IsRefined: false, IsCorrelationFallback: true);
@@ -249,8 +232,8 @@ public sealed class RenderAwareDelayAlignmentTests
         const int hop = 320;
         var options = new VoiceAssistantBargeInOptions();
         var bargeInTuning = new BargeInTuning { RenderAlignment = new RenderAlignmentTuning { MaxTrackedDelayMs = 100 } };
-        using var dtd = new StubDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, tuning: bargeInTuning);
+        using var dtd = new DeterministicDtdService();
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, new ManualTimeProvider(), tuning: bargeInTuning);
 
         float[] render = GenerateSpeechLikeSignal(16000 * 2, seed: 505);
         float[] echoCapture = GenerateSpeechLikeSignal(16000 * 2, seed: 606);
@@ -262,21 +245,9 @@ public sealed class RenderAwareDelayAlignmentTests
             float[] m = echoCapture.AsSpan(offset, hop).ToArray();
             float[] postAec = new float[hop];
             for (int i = 0; i < hop; i++)
-                postAec[i] = m[i] * 0.10f; // 20 dB AEC cancellation => echo physically exists.
+                postAec[i] = m[i] * 0.10f;
             long ticks = (f + 1) * TimeSpan.TicksPerMillisecond * 20;
-            var frame = new DuplexAudioFrame(
-                SequenceNumber: f + 1,
-                TimestampTicks: ticks,
-                SampleRate: 16000,
-                Channels: 1,
-                FrameCount: hop,
-                CaptureProcessed: true,
-                RenderReference: r,
-                CaptureRaw: m,
-                CaptureBeforeAec: m,
-                CaptureAfterAec: postAec,
-                StreamEpoch: 1,
-                StartSample: offset);
+            var frame = new DuplexAudioFrame(f + 1, ticks, 16000, 1, hop, true, r, m, m, postAec, 1, offset);
             DtdProcessBatch batch = detector.Push(in frame, primaryAecDelay: null, decisionEnabled: true, echoLearningEnabled: true);
             observations += batch.ObservationCount;
         }
@@ -290,8 +261,8 @@ public sealed class RenderAwareDelayAlignmentTests
     [InlineData(7, false)]
     public void OnlyShortContiguousGapsReuseTheLastAlignedDelay(int gapHops, bool reuse)
     {
-        using var dtd = new StubDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), dtd);
+        using var dtd = new DeterministicDtdService();
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), dtd, new ManualTimeProvider());
         EstablishDelay(detector);
         for (int i = 0; i < gapHops; i++)
         {
@@ -310,7 +281,6 @@ public sealed class RenderAwareDelayAlignmentTests
         Assert.Equal(reuse, snapshot.HasObservation);
         if (reuse)
         {
-            // All 5 pushed hops complete immediately at 16 kHz mono; the last completed hop is first + 4 and the 40 ms delay selects first + 2.
             Assert.Equal(CreateHop(first + 2).RenderReference.Span[0], dtd.LastRenderSample);
             Assert.Equal(2, detector.GetRecentDecision(TimeSpan.FromMilliseconds(360), 180, 0).FrameCount);
         }
@@ -324,7 +294,7 @@ public sealed class RenderAwareDelayAlignmentTests
     [InlineData(1, 1, 16000, 1, 320)]
     public void GapDelayDoesNotCrossStreamOrFormatChanges(long captureEpoch, long renderEpoch, uint sampleRate, uint channels, long captureOffset)
     {
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new StubDtd());
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new DeterministicDtdService(), new ManualTimeProvider());
         EstablishDelay(detector);
         detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
 
@@ -347,12 +317,13 @@ public sealed class RenderAwareDelayAlignmentTests
     [Fact]
     public void EchoLearningWaitsForFreshAlignmentAfterAGap()
     {
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new StubDtd(nearEnd: false));
+        using var dtd = new DeterministicDtdService(nearEnd: false, probability: 0.1f);
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), dtd, new ManualTimeProvider());
         EstablishDelay(detector);
         detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
 
         float[] echo = GenerateSpeechLikeSignal(320, seed: 71);
-        float[] residual = Array.ConvertAll(echo, sample => sample * 0.1f);
+        float[] residual = Array.ConvertAll(echo, static sample => sample * 0.1f);
         for (int i = 11; i < 35; i++)
         {
             var frame = CreateHop(i) with
@@ -378,10 +349,9 @@ public sealed class RenderAwareDelayAlignmentTests
     [Fact]
     public void TemporaryDelayExpiresAfterOneSecondAndClearsPendingSpeech()
     {
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new StubDtd());
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new DeterministicDtdService(), new ManualTimeProvider());
         EstablishDelay(detector);
         detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
-        // At 16 kHz mono, 50 hops (i = 11..60) cover the exact 1000 ms (16000-sample) holdover window with zero holdback.
         for (int i = 11; i < 61; i++)
             detector.Push(CreateHop(i), null, decisionEnabled: true);
 
@@ -396,8 +366,8 @@ public sealed class RenderAwareDelayAlignmentTests
     [Fact]
     public void FreshAlignmentReplacesTheTemporaryDelayAndDiscardsUnverifiedDecisions()
     {
-        using var dtd = new StubDtd();
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), dtd);
+        using var dtd = new DeterministicDtdService();
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), dtd, new ManualTimeProvider());
         EstablishDelay(detector);
         detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
         for (int i = 11; i < 20; i++)
@@ -419,7 +389,7 @@ public sealed class RenderAwareDelayAlignmentTests
     [InlineData(RenderTimelineStatus.Missing)]
     public void FurtherRenderLossCannotRenewAnUnverifiedDelay(RenderTimelineStatus status)
     {
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new StubDtd());
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new DeterministicDtdService(), new ManualTimeProvider());
         EstablishDelay(detector);
         detector.Push(CreateHop(10, RenderTimelineStatus.Gap), null, decisionEnabled: true);
         for (int i = 11; i < 18; i++)
@@ -435,15 +405,12 @@ public sealed class RenderAwareDelayAlignmentTests
     [Fact]
     public void TimelineMonoResampler_RoundingDownSampleRate_DoesNotReadBeforeInitialTimelineStart()
     {
-        // At 44056 Hz, step = 44056 / 16000.0 rounds down in IEEE-754 double so 46000 * step = 126660.99999999999 < 126661.
-        // Without adjusting initial _nextTargetSample, ReadMono threw InvalidOperationException on the first chunk.
         const uint sampleRate = 44056;
         const long startFrame = 126661;
         var resampler = new TimelineMonoResampler();
         var buffer = new BoundedFractionalRenderBuffer(2048);
         var samples = new float[1000];
-        for (int i = 0; i < samples.Length; i++)
-            samples[i] = 0.25f;
+        Array.Fill(samples, 0.25f);
 
         var range = new CaptureRange(StreamEpoch: 1, 1, 1, startFrame, startFrame + samples.Length, TimestampTicks: 1);
         CaptureSignalTimeline timeline = CaptureSignalTimeline.FromWholeBuffer(in range, samples.Length);
@@ -459,28 +426,46 @@ public sealed class RenderAwareDelayAlignmentTests
         var metrics = new RenderAwareDetectorMetrics();
         var guard = new AcousticPathChangeGuard(0);
 
-        // Local unrefined estimate at 0 samples suppressed (selected = default) must report LastSelectedDelayWasLocal = false.
         var localZero = new RenderDelayEstimate(HasEstimate: true, DelaySamples: 0.0, Confidence: 0.65, IsRefined: false);
         RenderDelayEstimate unselected = default;
         metrics.RecordDelaySelection(in localZero, in unselected);
-        var snapshot1 = metrics.BuildSnapshot(false, 0f, 0f, false, default, 1, 0, 0, RenderTimelineStatus.Valid, false, guard, 0, 16000);
+        RenderAwareBargeInSnapshot snapshot1 = metrics.BuildSnapshot(
+            false, 0f, 0f, false, default, 1, 0, 0, RenderTimelineStatus.Valid, false, guard, 0, 16000);
         Assert.True(double.IsNaN(snapshot1.LastSelectedDelayMs));
         Assert.False(snapshot1.LastSelectedDelayWasLocal);
 
-        // External hint matching local delay samples must report LastSelectedDelayWasLocal = false.
         var local160 = new RenderDelayEstimate(HasEstimate: true, DelaySamples: 160.0, Confidence: 0.65, IsRefined: false);
         var external160 = new RenderDelayEstimate(HasEstimate: true, DelaySamples: 160.0, Confidence: 0.85, IsRefined: true, IsExternalHint: true);
         metrics.RecordDelaySelection(in local160, in external160);
-        var snapshot2 = metrics.BuildSnapshot(false, 0f, 0f, false, default, 1, 0, 0, RenderTimelineStatus.Valid, false, guard, 0, 16000);
+        RenderAwareBargeInSnapshot snapshot2 = metrics.BuildSnapshot(
+            false, 0f, 0f, false, default, 1, 0, 0, RenderTimelineStatus.Valid, false, guard, 0, 16000);
         Assert.Equal(10.0, snapshot2.LastSelectedDelayMs);
         Assert.False(snapshot2.LastSelectedDelayWasLocal);
 
-        // Genuine local refined estimate selected must report LastSelectedDelayWasLocal = true.
         var localRefined = new RenderDelayEstimate(HasEstimate: true, DelaySamples: 320.0, Confidence: 0.95, IsRefined: true);
         metrics.RecordDelaySelection(in localRefined, in localRefined);
-        var snapshot3 = metrics.BuildSnapshot(false, 0f, 0f, false, default, 1, 0, 0, RenderTimelineStatus.Valid, false, guard, 0, 16000);
+        RenderAwareBargeInSnapshot snapshot3 = metrics.BuildSnapshot(
+            false, 0f, 0f, false, default, 1, 0, 0, RenderTimelineStatus.Valid, false, guard, 0, 16000);
         Assert.Equal(20.0, snapshot3.LastSelectedDelayMs);
         Assert.True(snapshot3.LastSelectedDelayWasLocal);
+    }
+
+    [Fact]
+    public void ResetStreamClearsStaleExternalDelayHint()
+    {
+        var clock = new ManualTimeProvider();
+        clock.Advance(TimeSpan.FromSeconds(100));
+        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new DeterministicDtdService(), clock);
+        var frame0 = CreateHop(0) with { TimestampTicks = clock.GetTimestamp() };
+        var hint = new RenderDelayHint(40, frame0.TimestampTicks, IsStable: true);
+        detector.Push(in frame0, hint, decisionEnabled: true);
+        Assert.True(detector.GetSnapshot().AlignmentReady);
+
+        detector.ResetStream();
+        clock.Advance(TimeSpan.FromMilliseconds(20));
+        var frame1 = CreateHop(0) with { TimestampTicks = clock.GetTimestamp() };
+        detector.Push(in frame1, primaryAecDelay: null, decisionEnabled: true);
+        Assert.False(detector.GetSnapshot().AlignmentReady);
     }
 
     private static void EstablishDelay(RenderAwarePlaybackBargeInDetector detector)
@@ -538,7 +523,6 @@ public sealed class RenderAwareDelayAlignmentTests
 
     private static float[] GenerateSpeechLikeSignal(int length, int seed)
     {
-        // Band-limited amplitude-modulated colored noise approximating speech spectral/temporal dynamics.
         var rng = new Random(seed);
         var raw = new double[length];
         double lp = 0;
@@ -561,71 +545,5 @@ public sealed class RenderAwareDelayAlignmentTests
             output[i] = (float)(raw[i] * env * 0.25);
         }
         return output;
-    }
-
-    [Fact]
-    public void ResetStreamClearsStaleExternalDelayHint()
-    {
-        var clock = new ManualTimeProvider();
-        using var detector = new RenderAwarePlaybackBargeInDetector(new(), new StubDtd(), delayEstimator: null, logger: null, timeProvider: clock);
-        var frame0 = CreateHop(0) with { TimestampTicks = clock.GetTimestamp() };
-        var hint = new RenderDelayHint(40, frame0.TimestampTicks, IsStable: true);
-        detector.Push(in frame0, hint, decisionEnabled: true);
-        Assert.True(detector.GetSnapshot().AlignmentReady);
-
-        detector.ResetStream();
-        clock.Advance(TimeSpan.FromMilliseconds(20));
-        var frame1 = CreateHop(0) with { TimestampTicks = clock.GetTimestamp() };
-        detector.Push(in frame1, primaryAecDelay: null, decisionEnabled: true);
-        Assert.False(detector.GetSnapshot().AlignmentReady);
-    }
-
-    private sealed class ManualTimeProvider : TimeProvider
-    {
-        private long _ticks = TimeSpan.TicksPerSecond * 100;
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => _ticks;
-        public void Advance(TimeSpan delta) => _ticks += delta.Ticks;
-    }
-
-    private sealed class NullPrimaryDelayEstimator : IAcousticPathDelayEstimator
-    {
-        public bool TryEstimate(ReadOnlySpan<float> render, ReadOnlySpan<float> capture, out AcousticPathDelayEstimate estimate)
-        {
-            estimate = default;
-            return false;
-        }
-
-        public void Reset() { }
-        public void Dispose() { }
-    }
-
-    private sealed class StubDtd(bool nearEnd = true) : IRenderAwareDtdService
-    {
-        private long _frameIndex;
-        public float LastRenderSample { get; private set; }
-        public int HopLength => 320;
-        public int WindowLength => 640;
-        public uint SampleRate => 16000;
-        public uint ChannelCount => 1;
-
-        public RenderAwareDtdObservation? Process(ReadOnlySpan<float> microphone, ReadOnlySpan<float> render, uint channels, uint sampleRate)
-        {
-            LastRenderSample = render[0];
-            _frameIndex++;
-            if (_frameIndex == 1)
-                return null;
-            float probability = nearEnd ? 0.95f : 0.1f;
-            return new RenderAwareDtdObservation(
-                probability,
-                probability,
-                nearEnd,
-                _frameIndex - 1,
-                TimeSpan.FromMilliseconds((_frameIndex - 1) * 20),
-                TimeSpan.FromMilliseconds(20));
-        }
-
-        public void Reset() => _frameIndex = 0;
-        public void Dispose() { }
     }
 }

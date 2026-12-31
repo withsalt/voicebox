@@ -1,6 +1,6 @@
 namespace VoiceBox.Assistant.Api.Users;
 
-/// <summary>触发声纹验证的交互阶段。</summary>
+/// <summary>触发声纹拒绝时的对话阶段。</summary>
 public enum SpeakerRejectionStage
 {
     Wakeup = 0,

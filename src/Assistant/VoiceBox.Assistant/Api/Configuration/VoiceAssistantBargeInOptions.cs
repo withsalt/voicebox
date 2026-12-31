@@ -2,21 +2,24 @@ using VoiceBox.Dtd.RenderAware.Models;
 
 namespace VoiceBox.Assistant.Api.Configuration;
 
-/// <summary>语音助手播放期打断（barge-in）参数。是否启用由 <c>AddBargeIn(...)</c> 决定。</summary>
+/// <summary>播放期打断（Barge-In）公开配置。</summary>
 public sealed class VoiceAssistantBargeInOptions
 {
-    /// <summary>打断前需要累计的候选语音时长，<see cref="TimeSpan.Zero"/> 使用默认值 180ms。</summary>
+    /// <summary>触发播放期及思考期打断所需的最小持续近端说话时长（必须大于等于 1ms）。</summary>
     public TimeSpan MinDuration { get; set; } = TimeSpan.FromMilliseconds(180);
 
-    /// <summary>近端检测使用的最低 RMS 参考。设为 0 可关闭固定参考；默认 0.03。</summary>
+    /// <summary>触发播放期打断的最小参考 RMS 能量阈值；0 表示关闭固定 RMS 下限。</summary>
     public float MinRms { get; set; } = 0.03f;
 
-    /// <summary>TTS 开始播放后的打断保护时长，给 AEC 留出收敛时间。<see cref="TimeSpan.Zero"/> 表示关闭；默认 500ms。</summary>
+    /// <summary>每次开始硬件播放后的初始回声保护窗时长；<see cref="TimeSpan.Zero"/> 关闭。</summary>
     public TimeSpan StartupGuard { get; set; } = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>开启声纹确认时，是否在 DTD 检出近端后先试探性压低播放增益以加速双讲声纹认证。默认 false。</summary>
+    /// <summary>是否在近端说话初现时启用推测性降音（Ducking）。</summary>
     public bool EnableSpeculativeDucking { get; set; }
 
-    /// <summary>Render-aware DTD ONNX 模型与推理配置。</summary>
+    /// <summary>
+    /// Render-aware DTD 模型配置。其中 <see cref="RenderAwareDtdOptions.EnableSpeakerConditioning"/>
+    /// 由语音助手装配层根据是否同时启用声纹认证自动托管，无需调用方手动切换。
+    /// </summary>
     public RenderAwareDtdOptions DtdModel { get; set; } = new();
 }

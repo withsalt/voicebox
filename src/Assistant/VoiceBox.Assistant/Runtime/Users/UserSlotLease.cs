@@ -1,29 +1,46 @@
-using VoiceBox.Assistant.Modules.Response.Adapters;
+using VoiceBox.Assistant.Api.Users;
+using VoiceBox.Assistant.Capabilities.Response.Adapters;
+using VoiceBox.Assistant.Capabilities.Response.Contracts;
+using VoiceBox.Assistant.Conversation.Abstractions;
+using VoiceBox.Core.Services.TtsService.Models;
 
 namespace VoiceBox.Assistant.Runtime.Users;
 
 /// <summary>
-/// Scoped active-use lease over a warm user slot's <see cref="ConversationResponseAdapter"/>.
-/// While held, LRU/idle eviction will not stop or dispose the underlying session.
+/// 幂等引用类型用户会话租约（修复 BUG-05(①)）：通过 <see cref="Interlocked.Exchange"/> 保证重复或并发释放只归还一次计数。
 /// </summary>
-internal struct UserSlotLease : IDisposable
+internal sealed class UserSlotLease : IResponseUserLease
 {
-    private readonly Action? _release;
-    private bool _released;
+    private readonly IUserSlotLeaseOwner _owner;
+    private int _released;
 
-    internal UserSlotLease(ConversationResponseAdapter adapter, Action release)
+    internal UserSlotLease(
+        IUserSlotLeaseOwner owner,
+        ConversationResponseAdapter adapter,
+        AssistantUserIdentity speakerInfo,
+        ConversationUser conversationUser,
+        TtsSynthesisOptions? ttsOptions)
     {
+        _owner = owner ?? throw new ArgumentNullException(nameof(owner));
         Adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
-        _release = release ?? throw new ArgumentNullException(nameof(release));
+        SpeakerInfo = speakerInfo ?? throw new ArgumentNullException(nameof(speakerInfo));
+        ConversationUser = conversationUser ?? throw new ArgumentNullException(nameof(conversationUser));
+        TtsOptions = ttsOptions;
     }
 
     public ConversationResponseAdapter Adapter { get; }
 
+    public AssistantUserIdentity SpeakerInfo { get; }
+
+    public ConversationUser ConversationUser { get; }
+
+    public TtsSynthesisOptions? TtsOptions { get; }
+
     public void Dispose()
     {
-        if (_released)
+        if (Interlocked.Exchange(ref _released, 1) != 0)
             return;
-        _released = true;
-        _release?.Invoke();
+
+        _owner.ReleaseLease();
     }
 }

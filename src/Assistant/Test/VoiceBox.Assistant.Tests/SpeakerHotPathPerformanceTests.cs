@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.Speaker.Policies;
-using VoiceBox.Assistant.Modules.Speaker.Streaming;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
+using VoiceBox.Assistant.Capabilities.Speaker.Policies;
+using VoiceBox.Assistant.Capabilities.Speaker.Streaming;
 using VoiceBox.Assistant.Tests.Fakes;
 using Xunit;
 using Xunit.Abstractions;
@@ -23,7 +23,6 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
             b[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
         }
 
-        // Verify finite/non-finite edge cases.
         Assert.True(SpeakerEmbeddingMath.IsFiniteNonZero(a));
         Assert.False(SpeakerEmbeddingMath.IsFiniteNonZero(new float[dim]));
         float[] withNan = [.. a];
@@ -41,8 +40,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
         Assert.Equal(1f, SpeakerEmbeddingMath.CosineSimilarity(normCopy, normCopy), tolerance: 1e-6f);
         Assert.False(SpeakerEmbeddingMath.TryNormalizeInPlace(withNan));
 
-        // Benchmark CosineSimilarity (100k x 192-dim).
-        for (int i = 0; i < 100; i++)
+        for (int i = 0; i < 200; i++)
             _ = SpeakerEmbeddingMath.CosineSimilarity(a, b);
 
         long startTs = Stopwatch.GetTimestamp();
@@ -83,7 +81,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
         Assert.False(evaluator.Evaluate(badWindow).AllFinite);
 
         using var fake = new FakeSpeakerService(sampleRate: sampleRate, embeddingSize: 256);
-        const int steps = 100; // 2.0s at 20ms/step
+        const int steps = 100;
         int dim = fake.FrameEmbeddingDimension;
         var packedH = new float[steps * dim];
         var packedW = new float[steps * dim];
@@ -92,10 +90,10 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
             packedH[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
             packedW[i] = (float)(rng.NextDouble() * 0.5);
         }
+
         var emb = new float[fake.EmbeddingDimension];
 
-        // Warmup JIT.
-        for (int i = 0; i < 20; i++)
+        for (int i = 0; i < 200; i++)
         {
             _ = evaluator.Evaluate(window);
             Assert.True(SpeakerIntervalPooler.PoolAndProject(fake, packedH, packedW, steps, emb));
@@ -118,9 +116,12 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
             _ = evaluator.Evaluate(window);
             Assert.True(SpeakerIntervalPooler.PoolAndProject(fake, packedH, packedW, steps, emb));
         }
+
         long alloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
 
-        output.WriteLine($"SpeakerWindowQualityEvaluator (2k x 8000): {evalMs:F3} ms (rmsSum={rmsSum:F4}); SpeakerIntervalPooler (500 x 100x256): {poolMs:F3} ms; steadyAlloc={alloc} B");
+        output.WriteLine(
+            $"SpeakerWindowQualityEvaluator (2k x 8000): {evalMs:F3} ms (rmsSum={rmsSum:F4}); "
+            + $"SpeakerIntervalPooler (500 x 100x256): {poolMs:F3} ms; steadyAlloc={alloc} B");
         Assert.Equal(0, alloc);
     }
 
@@ -141,21 +142,22 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
             vectors.Add(v);
         }
 
-        SpeakerAsNormCohort cohort = SpeakerAsNormCohort.CreateFromVectors("perf-400-256", "78817ca21a9707ad886d50745162231027a09c997fbf2ecf741c5d8ff4db1bf8", topK, vectors);
+        SpeakerAsNormCohort cohort = SpeakerAsNormCohort.CreateFromVectors(
+            "perf-400-256",
+            "78817ca21a9707ad886d50745162231027a09c997fbf2ecf741c5d8ff4db1bf8",
+            topK,
+            vectors);
         float[] test = (float[])vectors[0].Clone();
 
-        // Warmup JIT.
-        for (int i = 0; i < 50; i++)
+        for (int i = 0; i < 200; i++)
             Assert.True(cohort.TryComputeStats(test, topK, 1e-3f, out _));
 
-        // Zero-allocation verification in steady state.
         long allocBefore = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 200; i++)
             Assert.True(cohort.TryComputeStats(test, topK, 1e-3f, out _));
         long steadyAlloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
         Assert.Equal(0, steadyAlloc);
 
-        // Latency benchmark (2000 iterations).
         long startTs = Stopwatch.GetTimestamp();
         double meanSum = 0;
         for (int i = 0; i < 2_000; i++)
@@ -163,11 +165,13 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
             Assert.True(cohort.TryComputeStats(test, topK, 1e-3f, out SpeakerAsNormCohort.Stats stats));
             meanSum += stats.Mean;
         }
-        double perWindowMs = Stopwatch.GetElapsedTime(startTs).TotalMilliseconds / 2_000.0;
-        output.WriteLine($"SpeakerAsNormCohort.TryComputeStats (400 x 256, Top-50): {perWindowMs:F4} ms/window, meanSum={meanSum:F2}, steadyAlloc={steadyAlloc} B");
-        Assert.True(perWindowMs < 0.25, $"Expected sub-0.25ms per window even under Debug build, got {perWindowMs:F4} ms.");
 
-        // Also validate bundled WeSpeaker and CampPlus cohort.bin files if present in repository tree.
+        double perWindowMs = Stopwatch.GetElapsedTime(startTs).TotalMilliseconds / 2_000.0;
+        output.WriteLine(
+            $"SpeakerAsNormCohort.TryComputeStats (400 x 256, Top-50): {perWindowMs:F4} ms/window, "
+            + $"meanSum={meanSum:F2}, steadyAlloc={steadyAlloc} B");
+        Assert.True(perWindowMs < 0.25, $"Expected sub-0.25ms per window, got {perWindowMs:F4} ms.");
+
         string? weSpeakerCohort = LocateBundledCohort("VoiceBox.Speaker.WeSpeaker", "wespeaker");
         if (weSpeakerCohort is not null)
         {
@@ -228,6 +232,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
                 return candidate;
             dir = dir.Parent;
         }
+
         return null;
     }
 
@@ -240,6 +245,7 @@ public sealed class SpeakerHotPathPerformanceTests(ITestOutputHelper output)
             n1 += (double)a[i] * a[i];
             n2 += (double)b[i] * b[i];
         }
+
         return Math.Clamp((float)(dot / (Math.Sqrt(n1) * Math.Sqrt(n2))), -1f, 1f);
     }
 }

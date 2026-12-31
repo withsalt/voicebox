@@ -6,7 +6,7 @@ namespace VoiceBox.Assistant.Tests.Fakes;
 
 internal sealed class FakeAsrService : IStreamingAsrService
 {
-    private readonly object _audioLock = new();
+    private readonly Lock _audioLock = new();
     private readonly List<float[]> _fedChunks = [];
     private long _sessionSequence;
 

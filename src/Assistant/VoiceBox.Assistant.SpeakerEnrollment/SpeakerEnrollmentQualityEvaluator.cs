@@ -1,5 +1,5 @@
-using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.Speaker.Policies;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
+using VoiceBox.Assistant.Capabilities.Speaker.Policies;
 using VoiceBox.Core.Services.SpeakerService;
 
 namespace VoiceBox.Assistant.SpeakerEnrollment;
@@ -15,11 +15,11 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
     private const int MinRunMs = 240;
     private const int HalfSplitMinMs = 600;
 
-    private readonly ISpeakerService _speaker;
+    private readonly IStreamingSpeakerService _speaker;
     private readonly SpeakerEnrollmentOptions _options;
     private readonly SpeakerWindowQualityEvaluator _windows;
 
-    public SpeakerEnrollmentQualityEvaluator(ISpeakerService speaker, SpeakerEnrollmentOptions options)
+    public SpeakerEnrollmentQualityEvaluator(IStreamingSpeakerService speaker, SpeakerEnrollmentOptions options)
     {
         _speaker = speaker ?? throw new ArgumentNullException(nameof(speaker));
         _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -134,9 +134,7 @@ internal sealed class SpeakerEnrollmentQualityEvaluator
 
     private float[]? TryExtract(ReadOnlySpan<float> audio)
     {
-        if (_speaker is not IStreamingSpeakerService encoder)
-            throw new NotSupportedException($"SpeakerEnrollment requires an IStreamingSpeakerService implementation, got '{_speaker.GetType().Name}'.");
-        float[] embedding = encoder.ExtractUtteranceEmbedding(audio);
+        float[] embedding = _speaker.ExtractUtteranceEmbedding(audio);
         if (embedding is null || embedding.Length != _speaker.EmbeddingDimension)
             return null;
         return SpeakerEmbeddingMath.TryNormalizeInPlace(embedding) ? embedding : null;

@@ -1,22 +1,21 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
-using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Diagnostics.Metrics;
-using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
-using VoiceBox.Assistant.Modules.AudioFrontend.Models;
-using VoiceBox.Assistant.Modules.TurnBoundary.Controllers;
-using VoiceBox.Assistant.Modules.Wakeup.Controllers;
-using VoiceBox.Assistant.Runtime.Control;
-using VoiceBox.Assistant.Runtime.Control.Models;
-using VoiceBox.Assistant.Runtime.Control.State;
-using VoiceBox.Assistant.Runtime.Lifecycle;
-using VoiceBox.Assistant.Runtime.Lifecycle.Controllers;
+using VoiceBox.Assistant.Capabilities.AudioFrontend.Adapters;
+using VoiceBox.Assistant.Capabilities.Wakeup.Controllers;
+using VoiceBox.Assistant.CoreDomain.Audio;
+using VoiceBox.Assistant.CoreDomain.Context;
+using VoiceBox.Assistant.CoreDomain.State;
 using VoiceBox.Assistant.Tests.Fakes;
-using VoiceBox.Core.Services.AudioService;
+using VoiceBox.Assistant.Runtime.AudioPipeline;
+using VoiceBox.Assistant.Runtime.Context;
+using VoiceBox.Assistant.Runtime.Diagnostics;
 using VoiceBox.Core.Models.Buffering;
+using VoiceBox.Core.Services.AsrService;
+using VoiceBox.Core.Services.AsrService.Models;
+using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.VadService;
 using VoiceBox.Core.Services.VadService.Models;
@@ -28,10 +27,10 @@ namespace VoiceBox.Assistant.Tests;
 public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 {
     [Fact]
-    public void SpeakerCaptureFrameFactory_ComputeRms_MatchesScalarForFiniteAndNonFiniteInputs()
+    public void IdentityCaptureFrameFactory_ComputeRms_MatchesScalarForFiniteAndNonFiniteInputs()
     {
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, true, true, "test");
-        var factory = new SpeakerCaptureFrameFactory(descriptor);
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, true, true, "test");
+        var factory = new IdentityCaptureFrameFactory(descriptor);
         var rng = new Random(123);
 
         int[] lengths = [0, 1, 3, 7, 8, 15, 16, 17, 255, 256, 257, 1024];
@@ -43,11 +42,10 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 
             float expected = ReferenceRms(render);
             DuplexAudioFrame frame = BuildDuplexFrame(render);
-            Assert.True(factory.TryCreate(in frame, out SpeakerCaptureFrame identity));
+            Assert.True(factory.TryCreate(in frame, out IdentityCaptureFrame identity));
             Assert.Equal(expected, identity.RenderRms, tolerance: 1e-6f);
         }
 
-        // Non-finite cases (NaN, +Inf, -Inf, all-NaN).
         float[][] edgeCases =
         [
             [0.5f, float.NaN, -0.5f, 0.25f, 0.1f, -0.1f, 0.2f, 0.3f, 0.4f],
@@ -58,11 +56,10 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         foreach (float[] edge in edgeCases)
         {
             DuplexAudioFrame frame = BuildDuplexFrame(edge);
-            Assert.True(factory.TryCreate(in frame, out SpeakerCaptureFrame identity));
+            Assert.True(factory.TryCreate(in frame, out IdentityCaptureFrame identity));
             Assert.Equal(ReferenceRms(edge), identity.RenderRms, tolerance: 1e-6f);
         }
 
-        // Benchmark & zero-alloc check.
         var benchRender = new float[256];
         for (int i = 0; i < benchRender.Length; i++)
             benchRender[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
@@ -73,7 +70,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         float sink = 0;
         for (int i = 0; i < 50_000; i++)
         {
-            factory.TryCreate(in benchFrame, out SpeakerCaptureFrame created);
+            factory.TryCreate(in benchFrame, out IdentityCaptureFrame created);
             sink += created.RenderRms;
         }
         double elapsedMs = Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
@@ -82,14 +79,14 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         for (int i = 0; i < 1_000; i++)
             factory.TryCreate(in benchFrame, out _);
         long allocAfter = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-        output.WriteLine($"SpeakerCaptureFrameFactory.TryCreate (50k x 256 samples): {elapsedMs:F3} ms, steadyAlloc={allocAfter} B, sink={sink:F2}");
+        output.WriteLine($"IdentityCaptureFrameFactory.TryCreate (50k x 256 samples): {elapsedMs:F3} ms, steadyAlloc={allocAfter} B, sink={sink:F2}");
         Assert.Equal(0, allocAfter);
     }
 
     [Fact]
     public void AecMetricsSampler_NullSource_IsZeroAllocAndLockFreeFastPath()
     {
-        var sampler = new AecMetricsSampler(source: null, NullLogger.Instance);
+        var sampler = new AecMetricsSampler(source: null, NullLogger.Instance, TimeProvider.System);
         sampler.SampleIfDue(100);
         Assert.False(sampler.TryGetLatest(out _));
 
@@ -108,7 +105,6 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
     {
         var vad = new PausingVadService();
         var duplex = new TimelineDuplexService();
-        // 100ms wake word (1600 samples) + default post-wake tail guard stripped before replay.
         int wakeAndGuardSamples = 1600 + WakeupSessionGate.DefaultPostWakeTailGuardMs * 16;
         var wakeup = new FakeWakeupService { DurationMs = 100 };
         var asr = new FakeAsrService();
@@ -123,17 +119,14 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 
         await assistant.StartAsync();
 
-        // 1. Initial wakeup emits wake+guard samples (-0.1f) + 6400 post-wake command samples (0.1f) (Reset #1).
         wakeup.EmitOnNextFeed = true;
         duplex.Emit(ConcatRuns((-0.1f, wakeAndGuardSamples), (0.1f, 6400)));
 
-        // 2. In-session wakeup triggers Reset #2 on control thread and pauses inside Reset().
         vad.AllowSecondReset.Reset();
         wakeup.EmitOnNextFeed = true;
         duplex.Emit(ConcatRuns((-0.2f, wakeAndGuardSamples), (0.2f, 6400)));
         Assert.True(vad.InsideSecondReset.Wait(TimeSpan.FromSeconds(5)));
 
-        // 3. Live frame 0.3 arrives while Reset #2 is paused; must NOT overtake replay 0.2 and must NOT deadlock.
         duplex.Emit(Enumerable.Repeat(0.3f, 320).ToArray());
         vad.AllowSecondReset.Set();
 
@@ -147,27 +140,24 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void SpeechBoundaryIngress_WakeupReplayAuthorization_ScopedToReplayThreadAndSingleSpeechStart()
+    public void VadIngressBridge_WakeupReplayAuthorization_ScopedToReplayThreadAndSingleSpeechStart()
     {
-        using var mailbox = new ControlMailbox();
-        var stateStore = new TurnStateStore();
-        var tasks = new AssistantTaskSupervisor(NullLogger.Instance);
-        using var lifecycle = new AssistantLifecycle(tasks, NullLogger.Instance);
-        var speakerGate = new VadSpeakerGate(speaker: null, mailbox, tasks, lifecycle, NullLogger.Instance);
-        var ingress = new SpeechBoundaryIngress(mailbox, stateStore, listeningMinDurationMs: 200, listeningMinRms: 0.02f, nearEnd: null, speakerGate);
+        using var control = new ControlChannel();
+        var stateStore = new StateStore();
+        using var stopSignal = new AssistantStopSignal();
+        var runtime = TestContextFactory.CreateRuntimeContext(state: stateStore, control: control, stopSignal: stopSignal);
+        var speakerGate = new VadSpeakerGate(runtime, session: null, singleTalkEffective: false, NullLogger.Instance);
+        var ingress = new VadIngressBridge(control, stateStore, nearEnd: null, speakerGate);
         var startSeg = new AudioSegment(1, 0, 160);
         var startArgs = new VadSpeechEventArgs(VadSpeechEventKind.SpeechStarted, startSeg, startSeg, TimeSpan.Zero);
 
         ingress.BeginWakeupReplay();
         try
         {
-            // Another thread observing SpeechStarted while replay is active must NOT steal wakeup replay auth.
             var otherThread = new Thread(() => ingress.OnSpeechStarted(this, startArgs));
             otherThread.Start();
             otherThread.Join();
-            // Replay thread itself DOES receive authorization once.
             ingress.OnSpeechStarted(this, startArgs);
-            // Subsequent SpeechStarted on the same thread after consumption must NOT reuse auth.
             ingress.OnSpeechStarted(this, startArgs);
         }
         finally
@@ -175,13 +165,13 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
             ingress.EndWakeupReplay();
         }
 
-        Assert.True(mailbox.TryReadCriticalForTest(out ControlMessage otherThreadMsg));
+        Assert.True(control.TryReadCriticalForTest(out ControlMessage otherThreadMsg));
         Assert.False(otherThreadMsg.Flag2);
 
-        Assert.True(mailbox.TryReadCriticalForTest(out ControlMessage replayMsg));
+        Assert.True(control.TryReadCriticalForTest(out ControlMessage replayMsg));
         Assert.True(replayMsg.Flag2);
 
-        Assert.True(mailbox.TryReadCriticalForTest(out ControlMessage secondMsg));
+        Assert.True(control.TryReadCriticalForTest(out ControlMessage secondMsg));
         Assert.False(secondMsg.Flag2);
     }
 
@@ -204,11 +194,9 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 
         await assistant.StartAsync();
 
-        // 96 ms (1536 samples) < default 200 ms listening threshold.
         duplex.Emit(Enumerable.Repeat(0.2f, 1536).ToArray());
         await Task.Delay(50);
 
-        // 160 ms (2560 samples) also < 200 ms, separated by discontinuity -> must NOT splice into a 256 ms turn!
         float[] postGap = Enumerable.Repeat(0.3f, 2560).ToArray();
         switch (mode)
         {
@@ -249,7 +237,6 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         assistant.UserSpoke += (_, e) => replied.TrySetResult(e.Text);
         await assistant.StartAsync();
 
-        // Exceed 200 ms threshold (4096 samples = 256 ms) so turn opens ASR and enters Listening/Recognizing.
         duplex.Emit(Enumerable.Repeat(0.25f, 4096).ToArray());
         DateTime openDeadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < openDeadline && (asr.StartCount < 1 || assistant.State == AssistantState.Idle))
@@ -257,7 +244,6 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         Assert.Equal(1, asr.StartCount);
         Assert.NotEqual(AssistantState.Idle, assistant.State);
 
-        // Discontinuity mid-utterance (no OnSpeechEnded from VAD): must reset VAD, cancel old ASR, and return to Idle.
         duplex.Emit(Enumerable.Repeat(0.0f, 512).ToArray(), hasDiscontinuity: true);
         DateTime idleDeadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < idleDeadline && assistant.State != AssistantState.Idle)
@@ -265,7 +251,6 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         Assert.Equal(AssistantState.Idle, assistant.State);
         Assert.Equal(1, vad.ResetCount);
 
-        // New post-discontinuity utterance completes cleanly.
         duplex.Emit(Enumerable.Repeat(0.3f, 4096).ToArray());
         DateTime secondAsrDeadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < secondAsrDeadline && asr.StartCount < 2)
@@ -301,7 +286,6 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 
         await assistant.StartAsync();
 
-        // Initial wakeup enters active conversation and opens Turn 1 via post-wake one-shot replay (wake+guard + 4096 command).
         int wakeAndGuardSamples = 1600 + WakeupSessionGate.DefaultPostWakeTailGuardMs * 16;
         wakeup.EmitOnNextFeed = true;
         duplex.Emit(Enumerable.Repeat(0.25f, wakeAndGuardSamples + 4096).ToArray());
@@ -310,7 +294,6 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
             await Task.Delay(10);
         Assert.Equal(1, asr.StartCount);
 
-        // Discontinuous frame carries immediate speech -> must abandon Turn 1, return to WaitingForWakeWord, and NOT stick in Listening.
         duplex.Emit(Enumerable.Repeat(0.3f, 4096).ToArray(), hasDiscontinuity: true);
         DateTime settledDeadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < settledDeadline && (assistant.State != AssistantState.Idle || assistant.WakeMode != AssistantWakeMode.WaitingForWakeWord))
@@ -353,7 +336,6 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         vad.EmitEnd(TimeSpan.FromMilliseconds(256));
         await finishEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        // Discontinuity arrives while FinishSessionAsync is in flight (and right as it completes).
         duplex.Emit(Enumerable.Repeat(0.1f, 512).ToArray(), hasDiscontinuity: true);
         finishGate.TrySetResult(true);
 
@@ -406,13 +388,10 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 
         await assistant.StartAsync();
 
-        // 1. Initial wakeup with wake+guard + 6400 post-wake command (Reset #1).
         int wakeAndGuardSamples = 1600 + WakeupSessionGate.DefaultPostWakeTailGuardMs * 16;
         wakeup.EmitOnNextFeed = true;
         duplex.Emit(ConcatRuns((-0.1f, wakeAndGuardSamples), (0.1f, 6400)));
 
-        // 2. First in-session wakeup + live frame 0.3 immediately after (before control completes),
-        // verifying live frame arriving before Reset() is deferred and replayed strictly after 0.2.
         vad.AllowSecondReset.Reset();
         wakeup.EmitOnNextFeed = true;
         duplex.Emit(ConcatRuns((-0.2f, wakeAndGuardSamples), (0.2f, 6400)));
@@ -460,11 +439,9 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         };
         await assistant.StartAsync();
 
-        // 1. Initial wakeup with silence enters conversation mode (Reset #1).
         wakeup.EmitOnNextFeed = true;
         duplex.Emit(new float[1600]);
 
-        // 2. In-session wakeup #1 (0.2f post-wake): pauses inside Predict(0.2f) BEFORE emitting OnSpeechStarted/OnSpeaking.
         int wakeAndGuardSamples = 1600 + WakeupSessionGate.DefaultPostWakeTailGuardMs * 16;
         vad.PauseOnSample = 0.2f;
         vad.AllowPausedPredict.Reset();
@@ -472,13 +449,11 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         duplex.Emit(ConcatRuns((0.0f, wakeAndGuardSamples), (0.2f, 4096)));
         Assert.True(vad.PausedInPredict.Wait(TimeSpan.FromSeconds(5)));
 
-        // 3. While wakeup #1 is still in-flight on background drain, in-session wakeup #2 (0.4f post-wake) fires on control thread!
         wakeup.EmitOnNextFeed = true;
         duplex.Emit(ConcatRuns((0.0f, wakeAndGuardSamples), (0.4f, 4096)));
         await thirdWakeupObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Task.Delay(50);
 
-        // 4. Release stale wakeup #1's Predict(0.2f); its callbacks must be muted and NEVER reach ASR or splice with 0.4f.
         vad.AllowPausedPredict.Set();
         DateTime asrDeadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < asrDeadline && asr.FedChunks.Count == 0)
@@ -493,9 +468,238 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         await assistant.StopAsync();
     }
 
+    [Fact]
+    public async Task AssistantLifecycle_StopWhileAsrFeedLoopActive_QuiescesBeforeAudioBufferResetWithoutFault()
+    {
+        var enteredFeed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowFeedReturn = new ManualResetEventSlim(false);
+        var asr = new BlockingFeedAsrService(enteredFeed, cancelCalled, allowFeedReturn);
+        var record = new FakeAudioRecordService();
+        var play = new FakeAudioPlayService();
+        var vad = new FakeVadService { WriteAudioToPipeline = samples => record.EmitData(samples) };
+        var faults = new List<AssistantFaultedEventArgs>();
+
+        using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
+            .UseOptions(o =>
+            {
+                o.ListeningMinDuration = TimeSpan.Zero;
+                o.ListeningMinRms = 0;
+            })
+            .UseAudio(record, play)
+            .UseVad(vad)
+            .UseAsr(asr)
+            .UseConversation(new FakeConversationSession())
+            .UseTts(new FakeTtsService())
+            .Build();
+        assistant.Faulted += (_, e) => faults.Add(e);
+
+        await assistant.StartAsync();
+
+        vad.EmitSpeechStarted();
+        vad.EmitSpeaking(Enumerable.Repeat(0.2f, 4096).ToArray());
+        vad.EmitSpeaking(Enumerable.Repeat(0.3f, 4096).ToArray());
+        await enteredFeed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Task stopTask = assistant.StopAsync();
+        await Wave0TestHelpers.WaitUntilAsync(() => record.StopCount >= 1, TimeSpan.FromSeconds(5));
+        Assert.False(stopTask.IsCompleted);
+
+        allowFeedReturn.Set();
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await cancelCalled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Empty(faults);
+        Assert.Equal(AssistantState.Stopped, assistant.State);
+    }
+
+    [Fact]
+    public async Task FakeAudioRecordService_EmitBeforeStartAndAfterStop_KeepsTimelineAlignedWithFrontend()
+    {
+        using var harness = new TestAssistantHarness(configureOptions: o =>
+        {
+            o.ListeningMinDuration = TimeSpan.Zero;
+            o.ListeningMinRms = 0;
+        });
+        harness.Asr.ResultText = "对齐成功";
+        var spoke = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Assistant.UserSpoke += (_, e) => spoke.TrySetResult(e.Text);
+
+        Assert.Equal(AudioSegment.Empty, harness.Record.EmitData(Enumerable.Repeat(0.99f, 640).ToArray()));
+
+        await harness.Assistant.StartAsync();
+
+        float[] speech = Enumerable.Repeat(0.35f, 1600).ToArray();
+        harness.Vad.EmitSpeechStarted();
+        harness.Vad.EmitSpeaking(speech);
+        harness.Vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(100));
+
+        string text = await spoke.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await harness.Assistant.StopAsync();
+
+        Assert.Equal(AudioSegment.Empty, harness.Record.EmitData(Enumerable.Repeat(0.88f, 320).ToArray()));
+
+        Assert.Equal("对齐成功", text);
+        Assert.Empty(harness.Faults);
+        float[] fed = harness.Asr.FedChunks.SelectMany(static c => c).ToArray();
+        Assert.Equal(1600, fed.Length);
+        Assert.All(fed, static s => Assert.Equal(0.35f, s));
+    }
+
+    [Fact]
+    public async Task SpeechEndedBeforeAsrSessionReady_PreservesUtteranceAndFeedsCapturedAudio()
+    {
+        using var harness = new TestAssistantHarness();
+        var startEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Asr.StartSessionEntered = startEntered;
+        harness.Asr.StartSessionGate = startGate;
+        harness.Asr.ResultText = "早到句末不丢句";
+
+        await harness.Assistant.StartAsync();
+
+        float[] voiced = new float[4000];
+        Array.Fill(voiced, 0.25f);
+        float[] trailing = new float[800];
+        Array.Fill(trailing, 0.35f);
+        harness.Vad.EmitSpeechStarted();
+        harness.Vad.EmitSpeaking(voiced);
+        await startEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        harness.Vad.EmitSpeaking(trailing);
+        harness.Vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(300));
+
+        startGate.TrySetResult(true);
+
+        await harness.WaitForIdleAfterReplyAsync(TimeSpan.FromSeconds(5));
+        await harness.Assistant.StopAsync();
+
+        Assert.Contains("UserSpoke:早到句末不丢句", harness.Events);
+        Assert.Contains("ResponsePlayed:你好，我在。", harness.Events);
+        Assert.NotEmpty(harness.Asr.FedChunks);
+        Assert.Contains(harness.Asr.FedChunks, static chunk => chunk.Length == 800 && Math.Abs(chunk[0] - 0.35f) < 1e-6f);
+    }
+
+    [Fact]
+    public async Task ListeningWithQuietCandidateOver256ChunksThenLoud_StartsAsrWithoutFaultAndAllowsNextTurn()
+    {
+        using var harness = new TestAssistantHarness();
+        harness.Asr.ResultText = "第一轮恢复";
+        Exception? fault = null;
+        harness.Assistant.Faulted += (_, e) => Volatile.Write(ref fault, e.Exception);
+        await harness.Assistant.StartAsync();
+
+        float[] quiet = new float[512];
+        Array.Fill(quiet, 0.019f);
+        float[] loud = new float[512];
+        Array.Fill(loud, 0.2f);
+
+        harness.Vad.EmitSpeechStarted();
+        for (int i = 0; i < 256; i++)
+        {
+            harness.Vad.EmitSpeaking(quiet);
+            if ((i & 31) == 31)
+                await Task.Delay(15);
+        }
+        harness.Vad.EmitSpeaking(loud);
+        harness.Vad.EmitSpeechEnded(TimeSpan.FromSeconds(8.224));
+
+        await harness.WaitForIdleAfterReplyAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(Volatile.Read(ref fault));
+        Assert.Equal(1, harness.Asr.StartCount);
+        Assert.Contains("UserSpoke:第一轮恢复", harness.Events);
+        Assert.Equal(257 * 512, harness.Asr.FedChunks.Sum(static c => c.Length));
+        Assert.Equal(0.019f, harness.Asr.FedChunks[0][0]);
+        Assert.Equal(0.2f, harness.Asr.FedChunks[^1][0]);
+
+        harness.Asr.ResultText = "第二轮正常";
+        float[] nextSpeech = new float[4000];
+        Array.Fill(nextSpeech, 0.25f);
+        harness.Vad.EmitSpeechStarted();
+        harness.Vad.EmitSpeaking(nextSpeech);
+        harness.Vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(250));
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && !harness.Events.Contains("UserSpoke:第二轮正常"))
+            await Task.Delay(15);
+
+        Assert.Null(Volatile.Read(ref fault));
+        Assert.Equal(2, harness.Asr.StartCount);
+        Assert.Contains("UserSpoke:第二轮正常", harness.Events);
+        await harness.Assistant.StopAsync();
+    }
+
+    [Fact]
+    public async Task ListeningWithCandidateThreshold_FlushesCandidateAudioIntoSingleChannelInOrder()
+    {
+        using var harness = new TestAssistantHarness(options =>
+        {
+            options.ListeningMinDuration = TimeSpan.FromMilliseconds(100);
+            options.ListeningMinRms = 0.05f;
+        });
+        harness.Asr.ResultText = "候选合并无损";
+
+        await harness.Assistant.StartAsync();
+
+        float[] chunk1 = new float[800];
+        Array.Fill(chunk1, 0.2f);
+        float[] chunk2 = new float[1000];
+        Array.Fill(chunk2, 0.4f);
+        float[] chunk3 = new float[600];
+        Array.Fill(chunk3, 0.6f);
+
+        harness.Vad.EmitSpeechStarted();
+        harness.Vad.EmitSpeaking(chunk1);
+        harness.Vad.EmitSpeaking(chunk2);
+        harness.Vad.EmitSpeaking(chunk3);
+        harness.Vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(150));
+
+        await harness.WaitForIdleAfterReplyAsync(TimeSpan.FromSeconds(5));
+        await harness.Assistant.StopAsync();
+
+        Assert.Contains("UserSpoke:候选合并无损", harness.Events);
+        float[] flattened = harness.Asr.FedChunks.SelectMany(static c => c).ToArray();
+        Assert.Equal(2400, flattened.Length);
+        Assert.Equal(0.2f, flattened[0]);
+        Assert.Equal(0.2f, flattened[799]);
+        Assert.Equal(0.4f, flattened[800]);
+        Assert.Equal(0.4f, flattened[1799]);
+        Assert.Equal(0.6f, flattened[1800]);
+        Assert.Equal(0.6f, flattened[2399]);
+    }
+
+    private sealed class BlockingFeedAsrService(TaskCompletionSource enteredFeed, TaskCompletionSource cancelCalled, ManualResetEventSlim allowReturn)
+        : IStreamingAsrService
+    {
+        private int _calls;
+
+        public Task<SessionInfo> StartSessionAsync(CancellationToken ct = default) => Task.FromResult(new SessionInfo("block-1"));
+
+        public void FeedAudio(ReadOnlySpan<float> samples, string sessionId)
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
+            {
+                enteredFeed.TrySetResult();
+                allowReturn.Wait(TimeSpan.FromSeconds(5));
+            }
+        }
+
+        public IAsyncEnumerable<AsrResult> StreamResultsAsync(string sessionId, CancellationToken ct = default) => AsyncEnumerable.Empty<AsrResult>();
+
+        public Task<AsrResult?> FinishSessionAsync(string sessionId, CancellationToken ct = default)
+            => Task.FromResult<AsrResult?>(new AsrResult { Text = "ok" });
+
+        public Task CancelSessionAsync(string sessionId, CancellationToken ct = default)
+        {
+            cancelCalled.TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public void Dispose() { }
+    }
+
     private sealed class PausingSpeechVadService : IVoiceActivityDetectionService
     {
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private bool _speaking;
         private AudioSegment _speechSegment;
 
@@ -612,18 +816,20 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         public Task SwitchDeviceAsync(int deviceIndex, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public void ClearQueue() { }
         public bool TryEnqueue(ReadOnlySpan<float> data, out int droppedSamples) { droppedSamples = 0; return true; }
+
         public Task StartAsync(int inputDeviceIndex = -1, int outputDeviceIndex = -1, CancellationToken cancellationToken = default)
         {
             IsRecording = true;
             return Task.CompletedTask;
         }
+
         public Task StopAsync(CancellationToken cancellationToken = default) { IsRecording = false; return Task.CompletedTask; }
         public void Dispose() { }
     }
 
     private sealed class PausingVadService : IVoiceActivityDetectionService
     {
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private int _resetCount;
         private int _recordedSamples;
 
@@ -662,7 +868,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
 
     private sealed class FramingSpeechVadService : IVoiceActivityDetectionService
     {
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private bool _speaking;
         private AudioSegment _speechSegment;
         private int _resetCount;
@@ -762,8 +968,7 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
         return result;
     }
 
-    private static CaptureRange Range(long epoch, long start, long end)
-        => new(epoch, start, end, start, end, end * 10);
+    private static CaptureRange Range(long epoch, long start, long end) => new(epoch, start, end, start, end, end * 10);
 
     private static DuplexAudioFrame BuildDuplexFrame(float[] render)
     {
@@ -802,6 +1007,6 @@ public sealed class CaptureTimelineAndPipelineTests(ITestOutputHelper output)
                 count++;
             }
         }
-        return count > 0 ? (float)Math.Sqrt(energy / count) : 0f;
+        return count > 0 ? MathF.Sqrt((float)(energy / count)) : 0f;
     }
 }

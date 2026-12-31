@@ -7,7 +7,6 @@ using VoiceAssistantDemo.Presentation;
 using VoiceAssistantDemo.Tools;
 using VoiceBox.Assistant;
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Composition.Builder;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.SpeakerEnrollment;
@@ -114,7 +113,8 @@ namespace VoiceAssistantDemo
                     o.ListeningMinDuration = TimeSpan.FromMilliseconds(200);
                     o.ListeningMinRms = 0.02f;
                     o.BargeIn.EnableSpeculativeDucking = true;
-                    o.Speaker = speakerOptions;
+                    o.Speaker.RegistryDirectory = speakerOptions.RegistryDirectory;
+                    o.Speaker.MinSpeechDuration = speakerOptions.MinSpeechDuration;
                     // Qwen3-TTS 输出 24kHz, 在此降采样到 16kHz 播放; 其流式块调度 [2,4,8,16,16,16]
                     // 后段是大块, 生成耗时可能超过仅 250ms (默认) 的预缓冲领先量, 导致播放队列被抽干、
                     // 回调插静音 → 听感上的"破音/咔哒"。实测 250/400ms 会欠载, 500ms 起稳定 (留约 200ms

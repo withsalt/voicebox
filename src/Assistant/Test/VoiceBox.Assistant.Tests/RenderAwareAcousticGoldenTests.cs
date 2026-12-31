@@ -1,11 +1,10 @@
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Policies;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Controllers;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Models;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Policies;
+using VoiceBox.Assistant.CoreDomain.Configuration;
+using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService.Models;
-using VoiceBox.Dtd.RenderAware;
-using VoiceBox.Dtd.RenderAware.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
@@ -26,21 +25,7 @@ public sealed class RenderAwareAcousticGoldenTests
             PredictedResidualRatio: 0.25,
             PureEchoSmoothedProbabilityUpper: 0.22f);
 
-        // 1. Pure bootstrap echo with low post-AEC residual is vetoed and marked trusted echo.
-        var pureEcho = new RenderAwareDtdFrameEvidence(
-            DecisionEnabled: true,
-            EchoLearningEnabled: true,
-            IsNearEndSpeech: false,
-            Probability: 0.12f,
-            SmoothedProbability: 0.14f,
-            CaptureRms: 0.08,
-            RenderRms: 0.12,
-            RenderCorrelation: 0.80,
-            AlignmentConfidence: 0.90,
-            HasPostAecEvidence: true,
-            PostAecRms: 0.01,
-            PostAecResidualRatio: 0.12,
-            PostAecRenderCorrelation: 0.35);
+        var pureEcho = new RenderAwareDtdFrameEvidence(true, true, false, 0.12f, 0.14f, 0.08, 0.12, 0.80, 0.90, true, 0.01, 0.12, 0.35);
         RenderAwareDtdEvidenceDecision d1 = policy.Evaluate(in pureEcho, in unreliable);
         Assert.False(d1.Accepted);
         Assert.True(d1.EchoLike);
@@ -49,21 +34,7 @@ public sealed class RenderAwareAcousticGoldenTests
         Assert.False(d1.AcousticPathChange);
         Assert.Equal("render-aware-dtd-causal-echo-veto", d1.Reason);
 
-        // 2. Strong near-end speech breaking reliable echo envelope with low correlation is preserved.
-        var preservedSpeech = new RenderAwareDtdFrameEvidence(
-            DecisionEnabled: true,
-            EchoLearningEnabled: true,
-            IsNearEndSpeech: true,
-            Probability: 0.85f,
-            SmoothedProbability: 0.80f,
-            CaptureRms: 0.22,
-            RenderRms: 0.10,
-            RenderCorrelation: 0.15,
-            AlignmentConfidence: 0.90,
-            HasPostAecEvidence: true,
-            PostAecRms: 0.18,
-            PostAecResidualRatio: 0.82,
-            PostAecRenderCorrelation: 0.10);
+        var preservedSpeech = new RenderAwareDtdFrameEvidence(true, true, true, 0.85f, 0.80f, 0.22, 0.10, 0.15, 0.90, true, 0.18, 0.82, 0.10);
         RenderAwareDtdEvidenceDecision d2 = policy.Evaluate(in preservedSpeech, in reliable);
         Assert.True(d2.Accepted);
         Assert.False(d2.EchoLike);
@@ -72,28 +43,13 @@ public sealed class RenderAwareAcousticGoldenTests
         Assert.False(d2.AcousticPathChange);
         Assert.Equal("render-aware-dtd-causal-preserved-nearend", d2.Reason);
 
-        // 3. Envelope break with high render correlation signals acoustic path change (not preserved near-end).
         var pathChange = preservedSpeech with { RenderCorrelation = 0.72, PostAecRenderCorrelation = 0.65, Probability = 0.62f, SmoothedProbability = 0.60f };
         RenderAwareDtdEvidenceDecision d3 = policy.Evaluate(in pathChange, in reliable);
         Assert.True(d3.AcousticPathChange);
         Assert.False(d3.PreservedNearEnd);
         Assert.False(d3.TrustedEcho);
 
-        // 4. A reliable profile recognizes residual echo above the bootstrap threshold.
-        var learnedEcho = new RenderAwareDtdFrameEvidence(
-            DecisionEnabled: true,
-            EchoLearningEnabled: true,
-            IsNearEndSpeech: false,
-            Probability: 0.25f,
-            SmoothedProbability: 0.24f,
-            CaptureRms: 0.08,
-            RenderRms: 0.12,
-            RenderCorrelation: 0.75,
-            AlignmentConfidence: 0.90,
-            HasPostAecEvidence: true,
-            PostAecRms: 0.024,
-            PostAecResidualRatio: 0.30,
-            PostAecRenderCorrelation: 0.55);
+        var learnedEcho = new RenderAwareDtdFrameEvidence(true, true, false, 0.25f, 0.24f, 0.08, 0.12, 0.75, 0.90, true, 0.024, 0.30, 0.55);
         RenderAwareDtdEvidenceDecision d4 = policy.Evaluate(in learnedEcho, in reliable);
         Assert.False(d4.Accepted);
         Assert.True(d4.EchoLike);
@@ -115,28 +71,21 @@ public sealed class RenderAwareAcousticGoldenTests
     {
         const double captureRms = 0.10;
         var policy = new RenderAwareDtdEvidencePolicy(decisionThreshold: 0.55f);
-        var profile = new RuntimeEchoProfileSnapshot(
-            Reliability: reliability,
-            TrustedEchoDurationMs: 600,
-            RelevantEchoDurationMs: 600,
-            PredictedCaptureRms: captureRms,
-            PredictedPostAecRms: captureRms * predictedRatio,
-            PredictedResidualRatio: predictedRatio,
-            PureEchoSmoothedProbabilityUpper: 0.22f);
+        var profile = new RuntimeEchoProfileSnapshot(reliability, 600, 600, captureRms, captureRms * predictedRatio, predictedRatio, 0.22f);
         var evidence = new RenderAwareDtdFrameEvidence(
-            DecisionEnabled: true,
-            EchoLearningEnabled: true,
-            IsNearEndSpeech: true,
-            Probability: 0.60f,
-            SmoothedProbability: smoothedProbability,
-            CaptureRms: captureRms,
-            RenderRms: 0.12,
-            RenderCorrelation: 0.75,
-            AlignmentConfidence: 0.90,
-            HasPostAecEvidence: true,
-            PostAecRms: captureRms * ratio,
-            PostAecResidualRatio: ratio,
-            PostAecRenderCorrelation: 0.50);
+            true,
+            true,
+            true,
+            0.60f,
+            smoothedProbability,
+            captureRms,
+            0.12,
+            0.75,
+            0.90,
+            true,
+            captureRms * ratio,
+            ratio,
+            0.50);
 
         RenderAwareDtdEvidenceDecision decision = policy.Evaluate(in evidence, in profile);
 
@@ -153,12 +102,8 @@ public sealed class RenderAwareAcousticGoldenTests
         const int hop = 320;
         var options = new VoiceAssistantBargeInOptions();
         var bargeInTuning = new BargeInTuning { AcousticPathChangeGuardMs = 400 };
-        using var dtd = new DeterministicStubDtdService
-        {
-            NextNearEnd = true,
-            NextProbability = 0.99f,
-        };
-        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, tuning: bargeInTuning);
+        using var dtd = new DeterministicDtdService(nearEnd: true, probability: 0.99f);
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, new ManualTimeProvider(), tuning: bargeInTuning);
         var render = new float[hop];
         var postAec = new float[hop];
         for (int i = 0; i < hop; i++)
@@ -167,7 +112,6 @@ public sealed class RenderAwareAcousticGoldenTests
             postAec[i] = 0.30f * render[i];
         }
 
-        // Keep the same high-confidence speech going past the 400 ms gain guard.
         for (int f = 0; f < 30; f++)
         {
             long ticks = (f + 1) * TimeSpan.TicksPerMillisecond * 20;
@@ -199,8 +143,8 @@ public sealed class RenderAwareAcousticGoldenTests
     public void RenderAwarePlaybackBargeInDetector_FrozenGoldenStream_RemainsDeterministic()
     {
         var options = new VoiceAssistantBargeInOptions();
-        using var dtd = new DeterministicStubDtdService();
-        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd);
+        using var dtd = new DeterministicDtdService();
+        using var detector = new RenderAwarePlaybackBargeInDetector(options, dtd, new ManualTimeProvider());
 
         const int hop = 320;
         var render = new float[hop];
@@ -220,7 +164,6 @@ public sealed class RenderAwareAcousticGoldenTests
             nearEndPostAec[i] = near;
         }
 
-        // Phase A: 12 pure-echo hops (240ms) -> zero near-end observations, echo learning progresses.
         int nearEndInEcho = 0;
         for (int f = 0; f < 12; f++)
         {
@@ -251,7 +194,6 @@ public sealed class RenderAwareAcousticGoldenTests
         Assert.Equal(11, echoSnap.ObservationCount);
         Assert.Equal(11, echoSnap.TrustedEchoObservationCount);
 
-        // Phase B: 10 strong near-end double-talk hops (200ms) -> deterministic positive confirmation.
         int nearEndInDoubleTalk = 0;
         for (int f = 12; f < 22; f++)
         {
@@ -282,33 +224,5 @@ public sealed class RenderAwareAcousticGoldenTests
         Assert.Equal(21, dtSnap.ObservationCount);
         Assert.True(dtSnap.LatestNearEndSpeech);
         Assert.Equal(0.90f, dtSnap.LatestProbability);
-    }
-
-    private sealed class DeterministicStubDtdService : IRenderAwareDtdService
-    {
-        private long _frameIndex;
-        public float NextProbability { get; set; }
-        public bool NextNearEnd { get; set; }
-        public int HopLength => 320;
-        public int WindowLength => 640;
-        public uint SampleRate => 16000;
-        public uint ChannelCount => 1;
-
-        public RenderAwareDtdObservation? Process(ReadOnlySpan<float> microphone, ReadOnlySpan<float> render, uint channels, uint sampleRate)
-        {
-            _frameIndex++;
-            if (_frameIndex == 1)
-                return null;
-            return new RenderAwareDtdObservation(
-                NextProbability,
-                NextProbability,
-                NextNearEnd,
-                _frameIndex - 1,
-                TimeSpan.FromMilliseconds((_frameIndex - 1) * 20),
-                TimeSpan.FromMilliseconds(20));
-        }
-
-        public void Reset() => _frameIndex = 0;
-        public void Dispose() { }
     }
 }

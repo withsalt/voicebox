@@ -10,11 +10,7 @@ internal sealed class FakeDelayEstimator : IAcousticPathDelayEstimator
         return false;
     }
 
-    public void Reset()
-    {
-    }
+    public void Reset() { }
 
-    public void Dispose()
-    {
-    }
+    public void Dispose() { }
 }

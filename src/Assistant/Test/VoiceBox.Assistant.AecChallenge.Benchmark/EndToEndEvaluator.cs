@@ -4,16 +4,15 @@ using Microsoft.Extensions.Options;
 using VoiceBox.Apm.WebRtc;
 using VoiceBox.Apm.WebRtc.Models;
 using VoiceBox.Asr.Qwen3;
+using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Composition.Builder;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.CoreDomain.Models;
+using VoiceBox.Assistant.Runtime.Diagnostics;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.AecService;
 using VoiceBox.Core.Services.AsrService;
@@ -24,8 +23,7 @@ using VoiceBox.Core.Services.SpeakerService;
 using VoiceBox.Core.Services.TtsService;
 using VoiceBox.Core.Services.TtsService.Models;
 using VoiceBox.Core.Services.VadService;
-using VoiceBox.Speaker.CampPlus;
-using VoiceBox.Speaker.CampPlus.Models;
+using VoiceBox.Speaker.Streaming;
 using VoiceBox.Tts.VoxCPM;
 using VoiceBox.Vad.FireRed;
 using VoiceBox.Vad.FireRed.Models;
@@ -53,7 +51,7 @@ internal sealed class EndToEndEvaluator : IDisposable
     private readonly BootstrapThenRealAsrService _asr;
     private readonly PreparedTtsService _tts;
     private readonly EndToEndLlmService _llm;
-    private readonly ISpeakerService? _speaker;
+    private readonly IStreamingSpeakerService? _speaker;
     private bool _disposed;
 
     public EndToEndEvaluator(EndToEndOptions options)
@@ -144,20 +142,20 @@ internal sealed class EndToEndEvaluator : IDisposable
             });
         if (!string.IsNullOrWhiteSpace(options.SpeakerModelDir))
         {
-            serviceManager.AddCampPlusSpeakerService(speaker =>
+            serviceManager.AddStreamingSpeakerService(speaker =>
             {
                 speaker.ModelDirectory = options.SpeakerModelDir;
                 speaker.SampleRate = EvaluationOptions.TargetSampleRate;
                 speaker.ChannelCount = 1;
-                speaker.WindowMs = 500;
-                speaker.HopMs = 100;
                 speaker.SampleFormat = SampleFormat.Float32;
                 speaker.ExecutionProvider = options.ExecutionProvider;
             });
         }
 
         _services = (AudioServiceManager)serviceManager.Build();
-        _speaker = string.IsNullOrWhiteSpace(options.SpeakerModelDir) ? null : _services.GetSpeakerService();
+        _speaker = string.IsNullOrWhiteSpace(options.SpeakerModelDir)
+            ? null
+            : (IStreamingSpeakerService)_services.GetSpeakerService();
     }
 
     public async Task<EndToEndCaseResult> EvaluateAsync(PreparedEndToEndCase testCase, CancellationToken cancellationToken)
@@ -200,7 +198,7 @@ internal sealed class EndToEndEvaluator : IDisposable
 
         await using var _ = new AsyncCaseCleanup(_tts);
         var probe = new VoiceAssistantBenchmarkProbe();
-        probe.AttachCapturePosition(() => _audio.CurrentCaptureSamplePosition);
+        probe.AttachCapturePosition(_audio);
         VoiceAssistantOptions? assistantOptions = null;
         IConversationSessionFactory conversationFactory = new UserConversationSessionFactory(_llm, injectUserIdentity: false);
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
@@ -446,7 +444,7 @@ internal sealed class EndToEndEvaluator : IDisposable
                 PlaybackDucked = _audio.PlaybackDuckCapturePosition >= 0,
                 PlaybackStopped = _audio.PlaybackClearCapturePosition >= 0,
                 PlaybackResumed = _audio.PlaybackResumeCapturePosition >= 0,
-                ValidationReason = outcome?.Reason ?? (asrTimedOut ? "asr-timeout" : null),
+                ValidationReason = FormatValidationReason(outcome?.Reason, asrTimedOut),
                 CallbackSamples = callbackSamples,
                 AudioDurationMs = scene.TotalSamples * 1000.0 / EvaluationOptions.TargetSampleRate,
                 HeardLatencyMs = heardLatency,
@@ -699,6 +697,14 @@ internal sealed class EndToEndEvaluator : IDisposable
         int frameEnd = checked(frameOffset + frameLength);
         return frameOffset < gapEnd && frameEnd > gapStart;
     }
+
+    private static string? FormatValidationReason(BargeInAcceptReason? reason, bool asrTimedOut)
+        => reason switch
+        {
+            BargeInAcceptReason.SpeakerMatch => "speaker-match",
+            BargeInAcceptReason.AudioConfirmed => "audio-confirmed",
+            _ => asrTimedOut ? "asr-timeout" : null,
+        };
 
     private static double Rms(ReadOnlySpan<float> samples)
     {

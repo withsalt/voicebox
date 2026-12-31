@@ -2,16 +2,15 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using VoiceBox.Apm.WebRtc;
 using VoiceBox.Apm.WebRtc.Models;
+using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Composition.Builder;
-using VoiceBox.Assistant.Composition.Configuration;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
+using VoiceBox.Assistant.CoreDomain.Configuration;
+using VoiceBox.Assistant.CoreDomain.Models;
+using VoiceBox.Assistant.Runtime.Diagnostics;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.AecService;
 using VoiceBox.Core.Services.AsrService;
@@ -99,7 +98,7 @@ internal sealed class BargeInCorpusEvaluator : IDisposable
         try
         {
             var probe = new VoiceAssistantBenchmarkProbe();
-            probe.AttachCapturePosition(() => _audio.CurrentCaptureSamplePosition);
+            probe.AttachCapturePosition(_audio);
             await using IConversationSession conversation = new ConversationBuilder(_llm).Build();
             VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
                 .UseOptions(ConfigureAssistantOptions)

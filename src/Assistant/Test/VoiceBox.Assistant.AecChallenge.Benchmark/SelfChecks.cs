@@ -1,6 +1,6 @@
 using VoiceBox.Assistant.AecChallenge.Benchmark.Adapters;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
+using VoiceBox.Assistant.Capabilities.BargeIn.Session.Models;
+using VoiceBox.Assistant.Runtime.Diagnostics;
 using VoiceBox.Core.Services.AecService;
 using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -44,14 +44,13 @@ internal static partial class SelfChecks
     private static void AcousticWaitUsesInterruptionAdmissionLifecycle()
     {
         var probe = new VoiceAssistantBenchmarkProbe();
-        bool settled = false;
-        probe.AttachInterruptionAdmissionCheck(() => settled);
+        probe.OnInterruptionAdmissionEnqueued();
 
         Assert(
             BargeInCorpusEvaluator.ShouldWaitForQueuedConfirmation(probe, heardPublished: false),
             "an admitted confirmation must keep the acoustic clock on the current callback");
 
-        settled = true;
+        probe.OnInterruptionAdmissionSettled();
         Assert(
             !BargeInCorpusEvaluator.ShouldWaitForQueuedConfirmation(probe, heardPublished: false),
             "a rejected confirmation with no pending capture may release the acoustic clock");
@@ -543,7 +542,7 @@ internal static partial class SelfChecks
             PlaybackDucked = heard,
             PlaybackStopped = accepted,
             PlaybackResumed = false,
-            ValidationReason = accepted ? "recognized" : null,
+            ValidationReason = accepted ? "audio-confirmed" : null,
             CallbackSamples = 160,
             AudioDurationMs = 1000,
             HeardLatencyMs = heardLatencyMs,

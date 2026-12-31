@@ -1,14 +1,15 @@
-using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Models.Buffering;
+using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Tests.Fakes;
 
 internal sealed class FakeAudioDuplexService : IAudioDuplexService
 {
-    private readonly object _emitLock = new();
+    private readonly Lock _emitLock = new();
     private long _sequence;
     private long _capturePosition;
+
     public AudioOptionsBase Options { get; } = new TestAudioOptions();
     public bool IsRecording { get; private set; }
     public bool IsPlaying { get; private set; }
@@ -17,6 +18,11 @@ internal sealed class FakeAudioDuplexService : IAudioDuplexService
     public bool EnableAec { get; set; } = true;
     public bool EnableDnr { get; set; }
     public bool EnableHpf { get; set; }
+    public bool ThrowOnProcessedSubscribe { get; set; }
+    public bool HasProcessedSubscribers => _processedCaptureFrameReady is not null;
+    public bool HasDuplexSubscribers => DuplexFrameCaptured is not null;
+
+    private ProcessedCaptureFrameHandler? _processedCaptureFrameReady;
 
     public event Action<ReadOnlySpan<float>>? AudioCaptured { add { } remove { } }
     public event EventHandler<AudioErrorEventArgs>? ErrorOccurred { add { } remove { } }
@@ -24,7 +30,16 @@ internal sealed class FakeAudioDuplexService : IAudioDuplexService
     public event EventHandler? PlaybackCompleted { add { } remove { } }
     public event EventHandler<AudioQueueOverflowEventArgs>? QueueOverflowed { add { } remove { } }
     public event DuplexAudioFrameHandler? DuplexFrameCaptured;
-    public event ProcessedCaptureFrameHandler? ProcessedCaptureFrameReady;
+    public event ProcessedCaptureFrameHandler? ProcessedCaptureFrameReady
+    {
+        add
+        {
+            if (ThrowOnProcessedSubscribe)
+                throw new InvalidOperationException("simulated processed subscribe failure");
+            _processedCaptureFrameReady += value;
+        }
+        remove => _processedCaptureFrameReady -= value;
+    }
 
     public void EmitDuplexFrame(in DuplexAudioFrame frame) => DuplexFrameCaptured?.Invoke(in frame);
 
@@ -55,21 +70,19 @@ internal sealed class FakeAudioDuplexService : IAudioDuplexService
                 StartSample: start);
             DuplexFrameCaptured?.Invoke(in duplexFrame);
             var frame = new ProcessedCaptureFrame(range, Options.SampleRate, Options.ChannelCount, audio, DelaySamples: 0, HasDiscontinuity: false);
-            ProcessedCaptureFrameReady?.Invoke(in frame);
+            _processedCaptureFrameReady?.Invoke(in frame);
             return AudioSegment.From(in range);
         }
     }
 
-    public AudioSegment EmitProcessedCapture(float[] audio) => EmitProcessedCapture(audio, hasDiscontinuity: false);
-
-    public AudioSegment EmitProcessedCapture(float[] audio, bool hasDiscontinuity)
+    public AudioSegment EmitProcessedCapture(float[] audio, bool hasDiscontinuity = false)
     {
         if (audio.Length == 0)
             return AudioSegment.Empty;
 
         lock (_emitLock)
         {
-            ProcessedCaptureFrameHandler? handler = ProcessedCaptureFrameReady;
+            ProcessedCaptureFrameHandler? handler = _processedCaptureFrameReady;
             if (handler is null)
                 return AudioSegment.Empty;
 
@@ -94,7 +107,11 @@ internal sealed class FakeAudioDuplexService : IAudioDuplexService
     public Task SwitchDeviceAsync(int deviceIndex, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public void ClearQueue() { }
     public bool TryEnqueue(ReadOnlySpan<float> data, out int droppedSamples) { droppedSamples = 0; return true; }
-    public Task StartAsync(int inputDeviceIndex = -1, int outputDeviceIndex = -1, CancellationToken cancellationToken = default) { IsRecording = true; return Task.CompletedTask; }
+    public Task StartAsync(int inputDeviceIndex = -1, int outputDeviceIndex = -1, CancellationToken cancellationToken = default)
+    {
+        IsRecording = true;
+        return Task.CompletedTask;
+    }
     public Task StopAsync(CancellationToken cancellationToken = default) { IsRecording = false; IsPlaying = false; return Task.CompletedTask; }
     public void Dispose() { }
 }

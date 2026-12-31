@@ -1,3 +1,5 @@
+using VoiceBox.Assistant.Api.State;
+
 namespace VoiceBox.Assistant.Api.Events;
 
 public sealed class AssistantWakeModeChangedEventArgs : EventArgs

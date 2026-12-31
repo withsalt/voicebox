@@ -1,38 +1,34 @@
 namespace VoiceBox.Assistant.Api.Configuration;
 
-/// <summary>语音助手运行参数。</summary>
+/// <summary>语音助手运行期公开配置。所有嵌套能力配置对象均为只读容器引用，通过属性直接修改。</summary>
 public sealed class VoiceAssistantOptions
 {
-    /// <summary>切句最小字数。LLM 流必须累积到该长度且命中标点才会切出一句喂给 TTS。</summary>
+    /// <summary>流式文本切句送入 TTS 的最小字数。</summary>
     public int MinSentenceChars { get; set; } = 8;
 
-    /// <summary>指定 TTS 音色。null 表示用 TTS 服务的默认音色。</summary>
+    /// <summary>默认 TTS 音色；为 null 时采用合成服务默认音色。</summary>
     public string? TtsVoice { get; set; }
 
-    /// <summary>指定 TTS 语速倍率。null 表示用 TTS 服务的默认语速；1.0 表示正常语速。</summary>
+    /// <summary>默认 TTS 语速倍率（1.0 为正常语速）；为 null 时采用合成服务默认语速。</summary>
     public float? TtsSpeed { get; set; }
 
-    /// <summary>播放队列排空的额外缓冲时长，加在估算播放时长之后以确保最后一帧出声。默认 250ms。</summary>
+    /// <summary>播放结束后的尾部保护缓冲时长。</summary>
     public TimeSpan PlaybackTailBuffer { get; set; } = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>播放预缓冲（抖动缓冲）时长。<see cref="TimeSpan.Zero"/> 表示关闭预缓冲；默认 250ms。</summary>
+    /// <summary>播放前的预缓冲时长；设为 <see cref="TimeSpan.Zero"/> 可关闭预缓冲。</summary>
     public TimeSpan PlaybackPreRoll { get; set; } = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>Idle/连续对话态新语音候选需累计的最低时长。与 <see cref="ListeningMinRms"/> 同为 0 时关闭门槛；默认 200ms。</summary>
+    /// <summary>监听态确认有效说话的最小持续时长；与 <see cref="ListeningMinRms"/> 同为 0 时关闭门槛。</summary>
     public TimeSpan ListeningMinDuration { get; set; } = TimeSpan.FromMilliseconds(200);
 
-    /// <summary>Idle/连续对话态确认新一轮对话所需的最小累积 RMS。默认 0.02；0 表示仅按时长门槛确认。</summary>
+    /// <summary>监听态确认有效说话的最小 RMS 能量阈值；0 表示仅按时长确认。</summary>
     public float ListeningMinRms { get; set; } = 0.02f;
 
-    /// <summary>唤醒词与唤醒后连续对话参数。是否启用由 <c>AddWakeup(...)</c> 决定。</summary>
-    public VoiceAssistantWakeupOptions Wakeup { get; set; } = new();
+    public VoiceAssistantWakeupOptions Wakeup { get; } = new();
 
-    /// <summary>可打断回复（barge-in）参数。是否启用由 <c>AddBargeIn(...)</c> 决定。</summary>
-    public VoiceAssistantBargeInOptions BargeIn { get; set; } = new();
+    public VoiceAssistantBargeInOptions BargeIn { get; } = new();
 
-    /// <summary>多用户说话人验证参数。是否启用由 <c>AddSpeakerVerification(...)</c> 决定。</summary>
-    public VoiceAssistantSpeakerOptions Speaker { get; set; } = new();
+    public VoiceAssistantSpeakerOptions Speaker { get; } = new();
 
-    /// <summary>多用户槽与上下文隔离参数。</summary>
-    public VoiceAssistantUserOptions Users { get; set; } = new();
+    public VoiceAssistantUserOptions Users { get; } = new();
 }

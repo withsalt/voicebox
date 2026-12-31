@@ -7,6 +7,7 @@ internal sealed class FakeAudioPlayService : IAudioPlayService
 {
     private int _enqueuedSamples;
     private bool _started;
+    private volatile bool _autoCompletePlayback = true;
 
     public AudioOptionsBase Options { get; } = new TestAudioOptions();
     public bool IsPlaying { get; private set; }
@@ -16,7 +17,7 @@ internal sealed class FakeAudioPlayService : IAudioPlayService
     public int StopCount { get; private set; }
     public int ClearQueueCount { get; private set; }
     public int EnqueuedSamples => Volatile.Read(ref _enqueuedSamples);
-    public bool AutoCompletePlayback { get; set; } = true;
+    public bool AutoCompletePlayback { get => _autoCompletePlayback; set => _autoCompletePlayback = value; }
     public float Gain { get; private set; } = 1.0f;
     public bool Disposed { get; private set; }
 

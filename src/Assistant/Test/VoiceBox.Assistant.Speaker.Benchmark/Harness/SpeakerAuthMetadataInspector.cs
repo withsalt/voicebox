@@ -1,8 +1,9 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.Speaker.Policies;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
+using VoiceBox.Assistant.Capabilities.Speaker.Policies;
+using VoiceBox.Assistant.CoreDomain.Models;
 using VoiceBox.Assistant.Speaker.Benchmark.Models;
 using VoiceBox.Core.Services.SpeakerService;
 
@@ -10,12 +11,10 @@ namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 
 internal static class SpeakerAuthMetadataInspector
 {
-    public static bool IsAsNormBranch => true;
-
     public static float ReadRawCosineScore(in SpeakerVerificationResult result) => result.RawCosineScore;
 
     public static SpeakerAuthMetadata Inspect(
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         SpeakerDecisionPolicy policy,
         SpeakerBenchmarkOptions options,
         bool speakerConditionedDtdActive,

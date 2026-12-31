@@ -1,8 +1,8 @@
 using System.Diagnostics;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Estimation;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Timeline;
-using VoiceBox.Core.Services.AcousticProcessing;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Estimation;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Models;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Timeline;
+using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.AudioService.Models;
 using Xunit;
 using Xunit.Abstractions;
@@ -34,7 +34,6 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
             fft.Forward(real, imag);
             if (n <= 64)
             {
-                // Verify exact DFT definition on small sizes.
                 for (int k = 0; k < n; k++)
                 {
                     double refR = 0, refI = 0;
@@ -59,7 +58,6 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
             }
         }
 
-        // Benchmark 2048-point Forward + Inverse.
         const int benchN = 2048;
         var benchFft = new Radix2Fft(benchN);
         var bReal = new double[benchN];
@@ -100,8 +98,6 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
             render[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
 
         var analyzer = new CausalEchoCoherenceAnalyzer();
-
-        // Test both post-AEC size (640 / 800 -> fits 1024 FFT) and pre-AEC size (960 / 1120 -> needs 2048 FFT), plus exact edge rLen=1025.
         (int w, int rLen, int maxLag)[] shapes = [(640, 800, 160), (960, 1120, 160), (865, 1025, 160), (320, 480, 160)];
         foreach ((int w, int rLen, int maxLag) in shapes)
         {
@@ -115,7 +111,6 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
             Assert.Equal(expected, actual, precision: 11);
         }
 
-        // Benchmark realistic 20ms hop pair: 1x pre-AEC (960/1120) + 1x post-AEC (640/800) x 500 hops (= 10 seconds of audio).
         var mic960 = render.AsSpan(47, 960).ToArray();
         var post640 = render.AsSpan(47, 640).ToArray();
         _ = analyzer.ComputePreEmphasizedCorrelation(mic960, render.AsSpan(0, 1120), 160);
@@ -161,7 +156,6 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
         Assert.Equal(stream.Length - capacity, buffer.StartSample);
         Assert.Equal(stream.Length, buffer.EndSampleExclusive);
 
-        // Verify integer read & fractional read across wrap boundary.
         var dstInt = new float[1120];
         var dstFrac = new float[1120];
         long readStart = stream.Length - 1500;
@@ -202,20 +196,7 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
     public void RuntimeEchoProfile_BenchmarkAndNumericalDeterminism()
     {
         var profile = new RuntimeEchoProfile();
-        var evidence = new RenderAwareDtdFrameEvidence(
-            DecisionEnabled: true,
-            EchoLearningEnabled: true,
-            IsNearEndSpeech: false,
-            Probability: 0.12f,
-            SmoothedProbability: 0.10f,
-            CaptureRms: 0.08,
-            RenderRms: 0.15,
-            RenderCorrelation: 0.85,
-            AlignmentConfidence: 0.92,
-            HasPostAecEvidence: true,
-            PostAecRms: 0.012,
-            PostAecResidualRatio: 0.15,
-            PostAecRenderCorrelation: 0.40);
+        var evidence = new RenderAwareDtdFrameEvidence(true, true, false, 0.12f, 0.10f, 0.08, 0.15, 0.85, 0.92, true, 0.012, 0.15, 0.40);
 
         for (int i = 0; i < 40; i++)
         {
@@ -246,15 +227,17 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
             _ = profile.Snapshot(0.15);
         }
         long alloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-        output.WriteLine($"RuntimeEchoProfile (20k hops, 1/8 updates): {elapsedMs:F3} ms, steadyAlloc={alloc} B, snap=({baselineSnap.PredictedCaptureRms:F6},{baselineSnap.PredictedPostAecRms:F6},{baselineSnap.PredictedResidualRatio:F6}), sum={sum:F4}");
+        output.WriteLine(
+            $"RuntimeEchoProfile (20k hops, 1/8 updates): {elapsedMs:F3} ms, steadyAlloc={alloc} B, "
+            + $"snap=({baselineSnap.PredictedCaptureRms:F6},{baselineSnap.PredictedPostAecRms:F6},{baselineSnap.PredictedResidualRatio:F6}), sum={sum:F4}");
         Assert.Equal(0, alloc);
     }
 
     [Fact]
-    public void CompositeRenderDelayEstimator_GccPhat_BenchmarkAndAccuracy()
+    public void CompositeRenderDelayEstimator_GccPhat_BenchmarkAccuracyAndColdStartZeroAlloc()
     {
         var rng = new Random(303);
-        const int trueDelay = 1280; // 80ms @ 16kHz
+        const int trueDelay = 1280;
         var render = new float[16000 * 2];
         var mic = new float[render.Length];
         for (int i = 0; i < render.Length; i++)
@@ -262,25 +245,46 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
         for (int i = trueDelay; i < mic.Length; i++)
             mic[i] = 0.6f * render[i - trueDelay] + 0.02f * (float)(rng.NextDouble() * 2.0 - 1.0);
 
-        using var estimator = new CompositeRenderDelayEstimator(new NullPrimaryEstimator(), maxDelayMs: 800);
-        RenderDelayEstimate last = default;
-        long startTs = Stopwatch.GetTimestamp();
-        for (int pos = 0; pos + 320 <= render.Length; pos += 320)
+        // Warm Tiered PGO JIT on fresh instances, then verify a BRAND-NEW cold-start instance allocates 0 B (pre-allocated 2048 Hann window).
+        for (int w = 0; w < 5; w++)
         {
-            RenderDelayEstimate est = estimator.Process(render.AsSpan(pos, 320), mic.AsSpan(pos, 320));
-            if (est.HasEstimate)
-                last = est;
+            using var warmup = new CompositeRenderDelayEstimator(new NullPrimaryDelayEstimator(), maxDelayMs: 800);
+            for (int pos = 0; pos + 320 <= render.Length; pos += 320)
+                _ = warmup.Process(render.AsSpan(pos, 320), mic.AsSpan(pos, 320));
         }
-        double elapsedMs = Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
-        output.WriteLine($"CompositeRenderDelayEstimator (2s audio, GCC-PHAT fallback): {elapsedMs:F3} ms, estDelay={last.DelaySamples:F2} (true={trueDelay}), conf={last.Confidence:F4}");
+
+        RenderDelayEstimate last = default;
+        long coldStartAlloc = long.MaxValue;
+        double elapsedMs = 0;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            using var estimator = new CompositeRenderDelayEstimator(new NullPrimaryDelayEstimator(), maxDelayMs: 800);
+            RenderDelayEstimate currentLast = default;
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long startTs = Stopwatch.GetTimestamp();
+            for (int pos = 0; pos + 320 <= render.Length; pos += 320)
+            {
+                RenderDelayEstimate est = estimator.Process(render.AsSpan(pos, 320), mic.AsSpan(pos, 320));
+                if (est.HasEstimate)
+                    currentLast = est;
+            }
+            elapsedMs = Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
+            coldStartAlloc = Math.Min(coldStartAlloc, GC.GetAllocatedBytesForCurrentThread() - allocBefore);
+            last = currentLast;
+            if (coldStartAlloc == 0)
+                break;
+        }
+        output.WriteLine(
+            $"CompositeRenderDelayEstimator (2s audio, GCC-PHAT): {elapsedMs:F3} ms, coldStartAlloc={coldStartAlloc} B, "
+            + $"estDelay={last.DelaySamples:F2} (true={trueDelay}), conf={last.Confidence:F4}");
+        Assert.Equal(0, coldStartAlloc);
         Assert.True(last.HasEstimate);
         Assert.InRange(Math.Abs(last.DelaySamples - trueDelay), 0, 16);
     }
 
     [Fact]
-    public void TimelineResamplers_16kMonoFastPath_MatchesExactChunkBoundariesAndSanitizesNonFinite()
+    public void TimelineResamplers_16kMonoFastPath_MatchesExactChunkBoundariesSanitizesNonFiniteAndZeroAlloc()
     {
-        // TimelineMonoResampler: multi-chunk including length-1 chunk and non-finite sample.
         var mono = new TimelineMonoResampler();
         var dst = new BoundedFractionalRenderBuffer(64);
         float[] c1 = [0.1f, 0.2f, 0.3f, 0.4f];
@@ -290,26 +294,73 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
         CaptureRange r1 = new(1, 0, 0, 0, 4, 10);
         CaptureRange r2 = new(1, 1, 1, 4, 5, 20);
         CaptureRange r3 = new(1, 2, 2, 5, 8, 30);
-        mono.Append(CaptureSignalTimeline.FromWholeBuffer(in r1, c1.Length), c1, 16000, 1, 0, 1, dst);
-        mono.Append(CaptureSignalTimeline.FromWholeBuffer(in r2, c2.Length), c2, 16000, 1, 0, 1, dst);
-        mono.Append(CaptureSignalTimeline.FromWholeBuffer(in r3, c3.Length), c3, 16000, 1, 0, 1, dst);
+        Assert.Equal(TimelineAppendStatus.Appended, mono.TryAppend(CaptureSignalTimeline.FromWholeBuffer(in r1, c1.Length), c1, 16000, 1, 0, 1, dst));
+        Assert.Equal(TimelineAppendStatus.Appended, mono.TryAppend(CaptureSignalTimeline.FromWholeBuffer(in r2, c2.Length), c2, 16000, 1, 0, 1, dst));
+        Assert.Equal(TimelineAppendStatus.Appended, mono.TryAppend(CaptureSignalTimeline.FromWholeBuffer(in r3, c3.Length), c3, 16000, 1, 0, 1, dst));
 
-        // Total 8 samples fed -> all 8 emitted immediately with zero 1-sample holdback at 16 kHz mono.
         Assert.Equal(8, dst.Count);
         var actualMono = new float[8];
         Assert.True(dst.TryRead(0, actualMono));
         Assert.Equal([0.1f, 0.2f, 0.3f, 0.4f, 0f, 0.6f, 0f, 0.8f], actualMono);
 
-        // TimelinePairResampler: verify exact same chunking and non-finite sanitization with zero holdback.
+        // TimelinePairResampler.AppendPairs: 16k mono finite zero-copy + non-finite sanitization.
         var pair = new TimelinePairResampler();
-        var outMic = new List<float>();
-        var outRen = new List<float>();
-        TimelinePairResampler.ResampledPairHandler cb = (m, r) => { outMic.Add(m); outRen.Add(r); };
-        pair.Append(c1, [1f, 2f, 3f, 4f], 1, 16000, cb);
-        pair.Append(c2, [5f], 1, 16000, cb);
-        pair.Append(c3, [6f, float.NegativeInfinity, 8f], 1, 16000, cb);
-        Assert.Equal([0.1f, 0.2f, 0.3f, 0.4f, 0f, 0.6f, 0f, 0.8f], outMic);
-        Assert.Equal([1f, 2f, 3f, 4f, 5f, 6f, 0f, 8f], outRen);
+        var sink = new RecordingPairChunkSink();
+        var micScratch = new float[320];
+        var renScratch = new float[320];
+        pair.AppendPairs(c1, [1f, 2f, 3f, 4f], 1, 16000, micScratch, renScratch, sink);
+        pair.AppendPairs(c2, [5f], 1, 16000, micScratch, renScratch, sink);
+        pair.AppendPairs(c3, [6f, float.NegativeInfinity, 8f], 1, 16000, micScratch, renScratch, sink);
+        Assert.Equal([0.1f, 0.2f, 0.3f, 0.4f, 0f, 0.6f, 0f, 0.8f], sink.Microphone);
+        Assert.Equal([1f, 2f, 3f, 4f, 5f, 6f, 0f, 8f], sink.Render);
+        Assert.Equal(3, sink.ChunkCallCount);
+
+        // 48k stereo downsampling verification.
+        var stereoPair = new TimelinePairResampler();
+        var stereoSink = new RecordingPairChunkSink();
+        float[] stereoMic = Enumerable.Repeat(0.5f, 960 * 2).ToArray();
+        float[] stereoRen = Enumerable.Repeat(0.25f, 960 * 2).ToArray();
+        stereoPair.AppendPairs(stereoMic, stereoRen, 2, 48000, micScratch, renScratch, stereoSink);
+        Assert.True(stereoSink.Microphone.Count >= 319);
+        Assert.All(stereoSink.Microphone, static s => Assert.InRange(s, 0.499f, 0.501f));
+        Assert.All(stereoSink.Render, static s => Assert.InRange(s, 0.249f, 0.251f));
+
+        // Steady-state 16k mono zero-allocation gate on both mono and pair resamplers.
+        var countingSink = new CountingPairChunkSink();
+        float[] frame16k = new float[320];
+        Array.Fill(frame16k, 0.25f);
+        CaptureRange warmupRange = new(1, 0, 0, 0, frame16k.Length, 0);
+        mono.Reset();
+        dst.Reset();
+        pair.Reset();
+        _ = mono.TryAppend(CaptureSignalTimeline.FromWholeBuffer(in warmupRange, frame16k.Length), frame16k, 16000, 1, 0, 1, dst);
+        pair.AppendPairs(frame16k, frame16k, 1, 16000, micScratch, renScratch, countingSink);
+
+        int badStatus = 0;
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 1; i <= 200; i++)
+        {
+            long start = (long)i * frame16k.Length;
+            CaptureRange range = new(1, i, i, start, start + frame16k.Length, i * 20L);
+            if (mono.TryAppend(CaptureSignalTimeline.FromWholeBuffer(in range, frame16k.Length), frame16k, 16000, 1, 0, 1, dst)
+                != TimelineAppendStatus.Appended)
+            {
+                badStatus++;
+            }
+            pair.AppendPairs(frame16k, frame16k, 1, 16000, micScratch, renScratch, countingSink);
+        }
+
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, badStatus);
+        Assert.Equal(0, allocAfter - allocBefore);
+        Assert.Equal(201, countingSink.ChunkCount);
+    }
+
+    private sealed class CountingPairChunkSink : ITimelinePairChunkSink
+    {
+        public int ChunkCount { get; private set; }
+
+        public void OnResampledPairChunk(ReadOnlySpan<float> microphone, ReadOnlySpan<float> render) => ChunkCount++;
     }
 
     private static double ReferencePreEmphasizedCorrelation(ReadOnlySpan<float> target, ReadOnlySpan<float> render, int maxLag)
@@ -349,16 +400,5 @@ public sealed class RenderAwareDspPerformanceTests(ITestOutputHelper output)
             }
         }
         return Math.Clamp(bestSigned, -1.0, 1.0);
-    }
-
-    private sealed class NullPrimaryEstimator : IAcousticPathDelayEstimator
-    {
-        public bool TryEstimate(ReadOnlySpan<float> render, ReadOnlySpan<float> capture, out AcousticPathDelayEstimate estimate)
-        {
-            estimate = default;
-            return false;
-        }
-        public void Reset() { }
-        public void Dispose() { }
     }
 }

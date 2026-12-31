@@ -1,18 +1,18 @@
 namespace VoiceBox.Assistant.Api.Configuration;
 
-/// <summary>唤醒词与唤醒后连续对话运行参数。是否启用由 <c>AddWakeup(...)</c> 决定。</summary>
+/// <summary>语音唤醒与连续对话公开配置。</summary>
 public sealed class VoiceAssistantWakeupOptions
 {
-    /// <summary>休眠期间保留最近多少时长麦克风音频用于“唤醒词 + 指令”连说回放。默认 2.5 秒。</summary>
+    /// <summary>唤醒前滚回放缓冲时长（有效范围 [0, 60s]）。</summary>
     public TimeSpan PreRoll { get; set; } = TimeSpan.FromMilliseconds(2500);
 
-    /// <summary>是否允许一次唤醒后连续多轮对话。关闭后每轮结束立即回到待唤醒状态。</summary>
+    /// <summary>唤醒后是否进入连续对话模式。</summary>
     public bool EnableContinuousConversation { get; set; } = true;
 
-    /// <summary>连续对话模式下，从最近一次交互起超过该时长无新交互则回到待唤醒。默认 30 秒。</summary>
+    /// <summary>连续对话空闲超时时长；<see cref="TimeSpan.Zero"/> 表示不超时。</summary>
     public TimeSpan IdleTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>唤醒门控连续对话模式下用于结束当前对话的词汇。清空列表可关闭结束词功能。</summary>
+    /// <summary>命中后退出连续对话并回到待唤醒状态的短语集合；清空列表即禁用结束词。</summary>
     public IList<string> EndConversationKeywords { get; set; } = new List<string>
     {
         "再见",

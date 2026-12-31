@@ -6,7 +6,7 @@ namespace VoiceBox.Assistant.Tests.Fakes;
 
 internal sealed class FakeVadService : IVoiceActivityDetectionService
 {
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private AudioSegment _lastObservedSegment;
     private AudioSegment _activeSpeechSegment;
     private int _resetCount;
@@ -15,12 +15,6 @@ internal sealed class FakeVadService : IVoiceActivityDetectionService
     public bool Disposed { get; private set; }
     public int ResetCount => Volatile.Read(ref _resetCount);
     public int PredictCount => Volatile.Read(ref _predictCount);
-
-    /// <summary>
-    /// Hook wired by <see cref="TestAssistantHarness"/> (or individual tests) so
-    /// <see cref="EmitSpeaking(float[])"/> pushes real PCM into the assistant's
-    /// <see cref="AudioTrack"/> and emits the exact written coordinates.
-    /// </summary>
     internal Func<float[], AudioSegment>? WriteAudioToPipeline { get; set; }
 
     public event EventHandler<VadSpeechEventArgs>? SpeechEnded;

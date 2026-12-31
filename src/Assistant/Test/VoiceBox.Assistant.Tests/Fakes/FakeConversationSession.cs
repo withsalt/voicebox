@@ -9,7 +9,9 @@ internal sealed class FakeConversationSession : IConversationSession
     public IReadOnlyList<string> ReplyChunks { get; set; } = ["你好，", "我在。"];
     public bool Disposed { get; private set; }
 
-    public async IAsyncEnumerable<ConversationEvent> StreamAsync(ConversationRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public async IAsyncEnumerable<ConversationEvent> StreamAsync(
+        ConversationRequest request,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         foreach (string chunk in ReplyChunks)
         {

@@ -12,6 +12,7 @@
   </Folder>
   <Folder Name="/Assistant/Test/">
     <Project Path="Assistant/Test/VoiceBox.Assistant.AecChallenge.Benchmark/VoiceBox.Assistant.AecChallenge.Benchmark.csproj" />
+    <Project Path="Assistant/Test/VoiceBox.Assistant.Conversation.Tests/VoiceBox.Assistant.Conversation.Tests.csproj" />
     <Project Path="Assistant/Test/VoiceBox.Assistant.Speaker.Benchmark/VoiceBox.Assistant.Speaker.Benchmark.csproj" />
     <Project Path="Assistant/Test/VoiceBox.Assistant.Tests/VoiceBox.Assistant.Tests.csproj" />
   </Folder>

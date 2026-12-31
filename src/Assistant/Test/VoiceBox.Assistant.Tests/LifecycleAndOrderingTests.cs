@@ -1,11 +1,13 @@
-using Microsoft.Extensions.Logging.Abstractions;
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
 using VoiceBox.Assistant.Api.Events;
+using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Kernel;
-using VoiceBox.Assistant.Kernel.Models;
-using VoiceBox.Assistant.Runtime.Control.State;
-using VoiceBox.Assistant.Runtime.Publications.Dispatching;
+using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Tests.Fakes;
+using VoiceBox.Core.Services.TtsService;
+using VoiceBox.Core.Services.TtsService.Models;
 using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
@@ -103,107 +105,6 @@ public sealed class LifecycleAndOrderingTests
     }
 
     [Fact]
-    public void TurnStateMachine_PlaybackBargeIn_IsSingleStepAtomicTransition()
-    {
-        TurnState speaking = TurnState.Initial with
-        {
-            ConversationState = AssistantState.Speaking,
-            TurnId = 1,
-            NextTurnOrdinal = 2,
-        };
-
-        Assert.True(TurnStateMachine.TryAcceptPlaybackBargeIn(speaking, ownerTurnId: 1, newTurnId: 2, out TurnState listening));
-        Assert.Equal(AssistantState.Listening, listening.ConversationState);
-        Assert.Equal(2, listening.TurnId);
-        Assert.Equal(3, listening.NextTurnOrdinal);
-        Assert.True(listening.IsPlaybackBargeIn);
-        Assert.Equal(TurnOnceFlags.None, listening.CompletedFlags);
-        Assert.True(listening.AllowsSpeakingPreview(2));
-
-        // Duplicate barge-in on stale ownerTurnId is rejected deterministically.
-        Assert.False(TurnStateMachine.TryAcceptPlaybackBargeIn(listening, ownerTurnId: 1, newTurnId: 3, out _));
-    }
-
-    [Fact]
-    public void TurnStateMachine_Eo18_RejectsDuplicateResponseGeneratedAndPlaybackCompleted()
-    {
-        TurnState thinking = TurnState.Initial with
-        {
-            ConversationState = AssistantState.Thinking,
-            TurnId = 4,
-            NextTurnOrdinal = 5,
-        };
-
-        Assert.True(TurnStateMachine.TryRecordResponseGenerated(thinking, 4, out TurnState generatedOnce));
-        Assert.True(generatedOnce.CompletedFlags.HasFlag(TurnOnceFlags.ResponseGenerated));
-        // Duplicate ResponseGenerated in same turn MUST be rejected (EO-18 / P0-3).
-        Assert.False(TurnStateMachine.TryRecordResponseGenerated(generatedOnce, 4, out _));
-
-        Assert.True(TurnStateMachine.TryPlaybackStarted(generatedOnce, 4, out TurnState speaking, out bool changed));
-        Assert.True(changed);
-        // Duplicate ResponseGenerated even after moving to Speaking MUST still be rejected.
-        Assert.False(TurnStateMachine.TryRecordResponseGenerated(speaking, 4, out _));
-
-        Assert.True(TurnStateMachine.TryPlaybackCompleted(speaking, 4, out TurnState idle));
-        Assert.Equal(AssistantState.Idle, idle.ConversationState);
-        Assert.True(idle.CompletedFlags.HasFlag(TurnOnceFlags.ResponsePlayed | TurnOnceFlags.TurnCompleted));
-        // Duplicate PlaybackCompleted or ReturnToIdle MUST be rejected.
-        Assert.False(TurnStateMachine.TryPlaybackCompleted(idle, 4, out _));
-        Assert.False(TurnStateMachine.TryReturnToIdle(idle, 4, out _));
-    }
-
-    [Fact]
-    public void TurnStateMachine_SingleTalkAuthorization_BlocksRecognitionUntilAuthorized()
-    {
-        Assert.True(TurnStateMachine.TryStartListening(TurnState.Initial, 1, TurnAuthorizationStatus.PendingSpeaker, out TurnState pending));
-        Assert.False(pending.AllowsSpeakingPreview(1));
-        Assert.False(TurnStateMachine.TryRecognitionCompleted(pending, 1, out _));
-
-        Assert.True(TurnStateMachine.TryStartListening(TurnState.Initial, 1, TurnAuthorizationStatus.NotRequired, out TurnState notRequired));
-        Assert.True(notRequired.AllowsSpeakingPreview(1));
-
-        Assert.True(TurnStateMachine.TryResolveSingleTalkAuthorization(pending, 1, TurnAuthorizationStatus.Authorized, out TurnState authorized));
-        Assert.True(authorized.AllowsSpeakingPreview(1));
-        Assert.True(TurnStateMachine.TryRecognitionCompleted(authorized, 1, out TurnState thinking));
-        Assert.Equal(AssistantState.Thinking, thinking.ConversationState);
-
-        Assert.True(TurnStateMachine.TryResolveSingleTalkAuthorization(pending, 1, TurnAuthorizationStatus.DeniedMismatch, out TurnState deniedMismatch));
-        Assert.False(deniedMismatch.AllowsSpeakingPreview(1));
-        Assert.False(TurnStateMachine.TryRecognitionCompleted(deniedMismatch, 1, out _));
-        Assert.True(TurnStateMachine.TryReturnToIdle(deniedMismatch, 1, out TurnState idle));
-        Assert.Equal(AssistantState.Idle, idle.ConversationState);
-
-        Assert.True(TurnStateMachine.TryResolveSingleTalkAuthorization(pending, 1, TurnAuthorizationStatus.DeniedUnavailable, out TurnState deniedUnavailable));
-        Assert.False(deniedUnavailable.AllowsSpeakingPreview(1));
-
-        bool insufficientResolved = TurnStateMachine.TryResolveSingleTalkAuthorization(
-            pending,
-            1,
-            TurnAuthorizationStatus.DeniedInsufficientEvidence,
-            out TurnState deniedInsufficient);
-        Assert.True(insufficientResolved);
-        Assert.False(deniedInsufficient.AllowsSpeakingPreview(1));
-    }
-
-    [Fact]
-    public void TurnStateMachine_BackgroundResponseAndWakeupInterrupt_UpdateStateCleanly()
-    {
-        Assert.True(TurnStateMachine.TryStartBackgroundResponse(TurnState.Initial, 1, out TurnState thinking));
-        Assert.Equal(AssistantState.Thinking, thinking.ConversationState);
-        Assert.Equal(1, thinking.TurnId);
-        Assert.Equal(2, thinking.NextTurnOrdinal);
-
-        Assert.True(TurnStateMachine.TryWakeupInterrupt(thinking, interruptedTurnId: 1, nextTurnId: 2, out TurnState interrupted, out bool hadPlayback));
-        Assert.True(hadPlayback);
-        Assert.Equal(AssistantState.Idle, interrupted.ConversationState);
-        Assert.Equal(3, interrupted.NextTurnOrdinal);
-
-        Assert.True(TurnStateMachine.TryWakeModeChanged(interrupted, AssistantWakeMode.WaitingForWakeWord, out TurnState wakeWaiting));
-        Assert.Equal(AssistantWakeMode.WaitingForWakeWord, wakeWaiting.WakeMode);
-        Assert.False(TurnStateMachine.TryWakeModeChanged(wakeWaiting, AssistantWakeMode.WaitingForWakeWord, out _));
-    }
-
-    [Fact]
     public async Task DisposedAssistant_ThrowsObjectDisposedExceptionWithPublicFacadeName()
     {
         using var harness = new TestAssistantHarness();
@@ -224,8 +125,8 @@ public sealed class LifecycleAndOrderingTests
     public async Task StopAsync_DuringInFlightStartAsync_RollsBackCleanlyAndRemainsIdempotent()
     {
         using var harness = new TestAssistantHarness();
-        var startEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var startGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         harness.Record.StartEntered = startEntered;
         harness.Record.StartGate = startGate;
 
@@ -238,19 +139,6 @@ public sealed class LifecycleAndOrderingTests
         await harness.Assistant.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(AssistantState.Stopped, harness.Assistant.State);
-    }
-
-    [Fact]
-    public async Task AssistantEventPublisher_DisposeBeforeStart_CompletesWithoutStartingWorkerThread()
-    {
-        var snapshots = new TurnStateStore();
-        var publisher = new AssistantEventPublisher(new object(), snapshots, NullLogger.Instance, startWorker: false);
-
-        await publisher.DrainAsync().WaitAsync(TimeSpan.FromSeconds(2));
-        await publisher.DisposeAsync();
-
-        Assert.False(publisher.IsStarted);
-        Assert.True(publisher.Completion.IsCompletedSuccessfully);
     }
 
     [Fact]
@@ -283,7 +171,7 @@ public sealed class LifecycleAndOrderingTests
     }
 
     [Fact]
-    public async Task Dispose_InsideAssistantRepliedHandler_ReturnsImmediatelyAndStopsAssistant()
+    public async Task Dispose_InsideResponsePlayedHandler_ReturnsImmediatelyAndStopsAssistant()
     {
         using var harness = new TestAssistantHarness();
         await harness.Assistant.StartAsync();
@@ -329,7 +217,6 @@ public sealed class LifecycleAndOrderingTests
             disposeReturned.TrySetResult();
         };
 
-        // Block ASR startup so incoming speaking chunks deterministically overflow a bounded queue and emit Faulted.
         harness.Vad.EmitSpeechStarted();
         await startEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         float[] chunk = [0.2f];
@@ -447,6 +334,162 @@ public sealed class LifecycleAndOrderingTests
         Assert.Equal(1, harness.Play.StopCount);
     }
 
+    [Fact]
+    public async Task StartAsync_FailureDuringConcurrentDispose_PreservesOriginalStartupException()
+    {
+        var harness = new TestAssistantHarness();
+        var startEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Record.StartEntered = startEntered;
+        harness.Record.StartGate = startGate;
+
+        Task startTask = harness.Assistant.StartAsync();
+        await startEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Task disposeTask = Task.Run(() => harness.Assistant.Dispose());
+        await Task.Delay(20);
+        startGate.TrySetException(new InvalidOperationException("Simulated audio hardware failure."));
+
+        Exception ex = await Assert.ThrowsAnyAsync<Exception>(() => startTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(ex is InvalidOperationException or OperationCanceledException, $"Unexpected exception type: {ex.GetType().FullName}");
+        Assert.IsNotType<ObjectDisposedException>(ex);
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task HostEnqueueSpeechAndStopCurrentSpeechPlayback_ReservedPublicApi_WorksEndToEnd()
+    {
+        using var harness = new TestAssistantHarness();
+        await harness.Assistant.StartAsync();
+
+        SpeechPlaybackHandle result = await harness.Assistant.EnqueueSpeechAsync("系统播报测试");
+        Assert.True(result.RequestId > 0);
+        await result.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+
+        harness.Assistant.StopCurrentSpeech();
+        await harness.Assistant.StopAsync();
+    }
+
+    [Fact]
+    public async Task VoiceAssistantBuilder_SplitAudioWithWakeup_BuildsAndProcessesWakeupEndToEnd()
+    {
+        using var harness = new TestAssistantHarness(useDuplex: false, enableWakeup: true);
+        var wakeEnteredConversation = new TaskCompletionSource<AssistantWakeMode>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Assistant.WakeModeChanged += (_, e) =>
+        {
+            if (e.To == AssistantWakeMode.ContinuousConversation)
+                wakeEnteredConversation.TrySetResult(e.To);
+        };
+
+        await harness.Assistant.StartAsync();
+        Assert.Equal(AssistantWakeMode.WaitingForWakeWord, harness.Assistant.WakeMode);
+        harness.Wakeup!.EmitOnNextFeed = true;
+        harness.Record.EmitData(Wave0TestHelpers.CreateSpeechWave(1600, 0.25f));
+
+        AssistantWakeMode nextMode = await wakeEnteredConversation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(AssistantWakeMode.ContinuousConversation, nextMode);
+        Assert.Equal(AssistantWakeMode.ContinuousConversation, harness.Assistant.WakeMode);
+        await harness.Assistant.StopAsync();
+    }
+
+    [Fact]
+    public async Task VoiceAssistant_UnownedEnqueueSpeechInIdle_SuppressesVadSelfEcho()
+    {
+        using var harness = new TestAssistantHarness(configureOptions: o =>
+        {
+            o.MinSentenceChars = 1;
+            o.PlaybackPreRoll = TimeSpan.Zero;
+            o.PlaybackTailBuffer = TimeSpan.Zero;
+            o.BargeIn.StartupGuard = TimeSpan.Zero;
+        });
+        harness.Play.AutoCompletePlayback = false;
+        await harness.Assistant.StartAsync();
+
+        SpeechPlaybackHandle hostSpeech = await harness.Assistant.EnqueueSpeechAsync("系统主动播报。");
+        Assert.True(SpinWait.SpinUntil(() => harness.Play.IsPlaying, TimeSpan.FromSeconds(5)));
+
+        harness.Record.EmitData(Wave0TestHelpers.CreateSpeechWave(320, 0.25f));
+        harness.Record.EmitData(Wave0TestHelpers.CreateSpeechWave(320, 0.25f));
+        await Task.Delay(30);
+
+        Assert.Equal(0, harness.Vad.PredictCount);
+
+        harness.Play.CompletePlayback();
+        await hostSpeech.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        harness.Record.EmitData(Wave0TestHelpers.CreateSpeechWave(320, 0.25f));
+        Assert.True(SpinWait.SpinUntil(() => harness.Vad.PredictCount > 0, TimeSpan.FromSeconds(5)));
+
+        await harness.Assistant.StopAsync();
+    }
+
+    [Fact]
+    public async Task BackgroundResponse_AssistantText_StrictlyFollowsForegroundRepliedAndSpeakingState()
+    {
+        var record = new FakeAudioRecordService();
+        var play = new FakeAudioPlayService();
+        var vad = new FakeVadService { WriteAudioToPipeline = samples => record.EmitData(samples) };
+        var asr = new FakeAsrService();
+        var conversation = new ForegroundAndBackgroundConversationSession();
+        var tts = new SequentialGatedTtsService();
+        var timeline = new ConcurrentQueue<string>();
+        var bgReplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using VoiceAssistant assistant = VoiceAssistant.CreateBuilder()
+            .UseAudio(record, play)
+            .UseVad(vad)
+            .UseAsr(asr)
+            .UseConversation(conversation)
+            .UseTts(tts)
+            .UseOptions(o =>
+            {
+                o.MinSentenceChars = 1;
+                o.PlaybackPreRoll = TimeSpan.Zero;
+                o.PlaybackTailBuffer = TimeSpan.Zero;
+                o.ListeningMinDuration = TimeSpan.Zero;
+                o.ListeningMinRms = 0;
+            })
+            .Build();
+
+        assistant.StateChanged += (_, e) => timeline.Enqueue($"state:{e.From}->{e.To}");
+        assistant.ResponseTextDelta += (_, e) => timeline.Enqueue($"text:{e.Text}");
+        assistant.ResponsePlayed += (_, e) =>
+        {
+            timeline.Enqueue($"replied:{e.Text}");
+            if (e.Text == "后台完成通知")
+                bgReplied.TrySetResult();
+        };
+
+        await assistant.StartAsync();
+
+        asr.ResultText = "测试";
+        vad.EmitSpeechStarted();
+        vad.EmitSpeaking(Wave0TestHelpers.CreateSpeechWave(1600, 0.2f));
+        vad.EmitSpeechEnded(TimeSpan.FromMilliseconds(100));
+
+        await tts.WaitSynthesisCountAsync(1).WaitAsync(TimeSpan.FromSeconds(5));
+        await conversation.ForegroundCompleted.WaitAsync(TimeSpan.FromSeconds(5));
+
+        conversation.PublishBackground("后台完成通知");
+        await Task.Delay(50);
+
+        tts.ReleaseCurrent();
+        await tts.WaitSynthesisCountAsync(2).WaitAsync(TimeSpan.FromSeconds(5));
+        tts.ReleaseCurrent();
+
+        await bgReplied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await assistant.StopAsync();
+
+        string[] events = timeline.ToArray();
+        int fgRepliedIdx = Array.IndexOf(events, "replied:前台回复");
+        int bgTextIdx = Array.IndexOf(events, "text:后台完成通知");
+        int bgRepliedIdx = Array.IndexOf(events, "replied:后台完成通知");
+        Assert.True(fgRepliedIdx >= 0, $"Missing foreground replied event: {string.Join(", ", events)}");
+        Assert.True(bgTextIdx > fgRepliedIdx, $"Background text leaked before foreground replied: {string.Join(", ", events)}");
+        Assert.True(bgRepliedIdx > bgTextIdx, $"Background replied preceded background text: {string.Join(", ", events)}");
+        int bgSpeakingIdx = Array.IndexOf(events, "state:Thinking->Speaking", fgRepliedIdx + 1);
+        Assert.True(bgSpeakingIdx > fgRepliedIdx && bgSpeakingIdx < bgTextIdx, $"Background text preceded Thinking->Speaking: {string.Join(", ", events)}");
+    }
+
     private static int IndexOf(IReadOnlyList<string> events, string value)
     {
         for (int i = 0; i < events.Count; i++)
@@ -456,5 +499,110 @@ public sealed class LifecycleAndOrderingTests
         }
 
         return -1;
+    }
+
+    private sealed class ForegroundAndBackgroundConversationSession : IConversationSession, IConversationBackgroundOutput
+    {
+        private readonly Channel<ConversationBackgroundMessage> _channel = Channel.CreateUnbounded<ConversationBackgroundMessage>();
+        private readonly TaskCompletionSource _fgCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string ConversationId => "fg-bg-conv";
+        public Task ForegroundCompleted => _fgCompleted.Task;
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task StopAsync()
+        {
+            _channel.Writer.TryComplete();
+            return Task.CompletedTask;
+        }
+
+        public void PublishBackground(string text)
+            => _channel.Writer.TryWrite(new ConversationBackgroundMessage(Guid.NewGuid(), ConversationId, Guid.NewGuid(), text));
+
+        public async IAsyncEnumerable<ConversationEvent> StreamAsync(
+            ConversationRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            yield return new ConversationTextDelta("前台回复");
+            yield return new ConversationCompleted("前台回复");
+            _fgCompleted.TrySetResult();
+        }
+
+        public IAsyncEnumerable<ConversationBackgroundMessage> ReadBackgroundMessagesAsync(CancellationToken cancellationToken = default)
+            => _channel.Reader.ReadAllAsync(cancellationToken);
+
+        public ValueTask DisposeAsync()
+        {
+            _channel.Writer.TryComplete();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class SequentialGatedTtsService : IStreamingTtsService
+    {
+        private readonly Lock _sync = new();
+        private readonly List<TaskCompletionSource> _countWaiters = [];
+        private TaskCompletionSource _currentGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _count;
+
+        public int OutputSampleRate => 16000;
+        public int OutputChannels => 1;
+        public IReadOnlyList<TtsVoice> ListVoices() => [new TtsVoice { Name = "test" }];
+        public TtsVoice? GetDefaultVoice() => new TtsVoice { Name = "test" };
+
+        public Task WaitSynthesisCountAsync(int target)
+        {
+            lock (_sync)
+            {
+                if (_count >= target)
+                    return Task.CompletedTask;
+                while (_countWaiters.Count < target)
+                    _countWaiters.Add(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                return _countWaiters[target - 1].Task;
+            }
+        }
+
+        public void ReleaseCurrent()
+        {
+            TaskCompletionSource gate;
+            lock (_sync)
+            {
+                gate = _currentGate;
+                _currentGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            gate.TrySetResult();
+        }
+
+        public Task<TtsResult> SynthesizeAsync(string text, TtsSynthesisOptions? options = null, CancellationToken ct = default)
+            => Task.FromResult(new TtsResult { Samples = new float[320], SampleRate = OutputSampleRate, Channels = 1, Voice = "test" });
+
+        public async IAsyncEnumerable<TtsAudioChunk> SynthesizeStreamAsync(
+            string text,
+            TtsSynthesisOptions? options = null,
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            TaskCompletionSource gate;
+            lock (_sync)
+            {
+                int current = ++_count;
+                gate = _currentGate;
+                if (current <= _countWaiters.Count)
+                    _countWaiters[current - 1].TrySetResult();
+            }
+
+            await gate.Task.WaitAsync(ct).ConfigureAwait(false);
+            yield return new TtsAudioChunk
+            {
+                Samples = new float[320],
+                SampleRate = OutputSampleRate,
+                Channels = 1,
+                IsFinal = true,
+                EmittedSeconds = 0.02,
+            };
+        }
+
+        public void Dispose() { }
     }
 }

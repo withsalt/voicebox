@@ -3,10 +3,10 @@ using VoiceBox.Apm.WebRtc;
 using VoiceBox.Apm.WebRtc.Models;
 using VoiceBox.Assistant.Api.Users;
 using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Assistant.Modules.AudioFrontend.Models;
-using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.Speaker.Policies;
-using VoiceBox.Assistant.Modules.Speaker.Profiles;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
+using VoiceBox.Assistant.Capabilities.Speaker.Policies;
+using VoiceBox.Assistant.Capabilities.Speaker.Profiles;
+using VoiceBox.Assistant.CoreDomain.Audio;
 using VoiceBox.Assistant.Speaker.Benchmark.Audio;
 using VoiceBox.Assistant.Speaker.Benchmark.Models;
 using VoiceBox.Core.Models.Buffering;
@@ -27,8 +27,8 @@ internal static class SpeakerProfileEnrollmentRunner
     private const float ProductionMinCrossBankSimilarity = 0.35f;
     private const int MaxPrototypesPerBank = 4;
 
-    public static SpeakerCaptureDescriptor CreateBenchmarkDescriptor(string? captureDeviceId = null)
-        => SpeakerCaptureDescriptor.Create(
+    public static IdentityCaptureDescriptor CreateBenchmarkDescriptor(string? captureDeviceId = null)
+        => IdentityCaptureDescriptor.Create(
             sampleRate: SampleRate,
             channels: 1,
             sampleFormat: SampleFormat.Float32,
@@ -53,7 +53,7 @@ internal static class SpeakerProfileEnrollmentRunner
         }));
 
     public static async Task<SpeakerEnrollmentOutcome> EnrollOwnerAsync(
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         string datasetRoot,
         SpeakerOwnerEntry owner,
         string registryDirectory,
@@ -67,7 +67,7 @@ internal static class SpeakerProfileEnrollmentRunner
 
         float minSegmentAgreement = options.StrictProductionEnrollment ? 0.40f : 0.25f;
         int minCleanRetained = options.StrictProductionEnrollment ? 4 : SpeakerPrototypeBank.MinPrototypes;
-        SpeakerCaptureDescriptor descriptor = CreateBenchmarkDescriptor();
+        IdentityCaptureDescriptor descriptor = CreateBenchmarkDescriptor();
 
         float[]? baseNearRir = LoadOptionalAudio(datasetRoot, owner.BaseNearRirPath, context);
         float[]? baseEchoRir = LoadOptionalAudio(datasetRoot, owner.BaseEchoRirPath, context);
@@ -263,6 +263,7 @@ internal static class SpeakerProfileEnrollmentRunner
             speaker,
             new AssistantUserProfile(userId, owner.OwnerId),
             profile,
+            TimeProvider.System,
             cancellationToken).ConfigureAwait(false);
         return new SpeakerEnrollmentOutcome(
             owner.OwnerId,
@@ -335,16 +336,13 @@ internal static class SpeakerProfileEnrollmentRunner
     }
 
     private static float[]? ExtractSegmentEmbedding(
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         SpeakerWindowQualityEvaluator qualityEval,
         float[] processed,
         int windowSamples,
         int hopSamples)
     {
-        if (speaker is not IStreamingSpeakerService encoder)
-            throw new NotSupportedException($"Benchmark enrollment requires IStreamingSpeakerService, got '{speaker.GetType().Name}'.");
-
-        int minSamples = Math.Max(encoder.FrameLengthSamples + encoder.FrameShiftSamples, SampleRate * 240 / 1000);
+        int minSamples = Math.Max(speaker.FrameLengthSamples + speaker.FrameShiftSamples, SampleRate * 240 / 1000);
         if (processed.Length < minSamples)
             return null;
         SpeakerWindowQuality q = qualityEval.Evaluate(processed);
@@ -353,7 +351,7 @@ internal static class SpeakerProfileEnrollmentRunner
 
         try
         {
-            float[] emb = encoder.ExtractUtteranceEmbedding(processed);
+            float[] emb = speaker.ExtractUtteranceEmbedding(processed);
             return SpeakerEmbeddingMath.IsFiniteNonZero(emb) ? emb : null;
         }
         catch (ArgumentException)
@@ -363,18 +361,15 @@ internal static class SpeakerProfileEnrollmentRunner
     }
 
     private static List<float[]> ExtractMultipleWindowEmbeddings(
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         SpeakerWindowQualityEvaluator qualityEval,
         float[] processed,
         int windowSamples,
         int hopSamples,
         int maxCount)
     {
-        if (speaker is not IStreamingSpeakerService encoder)
-            throw new NotSupportedException($"Benchmark enrollment requires IStreamingSpeakerService, got '{speaker.GetType().Name}'.");
-
         var streamingResults = new List<float[]>();
-        int minSlice = Math.Max(encoder.FrameLengthSamples + encoder.FrameShiftSamples, SampleRate / 2);
+        int minSlice = Math.Max(speaker.FrameLengthSamples + speaker.FrameShiftSamples, SampleRate / 2);
         if (processed.Length >= minSlice * 2 && maxCount >= 2)
         {
             int mid = processed.Length / 2;
@@ -383,22 +378,22 @@ internal static class SpeakerProfileEnrollmentRunner
             SpeakerWindowQuality q1 = qualityEval.Evaluate(h1);
             SpeakerWindowQuality q2 = qualityEval.Evaluate(h2);
             if (q1.AllFinite && (qualityEval.IsEligible(in q1) || q1.Rms >= 0.001))
-                TryAddStreaming(encoder, h1, streamingResults);
+                TryAddStreaming(speaker, h1, streamingResults);
             if (q2.AllFinite && (qualityEval.IsEligible(in q2) || q2.Rms >= 0.001))
-                TryAddStreaming(encoder, h2, streamingResults);
+                TryAddStreaming(speaker, h2, streamingResults);
         }
 
-        if (streamingResults.Count == 0 && processed.Length >= encoder.FrameLengthSamples + encoder.FrameShiftSamples)
+        if (streamingResults.Count == 0 && processed.Length >= speaker.FrameLengthSamples + speaker.FrameShiftSamples)
         {
             SpeakerWindowQuality q = qualityEval.Evaluate(processed);
             if (q.AllFinite && (qualityEval.IsEligible(in q) || q.Rms >= 0.001))
-                TryAddStreaming(encoder, processed, streamingResults);
+                TryAddStreaming(speaker, processed, streamingResults);
         }
         return streamingResults;
     }
 
     private static void ExpandSegmentsFromSubWindows(
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         SpeakerWindowQualityEvaluator qualityEval,
         List<(string Tag, float[] Embedding, float[] ProcessedAudio)> segments,
         int windowSamples,
@@ -418,7 +413,7 @@ internal static class SpeakerProfileEnrollmentRunner
     }
 
     private static (SpeakerPrototypeBank? Bank, List<(string Tag, float[] Embedding, float[] ProcessedAudio)> Retained, double MedianPairwise, double P10Pairwise, double Spread, bool UsedFallback, string? Reason) BuildPrototypeBank(
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         List<(string Tag, float[] Embedding, float[] ProcessedAudio)> segments,
         float minSegmentAgreement,
         int minRetained,
@@ -525,7 +520,10 @@ internal static class SpeakerProfileEnrollmentRunner
         return (bank, retained, Median(pairwise), Percentile(pairwise, 0.10), spread, usedFallback, reason);
     }
 
-    private static float LeaveOneOutSimilarity(ISpeakerService speaker, List<(string Tag, float[] Embedding, float[] ProcessedAudio)> segments, int excluded)
+    private static float LeaveOneOutSimilarity(
+        IStreamingSpeakerService speaker,
+        List<(string Tag, float[] Embedding, float[] ProcessedAudio)> segments,
+        int excluded)
     {
         var others = new List<float[]>(segments.Count - 1);
         for (int i = 0; i < segments.Count; i++)

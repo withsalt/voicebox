@@ -1,5 +1,5 @@
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
+using VoiceBox.Assistant.CoreDomain.Configuration;
 
 namespace VoiceBox.Assistant.AecChallenge.Benchmark;
 

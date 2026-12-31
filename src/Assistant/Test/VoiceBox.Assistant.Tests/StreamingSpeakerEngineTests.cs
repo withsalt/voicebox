@@ -1,17 +1,16 @@
 using System.Buffers.Binary;
-using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Users;
-using VoiceBox.Assistant.Composition.Builder;
-using VoiceBox.Assistant.Composition.Exceptions;
-using VoiceBox.Assistant.Modules.AudioFrontend.Models;
-using VoiceBox.Assistant.Modules.Speaker.Controllers;
-using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.Speaker.Policies;
-using VoiceBox.Assistant.Modules.Speaker.Profiles;
-using VoiceBox.Assistant.Modules.Speaker.Streaming;
+using VoiceBox.Assistant.Capabilities.Speaker.Controllers;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
+using VoiceBox.Assistant.Capabilities.Speaker.Policies;
+using VoiceBox.Assistant.Capabilities.Speaker.Profiles;
+using VoiceBox.Assistant.Capabilities.Speaker.Streaming;
+using VoiceBox.Assistant.CoreDomain.Audio;
+using VoiceBox.Assistant.CoreDomain.Configuration;
+using VoiceBox.Assistant.CoreDomain.Models;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Onnx;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -24,16 +23,6 @@ using Xunit;
 
 namespace VoiceBox.Assistant.Tests;
 
-/// <summary>
-/// Black-box behavioral tests for the 4-layer native causal streaming speaker verification engine:
-/// 1. Exact 20ms step support-end <c>320k+560</c> alignment, tail support echo masking, and 0%-overlap H1/H2.
-/// 2. <c>(StreamEpoch, ResetGen)</c> generation barriers (same-epoch backward jump &amp; forward gap isolation).
-/// 3. <see cref="StatelessKaldiFbank"/> geometry, NaN sanitization, and <see cref="StreamingSpeakerHeadProjector"/>
-///    exact ASTP parity with <see cref="SpeakerIntervalPooler"/> under non-uniform positive weights.
-/// 4. <see cref="SpeakerDecisionPolicy"/> Path A/B/C/D, fail-closed missing H1/H2, and Path C H1/H2 guard.
-/// 5. Fail-closed <see cref="SpeakerProfileStore"/> unknown digest, <c>VBX-COMP-014</c> conditioning guard,
-///    stalled-worker inference deadline timeout, and live exported ONNX 30s / <c>batch=2</c> parity.
-/// </summary>
 public sealed class StreamingSpeakerEngineTests
 {
     private const int SampleRate = 16000;
@@ -61,7 +50,6 @@ public sealed class StreamingSpeakerEngineTests
     [Fact]
     public void StatelessKaldiFbank_NonFinitePcmSamples_SanitizesToFiniteNormalizedFbankWithoutPoisoning()
     {
-        // Arrange: inject NaN and +/-Infinity into an otherwise valid speech frame.
         var fbank = new StatelessKaldiFbank();
         float[] pcm = CreateSine(1280, 0.25f);
         pcm[10] = float.NaN;
@@ -75,15 +63,14 @@ public sealed class StreamingSpeakerEngineTests
         var normed = new float[frames * 80];
         var rms = new float[frames / 2];
 
-        // Act
         fbank.ComputeNormalizedFrames(pcm, frames, mean, std, stdFloor: 0.1f, clampVal: 5f, normed, rms);
 
-        // Assert: every output value is finite and clamped within [-5, 5].
         for (int i = 0; i < normed.Length; i++)
         {
             Assert.True(float.IsFinite(normed[i]), $"Non-finite FBank value at index {i}: {normed[i]}");
             Assert.InRange(normed[i], -5f, 5f);
         }
+
         for (int i = 0; i < rms.Length; i++)
             Assert.True(float.IsFinite(rms[i]) && rms[i] >= 0f);
     }
@@ -91,8 +78,6 @@ public sealed class StreamingSpeakerEngineTests
     [Fact]
     public void StreamingSpeakerHeadProjector_AndStreamingIntervalPooler_NonUniformPositiveWeights_MatchBitForBit()
     {
-        // Arrange: create a synthetic VBXH v1 binary head and compare PoolAndProject across both implementations
-        // with strongly non-uniform positive weights w_t in [0.05, 20.0] (regression guard for P0-1 double-exp bug).
         const int frameDim = 8;
         const int outDim = 4;
         const int fbankDim = 80;
@@ -112,7 +97,6 @@ public sealed class StreamingSpeakerEngineTests
             for (int i = 0; i < h.Length; i++)
             {
                 h[i] = (float)(rng.NextDouble() * 4.0 - 2.0);
-                // Positive weights spanning full exp([-3, +3]) = [0.05, 20.0] range.
                 w[i] = MathF.Exp((float)(rng.NextDouble() * 6.0 - 3.0));
             }
 
@@ -120,11 +104,9 @@ public sealed class StreamingSpeakerEngineTests
             var onlineEmb = new float[outDim];
             var adapter = new HeadProjectorTestEncoder(head, uniformFloor);
 
-            // Act
             Assert.True(head.PoolAndProject(h, w, steps, ReadOnlySpan<float>.Empty, uniformFloor, offlineEmb));
             Assert.True(SpeakerIntervalPooler.PoolAndProject(adapter, h, w, steps, onlineEmb));
 
-            // Assert: cosine > 0.999999 and element-wise max abs diff < 1e-6.
             float cos = SpeakerEmbeddingMath.CosineSimilarity(offlineEmb, onlineEmb);
             float maxDiff = 0f;
             for (int i = 0; i < outDim; i++)
@@ -132,7 +114,6 @@ public sealed class StreamingSpeakerEngineTests
             Assert.True(cos > 0.999999f, $"Expected ASTP parity cosine > 0.999999, got {cos:F7}");
             Assert.True(maxDiff < 1e-6f, $"Expected ASTP max abs diff < 1e-6, got {maxDiff:E3}");
 
-            // Short mask must fail closed.
             Assert.False(head.PoolAndProject(h, w, steps, new float[steps - 1], uniformFloor, offlineEmb));
         }
         finally
@@ -140,77 +121,6 @@ public sealed class StreamingSpeakerEngineTests
             try { File.Delete(headPath); }
             catch { }
         }
-    }
-
-    [Fact]
-    public void VoiceAssistantSpeakerThresholds_Constructors_AssignExpectedFields()
-    {
-        // Arrange & Act
-        var empty = new VoiceAssistantSpeakerThresholds();
-        var single = new VoiceAssistantSpeakerThresholds(2.50f);
-        var triple = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, 3.00f);
-
-        // Assert
-        Assert.Null(empty.Wakeup);
-        Assert.Null(empty.BargeIn);
-        Assert.Null(empty.SingleTalk);
-
-        Assert.Equal(2.50f, single.Wakeup);
-        Assert.Equal(2.50f, single.BargeIn);
-        Assert.Equal(2.50f, single.SingleTalk);
-
-        Assert.Equal(2.80f, triple.Wakeup);
-        Assert.Equal(3.40f, triple.BargeIn);
-        Assert.Equal(3.00f, triple.SingleTalk);
-    }
-
-    [Fact]
-    public void SpeakerDecisionPolicy_PerPurposeThresholds_IsolatePurposesAndValidateHighConfidence()
-    {
-        using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
-        var options = new VoiceAssistantSpeakerOptions
-        {
-            Thresholds = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, null),
-        };
-
-        // Default HighConfidenceThreshold (null): each purpose uses its own threshold + DefaultHighConfidenceMargin, null falls back to DefaultThreshold.
-        SpeakerDecisionPolicy implicitHighPolicy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(true, true, true));
-
-        Assert.Equal(
-            VoiceAssistantSpeakerOptions.DefaultThreshold,
-            implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).Threshold,
-            precision: 5);
-        Assert.Equal(3.80f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).HighConfidenceThreshold, precision: 5);
-        Assert.Equal(3.40f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).Threshold, precision: 5);
-        Assert.Equal(4.20f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).HighConfidenceThreshold, precision: 5);
-        Assert.Equal(2.80f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).Threshold, precision: 5);
-        Assert.Equal(3.60f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).HighConfidenceThreshold, precision: 5);
-
-        // Explicit HighConfidenceThreshold must be strictly greater than all three purpose thresholds.
-        var explicitHighTuning = new SpeakerTuning { HighConfidenceThreshold = 3.90f };
-        SpeakerDecisionPolicy explicitHighPolicy = SpeakerDecisionPolicy.Create(
-            service,
-            options,
-            SampleRate,
-            1,
-            new SpeakerPurposeSet(true, true, true),
-            tuning: explicitHighTuning);
-
-        Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).HighConfidenceThreshold, precision: 5);
-        Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).HighConfidenceThreshold, precision: 5);
-        Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).HighConfidenceThreshold, precision: 5);
-
-        var belowMaxTuning = new SpeakerTuning { HighConfidenceThreshold = 3.40f };
-        Assert.Throws<InvalidOperationException>(() => SpeakerDecisionPolicy.Create(
-            service,
-            options,
-            SampleRate,
-            1,
-            new SpeakerPurposeSet(true, true, true),
-            tuning: belowMaxTuning));
-
-        options.Thresholds = options.Thresholds with { BargeIn = 25.0f };
-        Assert.Throws<InvalidOperationException>(() => SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(true, true, true)));
     }
 
     [Fact]
@@ -236,9 +146,116 @@ public sealed class StreamingSpeakerEngineTests
     }
 
     [Fact]
+    public void SpeakerIntervalPooler_NonUniformPositiveWeights_MatchesExactMaskedAstpFormula()
+    {
+        const int dim = 8;
+        const int steps = 12;
+        using var encoder = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: dim);
+        var rng = new Random(12345);
+        var h = new float[steps * dim];
+        var w = new float[steps * dim];
+        for (int i = 0; i < h.Length; i++)
+        {
+            h[i] = (float)(rng.NextDouble() * 4.0 - 2.0);
+            w[i] = MathF.Exp((float)(rng.NextDouble() * 6.0 - 3.0));
+        }
+
+        var pooled = new float[dim];
+        Assert.True(SpeakerIntervalPooler.PoolAndProject(encoder, h, w, steps, pooled));
+
+        double uniformFloor = encoder.AttentionUniformFloor;
+        double attScale = 1.0 - uniformFloor;
+        var expected = new float[dim];
+        for (int d = 0; d < dim; d++)
+        {
+            double wMean = 0;
+            for (int t = 0; t < steps; t++)
+                wMean += w[t * dim + d];
+            wMean = Math.Max(1e-6, wMean / steps);
+
+            double uSum = 0, mean = 0;
+            for (int t = 0; t < steps; t++)
+            {
+                double u = attScale * (w[t * dim + d] / wMean) + uniformFloor;
+                uSum += u;
+                mean += u * h[t * dim + d];
+            }
+
+            expected[d] = (float)(mean / Math.Max(1e-6, uSum));
+        }
+
+        Assert.True(SpeakerEmbeddingMath.TryNormalizeInPlace(expected));
+        Assert.True(SpeakerEmbeddingMath.CosineSimilarity(expected, pooled) > 0.999999f);
+    }
+
+    [Fact]
+    public void VoiceAssistantSpeakerThresholds_Constructors_AssignExpectedFields()
+    {
+        var empty = new VoiceAssistantSpeakerThresholds();
+        var single = new VoiceAssistantSpeakerThresholds(2.50f);
+        var triple = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, 3.00f);
+
+        Assert.Null(empty.Wakeup);
+        Assert.Null(empty.BargeIn);
+        Assert.Null(empty.SingleTalk);
+
+        Assert.Equal(2.50f, single.Wakeup);
+        Assert.Equal(2.50f, single.BargeIn);
+        Assert.Equal(2.50f, single.SingleTalk);
+
+        Assert.Equal(2.80f, triple.Wakeup);
+        Assert.Equal(3.40f, triple.BargeIn);
+        Assert.Equal(3.00f, triple.SingleTalk);
+    }
+
+    [Fact]
+    public void SpeakerDecisionPolicy_PerPurposeThresholds_IsolatePurposesAndValidateHighConfidence()
+    {
+        using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
+        var options = new VoiceAssistantSpeakerOptions { Thresholds = new VoiceAssistantSpeakerThresholds(2.80f, 3.40f, null) };
+
+        SpeakerDecisionPolicy implicitHighPolicy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(true, true, true));
+
+        Assert.Equal(
+            VoiceAssistantSpeakerOptions.DefaultThreshold,
+            implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).Threshold,
+            precision: 5);
+        Assert.Equal(3.80f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).HighConfidenceThreshold, precision: 5);
+        Assert.Equal(3.40f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).Threshold, precision: 5);
+        Assert.Equal(4.20f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).HighConfidenceThreshold, precision: 5);
+        Assert.Equal(2.80f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).Threshold, precision: 5);
+        Assert.Equal(3.60f, implicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).HighConfidenceThreshold, precision: 5);
+
+        var explicitHighTuning = new SpeakerTuning { HighConfidenceThreshold = 3.90f };
+        SpeakerDecisionPolicy explicitHighPolicy = SpeakerDecisionPolicy.Create(
+            service,
+            options,
+            SampleRate,
+            1,
+            new SpeakerPurposeSet(true, true, true),
+            tuning: explicitHighTuning);
+
+        Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.SingleTalk).HighConfidenceThreshold, precision: 5);
+        Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.BargeInCommand).HighConfidenceThreshold, precision: 5);
+        Assert.Equal(3.90f, explicitHighPolicy.GetConfirmation(SpeakerVerificationPurpose.Wakeup).HighConfidenceThreshold, precision: 5);
+
+        var belowMaxTuning = new SpeakerTuning { HighConfidenceThreshold = 3.40f };
+        Assert.Throws<InvalidOperationException>(() => SpeakerDecisionPolicy.Create(
+            service,
+            options,
+            SampleRate,
+            1,
+            new SpeakerPurposeSet(true, true, true),
+            tuning: belowMaxTuning));
+
+        options.Thresholds = options.Thresholds with { BargeIn = 25.0f };
+        Assert.Throws<InvalidOperationException>(
+            () => SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(true, true, true)));
+    }
+
+    [Fact]
     public void StreamingFrameRing_CollectMatchingSlots_EnforcesExactStepSupportEndAndGenerationBarrier()
     {
-        // Arrange: step k covers [320k, 320k + 560).
         const int dim = 4;
         var ring = new StreamingFrameRing(capacitySteps: 32, frameEmbeddingDim: dim, stepSamples: 320, stepSupportSamples: 560);
         var h1 = new float[3 * dim];
@@ -247,10 +264,8 @@ public sealed class StreamingSpeakerEngineTests
         var rms1 = new float[] { 0.2f, 0.2f, 0.2f };
         ring.AppendSteps(streamEpoch: 1, resetGen: 1, firstStepStartSample: 0, stepCount: 3, h1, w1, q1, rms1);
 
-        // Act 1: interval [0, 1200) includes steps 0=[0,560), 1=[320,880), 2=[640,1200) -> 3 steps.
         Span<int> slots = stackalloc int[16];
         int exact3 = ring.CollectMatchingSlots(1, 0, 1200, slots, out int genExact, out int totalExact);
-        // Act 2: interval [0, 1199) excludes step 2 whose support ends at 1200 -> strictly 2 steps!
         int exact2 = ring.CollectMatchingSlots(1, 0, 1199, slots, out _, out _);
 
         Assert.Equal(3, exact3);
@@ -258,7 +273,6 @@ public sealed class StreamingSpeakerEngineTests
         Assert.Equal(3, totalExact);
         Assert.Equal(2, exact2);
 
-        // Act 3: append generation 2 starting at 1280; query across [0, 2240) locks strictly to gen 2.
         var h2 = new float[2 * dim];
         var w2 = new float[2 * dim];
         var q2 = new float[] { 0.9f, 0.9f };
@@ -289,7 +303,7 @@ public sealed class StreamingSpeakerEngineTests
         string expectedReason)
     {
         SpeakerDecisionPolicy.PurposePolicy policy = CreatePurposePolicy();
-        SpeakerDecisionPolicy.ScoringPolicy scoring = CreateScoringPolicy();
+        SpeakerDecisionPolicy.ScoringPolicy scoring = SpeakerDecisionPolicy.ScoringPolicy.CreateDefault();
         var fullScore = new SpeakerWindowScore(scoreZ, scoreZ + 0.10f, scoreZ + 0.05f, scoreZ + 0.05f, LogLikelihoodRatio: 2.0f, RawCosineScore: rawCos);
         var input = new SpeakerDecisionPolicy.DecisionInput(
             SpeakerVerificationPurpose.SingleTalk,
@@ -312,7 +326,16 @@ public sealed class StreamingSpeakerEngineTests
             Half2Score: default,
             EffectiveMatchThreshold: policy.Threshold);
 
-        SpeakerDecisionPolicy.DecideCore(in input, policy, scoring, out SpeakerVerificationStatus status, out SpeakerVerificationReason reason, out _, out _, out _, out _);
+        SpeakerDecisionEngine.DecideCore(
+            in input,
+            policy,
+            scoring,
+            out SpeakerVerificationStatus status,
+            out SpeakerVerificationReason reason,
+            out _,
+            out _,
+            out _,
+            out _);
         Assert.Equal(expectedStatus, status.ToString());
         Assert.Equal(expectedReason, reason.ToString());
     }
@@ -321,7 +344,7 @@ public sealed class StreamingSpeakerEngineTests
     public void ProgressiveDecisionPolicy_PathBAndC_EnforcesFailClosedHalfSplitAndBlocksPathCBypass()
     {
         SpeakerDecisionPolicy.PurposePolicy policy = CreatePurposePolicy();
-        SpeakerDecisionPolicy.ScoringPolicy scoring = CreateScoringPolicy();
+        SpeakerDecisionPolicy.ScoringPolicy scoring = SpeakerDecisionPolicy.ScoringPolicy.CreateDefault();
         var fullScore = new SpeakerWindowScore(2.90f, 3.00f, 2.95f, 2.95f, LogLikelihoodRatio: 1.8f, RawCosineScore: 0.72f);
         var badH1 = new SpeakerWindowScore(-1.10f, -0.90f, -1.00f, -1.00f, LogLikelihoodRatio: -3.0f, RawCosineScore: 0.15f);
         var strongH2 = new SpeakerWindowScore(3.60f, 3.90f, 3.80f, 3.80f, LogLikelihoodRatio: 3.5f, RawCosineScore: 0.88f);
@@ -348,27 +371,45 @@ public sealed class StreamingSpeakerEngineTests
             Half2Score: strongH2,
             EffectiveMatchThreshold: policy.Threshold);
 
-        SpeakerDecisionPolicy.DecideCore(in singleTalkSpliced, policy, scoring, out SpeakerVerificationStatus singleStatus, out SpeakerVerificationReason singleReason, out _, out _, out _, out _);
+        SpeakerDecisionEngine.DecideCore(
+            in singleTalkSpliced,
+            policy,
+            scoring,
+            out SpeakerVerificationStatus singleStatus,
+            out SpeakerVerificationReason singleReason,
+            out _,
+            out _,
+            out _,
+            out _);
         Assert.Equal(SpeakerVerificationStatus.Mismatch, singleStatus);
         Assert.Equal(SpeakerVerificationReason.MajorityMismatch, singleReason);
 
         SpeakerDecisionPolicy.DecisionInput priorInput = singleTalkSpliced with { HasRecentSpeakerPrior = true };
-        SpeakerDecisionPolicy.DecideCore(in priorInput, policy, scoring, out SpeakerVerificationStatus priorStatus, out _, out _, out _, out _, out _);
+        SpeakerDecisionEngine.DecideCore(in priorInput, policy, scoring, out SpeakerVerificationStatus priorStatus, out _, out _, out _, out _, out _);
         Assert.Equal(SpeakerVerificationStatus.Mismatch, priorStatus);
         SpeakerDecisionPolicy.DecisionInput kwsInput = singleTalkSpliced with { StrongUpstreamEvidence = true };
-        SpeakerDecisionPolicy.DecideCore(in kwsInput, policy, scoring, out SpeakerVerificationStatus kwsStatus, out _, out _, out _, out _, out _);
+        SpeakerDecisionEngine.DecideCore(in kwsInput, policy, scoring, out SpeakerVerificationStatus kwsStatus, out _, out _, out _, out _, out _);
         Assert.Equal(SpeakerVerificationStatus.Mismatch, kwsStatus);
 
         SpeakerDecisionPolicy.DecisionInput missingInput = singleTalkSpliced with { HasHalfSplit = false, Half1Score = default, Half2Score = default };
-        SpeakerDecisionPolicy.DecideCore(in missingInput, policy, scoring, out SpeakerVerificationStatus missingStatus, out SpeakerVerificationReason missingReason, out _, out _, out _, out _);
+        SpeakerDecisionEngine.DecideCore(
+            in missingInput,
+            policy,
+            scoring,
+            out SpeakerVerificationStatus missingStatus,
+            out SpeakerVerificationReason missingReason,
+            out _,
+            out _,
+            out _,
+            out _);
         Assert.Equal(SpeakerVerificationStatus.InsufficientEvidence, missingStatus);
         Assert.Equal(SpeakerVerificationReason.AmbiguousEvidence, missingReason);
 
         SpeakerDecisionPolicy.DecisionInput cleanInput = singleTalkSpliced with { Half1Score = goodH1 };
-        SpeakerDecisionPolicy.DecideCore(in cleanInput, policy, scoring, out SpeakerVerificationStatus cleanStatus, out _, out _, out _, out _, out _);
+        SpeakerDecisionEngine.DecideCore(in cleanInput, policy, scoring, out SpeakerVerificationStatus cleanStatus, out _, out _, out _, out _, out _);
         Assert.Equal(SpeakerVerificationStatus.Match, cleanStatus);
         SpeakerDecisionPolicy.DecisionInput bargeInInput = singleTalkSpliced with { Purpose = SpeakerVerificationPurpose.BargeInCommand };
-        SpeakerDecisionPolicy.DecideCore(in bargeInInput, policy, scoring, out SpeakerVerificationStatus bargeInStatus, out _, out _, out _, out _, out _);
+        SpeakerDecisionEngine.DecideCore(in bargeInInput, policy, scoring, out SpeakerVerificationStatus bargeInStatus, out _, out _, out _, out _, out _);
         Assert.Equal(SpeakerVerificationStatus.Match, bargeInStatus);
     }
 
@@ -377,7 +418,7 @@ public sealed class StreamingSpeakerEngineTests
     {
         using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
         service.SetCaptureEmbedding(OwnerEmb);
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
         var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, true, false));
         SpeakerProfileVariant variant = CreateVariant(descriptor);
@@ -387,22 +428,23 @@ public sealed class StreamingSpeakerEngineTests
             policy,
             [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
             descriptor,
-            NullLogger.Instance);
+            NullLogger.Instance,
+            TimeProvider.System);
         verifier.Start();
         try
         {
             verifier.SetPlaybackActive(true);
             const int totalSamples = 8000;
-            // Deliver DTD echo flags strictly in the tail 240 samples [320k+320, 320k+560) of each step's 560-sample support.
             for (int f = 0; f < totalSamples / 320; f++)
             {
                 long start = f * 320L;
-                verifier.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(1, start + 320, start + 560, 0.04f, IsNearEndSpeech: false, IsEchoLike: true));
+                verifier.ObserveNearEndQuality(new ResolvedNearEndQuality(1, start + 320, start + 560, 0.04f, IsNearEndSpeech: false, IsEchoLike: true));
             }
+
             float[] echoAudio = CreateSine(totalSamples, 0.25f);
             var range = new CaptureRange(1, 1, 1, 0, totalSamples, 1);
-            var frame = new SpeakerCaptureFrame(range, SampleRate, 1, echoAudio, false, descriptor.FrontendFingerprint, RenderRms: 0.15f);
-            verifier.OnSpeakerCapture(in frame);
+            var frame = new IdentityCaptureFrame(range, SampleRate, 1, echoAudio, false, descriptor.FrontendFingerprint, RenderRms: 0.15f);
+            verifier.OnIdentityCapture(in frame);
 
             var query = new SpeakerEvidenceQuery(
                 SpeakerVerificationPurpose.BargeInCommand,
@@ -425,13 +467,11 @@ public sealed class StreamingSpeakerEngineTests
     [Fact]
     public async Task SpeakerVerifier_SameEpochBackwardJumpWithStaleLinearAec_DoesNotReusePreJumpOwnerEmbeddings()
     {
-        // Regression guard for P0-3: owner speaks in playback [0, 8000) populating Linear-AEC ring;
-        // then same-epoch backward jump resets to 0 and impostor speaks at [0, 8000).
         using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
         service.SetCaptureEmbedding(OwnerEmb);
         service.SetLinearAecEmbedding(OwnerEmb);
 
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
         var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, true, false));
         SpeakerProfileVariant variant = CreateVariant(descriptor);
@@ -441,7 +481,8 @@ public sealed class StreamingSpeakerEngineTests
             policy,
             [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
             descriptor,
-            NullLogger.Instance);
+            NullLogger.Instance,
+            TimeProvider.System);
         verifier.Start();
         try
         {
@@ -451,11 +492,12 @@ public sealed class StreamingSpeakerEngineTests
             for (int off = 0; off < total; off += 320)
             {
                 var r = new CaptureRange(1, 1, 1, off, off + 320, 1);
-                var f = new SpeakerCaptureFrame(r, SampleRate, 1, speech.AsMemory(off, 320), false, descriptor.FrontendFingerprint, RenderRms: 0.12f);
-                verifier.OnSpeakerCapture(in f);
+                var f = new IdentityCaptureFrame(r, SampleRate, 1, speech.AsMemory(off, 320), false, descriptor.FrontendFingerprint, RenderRms: 0.12f);
+                verifier.OnIdentityCapture(in f);
                 verifier.ObserveLinearAecAudio(1, off, off + 320, speech.AsSpan(off, 320), isConverged: true);
             }
-            verifier.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(1, 0, total, 0.95f, IsNearEndSpeech: true, IsEchoLike: false));
+
+            verifier.ObserveNearEndQuality(new ResolvedNearEndQuality(1, 0, total, 0.95f, IsNearEndSpeech: true, IsEchoLike: false));
 
             var ownerQ = new SpeakerEvidenceQuery(
                 SpeakerVerificationPurpose.BargeInCommand,
@@ -467,13 +509,12 @@ public sealed class StreamingSpeakerEngineTests
             SpeakerVerificationResult ownerRes = await verifier.WaitForDecisionAsync(ownerQ, TimeSpan.FromSeconds(2));
             Assert.Equal(SpeakerVerificationStatus.Match, ownerRes.Status);
 
-            // Now switch active speaker to Impostor and perform a same-epoch backward jump back to 0!
             service.SetCaptureEmbedding(ImpostorEmb);
             service.SetLinearAecEmbedding(ImpostorEmb);
             var jumpRange = new CaptureRange(1, 1, 1, 0, total, 1);
-            var jumpFrame = new SpeakerCaptureFrame(jumpRange, SampleRate, 1, speech, false, descriptor.FrontendFingerprint, RenderRms: 0.12f);
-            verifier.OnSpeakerCapture(in jumpFrame);
-            verifier.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(1, 0, total, 0.95f, IsNearEndSpeech: true, IsEchoLike: false));
+            var jumpFrame = new IdentityCaptureFrame(jumpRange, SampleRate, 1, speech, false, descriptor.FrontendFingerprint, RenderRms: 0.12f);
+            verifier.OnIdentityCapture(in jumpFrame);
+            verifier.ObserveNearEndQuality(new ResolvedNearEndQuality(1, 0, total, 0.95f, IsNearEndSpeech: true, IsEchoLike: false));
 
             var impostorQ = new SpeakerEvidenceQuery(
                 SpeakerVerificationPurpose.BargeInCommand,
@@ -495,15 +536,13 @@ public sealed class StreamingSpeakerEngineTests
     [Fact]
     public async Task SpeakerVerifier_StalledWorkerWithLiveAudioArriving_TriggersBoundedInferenceDeadline()
     {
-        // Regression guard: when worker stalls (EncodedWatermark stops advancing), incoming live audio
-        // must NOT infinitely reset SpeakerCandidateSession's bounded inference deadline.
         using var gate = new ManualResetEventSlim(false);
         using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4);
         service.SetCaptureEmbedding(OwnerEmb);
         service.OnProcessChunk = _ => gate.Wait(TimeSpan.FromSeconds(5));
 
         var fakeClock = new ManualTimeProvider();
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, false, "TestAec");
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, false, "TestAec");
         var options = new VoiceAssistantSpeakerOptions();
         var speakerTuning = new SpeakerTuning { InferenceTimeoutMs = 150 };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(
@@ -528,23 +567,23 @@ public sealed class StreamingSpeakerEngineTests
             var session = new SpeakerCandidateSession(verifier, fakeClock);
             float[] chunk = CreateSine(1600, 0.25f);
             var r1 = new CaptureRange(1, 1, 1, 0, 1600, 1);
-            var f1 = new SpeakerCaptureFrame(r1, SampleRate, 1, chunk, false, descriptor.FrontendFingerprint);
-            verifier.OnSpeakerCapture(in f1);
+            var f1 = new IdentityCaptureFrame(r1, SampleRate, 1, chunk, false, descriptor.FrontendFingerprint);
+            verifier.OnIdentityCapture(in f1);
 
-            long gen = session.UpsertAnchored(new SpeakerCandidateSession.Anchor(SpeakerVerificationPurpose.BargeInCommand, 1, 0, 1600));
-            Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation eval1));
+            long gen = session.UpsertAnchored(new SpeakerCandidateAnchor(SpeakerVerificationPurpose.BargeInCommand, 1, 0, 1600));
+            Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation eval1));
             Assert.Equal(SpeakerVerificationReason.WaitingForInference, eval1.Result.Reason);
 
             fakeClock.Advance(TimeSpan.FromMilliseconds(100));
             var r2 = new CaptureRange(1, 1, 1, 1600, 3200, 1);
-            var f2 = new SpeakerCaptureFrame(r2, SampleRate, 1, chunk, false, descriptor.FrontendFingerprint);
-            verifier.OnSpeakerCapture(in f2);
+            var f2 = new IdentityCaptureFrame(r2, SampleRate, 1, chunk, false, descriptor.FrontendFingerprint);
+            verifier.OnIdentityCapture(in f2);
             Assert.True(session.TryExtendRange(gen, 1, 3200, hasDiscontinuity: false, out _));
-            Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation eval2));
+            Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation eval2));
             Assert.Equal(SpeakerVerificationStatus.Pending, eval2.Result.Status);
 
             fakeClock.Advance(TimeSpan.FromMilliseconds(60));
-            Assert.True(session.TryEvaluate(gen, out SpeakerCandidateSession.Evaluation eval3));
+            Assert.True(session.TryEvaluate(gen, out SpeakerCandidateEvaluation eval3));
             Assert.Equal(SpeakerVerificationStatus.Unavailable, eval3.Result.Status);
             Assert.Equal(SpeakerVerificationReason.InferenceTimeout, eval3.Result.Reason);
         }
@@ -562,7 +601,7 @@ public sealed class StreamingSpeakerEngineTests
         service.SetCaptureEmbedding(OwnerEmb);
         service.SetLinearAecEmbedding(ImpostorEmb);
 
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
         var options = new VoiceAssistantSpeakerOptions { MinSpeechDuration = TimeSpan.FromMilliseconds(400) };
         SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(service, options, SampleRate, 1, new SpeakerPurposeSet(false, true, false));
         SpeakerProfileVariant variant = CreateVariant(descriptor);
@@ -572,7 +611,8 @@ public sealed class StreamingSpeakerEngineTests
             policy,
             [new EnrolledSpeakerRecord(new AssistantUserProfile("owner", "Owner"), variant)],
             descriptor,
-            NullLogger.Instance);
+            NullLogger.Instance,
+            TimeProvider.System);
         verifier.Start();
         try
         {
@@ -581,9 +621,9 @@ public sealed class StreamingSpeakerEngineTests
             const int total = 8000;
             float[] speech = CreateSine(total, 0.25f);
             var range = new CaptureRange(1, 1, 1, 0, total, 1);
-            var frame = new SpeakerCaptureFrame(range, SampleRate, 1, speech, false, descriptor.FrontendFingerprint, RenderRms: 0.12f);
-            verifier.OnSpeakerCapture(in frame);
-            verifier.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(1, 0, total, 0.95f, IsNearEndSpeech: true, IsEchoLike: false));
+            var frame = new IdentityCaptureFrame(range, SampleRate, 1, speech, false, descriptor.FrontendFingerprint, RenderRms: 0.12f);
+            verifier.OnIdentityCapture(in frame);
+            verifier.ObserveNearEndQuality(new ResolvedNearEndQuality(1, 0, total, 0.95f, IsNearEndSpeech: true, IsEchoLike: false));
 
             verifier.ObserveLinearAecAudio(1, 0, 1600, speech.AsSpan(0, 1600), isConverged: true);
             verifier.ObserveLinearAecAudio(1, 1600, half, speech.AsSpan(1600, half - 1600), isConverged: false);
@@ -607,26 +647,20 @@ public sealed class StreamingSpeakerEngineTests
     [Fact]
     public async Task SpeakerProfileStore_UnknownDigestAndChunkChange_FailsClosedOnDigestAndAllowsChunkTuning()
     {
-        // Regression guard for P1-5 / dsh P1-8: stripping or setting modelDigest="unknown" MUST fail closed
-        // when the active service has a known digest; changing ChunkSamples (80ms -> 120ms) remains valid.
         using var service = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4, chunkSamples: 1280, stepSamples: 320)
         {
             ModelDigest = "abcdef0123456789abcdef0123456789",
         };
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, false, "TestAec");
+        var clock = new ManualTimeProvider();
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(SampleRate, 1, SampleFormat.Float32, false, false, "TestAec");
         SpeakerProfileVariant variant = CreateVariant(descriptor);
-        var profile = new SpeakerProfile(
-            "owner",
-            DateTimeOffset.UtcNow,
-            SpeakerProfileStore.DescribeProvider(service),
-            [variant]);
+        var profile = new SpeakerProfile("owner", clock.GetUtcNow(), SpeakerProfileStore.DescribeProvider(service), [variant]);
 
         string path = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-profile-sec-{Guid.NewGuid():N}.json");
         try
         {
-            await SpeakerProfileStore.SaveAsync(service, path, profile);
+            await SpeakerProfileStore.SaveAsync(service, path, profile, clock);
 
-            // 1. Service with different ChunkSamples (1920 = 120ms) but same StepSamples (320) & digest loads cleanly.
             using var service120 = new FakeSpeakerService(sampleRate: SampleRate, embeddingSize: 4, chunkSamples: 1920, stepSamples: 320)
             {
                 ModelDigest = service.ModelDigest,
@@ -634,7 +668,6 @@ public sealed class StreamingSpeakerEngineTests
             SpeakerProfile loaded = SpeakerProfileStore.Load(service120, path, expectedSpeakerId: "owner");
             Assert.Equal("owner", loaded.SpeakerId);
 
-            // 2. Tampering modelDigest to "unknown" MUST throw InvalidDataException.
             string tamperedJson = File.ReadAllText(path).Replace(service.ModelDigest!, "unknown", StringComparison.Ordinal);
             File.WriteAllText(path, tamperedJson);
             Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, path));
@@ -644,21 +677,6 @@ public sealed class StreamingSpeakerEngineTests
             try { File.Delete(path); }
             catch { }
         }
-    }
-
-    [Fact]
-    public void Build_BargeInWithoutSpeakerVerification_AutomaticallyDisablesSpeakerConditionedDtd()
-    {
-        VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
-            .UseAudio(new FakeAudioDuplexService())
-            .UseVad(new FakeVadService())
-            .UseAsr(new FakeAsrService())
-            .UseConversation(new FakeConversationSession())
-            .UseTts(new FakeTtsService())
-            .AddBargeIn(new FakeDelayEstimatorFactory());
-
-        using VoiceAssistant assistant = builder.Build();
-        Assert.NotNull(assistant);
     }
 
     [Fact]
@@ -674,12 +692,13 @@ public sealed class StreamingSpeakerEngineTests
             ThreadCount = 2,
         }));
 
-        // 1. Fail-fast validation must NOT mutate caller state or accept aliased state0 == state1.
         using (IStreamingSpeakerState s = service.CreateState())
         {
             float[] shortChunk = CreateSine(1280, 0.2f);
-            Assert.Throws<ArgumentException>(() =>
-                service.ProcessChunk(shortChunk, s, new StreamingSpeakerChunkOutput(Span<float>.Empty, Span<float>.Empty, Span<float>.Empty, Span<float>.Empty)));
+            Assert.Throws<ArgumentException>(() => service.ProcessChunk(
+                shortChunk,
+                s,
+                new StreamingSpeakerChunkOutput(Span<float>.Empty, Span<float>.Empty, Span<float>.Empty, Span<float>.Empty)));
             Assert.Equal(0, s.BufferedSampleCount);
             Assert.Throws<ArgumentException>(() => service.ProcessDualChunk(
                 shortChunk,
@@ -701,7 +720,6 @@ public sealed class StreamingSpeakerEngineTests
             Assert.Throws<ArgumentException>(() => service.ExtractUtteranceEmbedding(shortChunk, deviceResidualPrior: new float[10]));
         }
 
-        // 2. 30s deterministic multi-harmonic audio: offline vs 80ms causal streaming + SpeakerIntervalPooler.
         const int totalSamples = SampleRate * 30;
         var pcm = new float[totalSamples];
         for (int i = 0; i < totalSamples; i++)
@@ -741,7 +759,6 @@ public sealed class StreamingSpeakerEngineTests
         float cos30s = service.CompareEmbeddings(offlineEmb, streamedEmb);
         Assert.True(cos30s > 0.99999f, $"Expected 30s streaming/offline cosine > 0.99999, got {cos30s:F7}");
 
-        // 3. batch=2 dual-stream parity vs independent single-stream extraction with separate output spans.
         const int dualLen = SampleRate * 2;
         var pcmB = new float[dualLen];
         for (int i = 0; i < dualLen; i++)
@@ -813,10 +830,7 @@ public sealed class StreamingSpeakerEngineTests
             RecentSpeakerPriorSamples: 480000,
             AllowStrongUpstreamOneVote: true);
 
-    private static SpeakerDecisionPolicy.ScoringPolicy CreateScoringPolicy()
-        => SpeakerDecisionPolicy.ScoringPolicy.CreateDefault();
-
-    private static SpeakerProfileVariant CreateVariant(SpeakerCaptureDescriptor descriptor)
+    private static SpeakerProfileVariant CreateVariant(IdentityCaptureDescriptor descriptor)
     {
         var bank = new SpeakerPrototypeBank(OwnerEmb, [new SpeakerPrototype("p1", OwnerP1, 0.98f), new SpeakerPrototype("p2", OwnerP2, 0.98f)]);
         var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>
@@ -861,6 +875,7 @@ public sealed class StreamingSpeakerEngineTests
             BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(pos, 4), BitConverter.SingleToInt32Bits(v));
             pos += 4;
         }
+
         File.WriteAllBytes(path, bytes);
     }
 
@@ -874,16 +889,8 @@ public sealed class StreamingSpeakerEngineTests
                 return candidate;
             dir = dir.Parent;
         }
-        return null;
-    }
 
-    private sealed class ManualTimeProvider : TimeProvider
-    {
-        private long _ticks = Stopwatch.Frequency;
-        public override long TimestampFrequency => Stopwatch.Frequency;
-        public override long GetTimestamp() => Volatile.Read(ref _ticks);
-        public void Advance(TimeSpan delta)
-            => Interlocked.Add(ref _ticks, (long)(delta.TotalSeconds * Stopwatch.Frequency));
+        return null;
     }
 
     private sealed class HeadProjectorTestEncoder(StreamingSpeakerHeadProjector head, float uniformFloor) : IStreamingSpeakerService
@@ -905,11 +912,13 @@ public sealed class StreamingSpeakerEngineTests
         public IReadOnlyCollection<string> EnrolledSpeakers => Array.Empty<string>();
         public event EventHandler<SpeakerEventArgs>? SpeakerVerified;
         public IStreamingSpeakerState CreateState() => throw new NotSupportedException();
+
         public int ProcessChunk(
             ReadOnlySpan<float> pcmSamples,
             IStreamingSpeakerState state,
             StreamingSpeakerChunkOutput output,
             ReadOnlySpan<float> deviceResidualPrior = default) => throw new NotSupportedException();
+
         public int ProcessDualChunk(
             ReadOnlySpan<float> pcmStream0,
             IStreamingSpeakerState state0,
@@ -918,17 +927,23 @@ public sealed class StreamingSpeakerEngineTests
             StreamingSpeakerChunkOutput output0,
             StreamingSpeakerChunkOutput output1,
             ReadOnlySpan<float> deviceResidualPrior = default) => throw new NotSupportedException();
+
         public bool ProjectPooledStats(ReadOnlySpan<double> mean, ReadOnlySpan<double> std, Span<float> dstEmbedding)
             => head.ProjectPooledStats(mean, std, dstEmbedding);
+
         public float[] ExtractUtteranceEmbedding(
             ReadOnlySpan<float> pcmSamples,
             ReadOnlySpan<float> activeStepMask = default,
             ReadOnlySpan<float> deviceResidualPrior = default) => throw new NotSupportedException();
+
         public bool TryAccumulateDeviceResidual(ReadOnlySpan<float> pcmSamples, float minFrameRms, Span<double> dstResidualSum, out int frameCount)
             => throw new NotSupportedException();
+
         public float[] ExtractEmbedding(ReadOnlySpan<float> samples) => throw new NotSupportedException();
+
         public float CompareEmbeddings(ReadOnlySpan<float> embedding1, ReadOnlySpan<float> embedding2)
             => SpeakerEmbeddingMath.CosineSimilarity(embedding1, embedding2);
+
         public float Verify(ReadOnlySpan<float> samples1, ReadOnlySpan<float> samples2) => throw new NotSupportedException();
         public void Enroll(string speakerName, ReadOnlySpan<float> samples) { }
         public bool Unenroll(string speakerName) => false;

@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
-using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
-using VoiceBox.Assistant.Modules.AudioFrontend.Models;
+using VoiceBox.Assistant.Capabilities.AudioFrontend.Adapters;
+using VoiceBox.Assistant.CoreDomain.Audio;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Models.Buffering;
 using VoiceBox.Core.Services.AudioService.Models;
@@ -20,7 +20,7 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
     private readonly int _speakerSampleRate;
     private readonly SpeakerEnrollmentOptions _options;
     private readonly ISpeakerEnrollmentStimulusPlayer? _stimulus;
-    private readonly SpeakerCaptureFrameFactory _frames;
+    private readonly IdentityCaptureFrameFactory _frames;
     private readonly SpeakerEnrollmentSegmentCollector _collector;
     private readonly SpeakerEnrollmentQualityEvaluator _quality;
     private readonly ILogger _logger;
@@ -38,7 +38,7 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
         int speakerSampleRate,
         SpeakerEnrollmentOptions options,
         ISpeakerEnrollmentStimulusPlayer? stimulus,
-        SpeakerCaptureFrameFactory frames,
+        IdentityCaptureFrameFactory frames,
         SpeakerEnrollmentQualityEvaluator quality,
         ILogger logger)
     {
@@ -201,7 +201,7 @@ internal sealed class SpeakerEnrollmentCaptureSession : IAsyncDisposable
 
     private void OnDuplexFrame(in DuplexAudioFrame frame)
     {
-        if (!_collector.IsActive || !_frames.TryCreate(in frame, out SpeakerCaptureFrame identity))
+        if (!_collector.IsActive || !_frames.TryCreate(in frame, out IdentityCaptureFrame identity))
             return;
 
         bool renderActive = identity.RenderRms >= _options.RenderActiveRms;

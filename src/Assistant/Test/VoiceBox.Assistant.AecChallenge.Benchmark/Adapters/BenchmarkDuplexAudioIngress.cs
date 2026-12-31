@@ -1,3 +1,4 @@
+using VoiceBox.Assistant.Runtime.Diagnostics;
 using VoiceBox.Core.Services.AecService;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Models.Buffering;
@@ -10,7 +11,7 @@ namespace VoiceBox.Assistant.AecChallenge.Benchmark.Adapters
     /// and render frames, runs the configured production capture processor, then publishes the
     /// same frame contracts consumed by <see cref="VoiceBox.Assistant.VoiceAssistant"/>.
     /// </summary>
-    internal sealed class BenchmarkDuplexAudioIngress : IAudioDuplexService
+    internal sealed class BenchmarkDuplexAudioIngress : IAudioDuplexService, ICapturePositionProvider
     {
         private readonly IAcousticEchoCancellationService _aecService;
         private readonly TimeProvider _timeProvider;

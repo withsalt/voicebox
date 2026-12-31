@@ -7,9 +7,7 @@ using VoiceBox.Assistant.Speaker.Benchmark.Models;
 using VoiceBox.Core;
 using VoiceBox.Core.Services.AudioService.Models;
 using VoiceBox.Core.Services.SpeakerService;
-using VoiceBox.Speaker.CampPlus;
 using VoiceBox.Speaker.Streaming;
-using VoiceBox.Speaker.WeSpeaker;
 
 namespace VoiceBox.Assistant.Speaker.Benchmark.Evaluation;
 
@@ -38,7 +36,7 @@ internal static class SpeakerBenchmarkEvaluator
 
         using AudioServiceManager serviceManager = BuildSpeakerServiceManager(options);
         using var trialContext = new BenchmarkTrialContext();
-        ISpeakerService speaker = serviceManager.GetSpeakerService();
+        IStreamingSpeakerService speaker = ResolveStreamingSpeakerService(serviceManager);
         string tempProfileDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-bench-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempProfileDir);
 
@@ -80,7 +78,7 @@ internal static class SpeakerBenchmarkEvaluator
 
         using AudioServiceManager serviceManager = BuildSpeakerServiceManager(options);
         using var trialContext = new BenchmarkTrialContext();
-        ISpeakerService speaker = serviceManager.GetSpeakerService();
+        IStreamingSpeakerService speaker = ResolveStreamingSpeakerService(serviceManager);
         string tempProfileDir = Path.Combine(Path.GetTempPath(), $"vbx-spk-sweep-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempProfileDir);
 
@@ -178,6 +176,13 @@ internal static class SpeakerBenchmarkEvaluator
         return (AudioServiceManager)manager.Build();
     }
 
+    public static IStreamingSpeakerService ResolveStreamingSpeakerService(AudioServiceManager serviceManager)
+    {
+        ISpeakerService service = serviceManager.GetSpeakerService();
+        return service as IStreamingSpeakerService
+            ?? throw new NotSupportedException($"Speaker benchmark requires IStreamingSpeakerService, got '{service.GetType().Name}'.");
+    }
+
     private static async Task<(string DatasetRoot, string ManifestSha, SpeakerDatasetManifest Manifest, List<SpeakerTrialCase> SelectedTrials, Dictionary<string, SpeakerOwnerEntry> OwnerMap)> LoadAndValidateManifestAsync(
         SpeakerBenchmarkOptions options,
         CancellationToken cancellationToken)
@@ -256,7 +261,7 @@ internal static class SpeakerBenchmarkEvaluator
     }
 
     private static async Task<(Dictionary<string, SpeakerEnrollmentOutcome> Outcomes, SpeakerEnrollmentAudit Audit)> EnrollAllOwnersAsync(
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         string datasetRoot,
         List<SpeakerOwnerEntry> owners,
         string tempProfileDir,
@@ -306,7 +311,7 @@ internal static class SpeakerBenchmarkEvaluator
     }
 
     private static async Task<(List<SpeakerTrialResult> Results, SpeakerAuthMetadata Metadata)> ExecuteTrialsAsync(
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         SpeakerBenchmarkOptions options,
         string datasetRoot,
         List<SpeakerTrialCase> selectedTrials,
@@ -379,8 +384,8 @@ internal static class SpeakerBenchmarkEvaluator
         SpeakerAuthMetadata finalMetadata = capturedMetadata is not null
             ? capturedMetadata with { SpeakerConditionedDtdEnabled = anySpeakerCondActive, RealKwsEnabled = anyRealKws }
             : new SpeakerAuthMetadata(
-                AlgorithmFamily: SpeakerAuthMetadataInspector.IsAsNormBranch ? "as-norm" : "legacy-cosine",
-                ScoreScale: SpeakerAuthMetadataInspector.IsAsNormBranch ? "z-score" : "cosine",
+                AlgorithmFamily: "as-norm",
+                ScoreScale: "z-score",
                 SpeakerProvider: options.SpeakerProvider.ToLowerInvariant(),
                 ModelId: speaker.ModelId ?? speaker.GetType().Name,
                 ModelDigest: speaker.ModelDigest ?? "unknown",
@@ -413,7 +418,7 @@ internal static class SpeakerBenchmarkEvaluator
         (string branch, string commit, bool dirty) = SpeakerAuthMetadataInspector.GetGitInfo(Environment.CurrentDirectory);
         string runLabel = !string.IsNullOrWhiteSpace(options.RunLabel)
             ? options.RunLabel
-            : $"{branch}_{options.SpeakerProvider}_{options.EvalLevel.ToString().ToLowerInvariant()}_{(SpeakerAuthMetadataInspector.IsAsNormBranch ? "asnorm" : "legacy")}";
+            : $"{branch}_{options.SpeakerProvider}_{options.EvalLevel.ToString().ToLowerInvariant()}_asnorm";
 
         SpeakerSliceMetrics overall = SpeakerMetricsCalculator.Compute("Overall", results);
         SpeakerSliceMetrics overallHumanImpostor = SpeakerMetricsCalculator.Compute(

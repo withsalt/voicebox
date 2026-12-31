@@ -2,40 +2,43 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Users;
-using VoiceBox.Assistant.Modules.AudioFrontend.Models;
-using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.Speaker.Policies;
-using VoiceBox.Assistant.Modules.Speaker.Profiles;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
+using VoiceBox.Assistant.Capabilities.Speaker.Policies;
+using VoiceBox.Assistant.Capabilities.Speaker.Profiles;
+using VoiceBox.Assistant.CoreDomain.Audio;
 using VoiceBox.Core.Services.SpeakerService;
 
 namespace VoiceBox.Assistant.SpeakerEnrollment;
 
 /// <summary>
 /// Builds prototype banks (MAD + LOOCV outlier removal, farthest-point prototype selection),
-/// scores independent confirmation segments via <see cref="SpeakerDecisionPolicy.ConfirmSpeechRuns"/>,
+/// scores independent confirmation segments via <see cref="SpeakerOfflineEvaluator.ConfirmSpeechRuns"/>,
 /// validates existing profiles, and atomically merges &amp; persists owner speaker profiles.
 /// </summary>
 internal sealed class SpeakerProfileBuilder
 {
     private const float DuplicateDirectionDistanceTolerance = 1e-6f;
 
-    private readonly ISpeakerService _speaker;
+    private readonly IStreamingSpeakerService _speaker;
     private readonly SpeakerEnrollmentOptions _options;
-    private readonly SpeakerCaptureDescriptor? _descriptor;
+    private readonly IdentityCaptureDescriptor? _descriptor;
     private readonly VoiceAssistantSpeakerOptions? _speakerOptions;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
 
     public SpeakerProfileBuilder(
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         SpeakerEnrollmentOptions options,
-        SpeakerCaptureDescriptor? descriptor = null,
+        IdentityCaptureDescriptor? descriptor = null,
         VoiceAssistantSpeakerOptions? speakerOptions = null,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        TimeProvider? timeProvider = null)
     {
         _speaker = speaker ?? throw new ArgumentNullException(nameof(speaker));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _descriptor = descriptor;
         _speakerOptions = speakerOptions;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger.Instance;
     }
 
@@ -177,7 +180,7 @@ internal sealed class SpeakerProfileBuilder
     public bool HasUsableProfile(string registryDirectory, string userId, bool requireDoubleTalkBank)
     {
         if (_descriptor is null)
-            throw new InvalidOperationException("SpeakerCaptureDescriptor is required to check profile usability.");
+            throw new InvalidOperationException("IdentityCaptureDescriptor is required to check profile usability.");
         try
         {
             IReadOnlyList<AssistantUserProfile> users = SpeakerRegistryStore.LoadUsers(registryDirectory);
@@ -201,7 +204,7 @@ internal sealed class SpeakerProfileBuilder
     public bool HasAnyUsableProfile(string registryDirectory, bool requireDoubleTalkBank)
     {
         if (_descriptor is null)
-            throw new InvalidOperationException("SpeakerCaptureDescriptor is required to check profile usability.");
+            throw new InvalidOperationException("IdentityCaptureDescriptor is required to check profile usability.");
         try
         {
             IReadOnlyList<AssistantUserProfile> users = SpeakerRegistryStore.LoadUsers(registryDirectory);
@@ -221,7 +224,7 @@ internal sealed class SpeakerProfileBuilder
     public IReadOnlyList<AssistantUserProfile> ListRegisteredUsers(string registryDirectory) => SpeakerRegistryStore.LoadUsers(registryDirectory);
 
     public Task<bool> RemoveUserAsync(string registryDirectory, string userId, CancellationToken ct)
-        => SpeakerRegistryStore.RemoveUserAsync(registryDirectory, userId, ct);
+        => SpeakerRegistryStore.RemoveUserAsync(registryDirectory, userId, _timeProvider, ct);
 
     public IReadOnlyList<SpeakerCollisionWarning> CheckCrossUserCollisions(
         string registryDirectory,
@@ -247,7 +250,7 @@ internal sealed class SpeakerProfileBuilder
             float crossZ = float.NegativeInfinity;
             if (peer.Variant.TryGetBank(SpeakerPurposeBank.CleanNearEnd, out SpeakerPrototypeBank? peerClean) && peerClean.IsUsable)
             {
-                float cleanCrossZ = SpeakerDecisionPolicy.ComputeCrossSpeakerSimilarityZ(_speaker, cleanBank, peerClean, _speakerOptions);
+                float cleanCrossZ = SpeakerOfflineEvaluator.ComputeCrossSpeakerSimilarityZ(_speaker, cleanBank, peerClean, _speakerOptions);
                 if (float.IsFinite(cleanCrossZ))
                     crossZ = Math.Max(crossZ, cleanCrossZ);
             }
@@ -256,7 +259,7 @@ internal sealed class SpeakerProfileBuilder
                 && peer.Variant.TryGetBank(SpeakerPurposeBank.DoubleTalkNearEnd, out SpeakerPrototypeBank? peerDt)
                 && peerDt.IsUsable)
             {
-                float dtCrossZ = SpeakerDecisionPolicy.ComputeCrossSpeakerSimilarityZ(_speaker, doubleTalkBank, peerDt, _speakerOptions);
+                float dtCrossZ = SpeakerOfflineEvaluator.ComputeCrossSpeakerSimilarityZ(_speaker, doubleTalkBank, peerDt, _speakerOptions);
                 if (float.IsFinite(dtCrossZ))
                     crossZ = Math.Max(crossZ, dtCrossZ);
             }
@@ -295,7 +298,8 @@ internal sealed class SpeakerProfileBuilder
         ISpeakerEnrollmentPacer? pacer,
         CancellationToken ct)
     {
-        VoiceAssistantSpeakerOptions speakerOptions = _speakerOptions ?? throw new InvalidOperationException("VoiceAssistantSpeakerOptions is required for confirmation.");
+        VoiceAssistantSpeakerOptions speakerOptions = _speakerOptions
+            ?? throw new InvalidOperationException("VoiceAssistantSpeakerOptions is required for confirmation.");
         SpeakerEnrollmentCaptureSession.SegmentEvaluation evaluation = default;
         for (int attempt = 1; attempt <= _options.MaxAttemptsPerSegment; attempt++)
         {
@@ -308,7 +312,7 @@ internal sealed class SpeakerProfileBuilder
             throw new SpeakerEnrollmentException(SpeakerEnrollmentReasonCode.TooManyRetries, $"{condition} 确认段未通过质量门（{evaluation.Reason}）。", stage, 0);
 
         bool isDoubleTalk = condition == SpeakerEnrollmentCondition.DoubleTalk;
-        SpeakerDecisionPolicy.ConfirmationEvaluation outcome = SpeakerDecisionPolicy.ConfirmSpeechRuns(
+        SpeakerDecisionPolicy.ConfirmationEvaluation outcome = SpeakerOfflineEvaluator.ConfirmSpeechRuns(
             _speaker, bank, evaluation.Embedding!.SpeechRuns, speakerOptions, isDoubleTalk);
 
         _logger.LogInformation(
@@ -341,8 +345,9 @@ internal sealed class SpeakerProfileBuilder
         BankBuildResult? wakeupPhraseBank = null)
     {
         ArgumentNullException.ThrowIfNull(user);
-        SpeakerCaptureDescriptor descriptor = _descriptor ?? throw new InvalidOperationException("SpeakerCaptureDescriptor is required to save profile.");
-        VoiceAssistantSpeakerOptions speakerOptions = _speakerOptions ?? throw new InvalidOperationException("VoiceAssistantSpeakerOptions is required to save profile.");
+        IdentityCaptureDescriptor descriptor = _descriptor ?? throw new InvalidOperationException("IdentityCaptureDescriptor is required to save profile.");
+        VoiceAssistantSpeakerOptions speakerOptions = _speakerOptions
+            ?? throw new InvalidOperationException("VoiceAssistantSpeakerOptions is required to save profile.");
 
         var banks = new Dictionary<SpeakerPurposeBank, SpeakerPrototypeBank>
         {
@@ -363,12 +368,13 @@ internal sealed class SpeakerProfileBuilder
         int retainedTotal = cleanBank.Retained.Count + (wakeupPhraseBank?.Retained.Count ?? 0) + (doubleTalkBank?.Retained.Count ?? 0);
         int discardedTotal = cleanBank.Discarded.Count + (wakeupPhraseBank?.Discarded.Count ?? 0) + (doubleTalkBank?.Discarded.Count ?? 0);
 
+        DateTimeOffset now = _timeProvider.GetUtcNow();
         float[] isolatedConditioning = ComputeIsolatedConditioningEmbedding(cleanBank);
         var variant = new SpeakerProfileVariant(
             Guid.NewGuid().ToString("N"),
             descriptor.FrontendFingerprint,
             descriptor.TapId,
-            DateTimeOffset.UtcNow,
+            now,
             banks,
             new SpeakerProfileQuality(
                 retainedTotal,
@@ -391,9 +397,16 @@ internal sealed class SpeakerProfileBuilder
         SpeakerProfileProvider currentProvider = SpeakerProfileStore.DescribeProvider(_speaker);
         SpeakerProfile? existing = TryLoadCompatibleProfile(profilePath, user.UserId, out bool existingCorrupt);
         SpeakerProfile profile = existing is not null
-            ? existing.WithVariant(variant, currentProvider)
-            : new SpeakerProfile(user.UserId, DateTimeOffset.UtcNow, currentProvider, [variant]);
-        await SpeakerRegistryStore.UpsertUserAsync(registryDirectory, _speaker, user, profile, ct, forceCorruptBackup: existingCorrupt).ConfigureAwait(false);
+            ? existing.WithVariant(variant, now, currentProvider)
+            : new SpeakerProfile(user.UserId, now, currentProvider, [variant]);
+        await SpeakerRegistryStore.UpsertUserAsync(
+            registryDirectory,
+            _speaker,
+            user,
+            profile,
+            _timeProvider,
+            ct,
+            forceCorruptBackup: existingCorrupt).ConfigureAwait(false);
 
         _logger.LogInformation(
             "User speaker profile saved: userId={UserId}, path={Path}, fingerprint={Fingerprint}, clean={Clean}, doubleTalk={DoubleTalk}, " +

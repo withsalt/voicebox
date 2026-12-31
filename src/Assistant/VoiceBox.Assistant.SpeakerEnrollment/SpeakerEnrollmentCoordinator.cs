@@ -2,10 +2,10 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Users;
-using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
-using VoiceBox.Assistant.Modules.AudioFrontend.Models;
-using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.Speaker.Policies;
+using VoiceBox.Assistant.Capabilities.AudioFrontend.Adapters;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
+using VoiceBox.Assistant.Capabilities.Speaker.Policies;
+using VoiceBox.Assistant.CoreDomain.Audio;
 using VoiceBox.Core.Services.AcousticProcessing;
 using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.SpeakerService;
@@ -24,13 +24,13 @@ public sealed class SpeakerEnrollmentCoordinator
 {
     private readonly IAudioDuplexService _audio;
     private readonly IVoiceActivityDetectionService _vad;
-    private readonly ISpeakerService _speaker;
+    private readonly IStreamingSpeakerService _speaker;
     private readonly VoiceAssistantSpeakerOptions _speakerOptions;
     private readonly SpeakerEnrollmentOptions _options;
     private readonly ISpeakerEnrollmentStimulusPlayer? _stimulus;
     private readonly ILogger _logger;
-    private readonly SpeakerCaptureDescriptor _descriptor;
-    private readonly SpeakerCaptureFrameFactory _frames;
+    private readonly IdentityCaptureDescriptor _descriptor;
+    private readonly IdentityCaptureFrameFactory _frames;
     private readonly SpeakerEnrollmentQualityEvaluator _quality;
     private readonly SpeakerProfileBuilder _builder;
     private int _running;
@@ -41,12 +41,13 @@ public sealed class SpeakerEnrollmentCoordinator
     public SpeakerEnrollmentCoordinator(
         IAudioDuplexService audio,
         IVoiceActivityDetectionService vad,
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         VoiceAssistantSpeakerOptions speakerOptions,
         SpeakerEnrollmentOptions? enrollmentOptions = null,
         ISpeakerEnrollmentStimulusPlayer? stimulusPlayer = null,
         IAcousticProcessingMetricsSource? acousticDiagnostics = null,
-        ILogger<SpeakerEnrollmentCoordinator>? logger = null)
+        ILogger<SpeakerEnrollmentCoordinator>? logger = null,
+        TimeProvider? timeProvider = null)
     {
         _audio = audio ?? throw new ArgumentNullException(nameof(audio));
         _vad = vad ?? throw new ArgumentNullException(nameof(vad));
@@ -57,13 +58,13 @@ public sealed class SpeakerEnrollmentCoordinator
         _logger = logger ?? NullLogger<SpeakerEnrollmentCoordinator>.Instance;
         _ = _speakerOptions.ResolveRegistryDirectory();
         _options.Validate(nameof(enrollmentOptions));
-        _descriptor = SpeakerCaptureDescriptor.FromDuplexService(_audio, acousticDiagnostics);
+        _descriptor = IdentityCaptureDescriptorFactory.FromDuplexService(_audio, acousticDiagnostics);
         ValidateAudioFormat();
-        _frames = new SpeakerCaptureFrameFactory(_descriptor);
+        _frames = new IdentityCaptureFrameFactory(_descriptor);
         _quality = new SpeakerEnrollmentQualityEvaluator(_speaker, _options);
         SpeakerDecisionPolicy.ValidateThresholds(_speakerOptions.Thresholds, explicitHighConfidenceThreshold: null, nameof(speakerOptions));
         SpeakerDecisionPolicy.ValidateCohort(_speaker, _speakerOptions);
-        _builder = new SpeakerProfileBuilder(_speaker, _options, _descriptor, _speakerOptions, _logger);
+        _builder = new SpeakerProfileBuilder(_speaker, _options, _descriptor, _speakerOptions, _logger, timeProvider ?? TimeProvider.System);
     }
 
     public event EventHandler<SpeakerEnrollmentProgressEventArgs>? ProgressChanged;
@@ -373,7 +374,17 @@ public sealed class SpeakerEnrollmentCoordinator
 
             int supplementTarget = Math.Max(minRetained, Math.Min(targetCount, segments.Count + Math.Max(1, toDrop.Count)));
             Persist(session, enrollStage, segments.Count);
-            await CollectSegmentsAsync(captureSession, enrollStage, condition, supplementTarget, requiredSamples, segments, segments.Count, session, pacer, ct).ConfigureAwait(false);
+            await CollectSegmentsAsync(
+                captureSession,
+                enrollStage,
+                condition,
+                supplementTarget,
+                requiredSamples,
+                segments,
+                segments.Count,
+                session,
+                pacer,
+                ct).ConfigureAwait(false);
             RaiseProgress(new SpeakerEnrollmentProgressEventArgs { Stage = SpeakerEnrollmentStage.BuildingProfile });
         }
 
@@ -386,11 +397,17 @@ public sealed class SpeakerEnrollmentCoordinator
         float[]? cleanAnchorCentroid)
     {
         if (built is not null && built.Discarded.Count > 0)
-            return built.Discarded.Count == segments.Count && segments.Count > 1 ? [FindWeakestSegment(segments, cleanAnchorCentroid)] : built.Discarded;
+        {
+            return built.Discarded.Count == segments.Count && segments.Count > 1
+                ? [FindWeakestSegment(segments, cleanAnchorCentroid)]
+                : built.Discarded;
+        }
         return segments.Count > 0 ? [FindWeakestSegment(segments, cleanAnchorCentroid)] : [];
     }
 
-    private SpeakerProfileBuilder.SegmentEmbedding FindWeakestSegment(IReadOnlyList<SpeakerProfileBuilder.SegmentEmbedding> segments, float[]? cleanAnchorCentroid)
+    private SpeakerProfileBuilder.SegmentEmbedding FindWeakestSegment(
+        IReadOnlyList<SpeakerProfileBuilder.SegmentEmbedding> segments,
+        float[]? cleanAnchorCentroid)
     {
         SpeakerProfileBuilder.SegmentEmbedding weakest = segments[0];
         double worstScore = double.PositiveInfinity;

@@ -1,11 +1,12 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Users;
-using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
-using VoiceBox.Assistant.Modules.AudioFrontend.Models;
-using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.Speaker.Policies;
-using VoiceBox.Assistant.Modules.Speaker.Profiles;
+using VoiceBox.Assistant.Capabilities.AudioFrontend.Adapters;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
+using VoiceBox.Assistant.Capabilities.Speaker.Policies;
+using VoiceBox.Assistant.Capabilities.Speaker.Profiles;
+using VoiceBox.Assistant.CoreDomain.Audio;
 using VoiceBox.Assistant.SpeakerEnrollment;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Models.Buffering;
@@ -53,7 +54,7 @@ public sealed class SpeakerEnrollmentTests
     public async Task SpeakerProfileStore_SaveLoadRoundTrip_AndRequireVariantFailsClosed()
     {
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, true, "TestAec");
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, true, "TestAec");
         var cleanBank = new SpeakerPrototypeBank(
             FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]),
             [
@@ -80,7 +81,7 @@ public sealed class SpeakerEnrollmentTests
         string profilePath = Path.Combine(tempDir, "owner-profile.json");
         try
         {
-            await SpeakerProfileStore.SaveAsync(service, profilePath, profile);
+            await SpeakerProfileStore.SaveAsync(service, profilePath, profile, TimeProvider.System);
             SpeakerProfile loaded = SpeakerProfileStore.Load(service, profilePath, expectedSpeakerId: "owner");
 
             SpeakerProfileVariant matched = SpeakerProfileStore.RequireVariant(loaded, descriptor, [SpeakerPurposeBank.CleanNearEnd], profilePath);
@@ -91,7 +92,7 @@ public sealed class SpeakerEnrollmentTests
                 SpeakerProfileStore.RequireVariant(loaded, descriptor, [SpeakerPurposeBank.DoubleTalkNearEnd], profilePath));
 
             // Different frontend fingerprint fails closed.
-            SpeakerCaptureDescriptor wrongDescriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, true, true, "OtherAec");
+            IdentityCaptureDescriptor wrongDescriptor = IdentityCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, true, true, "OtherAec");
             Assert.Throws<InvalidOperationException>(() =>
                 SpeakerProfileStore.RequireVariant(loaded, wrongDescriptor, [SpeakerPurposeBank.CleanNearEnd], profilePath));
         }
@@ -106,9 +107,14 @@ public sealed class SpeakerEnrollmentTests
     public async Task SpeakerProfileStore_Decode_ThrowsInvalidDataException_OnJsonNullEntries_AndHasUsableProfileFailsClosed()
     {
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         var options = new SpeakerEnrollmentOptions();
-        var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Thresholds = new(0.65f) }, NullLogger.Instance);
+        var builder = new SpeakerProfileBuilder(
+            service,
+            options,
+            descriptor,
+            new VoiceAssistantSpeakerOptions { Thresholds = new(0.65f) },
+            NullLogger.Instance);
 
         string tempDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-spk-null-{Guid.NewGuid():N}");
         string nullVariantDir = Path.Combine(tempDir, "null-variant");
@@ -119,14 +125,20 @@ public sealed class SpeakerEnrollmentTests
         Directory.CreateDirectory(Path.GetDirectoryName(nullBankPath)!);
         try
         {
-            const string registryJson = "{\"formatVersion\":1,\"schema\":\"speaker-registry-v1\",\"users\":[{\"userId\":\"owner\",\"displayName\":\"Owner\",\"enabled\":true}]}";
+            const string registryJson = "{\"formatVersion\":1,\"schema\":\"speaker-registry-v1\","
+                + "\"users\":[{\"userId\":\"owner\",\"displayName\":\"Owner\",\"enabled\":true}]}";
             await File.WriteAllTextAsync(SpeakerRegistryStore.ResolveRegistryFilePath(nullVariantDir), registryJson);
             await File.WriteAllTextAsync(SpeakerRegistryStore.ResolveRegistryFilePath(nullBankDir), registryJson);
 
-            string providerJson =
-                $"{{\"serviceId\":\"FakeSpeakerService\",\"serviceType\":\"{service.GetType().FullName}\",\"sampleRate\":16000,\"embeddingSize\":4,\"chunkSamples\":1280,\"stepSamples\":320}}";
-            await File.WriteAllTextAsync(nullVariantPath, $"{{\"formatVersion\":9,\"schema\":\"speaker-profile-v4\",\"speakerId\":\"owner\",\"provider\":{providerJson},\"variants\":[null]}}");
-            await File.WriteAllTextAsync(nullBankPath, $"{{\"formatVersion\":9,\"schema\":\"speaker-profile-v4\",\"speakerId\":\"owner\",\"provider\":{providerJson},\"variants\":[{{\"variantId\":\"v1\",\"frontendFingerprint\":\"fp\",\"tapId\":\"t\",\"banks\":{{\"cleanNearEnd\":null}}}}]}}");
+            string providerJson = $"{{\"serviceId\":\"FakeSpeakerService\",\"serviceType\":\"{service.GetType().FullName}\","
+                + "\"sampleRate\":16000,\"embeddingSize\":4,\"chunkSamples\":1280,\"stepSamples\":320}";
+            string nullVariantDoc = $"{{\"formatVersion\":9,\"schema\":\"speaker-profile-v4\",\"speakerId\":\"owner\","
+                + $"\"provider\":{providerJson},\"variants\":[null]}}";
+            string nullBankDoc = $"{{\"formatVersion\":9,\"schema\":\"speaker-profile-v4\",\"speakerId\":\"owner\","
+                + $"\"provider\":{providerJson},"
+                + "\"variants\":[{\"variantId\":\"v1\",\"frontendFingerprint\":\"fp\",\"tapId\":\"t\",\"banks\":{\"cleanNearEnd\":null}}]}";
+            await File.WriteAllTextAsync(nullVariantPath, nullVariantDoc);
+            await File.WriteAllTextAsync(nullBankPath, nullBankDoc);
 
             Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, nullVariantPath, expectedSpeakerId: "owner"));
             Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, nullBankPath, expectedSpeakerId: "owner"));
@@ -144,9 +156,14 @@ public sealed class SpeakerEnrollmentTests
     public async Task SpeakerProfileStore_Decode_ThrowsInvalidDataException_OnOverflowingOrNonPositiveEmbeddingSize()
     {
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4);
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, false, null);
         var options = new SpeakerEnrollmentOptions();
-        var builder = new SpeakerProfileBuilder(service, options, descriptor, new VoiceAssistantSpeakerOptions { Thresholds = new(0.65f) }, NullLogger.Instance);
+        var builder = new SpeakerProfileBuilder(
+            service,
+            options,
+            descriptor,
+            new VoiceAssistantSpeakerOptions { Thresholds = new(0.65f) },
+            NullLogger.Instance);
 
         string tempDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-spk-overflow-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -190,8 +207,8 @@ public sealed class SpeakerEnrollmentTests
     public async Task SpeakerProfileBuilder_SaveProfileAsync_PreservesOtherVariantsAndUpdatesMatchingVariantInPlace()
     {
         using var service = new FakeSpeakerService(sampleRate: 16000, embeddingSize: 4, threshold: 0.65f);
-        SpeakerCaptureDescriptor descriptorA = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, true, "FrontendA");
-        SpeakerCaptureDescriptor descriptorB = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, true, true, "FrontendB");
+        IdentityCaptureDescriptor descriptorA = IdentityCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, true, "FrontendA");
+        IdentityCaptureDescriptor descriptorB = IdentityCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, true, true, "FrontendB");
 
         var options = new SpeakerEnrollmentOptions
         {
@@ -272,8 +289,8 @@ public sealed class SpeakerEnrollmentTests
             SegmentDuration = TimeSpan.FromSeconds(2.5),
             SegmentTimeout = TimeSpan.FromSeconds(10),
         };
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
-        var frames = new SpeakerCaptureFrameFactory(descriptor);
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
+        var frames = new IdentityCaptureFrameFactory(descriptor);
         var quality = new SpeakerEnrollmentQualityEvaluator(speaker, options);
 
         await using var session = new SpeakerEnrollmentCaptureSession(audio, vad, sampleRate, options, stimulus: null, frames, quality, NullLogger.Instance);
@@ -317,8 +334,8 @@ public sealed class SpeakerEnrollmentTests
 
         var collector = new SpeakerEnrollmentSegmentCollector(sampleRate, TimeSpan.FromMilliseconds(150));
         using var vad = new FireRedFrameProbabilityVad(sampleRate, frameLengthSamples: 400, frameShiftSamples: 160, energyThreshold: 0.02f);
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
-        var frameFactory = new SpeakerCaptureFrameFactory(descriptor);
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
+        var frameFactory = new IdentityCaptureFrameFactory(descriptor);
 
         Task<SpeakerEnrollmentSegmentCollector.Capture> task = collector.Begin(requiredSamples, out long attemptId);
         vad.ProbabilityUpdated += (_, e) => collector.OnProbability(attemptId, e);
@@ -346,7 +363,7 @@ public sealed class SpeakerEnrollmentTests
                 chunk,
                 StreamEpoch: 1,
                 StartSample: 500 + offset);
-            Assert.True(frameFactory.TryCreate(in duplex, out SpeakerCaptureFrame identity));
+            Assert.True(frameFactory.TryCreate(in duplex, out IdentityCaptureFrame identity));
             Assert.True(collector.TryAcceptIdentityFrame(attemptId, in identity, renderActive: false, out _));
             CaptureRange sourceRange = identity.SourceRange;
             var segment = AudioSegment.From(in sourceRange);
@@ -371,20 +388,20 @@ public sealed class SpeakerEnrollmentTests
     {
         const int sampleRate = 16000;
         var collector = new SpeakerEnrollmentSegmentCollector(sampleRate, TimeSpan.FromMilliseconds(150));
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
-        var frameFactory = new SpeakerCaptureFrameFactory(descriptor);
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
+        var frameFactory = new IdentityCaptureFrameFactory(descriptor);
 
         Task<SpeakerEnrollmentSegmentCollector.Capture> attempt1 = collector.Begin(1600, out long id1);
         float[] tone = Enumerable.Range(0, 256).Select(i => 0.2f * MathF.Sin(2f * MathF.PI * 300f * i / sampleRate)).ToArray();
 
         var frame1 = new DuplexAudioFrame(1, 0, sampleRate, 1, 256, true, default, tone, tone, tone, StreamEpoch: 1, StartSample: 0);
-        Assert.True(frameFactory.TryCreate(in frame1, out SpeakerCaptureFrame idFrame1));
+        Assert.True(frameFactory.TryCreate(in frame1, out IdentityCaptureFrame idFrame1));
         Assert.True(collector.TryAcceptIdentityFrame(id1, in idFrame1, renderActive: false, out bool gap1));
         Assert.False(gap1);
 
         // Non-contiguous jump triggers TimelineGap and resets alignment state.
         var gapped = new DuplexAudioFrame(2, 1, sampleRate, 1, 256, true, default, tone, tone, tone, StreamEpoch: 1, StartSample: 1024);
-        Assert.True(frameFactory.TryCreate(in gapped, out SpeakerCaptureFrame idGapped));
+        Assert.True(frameFactory.TryCreate(in gapped, out IdentityCaptureFrame idGapped));
         Assert.False(collector.TryAcceptIdentityFrame(id1, in idGapped, renderActive: false, out bool gap2));
         Assert.True(gap2);
 
@@ -396,7 +413,7 @@ public sealed class SpeakerEnrollmentTests
         Task<SpeakerEnrollmentSegmentCollector.Capture> attempt2 = collector.Begin(320, out long id2);
         Assert.NotEqual(id1, id2);
         var frame2 = new DuplexAudioFrame(3, 2, sampleRate, 1, 256, true, default, tone, tone, tone, StreamEpoch: 2, StartSample: 0);
-        Assert.True(frameFactory.TryCreate(in frame2, out SpeakerCaptureFrame idFrame2));
+        Assert.True(frameFactory.TryCreate(in frame2, out IdentityCaptureFrame idFrame2));
         Assert.True(collector.TryAcceptIdentityFrame(id2, in idFrame2, renderActive: false, out _));
 
         collector.OnProbability(
@@ -417,7 +434,7 @@ public sealed class SpeakerEnrollmentTests
         // Positive control: active attempt with matching epoch and in-bounds segment IS counted.
         Task<SpeakerEnrollmentSegmentCollector.Capture> attempt3 = collector.Begin(320, out long id3);
         var frame3 = new DuplexAudioFrame(4, 3, sampleRate, 1, 256, true, default, tone, tone, tone, StreamEpoch: 2, StartSample: 0);
-        Assert.True(frameFactory.TryCreate(in frame3, out SpeakerCaptureFrame idFrame3));
+        Assert.True(frameFactory.TryCreate(in frame3, out IdentityCaptureFrame idFrame3));
         Assert.True(collector.TryAcceptIdentityFrame(id3, in idFrame3, renderActive: false, out _));
         collector.OnProbability(
             id3,
@@ -445,8 +462,8 @@ public sealed class SpeakerEnrollmentTests
             MinNoiseFloorFrames = 1,
             MinSpeechRatio = 0.5,
         };
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
-        var frames = new SpeakerCaptureFrameFactory(descriptor);
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
+        var frames = new IdentityCaptureFrameFactory(descriptor);
         var quality = new SpeakerEnrollmentQualityEvaluator(speaker, options);
 
         await using var session = new SpeakerEnrollmentCaptureSession(audio, vad, sampleRate, options, stimulus: null, frames, quality, NullLogger.Instance);
@@ -545,11 +562,25 @@ public sealed class SpeakerEnrollmentTests
         Assert.Equal(SpeakerEnrollmentReasonCode.TooNoisy, evaluator.Evaluate(noisyCapture, SpeakerEnrollmentCondition.Clean, 0, required).Reason);
 
         // 7. DoubleTalk without render overlap -> NoRenderDuringDoubleTalk
-        var noRenderDt = new SpeakerEnrollmentSegmentCollector.Capture([cleanTone], required, required * 3, SpeechSamplesWithRender: required / 4, NoiseFloorRms: 0.12, NonSpeechFrameCount: 20);
-        Assert.Equal(SpeakerEnrollmentReasonCode.NoRenderDuringDoubleTalk, evaluator.Evaluate(noRenderDt, SpeakerEnrollmentCondition.DoubleTalk, 0, required).Reason);
+        var noRenderDt = new SpeakerEnrollmentSegmentCollector.Capture(
+            [cleanTone],
+            required,
+            required * 3,
+            SpeechSamplesWithRender: required / 4,
+            NoiseFloorRms: 0.12,
+            NonSpeechFrameCount: 20);
+        Assert.Equal(
+            SpeakerEnrollmentReasonCode.NoRenderDuringDoubleTalk,
+            evaluator.Evaluate(noRenderDt, SpeakerEnrollmentCondition.DoubleTalk, 0, required).Reason);
 
         // 8. DoubleTalk with render active during speech (even with long non-render pre-wait and loud echo floor) -> SegmentAccepted
-        var validDt = new SpeakerEnrollmentSegmentCollector.Capture([cleanTone], required, required * 4, SpeechSamplesWithRender: required, NoiseFloorRms: 0.12, NonSpeechFrameCount: 20);
+        var validDt = new SpeakerEnrollmentSegmentCollector.Capture(
+            [cleanTone],
+            required,
+            required * 4,
+            SpeechSamplesWithRender: required,
+            NoiseFloorRms: 0.12,
+            NonSpeechFrameCount: 20);
         Assert.Equal(SpeakerEnrollmentReasonCode.SegmentAccepted, evaluator.Evaluate(validDt, SpeakerEnrollmentCondition.DoubleTalk, 0, required).Reason);
     }
 
@@ -565,8 +596,8 @@ public sealed class SpeakerEnrollmentTests
             SegmentDuration = TimeSpan.FromSeconds(1.0),
             SegmentTimeout = TimeSpan.FromMilliseconds(150),
         };
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
-        var frames = new SpeakerCaptureFrameFactory(descriptor);
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
+        var frames = new IdentityCaptureFrameFactory(descriptor);
         var quality = new SpeakerEnrollmentQualityEvaluator(speaker, options);
 
         await using var session = new SpeakerEnrollmentCaptureSession(audio, vad, sampleRate, options, stimulus: null, frames, quality, NullLogger.Instance);
@@ -613,8 +644,8 @@ public sealed class SpeakerEnrollmentTests
         const int blockSamples = 256;
         var collector = new SpeakerEnrollmentSegmentCollector(sampleRate, TimeSpan.FromMilliseconds(150));
         using var vad = new FireRedFrameProbabilityVad(sampleRate, frameLengthSamples: 400, frameShiftSamples: 160, energyThreshold: 0.02f);
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
-        var frameFactory = new SpeakerCaptureFrameFactory(descriptor);
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(sampleRate, 1, SampleFormat.Float32, false, true, "TestAec");
+        var frameFactory = new IdentityCaptureFrameFactory(descriptor);
 
         // Case 1: Render never starts within DoubleTalkRenderStartTimeout -> NoRenderDuringDoubleTalk.
         Task<SpeakerEnrollmentSegmentCollector.Capture> noRenderTask = collector.Begin(
@@ -630,7 +661,7 @@ public sealed class SpeakerEnrollmentTests
         {
             var chunk = quiet.AsMemory(off, blockSamples);
             var duplex = new DuplexAudioFrame(seq++, off, sampleRate, 1, blockSamples, true, default, chunk, chunk, chunk, StreamEpoch: 1, StartSample: off);
-            Assert.True(frameFactory.TryCreate(in duplex, out SpeakerCaptureFrame identity));
+            Assert.True(frameFactory.TryCreate(in duplex, out IdentityCaptureFrame identity));
             collector.TryAcceptIdentityFrame(idNoRender, in identity, renderActive: false, out _);
         }
         SpeakerEnrollmentSegmentCollector.Capture noRenderResult = await noRenderTask;
@@ -660,7 +691,7 @@ public sealed class SpeakerEnrollmentTests
             float[] renderBuf = renderActive ? CreateSine(blockSamples, sampleRate, 0.2f) : [];
             var chunk = pcm.AsMemory(off, blockSamples);
             var duplex = new DuplexAudioFrame(seq++, off, sampleRate, 1, blockSamples, true, renderBuf, chunk, chunk, chunk, StreamEpoch: 2, StartSample: off);
-            Assert.True(frameFactory.TryCreate(in duplex, out SpeakerCaptureFrame identity));
+            Assert.True(frameFactory.TryCreate(in duplex, out IdentityCaptureFrame identity));
             Assert.True(collector.TryAcceptIdentityFrame(idEarly, in identity, renderActive, out _));
             CaptureRange sourceRange = identity.SourceRange;
             var segment = AudioSegment.From(in sourceRange);
@@ -693,19 +724,19 @@ public sealed class SpeakerEnrollmentTests
         float[] speechRun = CreateSine(sampleRate * 2, sampleRate, 0.25f);
 
         speaker.SetCaptureEmbedding([0.99f, 0.08f, 0f, 0f]);
-        SpeakerDecisionPolicy.ConfirmationEvaluation ownerResult = SpeakerDecisionPolicy.ConfirmSpeechRuns(speaker, bank, [speechRun], options);
+        SpeakerDecisionPolicy.ConfirmationEvaluation ownerResult = SpeakerOfflineEvaluator.ConfirmSpeechRuns(speaker, bank, [speechRun], options);
         Assert.True(ownerResult.Passed);
         Assert.True(ownerResult.Score > 2.0f);
 
         speaker.SetCaptureEmbedding([0f, 0f, 0f, 1f]);
-        SpeakerDecisionPolicy.ConfirmationEvaluation impostorResult = SpeakerDecisionPolicy.ConfirmSpeechRuns(speaker, bank, [speechRun], options);
+        SpeakerDecisionPolicy.ConfirmationEvaluation impostorResult = SpeakerOfflineEvaluator.ConfirmSpeechRuns(speaker, bank, [speechRun], options);
         Assert.False(impostorResult.Passed);
         Assert.True(impostorResult.Score < 0f);
 
         // Fail-closed: missing cohort must throw immediately across ConfirmSpeechRuns and Coordinator construction.
         speaker.CohortPath = null;
         Assert.Throws<InvalidOperationException>(() => SpeakerDecisionPolicy.ValidateCohort(speaker, options));
-        Assert.Throws<InvalidOperationException>(() => SpeakerDecisionPolicy.ConfirmSpeechRuns(speaker, bank, [speechRun], options));
+        Assert.Throws<InvalidOperationException>(() => SpeakerOfflineEvaluator.ConfirmSpeechRuns(speaker, bank, [speechRun], options));
         using var audio = new FakeAudioDuplexService();
         using var vad = new FakeVadService();
         Assert.Throws<InvalidOperationException>(() => new SpeakerEnrollmentCoordinator(audio, vad, speaker, options));
@@ -732,13 +763,13 @@ public sealed class SpeakerEnrollmentTests
         speaker.SetCaptureEmbedding([0.99f, 0.08f, 0f, 0f]);
 
         // Act
-        SpeakerDecisionPolicy.ConfirmationEvaluation cleanResult = SpeakerDecisionPolicy.ConfirmSpeechRuns(
+        SpeakerDecisionPolicy.ConfirmationEvaluation cleanResult = SpeakerOfflineEvaluator.ConfirmSpeechRuns(
             speaker,
             bank,
             [speechRun],
             options,
             isDoubleTalkContext: false);
-        SpeakerDecisionPolicy.ConfirmationEvaluation doubleTalkResult = SpeakerDecisionPolicy.ConfirmSpeechRuns(
+        SpeakerDecisionPolicy.ConfirmationEvaluation doubleTalkResult = SpeakerOfflineEvaluator.ConfirmSpeechRuns(
             speaker,
             bank,
             [speechRun],
@@ -953,7 +984,7 @@ public sealed class SpeakerEnrollmentTests
             ModelId = "voicebox_stream_sv_fl12m_v1",
             ModelDigest = "78817ca21a9707ad886d50745162231027a09c997fbf2ecf741c5d8ff4db1bf8",
         };
-        SpeakerCaptureDescriptor descriptor = SpeakerCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, true, "TestAec");
+        IdentityCaptureDescriptor descriptor = IdentityCaptureDescriptor.Create(16000, 1, SampleFormat.Float32, false, true, "TestAec");
         float[] cleanCentroid = FakeSpeakerService.Normalize([0.80f, 0.60f, 0f, 0f]);
         float[] isolatedConditioning = FakeSpeakerService.Normalize([1f, 0f, 0f, 0f]);
         var cleanBank = new SpeakerPrototypeBank(
@@ -995,7 +1026,7 @@ public sealed class SpeakerEnrollmentTests
             Assert.Throws<InvalidDataException>(() => SpeakerProfileStore.Load(service, profilePath, expectedSpeakerId: "owner"));
 
             // Saving format-9 must preserve a .v10.bak copy of the unknown higher-version file before overwriting.
-            await SpeakerProfileStore.SaveAsync(service, profilePath, profile);
+            await SpeakerProfileStore.SaveAsync(service, profilePath, profile, TimeProvider.System);
             string backupPath = $"{profilePath}.v10.bak";
             Assert.True(File.Exists(backupPath));
             Assert.Equal(v5Content, await File.ReadAllTextAsync(backupPath));
@@ -1158,10 +1189,11 @@ public sealed class SpeakerEnrollmentTests
 
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 2000)
     {
-        DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        long startedAt = Stopwatch.GetTimestamp();
+        TimeSpan timeout = TimeSpan.FromMilliseconds(timeoutMs);
         while (!predicate())
         {
-            if (DateTime.UtcNow >= deadline)
+            if (Stopwatch.GetElapsedTime(startedAt) >= timeout)
                 throw new TimeoutException("Timed out waiting for test condition.");
             await Task.Delay(5);
         }

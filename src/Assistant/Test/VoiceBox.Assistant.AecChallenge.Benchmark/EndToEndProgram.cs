@@ -330,7 +330,7 @@ internal static class EndToEndProgram
               --case-id <id>              Run one manifest case.
               --suite <name|all>          Manifest suite. Default: release-e2e.
               --vad-model-dir <path>      FireRed VAD model directory.
-              --speaker-model-dir <path>  CAM++ model directory; enables identity verification.
+              --speaker-model-dir <path>  Streaming speaker model directory; enables identity verification.
               --speaker-registry <dir>    Speaker registry directory for identity verification.
               --stream-restart            Stress mode: model an AEC/capture reset on stop.
               --asr-timeout-seconds <N>   Harness wait timeout. Default: 120.

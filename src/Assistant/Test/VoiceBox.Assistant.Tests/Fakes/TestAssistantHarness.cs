@@ -1,19 +1,18 @@
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Composition.Builder;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Contracts;
+using VoiceBox.Assistant.Runtime.Diagnostics;
 
 namespace VoiceBox.Assistant.Tests.Fakes;
 
 internal sealed class TestAssistantHarness : IDisposable
 {
-    private readonly object _eventLock = new();
+    private readonly Lock _eventLock = new();
     private readonly List<string> _events = [];
     private readonly List<AssistantFaultedEventArgs> _faults = [];
     private readonly List<(AssistantState Target, TaskCompletionSource<bool> Tcs)> _stateWaiters = [];
-    private TaskCompletionSource<bool> _idleAfterReply = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<bool> _idleAfterReply = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _replied;
 
     public FakeAudioRecordService Record { get; } = new();
@@ -45,7 +44,7 @@ internal sealed class TestAssistantHarness : IDisposable
         {
             Duplex = new FakeAudioDuplexService();
             builder.UseAudio(Duplex);
-            Vad.WriteAudioToPipeline = Duplex.EmitProcessedCapture;
+            Vad.WriteAudioToPipeline = samples => Duplex.EmitProcessedCapture(samples);
         }
         else
         {
@@ -124,10 +123,7 @@ internal sealed class TestAssistantHarness : IDisposable
         return tcs.Task.WaitAsync(timeout);
     }
 
-    public void Dispose()
-    {
-        Assistant.Dispose();
-    }
+    public void Dispose() => Assistant.Dispose();
 
     private void AttachEvents(VoiceAssistant assistant)
     {

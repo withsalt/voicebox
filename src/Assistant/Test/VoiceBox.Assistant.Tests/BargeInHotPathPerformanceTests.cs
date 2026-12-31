@@ -1,6 +1,7 @@
 using System.Diagnostics;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.BargeIn.Policies;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Models;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Policies;
+using VoiceBox.Assistant.CoreDomain.Models;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -11,36 +12,31 @@ public sealed class BargeInHotPathPerformanceTests(ITestOutputHelper output)
     [Fact]
     public void PlaybackTextEchoGuard_MatchesExactContiguousAndBigramSemanticsAndBenchmarks()
     {
+        // Arrange
         var guard = new PlaybackTextEchoGuard();
         guard.BeginResponse(1);
-
-        // Populate a realistic ~4,000-character scheduled TTS history.
         string sentence = "今天北京天气晴朗，最高气温二十五度，非常适合出门散步或者去公园锻炼身体。";
         for (int i = 0; i < 110; i++)
             guard.AppendScheduledSpeech(1, $"第{i}段：{sentence}");
 
-        // Exact substring match.
+        // Act & Assert: Exact, contiguous, bigram, and unrelated barge-in miss.
         PlaybackTextEchoMatch exact = guard.Match("最高气温二十五度，非常适合出门散步");
         Assert.True(exact.IsMatch);
         Assert.Equal("exact-substring", exact.Reason);
 
-        // Contiguous coverage match (1 char altered in middle/end).
         PlaybackTextEchoMatch contiguous = guard.Match("今天北京天气晴朗最高气温二十五度非常适合出门散步啊");
         Assert.True(contiguous.IsMatch);
         Assert.Equal("contiguous-coverage", contiguous.Reason);
 
-        // Bigram fuzzy match (longest >= 4, contiguous < 0.72, bigram >= 0.78).
         PlaybackTextEchoMatch fuzzy = guard.Match("今天北京天气，非常适合出门散步，最高气温二十五");
         Assert.True(fuzzy.IsMatch);
         Assert.Equal("bigram-coverage", fuzzy.Reason);
 
-        // Unrelated user barge-in utterance (must be false and exercises LCS + Bigram!).
         string userBargeIn = "帮我查一下明天上午九点从上海虹桥到杭州东的高铁票";
         PlaybackTextEchoMatch miss = guard.Match(userBargeIn);
         Assert.False(miss.IsMatch);
         Assert.Equal("different-text", miss.Reason);
 
-        // Warmup.
         for (int i = 0; i < 5; i++)
             Assert.False(guard.Match(userBargeIn).IsMatch);
 
@@ -55,11 +51,13 @@ public sealed class BargeInHotPathPerformanceTests(ITestOutputHelper output)
         long allocPer10 = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
 
         output.WriteLine($"PlaybackTextEchoGuard.Match miss on ~4k scheduled (100 calls): {elapsedMs:F3} ms, alloc/10 calls={allocPer10} B");
+        Assert.True(allocPer10 <= 1024, $"Expected <= 1024 B per 10 miss calls, got {allocPer10} B.");
     }
 
     [Fact]
     public void BargeInDecisionAccumulator_AggregateRecent_ExactAndCachedBenchmark()
     {
+        // Arrange
         var acc = new BargeInDecisionAccumulator(64);
         for (int i = 0; i < 40; i++)
         {
@@ -83,10 +81,10 @@ public sealed class BargeInHotPathPerformanceTests(ITestOutputHelper output)
                 FrameEvidenceWeight: 1.05));
         }
 
+        // Act & Assert
         BargeInDecision first = acc.AggregateRecent(360.0, 180.0, 0.03f, BargeInDecisionParameters.Default);
         Assert.Equal(BargeInAction.Interrupt, first.Action);
 
-        // Warmup.
         for (int i = 0; i < 100; i++)
             _ = acc.AggregateRecent(360.0, 180.0, 0.03f, BargeInDecisionParameters.Default);
 
@@ -94,7 +92,6 @@ public sealed class BargeInHotPathPerformanceTests(ITestOutputHelper output)
         int interrupts = 0;
         for (int i = 0; i < 50_000; i++)
         {
-            // Simulate 2 reads per 1 add (256-sample callback vs 320-sample hop + diagnostic).
             if ((i & 1) == 0)
             {
                 long s = (40 + i) * 320L;
@@ -113,5 +110,6 @@ public sealed class BargeInHotPathPerformanceTests(ITestOutputHelper output)
 
         output.WriteLine($"BargeInDecisionAccumulator (50k evals, 25k adds): {elapsedMs:F3} ms, interrupts={interrupts}, steadyAlloc={alloc} B");
         Assert.Equal(0, alloc);
+        Assert.Equal(2, interrupts);
     }
 }

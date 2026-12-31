@@ -5,14 +5,13 @@ using VoiceBox.Apm.WebRtc;
 using VoiceBox.Assistant.Api.Configuration;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.State;
-using VoiceBox.Assistant.Composition.Builder;
-using VoiceBox.Assistant.Composition.Configuration;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
+using VoiceBox.Assistant.Capabilities.Speaker.Policies;
 using VoiceBox.Assistant.Conversation;
 using VoiceBox.Assistant.Conversation.Abstractions;
-using VoiceBox.Assistant.Diagnostics.Benchmarking;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.Speaker.Policies;
+using VoiceBox.Assistant.CoreDomain.Configuration;
+using VoiceBox.Assistant.CoreDomain.Models;
+using VoiceBox.Assistant.Runtime.Diagnostics;
 using VoiceBox.Assistant.Speaker.Benchmark.Audio;
 using VoiceBox.Assistant.Speaker.Benchmark.Models;
 using VoiceBox.Core.Onnx;
@@ -29,7 +28,7 @@ namespace VoiceBox.Assistant.Speaker.Benchmark.Harness;
 /// <summary>
 /// L2 end-to-end online pipeline runner. Feeds synthesized or real duplex audio into a real
 /// <see cref="VoiceAssistant"/> wired with production FireRedVAD, SherpaOnnxKws, WebRtcApmService,
-/// RenderAwarePlaybackBargeInDetector, NearEndCoordinator, WakeupSessionGate, VadSpeakerGate,
+/// RenderAwarePlaybackBargeInDetector, BargeInSessionCoordinator, WakeupSessionGate, VadSpeakerGate,
 /// and SpeakerVerifier — using zero oracle boundaries or simulated upstream triggers.
 /// </summary>
 internal static class VoiceBoxAssistantEndToEndRunner
@@ -38,7 +37,7 @@ internal static class VoiceBoxAssistantEndToEndRunner
     private const long PureEchoRefractorySamples = SampleRate * 2;
 
     public static async Task<(SpeakerTrialResult Result, SpeakerAuthMetadata Metadata)> RunTrialAsync(
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         SpeakerBenchmarkOptions options,
         string datasetRoot,
         SpeakerOwnerEntry owner,
@@ -111,19 +110,16 @@ internal static class VoiceBoxAssistantEndToEndRunner
             throw new InvalidOperationException("End-to-end Wakeup mode requires SherpaOnnxKws model files (--kws-model-dir).");
 
         var probe = new VoiceAssistantBenchmarkProbe();
-        probe.AttachCapturePosition(() => ingress.CurrentCaptureSamplePosition);
-
-        IStreamingSpeakerService streamingEncoder = speaker as IStreamingSpeakerService
-            ?? throw new NotSupportedException($"VoiceAssistant E2E requires IStreamingSpeakerService (use --provider streaming), got '{speaker.GetType().Name}'.");
+        probe.AttachCapturePosition(ingress);
 
         bool wantSpeakerCondDtd = isBargeIn
             && options.EnableSpeakerConditionedDtd
-            && VoiceBoxSpeakerVerifierRunner.IsSpeakerConditionedDtdContractCompatible(streamingEncoder);
+            && VoiceBoxSpeakerVerifierRunner.IsSpeakerConditionedDtdContractCompatible(speaker);
         VoiceAssistantSpeakerOptions speakerOpts = VoiceBoxSpeakerVerifierRunner.CreateSpeakerOptions(options, registryDirectory);
         SpeakerTuning speakerTuning = VoiceBoxSpeakerVerifierRunner.CreateSpeakerTuning(options);
 
         var purposes = new SpeakerPurposeSet(Wakeup: isWakeup, BargeInCommand: isBargeIn, SingleTalk: purpose == SpeakerVerificationPurpose.SingleTalk);
-        SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(streamingEncoder, speakerOpts, SampleRate, 1, purposes, tuning: speakerTuning);
+        SpeakerDecisionPolicy policy = SpeakerDecisionPolicy.Create(speaker, speakerOpts, SampleRate, 1, purposes, tuning: speakerTuning);
         SpeakerAuthMetadata metadata = SpeakerAuthMetadataInspector.Inspect(
             speaker,
             policy,
@@ -243,6 +239,10 @@ internal static class VoiceBoxAssistantEndToEndRunner
                 var bootstrapAudio = new float[SampleRate * 400 / 1000];
                 Array.Fill(bootstrapAudio, 0.1f);
                 vad.ArmBootstrapUtterance(ingress.PeekNextBootstrapSegment(bootstrapAudio.Length), TimeSpan.FromMilliseconds(400));
+                if (Volatile.Read(ref assistantFault) is { } preBootstrapFault)
+                    throw new InvalidOperationException(
+                        $"VoiceAssistant faulted before E2E bootstrap '{trial.TrialId}': {preBootstrapFault.Message}",
+                        preBootstrapFault);
                 ingress.PushBootstrapProcessedFrame(bootstrapAudio);
                 var waitSw = Stopwatch.StartNew();
                 while (!(assistant.State == AssistantState.Speaking && ingress.IsPlaying))
@@ -251,7 +251,8 @@ internal static class VoiceBoxAssistantEndToEndRunner
                     if (Volatile.Read(ref assistantFault) is { } fault)
                         throw new InvalidOperationException($"VoiceAssistant faulted during E2E bootstrap: {fault.Message}", fault);
                     if (waitSw.Elapsed >= TimeSpan.FromSeconds(5))
-                        throw new TimeoutException($"Timed out after 5.0s waiting for VoiceAssistant E2E speaking state (state={assistant.State}, isPlaying={ingress.IsPlaying}).");
+                        throw new TimeoutException(
+                            $"Timed out after 5.0s waiting for VoiceAssistant E2E speaking state (state={assistant.State}, isPlaying={ingress.IsPlaying}).");
                     await Task.Delay(5, cancellationToken).ConfigureAwait(false);
                 }
                 if (!vad.IsBootstrapConsumed)
@@ -287,7 +288,8 @@ internal static class VoiceBoxAssistantEndToEndRunner
                     var settleSw = Stopwatch.StartNew();
                     while (settleSw.Elapsed < TimeSpan.FromSeconds(2))
                     {
-                        if (assistant.State == AssistantState.Idle && !ingress.IsPlaying && (warmupTurn1Matched == true || settleSw.Elapsed >= TimeSpan.FromMilliseconds(120)))
+                        bool turn1Settled = warmupTurn1Matched == true || settleSw.Elapsed >= TimeSpan.FromMilliseconds(120);
+                        if (assistant.State == AssistantState.Idle && !ingress.IsPlaying && turn1Settled)
                             break;
                         clock.Advance(TimeSpan.FromMilliseconds(10));
                         await Task.Delay(5, cancellationToken).ConfigureAwait(false);
@@ -295,8 +297,18 @@ internal static class VoiceBoxAssistantEndToEndRunner
                     Volatile.Write(ref inWarmupPhase, false);
                 }
 
+                if (Volatile.Read(ref assistantFault) is { } loopFault)
+                    throw new InvalidOperationException($"VoiceAssistant faulted during E2E trial '{trial.TrialId}': {loopFault.Message}", loopFault);
+
                 clock.AdvanceSamples(len, SampleRate);
-                ingress.PushFrame(rawBuf.AsSpan(0, len), renBuf.AsSpan(0, len));
+                try
+                {
+                    ingress.PushFrame(rawBuf.AsSpan(0, len), renBuf.AsSpan(0, len));
+                }
+                catch (InvalidOperationException) when (Volatile.Read(ref assistantFault) is { } pushFault)
+                {
+                    throw new InvalidOperationException($"VoiceAssistant faulted during E2E trial '{trial.TrialId}': {pushFault.Message}", pushFault);
+                }
 
                 if (isBargeIn && offset >= scene.CandidateStartSample)
                 {
@@ -320,6 +332,8 @@ internal static class VoiceBoxAssistantEndToEndRunner
 
             // Short settle window for final speaker authorization event after utterance ends.
             await Task.Delay(80, cancellationToken).ConfigureAwait(false);
+            if (Volatile.Read(ref assistantFault) is { } postSettleFault)
+                throw new InvalidOperationException($"VoiceAssistant faulted during E2E trial '{trial.TrialId}': {postSettleFault.Message}", postSettleFault);
             tts.ReleaseCase();
             await assistant.StopAsync().ConfigureAwait(false);
             wallSw.Stop();
@@ -348,7 +362,8 @@ internal static class VoiceBoxAssistantEndToEndRunner
             }
             else
             {
-                upstreamDetected = isWarmSession ? Volatile.Read(ref targetTurnVadStarts) > 0 : (Volatile.Read(ref targetTurnVadStarts) > 0 || vad.SawRealSpeechStart);
+                bool sawTargetVad = Volatile.Read(ref targetTurnVadStarts) > 0;
+                upstreamDetected = isWarmSession ? sawTargetVad : (sawTargetVad || vad.SawRealSpeechStart);
                 accepted = Volatile.Read(ref lastUserSpokeSample) >= 0;
                 authSample = Volatile.Read(ref lastUserSpokeSample);
                 status = accepted ? "Match" : (upstreamDetected ? "Mismatch" : "InsufficientEvidence");

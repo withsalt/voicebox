@@ -2,16 +2,17 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceBox.Apm.WebRtc;
 using VoiceBox.Assistant.Api.Configuration;
-using VoiceBox.Assistant.Diagnostics.Metrics;
-using VoiceBox.Assistant.Modules.AudioFrontend.Adapters;
-using VoiceBox.Assistant.Modules.AudioFrontend.Models;
-using VoiceBox.Assistant.Modules.BargeIn.Models;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Contracts;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Controllers;
-using VoiceBox.Assistant.Modules.BargeIn.RenderAware.Models;
-using VoiceBox.Assistant.Modules.Speaker.Controllers;
-using VoiceBox.Assistant.Modules.Speaker.Models;
-using VoiceBox.Assistant.Modules.Wakeup.Controllers;
+using VoiceBox.Assistant.Capabilities.AudioFrontend.Adapters;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Contracts;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Controllers;
+using VoiceBox.Assistant.Capabilities.BargeIn.Detection.Models;
+using VoiceBox.Assistant.Capabilities.Speaker.Controllers;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
+using VoiceBox.Assistant.Capabilities.Wakeup.Controllers;
+using VoiceBox.Assistant.CoreDomain.Audio;
+using VoiceBox.Assistant.CoreDomain.Configuration;
+using VoiceBox.Assistant.CoreDomain.Models;
+using VoiceBox.Assistant.Runtime.Diagnostics;
 using VoiceBox.Assistant.Speaker.Benchmark.Audio;
 using VoiceBox.Assistant.Speaker.Benchmark.Models;
 using VoiceBox.Core.Models.Buffering;
@@ -55,7 +56,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
         };
 
     public static async Task<(SpeakerTrialResult Result, SpeakerAuthMetadata Metadata)> RunTrialAsync(
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         SpeakerBenchmarkOptions options,
         string datasetRoot,
         SpeakerOwnerEntry owner,
@@ -100,7 +101,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
         string captureDeviceId = trial.SubScenario.Contains("cross_device", StringComparison.OrdinalIgnoreCase)
             ? "WASAPI:benchmark-3dspeaker-cross-device"
             : SpeakerProfileEnrollmentRunner.DefaultCaptureDeviceId;
-        SpeakerCaptureDescriptor descriptor = SpeakerProfileEnrollmentRunner.CreateBenchmarkDescriptor(captureDeviceId);
+        IdentityCaptureDescriptor descriptor = SpeakerProfileEnrollmentRunner.CreateBenchmarkDescriptor(captureDeviceId);
         VoiceAssistantSpeakerOptions speakerOptions = CreateSpeakerOptions(options, registryDirectory);
         SpeakerTuning speakerTuning = CreateSpeakerTuning(options);
 
@@ -111,13 +112,10 @@ internal static class VoiceBoxSpeakerVerifierRunner
 
         var aecSampler = new AecMetricsSampler(clockedAec, NullLogger.Instance, clock);
         var timelineMapper = new BufferedCaptureTimelineMapper();
-        var frameFactory = new SpeakerCaptureFrameFactory(descriptor);
-
-        IStreamingSpeakerService streamingEncoder = speaker as IStreamingSpeakerService
-            ?? throw new NotSupportedException($"SpeakerVerifier requires IStreamingSpeakerService (use --provider streaming), got '{speaker.GetType().Name}'.");
+        var frameFactory = new IdentityCaptureFrameFactory(descriptor);
 
         using SpeakerVerifier verifier = SpeakerVerifier.Create(
-            streamingEncoder,
+            speaker,
             speakerOptions,
             purposes,
             descriptor,
@@ -135,12 +133,12 @@ internal static class VoiceBoxSpeakerVerifierRunner
         {
             if (isBargeIn)
             {
-                bool wantCond = options.EnableSpeakerConditionedDtd && IsSpeakerConditionedDtdContractCompatible(streamingEncoder);
+                bool wantCond = options.EnableSpeakerConditionedDtd && IsSpeakerConditionedDtdContractCompatible(speaker);
                 var detectorFactory = new RenderAwarePlaybackBargeInDetectorFactory(
                     bargeInOpts,
                     new WebRtcAec3DelayEstimatorFactory(),
-                    NullLogger.Instance,
                     clock,
+                    NullLogger.Instance,
                     enableSpeakerConditioning: wantCond,
                     enableLinearAecForSpeaker: options.EnableLinearAecForSpeaker);
                 detector = detectorFactory.Create();
@@ -150,7 +148,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
                     && verifier.TryGetConditioningEmbedding(verifier.EnrolledUsers[0].UserId, out ReadOnlyMemory<float> conditioningEmbedding)
                     && conditioningEmbedding.Length == detector.SpeakerEmbeddingDimension)
                 {
-                    detector.SetSpeakerEmbedding(conditioningEmbedding.Span);
+                    detector.ApplySpeakerConditioning(conditioningEmbedding.Span);
                     speakerCondActive = true;
                 }
             }
@@ -260,8 +258,8 @@ internal static class VoiceBoxSpeakerVerifierRunner
                     RenderTimeline: renTl,
                     PlaybackGain: 1f);
 
-                if (frameFactory.TryCreate(in duplex, out SpeakerCaptureFrame identityFrame))
-                    verifier.OnSpeakerCapture(in identityFrame);
+                if (frameFactory.TryCreate(in duplex, out IdentityCaptureFrame identityFrame))
+                    verifier.OnIdentityCapture(in identityFrame);
 
                 long processedEnd = mapped.IsValid ? mapped.SourceRange.EndSampleExclusive : 0;
                 if (processedEnd > lastProcessedEnd)
@@ -290,15 +288,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
                         {
                             ResolvedNearEndQuality r = qualityBatch[q];
                             if (r.EndSampleExclusive > r.StartSample)
-                            {
-                                verifier.ObserveNearEndQuality(new SpeakerNearEndFrameQuality(
-                                    r.StreamEpoch,
-                                    r.StartSample,
-                                    r.EndSampleExclusive,
-                                    r.NearEndProbability,
-                                    r.IsNearEndSpeech,
-                                    r.IsEchoLike));
-                            }
+                                verifier.ObserveNearEndQuality(in r);
                         }
                     }
 
@@ -315,7 +305,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
                     {
                         BargeInDecision dtdDec = detector.GetRecentDecision(
                             TimeSpan.FromMilliseconds(BargeInTuning.DefaultActiveNearEndWindowMs),
-                            BargeInTuning.NormalizeMinDurationMs((int)bargeInOpts.MinDuration.TotalMilliseconds),
+                            (int)Math.Round(bargeInOpts.MinDuration.TotalMilliseconds),
                             bargeInOpts.MinRms);
                         if (dtdDec.Action == BargeInAction.Interrupt)
                             dtdInterrupted = true;
@@ -633,7 +623,7 @@ internal static class VoiceBoxSpeakerVerifierRunner
         return verifier.Evaluate(in query);
     }
 
-    internal static bool IsSpeakerConditionedDtdContractCompatible(ISpeakerService speaker)
+    internal static bool IsSpeakerConditionedDtdContractCompatible(IStreamingSpeakerService speaker)
     {
         string contractPath = Path.Combine(
             AppContext.BaseDirectory,

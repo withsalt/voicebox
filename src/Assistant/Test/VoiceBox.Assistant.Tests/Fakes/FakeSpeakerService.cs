@@ -1,20 +1,20 @@
-using VoiceBox.Assistant.Modules.Speaker.Policies;
+using System.Runtime.InteropServices;
+using VoiceBox.Assistant.Capabilities.Speaker.Policies;
 using VoiceBox.Core.Services.SpeakerService;
 using VoiceBox.Core.Services.SpeakerService.Models;
 
 namespace VoiceBox.Assistant.Tests.Fakes;
 
 /// <summary>
-/// Deterministic in-memory <see cref="IStreamingSpeakerService"/> fake for unit tests. Implements
-/// exact 20ms step buffering (<c>[320k, 320k + 560)</c>), single-stream and <c>batch=2</c> dual-stream
-/// processing, identity head projection (<c>mean[0..embDim)</c> L2-normalized), configurable per-step
-/// quality <c>q_t</c>, and optional synchronous gating hooks.
+/// 确定性内存 <see cref="IStreamingSpeakerService"/> 替身：实现精确 20ms 步长缓冲、单路与 batch=2 双路流式处理与可配置质量/向量选择器。
 /// </summary>
 internal sealed class FakeSpeakerService : IStreamingSpeakerService
 {
     private int _extractCallCount;
     private int _chunkCallCount;
     private int _dualBatch2CallCount;
+    private int _createStateCount;
+    private int _disposedStateCount;
     private float[] _captureEmbedding;
     private float[]? _linearAecEmbedding;
     private float _stepQualityQ = 0.85f;
@@ -71,6 +71,8 @@ internal sealed class FakeSpeakerService : IStreamingSpeakerService
     public int ExtractCallCount => Volatile.Read(ref _extractCallCount);
     public int ChunkCallCount => Volatile.Read(ref _chunkCallCount);
     public int DualBatch2CallCount => Volatile.Read(ref _dualBatch2CallCount);
+    public int DisposedStateCount => Volatile.Read(ref _disposedStateCount);
+    public int ThrowOnCreateStateCallNumber { get; set; }
     public float[]? LastDeviceResidualPrior { get; private set; }
     public Action<ReadOnlySpan<float>>? OnProcessChunk { get; set; }
     public Func<ReadOnlySpan<float>, float[]>? StepEmbeddingSelector { get; set; }
@@ -82,7 +84,13 @@ internal sealed class FakeSpeakerService : IStreamingSpeakerService
     public void SetLinearAecEmbedding(float[]? embedding) => Volatile.Write(ref _linearAecEmbedding, embedding is null ? null : Normalize(embedding));
     public void SetStepQualityQ(float q) => _stepQualityQ = q;
 
-    public IStreamingSpeakerState CreateState() => new FakeStreamingState(CacheFloatCount, StepSamples);
+    public IStreamingSpeakerState CreateState()
+    {
+        int call = Interlocked.Increment(ref _createStateCount);
+        if (ThrowOnCreateStateCallNumber > 0 && call == ThrowOnCreateStateCallNumber)
+            throw new InvalidOperationException($"Simulated CreateState failure on call #{call}.");
+        return new FakeStreamingState(CacheFloatCount, StepSamples, () => Interlocked.Increment(ref _disposedStateCount));
+    }
 
     public int ProcessChunk(
         ReadOnlySpan<float> pcmSamples,
@@ -177,12 +185,14 @@ internal sealed class FakeSpeakerService : IStreamingSpeakerService
                 double v = pcmSamples[off + k];
                 energy += v * v;
             }
+
             if (energy / FrameLengthSamples < minEnergy)
                 continue;
             for (int d = 0; d < FeatureDimension; d++)
                 dstResidualSum[d] += (d + 1) * 0.05;
             frameCount++;
         }
+
         return frameCount > 0;
     }
 
@@ -236,15 +246,28 @@ internal sealed class FakeSpeakerService : IStreamingSpeakerService
         return vector;
     }
 
-    private sealed class FakeStreamingState(int cacheFloats, int stepSamples) : IStreamingSpeakerState
+    private sealed class FakeStreamingState(int cacheFloats, int stepSamples, Action onDispose) : IStreamingSpeakerState
     {
         private readonly List<float> _pcm = [];
+        private int _disposed;
         public int CacheFloatCount { get; } = cacheFloats;
         public int BufferedSampleCount => _pcm.Count;
-        public ReadOnlySpan<float> BufferedSpan => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_pcm);
-        public void Append(ReadOnlySpan<float> samples) { for (int i = 0; i < samples.Length; i++) _pcm.Add(samples[i]); }
+        public ReadOnlySpan<float> BufferedSpan => CollectionsMarshal.AsSpan(_pcm);
+        public void Append(ReadOnlySpan<float> samples)
+        {
+            for (int i = 0; i < samples.Length; i++)
+                _pcm.Add(samples[i]);
+        }
+
         public void ConsumeSteps(int steps) => _pcm.RemoveRange(0, Math.Min(_pcm.Count, steps * stepSamples));
         public void Reset() => _pcm.Clear();
-        public void Dispose() => _pcm.Clear();
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                _pcm.Clear();
+                onDispose();
+            }
+        }
     }
 }

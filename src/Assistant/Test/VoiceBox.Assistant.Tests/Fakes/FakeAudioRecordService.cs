@@ -1,12 +1,12 @@
-using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Models.Buffering;
+using VoiceBox.Core.Services.AudioService;
 using VoiceBox.Core.Services.AudioService.Models;
 
 namespace VoiceBox.Assistant.Tests.Fakes;
 
 internal sealed class FakeAudioRecordService : IAudioRecordService
 {
-    private readonly object _emitLock = new();
+    private readonly Lock _emitLock = new();
     private long _emittedSamples;
 
     public AudioOptionsBase Options { get; } = new TestAudioOptions();
@@ -14,12 +14,13 @@ internal sealed class FakeAudioRecordService : IAudioRecordService
     public AudioServiceState State => IsRecording ? AudioServiceState.Active : AudioServiceState.Idle;
     public int StartCount { get; private set; }
     public int StopCount { get; private set; }
+    public bool ThrowOnStart { get; set; }
+    public TaskCompletionSource? StartGate { get; set; }
+    public TaskCompletionSource? StartEntered { get; set; }
     public bool Disposed { get; private set; }
-    public TaskCompletionSource<bool>? StartEntered { get; set; }
-    public TaskCompletionSource<bool>? StartGate { get; set; }
 
     public event Action<ReadOnlySpan<float>>? AudioCaptured;
-    public bool HasDataAvailableSubscribers => AudioCaptured is not null;
+    public bool HasSubscribers => AudioCaptured is not null;
     public event EventHandler<AudioErrorEventArgs>? ErrorOccurred { add { } remove { } }
     public event EventHandler<AudioXrunEventArgs>? XrunOccurred { add { } remove { } }
 
@@ -29,9 +30,11 @@ internal sealed class FakeAudioRecordService : IAudioRecordService
     public async Task StartRecordingAsync(int deviceIndex = -1, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        StartEntered?.TrySetResult(true);
+        StartEntered?.TrySetResult();
         if (StartGate is { } gate)
             await gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (ThrowOnStart)
+            throw new InvalidOperationException("Simulated record start failure.");
         IsRecording = true;
         StartCount++;
     }

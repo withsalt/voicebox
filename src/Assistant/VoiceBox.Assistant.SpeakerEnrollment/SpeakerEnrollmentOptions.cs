@@ -1,4 +1,4 @@
-using VoiceBox.Assistant.Modules.Speaker.Models;
+using VoiceBox.Assistant.Capabilities.Speaker.Models;
 
 namespace VoiceBox.Assistant.SpeakerEnrollment;
 
@@ -117,9 +117,14 @@ public sealed class SpeakerEnrollmentOptions
             throw new ArgumentException("MaxTargetedSupplementsPerStage must be >= 0.", paramName);
         if (MinCleanSegmentsRetained < SpeakerPrototypeBank.MinPrototypes || MinCleanSegmentsRetained > CleanSegmentCount)
             throw new ArgumentException($"MinCleanSegmentsRetained must be within [{SpeakerPrototypeBank.MinPrototypes}, CleanSegmentCount].", paramName);
-        if (DoubleTalkSegmentCount > 0 && (MinDoubleTalkSegmentsRetained < SpeakerPrototypeBank.MinPrototypes || MinDoubleTalkSegmentsRetained > DoubleTalkSegmentCount))
-            throw new ArgumentException($"MinDoubleTalkSegmentsRetained must be within [{SpeakerPrototypeBank.MinPrototypes}, DoubleTalkSegmentCount].", paramName);
-        if (MaxPrototypesPerBank < MinPrototypesPerBank || MinPrototypesPerBank < SpeakerPrototypeBank.MinPrototypes || MaxPrototypesPerBank > SpeakerPrototypeBank.MaxPrototypes)
+        if (DoubleTalkSegmentCount > 0
+            && (MinDoubleTalkSegmentsRetained < SpeakerPrototypeBank.MinPrototypes || MinDoubleTalkSegmentsRetained > DoubleTalkSegmentCount))
+            throw new ArgumentException(
+                $"MinDoubleTalkSegmentsRetained must be within [{SpeakerPrototypeBank.MinPrototypes}, DoubleTalkSegmentCount].",
+                paramName);
+        if (MaxPrototypesPerBank < MinPrototypesPerBank
+            || MinPrototypesPerBank < SpeakerPrototypeBank.MinPrototypes
+            || MaxPrototypesPerBank > SpeakerPrototypeBank.MaxPrototypes)
             throw new ArgumentException("Prototype counts must satisfy 2 <= Min <= Max <= 8.", paramName);
         if (!float.IsFinite(MinRms) || MinRms < 0f || !float.IsFinite(RenderActiveRms) || RenderActiveRms < 0f)
             throw new ArgumentException("MinRms and RenderActiveRms must be finite and >= 0.", paramName);

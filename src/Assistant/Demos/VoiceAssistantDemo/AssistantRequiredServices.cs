@@ -26,7 +26,7 @@ internal sealed class AssistantRequiredServices : IDisposable
         IStreamingLlmService llm,
         IStreamingTtsService tts,
         IWakeupService wakeup,
-        ISpeakerService speaker,
+        IStreamingSpeakerService speaker,
         IAcousticProcessingMetricsSource acousticDiagnostics)
     {
         _lifetime = lifetime;
@@ -52,7 +52,7 @@ internal sealed class AssistantRequiredServices : IDisposable
 
     public IWakeupService Wakeup { get; }
 
-    public ISpeakerService Speaker { get; }
+    public IStreamingSpeakerService Speaker { get; }
 
     public IAcousticProcessingMetricsSource AcousticDiagnostics { get; }
 
@@ -61,6 +61,12 @@ internal sealed class AssistantRequiredServices : IDisposable
         ArgumentNullException.ThrowIfNull(manager);
 
         IAcousticProcessingMetricsSource acousticDiagnostics = manager.GetAcousticMetricsSource();
+        ISpeakerService speakerService = manager.GetSpeakerService();
+        if (speakerService is not IStreamingSpeakerService streamingSpeaker)
+        {
+            throw new InvalidOperationException(
+                $"VoiceAssistantDemo requires an IStreamingSpeakerService implementation, got '{speakerService.GetType().Name}'.");
+        }
 
         return new AssistantRequiredServices(
             manager,
@@ -70,7 +76,7 @@ internal sealed class AssistantRequiredServices : IDisposable
             manager.GetStreamingLlmService(),
             manager.GetStreamingTtsService(),
             manager.GetWakeupService(),
-            manager.GetSpeakerService(),
+            streamingSpeaker,
             acousticDiagnostics);
     }
 
