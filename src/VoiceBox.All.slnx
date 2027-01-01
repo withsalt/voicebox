@@ -97,6 +97,7 @@
     <Project Path="Components/Test/VoiceBox.Vad.FireRed.Tests/VoiceBox.Vad.FireRed.Tests.csproj" />
     <Project Path="Components/Test/VoiceBox.Vad.Silero.Tests/VoiceBox.Vad.Silero.Tests.csproj" />
     <Project Path="Components/Test/VoiceBox.Wakeup.FsmnKws.Tests/VoiceBox.Wakeup.FsmnKws.Tests.csproj" />
+    <Project Path="Components/Test/VoiceBox.Wakeup.OpenWakeWord.Tests/VoiceBox.Wakeup.OpenWakeWord.Tests.csproj" />
   </Folder>
   <Folder Name="/Thirdparty/">
     <Project Path="Thirdparty/Misaki.NET/Misaki.NET.csproj" />

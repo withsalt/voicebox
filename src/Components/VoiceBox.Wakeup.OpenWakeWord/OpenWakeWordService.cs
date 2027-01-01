@@ -210,18 +210,39 @@ namespace VoiceBox.Wakeup.OpenWakeWord
         {
             int scorePercent = (int)Math.Clamp(MathF.Round(score * 100f), 0f, 100f);
             int thresholdPercent = (int)Math.Clamp(MathF.Round(def.Threshold * 100f), 0f, 100f);
-            long startTimeMs = Math.Max(0, _processedSampleIndex * 1000L / _options.SampleRate);
+            ComputeEventTiming(
+                _processedSampleIndex,
+                _featureExtractor.BufferedSamples,
+                (int)_options.SampleRate,
+                def.Patience,
+                out long startTimeMs,
+                out long durationMs);
 
             _pendingEvents.Add(new WakeupEventArgs(
                 keyword: def.Keyword,
                 score: scorePercent,
                 threshold: thresholdPercent,
-                durationMs: 80,
+                durationMs: durationMs,
                 startTimeMs: startTimeMs));
 
             _logger.LogInformation(
                 "Wakeword hit: keyword={Keyword} score={Score} threshold={Threshold} t={StartTimeMs}ms",
                 def.Keyword, scorePercent, thresholdPercent, startTimeMs);
+        }
+
+        internal static void ComputeEventTiming(
+            long processedSampleIndex,
+            int bufferedSamples,
+            int sampleRate,
+            int patience,
+            out long startTimeMs,
+            out long durationMs)
+        {
+            long endSample = Math.Max(0L, processedSampleIndex - Math.Max(0, bufferedSamples));
+            long endTimeMs = sampleRate > 0 ? endSample * 1000L / sampleRate : 0L;
+            long requestedDurationMs = Math.Max(1L, patience) * 80L;
+            durationMs = Math.Min(requestedDurationMs, endTimeMs);
+            startTimeMs = Math.Max(0L, endTimeMs - durationMs);
         }
 
         private void DispatchEvents(List<WakeupEventArgs> events)

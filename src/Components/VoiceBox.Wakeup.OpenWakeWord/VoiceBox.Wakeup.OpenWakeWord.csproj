@@ -15,6 +15,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="VoiceBox.Wakeup.OpenWakeWord.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Remove="runtimes\models\wakewords\*.onnx" />
     <None Remove="runtimes\models\wakewords\*.tflite" />
     <None Include="runtimes\models\wakewords\*.onnx" Pack="true" PackagePath="runtimes\models\wakewords\">

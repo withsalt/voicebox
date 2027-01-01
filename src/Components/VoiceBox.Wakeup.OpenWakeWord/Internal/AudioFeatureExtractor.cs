@@ -51,6 +51,8 @@ namespace VoiceBox.Wakeup.OpenWakeWord.Internal
 
         public int EmbeddingFrames => _featureBufferFrames;
 
+        public int BufferedSamples => _accumulatorCount;
+
         public AudioFeatureExtractor(string melModelPath, string embeddingModelPath, OnnxExecutionOptions onnxOptions)
         {
             if (!File.Exists(melModelPath))
