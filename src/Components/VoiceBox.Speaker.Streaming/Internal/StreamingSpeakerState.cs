@@ -18,11 +18,12 @@ internal sealed class StreamingSpeakerState : IStreamingSpeakerState
     private int _pcmCount;
     private bool _disposed;
 
-    public StreamingSpeakerState(int cacheFloats)
+    public StreamingSpeakerState(int cacheFloats, object? owner = null)
     {
         if (cacheFloats <= 0)
             throw new ArgumentOutOfRangeException(nameof(cacheFloats));
         CacheFloatCount = cacheFloats;
+        Owner = owner;
         _cacheA = GC.AllocateArray<float>(cacheFloats, pinned: true);
         _pcmTail = new float[InitialPcmCapacity];
     }
@@ -30,6 +31,8 @@ internal sealed class StreamingSpeakerState : IStreamingSpeakerState
     public int CacheFloatCount { get; }
 
     public int BufferedSampleCount => _pcmCount;
+
+    internal object? Owner { get; }
 
     internal float[] CacheA => _cacheA;
 

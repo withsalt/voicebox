@@ -49,6 +49,7 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
     private readonly int _minEnrollSamples;
     private readonly Lock _onnxLock = new();
     private readonly Lock _standaloneLock = new();
+    private readonly object _stateOwner = new();
     private readonly Dictionary<string, float[]> _profiles = new(StringComparer.Ordinal);
     private readonly StreamingSpeakerState _standaloneState;
     private long _standaloneSamplesFed;
@@ -73,8 +74,14 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
             throw new ArgumentOutOfRangeException(nameof(options), opt.ChunkMs, "ChunkMs must be a multiple of 20ms in [20, 1000].");
         if (opt.PlaybackChunkMs is < 20 or > 1000 || opt.PlaybackChunkMs % 20 != 0)
             throw new ArgumentOutOfRangeException(nameof(options), opt.PlaybackChunkMs, "PlaybackChunkMs must be a multiple of 20ms in [20, 1000].");
-        if (opt.MinEnrollMs < 300)
-            throw new ArgumentOutOfRangeException(nameof(options), opt.MinEnrollMs, "MinEnrollMs must be >= 300ms.");
+        long minEnrollSamples = (long)opt.MinEnrollMs * StatelessKaldiFbank.SampleRate / 1000;
+        if (opt.MinEnrollMs < 300 || minEnrollSamples > int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                opt.MinEnrollMs,
+                "MinEnrollMs must be >= 300ms and representable as an audio sample count.");
+        }
         if (opt.Threshold is { } th && !(th >= -1f && th <= 1f))
             throw new ArgumentOutOfRangeException(nameof(options), th, "Threshold must be in [-1, 1].");
 
@@ -85,32 +92,35 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         string cohortPath = Path.Combine(modelDir, CohortFileName);
 
         _config = StreamingSpeakerModelConfig.Load(configPath);
+        _threshold = opt.Threshold ?? _config.DefaultThreshold;
+        _chunkSamples = checked(opt.ChunkMs * _config.SampleRate / 1000);
+        _playbackChunkSamples = checked(opt.PlaybackChunkMs * _config.SampleRate / 1000);
+        _minEnrollSamples = (int)minEnrollSamples;
 
         // Overlap SHA-256 hashing of the 41 MB ONNX file with ORT session initialization.
         Task<string> digestTask = Task.Run(() => ComputeCombinedDigest(encoderPath, headPath, configPath));
         StreamingSpeakerOnnxRunner? runner = null;
+        StreamingSpeakerState? standaloneState = null;
         try
         {
             _head = StreamingSpeakerHeadProjector.Load(headPath, _config.FrameEmbeddingDimension, _config.EmbeddingDimension, _config.FeatureDimension);
             _globalFbankInvStd = ComputeInverseStd(_head.GlobalFbankStd, _config.CmvnStdFloor);
             _fbank = new StatelessKaldiFbank();
+            standaloneState = new StreamingSpeakerState(_config.CacheFloatCount, _stateOwner);
             runner = new StreamingSpeakerOnnxRunner(encoderPath, opt, _config);
             _modelDigest = digestTask.GetAwaiter().GetResult();
+            _standaloneState = standaloneState;
+            standaloneState = null;
             _runner = runner;
             runner = null;
         }
         finally
         {
             runner?.Dispose();
+            standaloneState?.Dispose();
             ObserveDigestTaskOnFailure(digestTask);
         }
         _cohortPath = File.Exists(cohortPath) ? cohortPath : null;
-
-        _threshold = opt.Threshold ?? _config.DefaultThreshold;
-        _chunkSamples = checked(opt.ChunkMs * _config.SampleRate / 1000);
-        _playbackChunkSamples = checked(opt.PlaybackChunkMs * _config.SampleRate / 1000);
-        _minEnrollSamples = checked(opt.MinEnrollMs * _config.SampleRate / 1000);
-        _standaloneState = new StreamingSpeakerState(_config.CacheFloatCount);
 
         _logger.LogInformation(
             "Streaming speaker loaded: id={ModelId}, variant={Variant}, dim={Dim}, cache={CacheFloatCount}, chunk={ChunkMs}ms/{PlaybackChunkMs}ms, digest={Digest}",
@@ -151,7 +161,7 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
     public IStreamingSpeakerState CreateState()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        return new StreamingSpeakerState(_config.CacheFloatCount);
+        return new StreamingSpeakerState(_config.CacheFloatCount, _stateOwner);
     }
 
     public int ProcessChunk(
@@ -161,7 +171,7 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         ReadOnlySpan<float> deviceResidualPrior = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (state is not StreamingSpeakerState s || s.CacheFloatCount != _config.CacheFloatCount)
+        if (state is not StreamingSpeakerState s || !ReferenceEquals(s.Owner, _stateOwner))
             throw new ArgumentException("State must be created by this StreamingSpeakerService instance.", nameof(state));
         s.ThrowIfDisposed();
 
@@ -217,9 +227,9 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         ReadOnlySpan<float> deviceResidualPrior = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (primaryState is not StreamingSpeakerState s0 || s0.CacheFloatCount != _config.CacheFloatCount)
+        if (primaryState is not StreamingSpeakerState s0 || !ReferenceEquals(s0.Owner, _stateOwner))
             throw new ArgumentException("primaryState must be created by this StreamingSpeakerService instance.", nameof(primaryState));
-        if (secondaryState is not StreamingSpeakerState s1 || s1.CacheFloatCount != _config.CacheFloatCount)
+        if (secondaryState is not StreamingSpeakerState s1 || !ReferenceEquals(s1.Owner, _stateOwner))
             throw new ArgumentException("secondaryState must be created by this StreamingSpeakerService instance.", nameof(secondaryState));
         if (ReferenceEquals(s0, s1))
             throw new ArgumentException("primaryState and secondaryState must be distinct streaming state instances.", nameof(secondaryState));
@@ -235,7 +245,15 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         if (steps <= 0)
         {
             s0.AppendPcm(primarySamples);
-            s1.AppendPcm(secondarySamples);
+            try
+            {
+                s1.AppendPcm(secondarySamples);
+            }
+            catch
+            {
+                s0.RestoreBufferedSampleCount(prevBuf0);
+                throw;
+            }
             return 0;
         }
 
@@ -251,14 +269,16 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         int fbLen = checked(frames * _config.FeatureDimension);
         int totalFbLen = checked(fbLen * 2);
         float[]? rentedFbank = totalFbLen > MaxStackFbankFloats ? ArrayPool<float>.Shared.Rent(totalFbLen) : null;
-        bool appended = false;
+        bool appended0 = false;
+        bool appended1 = false;
         bool consumed = false;
         try
         {
             Span<float> fbankSpan = rentedFbank is not null ? rentedFbank.AsSpan(0, totalFbLen) : stackalloc float[totalFbLen];
             s0.AppendPcm(primarySamples);
+            appended0 = true;
             s1.AppendPcm(secondarySamples);
-            appended = true;
+            appended1 = true;
             _fbank.ComputeNormalizedFramesWithInvStd(
                 s0.BufferedPcm,
                 frames,
@@ -299,10 +319,12 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         }
         finally
         {
-            if (appended && !consumed)
+            if (!consumed)
             {
-                s0.RestoreBufferedSampleCount(prevBuf0);
-                s1.RestoreBufferedSampleCount(prevBuf1);
+                if (appended0)
+                    s0.RestoreBufferedSampleCount(prevBuf0);
+                if (appended1)
+                    s1.RestoreBufferedSampleCount(prevBuf1);
             }
             if (rentedFbank is not null)
                 ArrayPool<float>.Shared.Return(rentedFbank);
@@ -467,11 +489,11 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         lock (_standaloneLock)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            _standaloneSamplesFed += samples.Length;
             int maxSteps = StatelessKaldiFbank.CountSteps(checked(_standaloneState.BufferedSampleCount + samples.Length));
             if (maxSteps <= 0)
             {
                 _standaloneState.AppendPcm(samples);
+                _standaloneSamplesFed += samples.Length;
                 return;
             }
 
@@ -485,6 +507,7 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
                 Span<float> rms = rentedRms is not null ? rentedRms.AsSpan(0, maxSteps) : stackalloc float[maxSteps];
                 var output = new StreamingSpeakerChunkOutput(h, w, q, rms);
                 int emitted = ProcessChunk(samples, _standaloneState, output);
+                _standaloneSamplesFed += samples.Length;
                 if (emitted > 0 && SpeakerVerified is not null)
                 {
                     var emb = new float[_config.EmbeddingDimension];

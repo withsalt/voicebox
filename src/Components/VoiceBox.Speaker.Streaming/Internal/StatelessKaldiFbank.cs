@@ -114,7 +114,7 @@ internal sealed class StatelessKaldiFbank
             throw new ArgumentOutOfRangeException(nameof(dstStepRms));
 
         Span<float> rawFrame = stackalloc float[NumBins];
-        float prevRmsSq = 0f;
+        double prevRmsSq = 0;
         for (int f = 0; f < frameCount; f++)
         {
             ComputeRawFrame(pcmSamples.Slice(f * FrameShift, FrameLength), rawFrame, out float frameRms);
@@ -122,11 +122,11 @@ internal sealed class StatelessKaldiFbank
 
             if ((f & 1) == 0)
             {
-                prevRmsSq = frameRms * frameRms;
+                prevRmsSq = (double)frameRms * frameRms;
             }
             else if (writeRms)
             {
-                dstStepRms[f >> 1] = MathF.Sqrt(0.5f * (prevRmsSq + frameRms * frameRms));
+                dstStepRms[f >> 1] = (float)Math.Sqrt(0.5 * (prevRmsSq + (double)frameRms * frameRms));
             }
         }
     }
@@ -135,7 +135,7 @@ internal sealed class StatelessKaldiFbank
     public bool TryAccumulateDeviceResidual(ReadOnlySpan<float> pcmSamples, float minFrameRms, Span<double> dstResidualSum, out int activeFrames)
     {
         activeFrames = 0;
-        if (dstResidualSum.Length < NumBins)
+        if (dstResidualSum.Length < NumBins || float.IsNaN(minFrameRms) || float.IsPositiveInfinity(minFrameRms))
             return false;
         int totalFrames = CountFrames(pcmSamples.Length);
         if (totalFrames <= 0)
@@ -148,7 +148,7 @@ internal sealed class StatelessKaldiFbank
             ReadOnlySpan<float> frame = pcmSamples.Slice(f * FrameShift, FrameLength);
             bool allFinite = ComputeFrameStats(frame, sanitized, out float rms, out float dcMean);
             // Gate on RMS before running FFT/Mel/Log so silent frames skip all spectral work.
-            if (!float.IsFinite(rms) || rms < minFrameRms)
+            if (!float.IsFinite(rms) || !(rms >= minFrameRms))
                 continue;
 
             ComputeRawFrameFromStats(allFinite ? frame : sanitized, dcMean, rawFrame);

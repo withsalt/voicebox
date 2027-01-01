@@ -62,6 +62,12 @@ internal sealed class StreamingSpeakerHeadProjector
 
     public static StreamingSpeakerHeadProjector Load(string path, int expectedFrameDim, int expectedOutDim, int expectedFbankDim)
     {
+        if (expectedFrameDim <= 0 || expectedFrameDim > int.MaxValue / 2)
+            throw new ArgumentOutOfRangeException(nameof(expectedFrameDim), expectedFrameDim, "expectedFrameDim must be in (0, int.MaxValue / 2].");
+        if (expectedOutDim <= 0)
+            throw new ArgumentOutOfRangeException(nameof(expectedOutDim), expectedOutDim, "expectedOutDim must be positive.");
+        if (expectedFbankDim <= 0)
+            throw new ArgumentOutOfRangeException(nameof(expectedFbankDim), expectedFbankDim, "expectedFbankDim must be positive.");
         if (!File.Exists(path))
             throw new FileNotFoundException($"Streaming speaker head binary not found: {path}", path);
 
@@ -78,10 +84,11 @@ internal sealed class StreamingSpeakerHeadProjector
 
         if (magic != MagicBytes || version != SupportedVersion)
             throw new InvalidDataException($"Streaming speaker head binary '{path}' has unsupported header magic=0x{magic:X8}, version={version}.");
-        if (inDim != (uint)(expectedFrameDim * 2) || outDim != (uint)expectedOutDim || fbankDim != (uint)expectedFbankDim)
+        int expectedInDim = checked(expectedFrameDim * 2);
+        if (inDim != (uint)expectedInDim || outDim != (uint)expectedOutDim || fbankDim != (uint)expectedFbankDim)
         {
             throw new InvalidDataException(
-                $"Head binary '{path}' dims ({inDim},{outDim},{fbankDim}) != config ({expectedFrameDim * 2},{expectedOutDim},{expectedFbankDim}).");
+                $"Head binary '{path}' dims ({inDim},{outDim},{fbankDim}) != config ({expectedInDim},{expectedOutDim},{expectedFbankDim}).");
         }
 
         int iDim = (int)inDim;
@@ -133,7 +140,11 @@ internal sealed class StreamingSpeakerHeadProjector
             if (!(normSq > 0) || !double.IsFinite(normSq))
                 return false;
 
-            ScaleInPlace(dstEmbedding.Slice(0, outDim), (float)(1.0 / Math.Sqrt(normSq)));
+            float invNorm = (float)(1.0 / Math.Sqrt(normSq));
+            if (!float.IsFinite(invNorm) || !(invNorm > 0f))
+                return false;
+
+            ScaleInPlace(dstEmbedding.Slice(0, outDim), invNorm);
             return true;
         }
         finally

@@ -1280,6 +1280,285 @@ public sealed class StreamingSpeakerEngineTests
         Assert.True(service.CompareEmbeddings(refB, embDualB) > 0.99999f);
     }
 
+    [Theory]
+    [InlineData(-100)]
+    [InlineData(0)]
+    [InlineData(299)]
+    [InlineData(134_217_728)]
+    [InlineData(int.MaxValue)]
+    public void StreamingSpeakerService_InvalidMinEnrollMs_ThrowsArgumentOutOfRangeBeforeModelLoad(int invalidMinEnrollMs)
+    {
+        // Arrange: nonexistent ModelDirectory proves validation fails up front before model loading.
+        var opts = Options.Create(new StreamingSpeakerOptions
+        {
+            ModelDirectory = Path.Combine(AppContext.BaseDirectory, $"nonexistent-{Guid.NewGuid():N}"),
+            MinEnrollMs = invalidMinEnrollMs,
+        });
+
+        // Act & Assert
+        Assert.Throws<ArgumentOutOfRangeException>(() => new StreamingSpeakerService(opts));
+    }
+
+    [Fact]
+    public void StreamingSpeakerService_LargeValidMinEnrollMs_DoesNotOverflowInt32SampleCalculation()
+    {
+        // Arrange: 150,000 ms (2.5 min) = 2,400,000 samples (valid int32, but 150000 * 16000 overflows int32 if multiplied before dividing).
+        string? modelDir = LocateExportedStreamingSpeakerModelDir();
+        Assert.NotNull(modelDir);
+
+        // Act
+        using var service = new StreamingSpeakerService(Options.Create(new StreamingSpeakerOptions
+        {
+            ModelDirectory = modelDir,
+            MinEnrollMs = 150_000,
+            ExecutionProvider = OnnxExecutionProvider.Cpu,
+            ThreadCount = 2,
+        }));
+
+        // Assert
+        ArgumentException ex = Assert.Throws<ArgumentException>(() => service.Enroll("owner", CreateSine(SampleRate, 0.25f)));
+        Assert.Contains("2400000", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StreamingSpeakerService_CrossInstanceState_RejectedByProcessChunkAndProcessDualChunk()
+    {
+        // Arrange
+        string? modelDir = LocateExportedStreamingSpeakerModelDir();
+        Assert.NotNull(modelDir);
+        using var serviceA = new StreamingSpeakerService(Options.Create(new StreamingSpeakerOptions
+        {
+            ModelDirectory = modelDir,
+            ExecutionProvider = OnnxExecutionProvider.Cpu,
+            ThreadCount = 2,
+        }));
+        using var serviceB = new StreamingSpeakerService(Options.Create(new StreamingSpeakerOptions
+        {
+            ModelDirectory = modelDir,
+            ExecutionProvider = OnnxExecutionProvider.Cpu,
+            ThreadCount = 2,
+        }));
+        using IStreamingSpeakerState stateA = serviceA.CreateState();
+        using IStreamingSpeakerState stateB = serviceB.CreateState();
+        float[] chunk = CreateSine(1280, 0.25f);
+        int dim = serviceA.FrameEmbeddingDimension;
+        var h = new float[4 * dim];
+        var w = new float[4 * dim];
+        var q = new float[4];
+        var rms = new float[4];
+
+        // Act & Assert: states created by serviceA must be rejected by serviceB without mutating either state.
+        Assert.Throws<ArgumentException>(() => serviceB.ProcessChunk(chunk, stateA, new StreamingSpeakerChunkOutput(h, w, q, rms)));
+        Assert.Throws<ArgumentException>(() => serviceB.ProcessDualChunk(
+            chunk,
+            stateA,
+            chunk,
+            stateB,
+            new StreamingSpeakerChunkOutput(h, w, q, rms),
+            new StreamingSpeakerChunkOutput(h, w, q, rms)));
+        Assert.Throws<ArgumentException>(() => serviceB.ProcessDualChunk(
+            chunk,
+            stateB,
+            chunk,
+            stateA,
+            new StreamingSpeakerChunkOutput(h, w, q, rms),
+            new StreamingSpeakerChunkOutput(h, w, q, rms)));
+        Assert.Equal(0, stateA.BufferedSampleCount);
+        Assert.Equal(0, stateB.BufferedSampleCount);
+
+        // Owning service still processes its own state normally.
+        int emitted = serviceA.ProcessChunk(chunk, stateA, new StreamingSpeakerChunkOutput(h, w, q, rms));
+        Assert.Equal(3, emitted);
+        Assert.Equal(320, stateA.BufferedSampleCount);
+    }
+
+    [Fact]
+    public void StreamingSpeakerHeadProjector_SubnormalOutputNorm_ReturnsFalseInsteadOfNonFiniteEmbedding()
+    {
+        // Arrange: zero proj_weight + subnormal bias [1e-40f, 0, 0, 0] produces normSq = 1e-80 > 0 in double,
+        // whose 1 / sqrt(normSq) = 1e40 overflows float32 to +Infinity.
+        const int frameDim = 8;
+        const int outDim = 4;
+        const int fbankDim = 80;
+        string path = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-head-subnormal-{Guid.NewGuid():N}.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        try
+        {
+            WriteZeroWeightHeadBin(path, frameDim * 2, outDim, fbankDim, firstBias: 1e-40f);
+            StreamingSpeakerHeadProjector subnormalHead = StreamingSpeakerHeadProjector.Load(path, frameDim, outDim, fbankDim);
+            var mean = new double[frameDim];
+            var std = new double[frameDim];
+            Array.Fill(std, 0.5);
+            var dst = new float[outDim];
+
+            // Act & Assert: subnormal norm must fail closed rather than returning true with Infinity/NaN.
+            Assert.False(subnormalHead.ProjectPooledStats(mean, std, dst));
+
+            // Normal positive bias must still project cleanly to unit vector [1, 0, 0, 0].
+            WriteZeroWeightHeadBin(path, frameDim * 2, outDim, fbankDim, firstBias: 1e-3f);
+            StreamingSpeakerHeadProjector normalHead = StreamingSpeakerHeadProjector.Load(path, frameDim, outDim, fbankDim);
+            Assert.True(normalHead.ProjectPooledStats(mean, std, dst));
+            Assert.Equal([1f, 0f, 0f, 0f], dst);
+        }
+        finally
+        {
+            try { File.Delete(path); }
+            catch { }
+        }
+    }
+
+    [Fact]
+    public void StreamingSpeakerModelConfig_AndHeadProjector_OverflowFrameDim_FailClosed()
+    {
+        // Arrange
+        string dir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-overflow-dim-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        string cfgPath = Path.Combine(dir, "config.ini");
+        string headPath = Path.Combine(dir, "head.bin");
+        try
+        {
+            File.WriteAllText(
+                cfgPath,
+                """
+                model_id=test_model
+                variant=test
+                sample_rate=16000
+                fbank_bins=80
+                fbank_window=povey
+                embedding_dim=256
+                frame_dim=1073741824
+                cache_floats=90960
+                step_samples=320
+                default_chunk_samples=1280
+                att_uniform_floor=0.1
+                cmvn_clamp=5.0
+                cmvn_std_floor=0.1
+                """);
+            WriteSyntheticHeadBin(headPath, inDim: 16, outDim: 4, fbankDim: 80);
+
+            // Act & Assert
+            Assert.Throws<InvalidDataException>(() => StreamingSpeakerModelConfig.Load(cfgPath));
+            Assert.Throws<ArgumentOutOfRangeException>(() => StreamingSpeakerHeadProjector.Load(headPath, 1_073_741_824, 4, 80));
+            Assert.Throws<ArgumentOutOfRangeException>(() => StreamingSpeakerHeadProjector.Load(headPath, 0, 4, 80));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    public void StatelessKaldiFbank_TryAccumulateDeviceResidual_NonFiniteMinRms_FailsClosedOnSilenceAndSpeech(float minFrameRms)
+    {
+        // Arrange
+        var fbank = new StatelessKaldiFbank();
+        var silence = new float[1600];
+        float[] speech = CreateSine(1600, 0.25f);
+        var sum = new double[80];
+
+        // Act
+        bool silenceOk = fbank.TryAccumulateDeviceResidual(silence, minFrameRms, sum, out int silenceFrames);
+        bool speechOk = fbank.TryAccumulateDeviceResidual(speech, minFrameRms, sum, out int speechFrames);
+
+        // Assert
+        Assert.False(silenceOk);
+        Assert.Equal(0, silenceFrames);
+        Assert.False(speechOk);
+        Assert.Equal(0, speechFrames);
+        Assert.All(sum, static v => Assert.Equal(0.0, v));
+    }
+
+    [Theory]
+    [InlineData(2e19f)]
+    [InlineData(1e-25f)]
+    public void StatelessKaldiFbank_ComputeNormalizedFrames_ExtremeFiniteAmplitude_ProducesFinitePositiveStepRms(float amplitude)
+    {
+        // Arrange: 2e19f squares to > float.MaxValue in float32; 1e-25f squares to 0 in float32.
+        var fbank = new StatelessKaldiFbank();
+        var pcm = new float[560];
+        Array.Fill(pcm, amplitude);
+        var anchor = new float[80];
+        var std = new float[80];
+        Array.Fill(std, 1f);
+        var fbankOut = new float[2 * 80];
+        var stepRms = new float[1];
+
+        // Act
+        fbank.ComputeNormalizedFrames(pcm, frameCount: 2, anchor, std, stdFloor: 0.1f, clampVal: 5f, fbankOut, stepRms);
+
+        // Assert
+        Assert.True(float.IsFinite(stepRms[0]) && stepRms[0] > 0f, $"Expected finite positive stepRms for amplitude={amplitude:E2}, got {stepRms[0]}");
+        Assert.InRange(stepRms[0], amplitude * 0.99f, amplitude * 1.01f);
+        Assert.All(fbankOut, static v => Assert.True(float.IsFinite(v) && v >= -5f && v <= 5f));
+    }
+
+    [Fact]
+    public void StreamingSpeakerService_StandaloneFeedAudioAndReset_TracksAudioTimeAndEnrolledSpeaker()
+    {
+        // Arrange
+        string? modelDir = LocateExportedStreamingSpeakerModelDir();
+        Assert.NotNull(modelDir);
+        using var service = new StreamingSpeakerService(Options.Create(new StreamingSpeakerOptions
+        {
+            ModelDirectory = modelDir,
+            ExecutionProvider = OnnxExecutionProvider.Cpu,
+            ThreadCount = 2,
+        }));
+        float[] enrollAudio = CreateHarmonicSignal(SampleRate * 2, baseFreqHz: 230f, seed: 404);
+        service.Enroll("owner", enrollAudio);
+        Assert.Contains("owner", service.EnrolledSpeakers);
+
+        var events = new List<SpeakerEventArgs>();
+        service.SpeakerVerified += (_, args) => events.Add(args);
+
+        // Act: feed sub-step (320 samples = 20ms, no event) then complete chunk (1280 samples = 80ms -> total 100ms).
+        service.FeedAudio(enrollAudio.AsSpan(0, 320));
+        Assert.Empty(events);
+        service.FeedAudio(enrollAudio.AsSpan(320, 1280));
+
+        // Assert first event reflects cumulative 1600 samples = 0.1s and valid embedding/scores.
+        SpeakerEventArgs first = Assert.Single(events);
+        Assert.Equal(TimeSpan.FromMilliseconds(100), first.AudioTime);
+        Assert.Equal("owner", first.BestSpeaker);
+        Assert.True(first.Scores.ContainsKey("owner"));
+        Assert.Equal(service.EmbeddingDimension, first.Embedding.Length);
+        Assert.All(first.Embedding, static v => Assert.True(float.IsFinite(v)));
+
+        // Reset zeroes timeline; next 1280 samples reports 80ms.
+        service.Reset();
+        service.FeedAudio(enrollAudio.AsSpan(0, 1280));
+        Assert.Equal(2, events.Count);
+        Assert.Equal(TimeSpan.FromMilliseconds(80), events[1].AudioTime);
+
+        Assert.True(service.Unenroll("owner"));
+        Assert.False(service.Unenroll("owner"));
+    }
+
+    private static void WriteZeroWeightHeadBin(string path, int inDim, int outDim, int fbankDim, float firstBias)
+    {
+        int floatCount = inDim + inDim + outDim * inDim + outDim + fbankDim + fbankDim;
+        var bytes = new byte[24 + floatCount * sizeof(float)];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0, 4), 0x48584256u);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(4, 2), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(8, 4), (uint)inDim);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(12, 4), (uint)outDim);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(16, 4), (uint)fbankDim);
+
+        int pos = 24;
+        for (int i = 0; i < inDim; i++)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(pos, 4), BitConverter.SingleToInt32Bits(1f));
+            pos += 4;
+        }
+        pos += inDim * sizeof(float); // ln_bias = 0
+        pos += outDim * inDim * sizeof(float); // proj_weight = 0
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(pos, 4), BitConverter.SingleToInt32Bits(firstBias));
+        File.WriteAllBytes(path, bytes);
+    }
+
     private static float[] CreateHarmonicSignal(int count, float baseFreqHz, int seed)
     {
         var rng = new Random(seed);

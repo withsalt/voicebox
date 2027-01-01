@@ -63,7 +63,13 @@ internal sealed class StreamingSpeakerModelConfig
 
         if (sampleRate != 16000 || fbankBins != 80 || !string.Equals(window, "povey", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Unsupported streaming speaker frontend config in '{path}': sr={sampleRate}, bins={fbankBins}, window={window}.");
-        if (embDim <= 0 || frameDim <= 0 || cacheFloats <= 0 || stepSamples != 320 || chunkSamples <= 0 || chunkSamples % stepSamples != 0)
+        if (embDim <= 0
+            || frameDim <= 0
+            || frameDim > int.MaxValue / 2
+            || cacheFloats <= 0
+            || stepSamples != 320
+            || chunkSamples <= 0
+            || chunkSamples % stepSamples != 0)
         {
             throw new InvalidDataException(
                 $"Invalid geometry in '{path}': emb={embDim}, frame={frameDim}, cache={cacheFloats}, step={stepSamples}, chunk={chunkSamples}.");
