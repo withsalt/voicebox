@@ -811,6 +811,725 @@ public sealed class StreamingSpeakerEngineTests
         Assert.True(service.CompareEmbeddings(refB, dualEmbB) > 0.99999f);
     }
 
+    [Fact]
+    public void StatelessKaldiFbank_RfftAndNormalization_MatchesReferenceDftAndEarlyRmsGate()
+    {
+        // Arrange: mix active multi-harmonic speech-like audio with silence and near-silence.
+        const int totalSamples = 4800; // 300ms = 28 frames
+        var pcm = new float[totalSamples];
+        var rng = new Random(2027);
+        for (int i = 0; i < 2400; i++)
+        {
+            double t = i / (double)SampleRate;
+            pcm[i] = (float)(0.22 * Math.Sin(2 * Math.PI * 240 * t)
+                + 0.12 * Math.Sin(2 * Math.PI * 680 * t)
+                + 0.06 * Math.Sin(2 * Math.PI * 1950 * t)
+                + (rng.NextDouble() - 0.5) * 0.03);
+        }
+        // Samples [2400..3600) remain silent (0f), [3600..4800) have low-amplitude tone + gentle noise floor.
+        for (int i = 3600; i < totalSamples; i++)
+            pcm[i] = (float)(0.05 * Math.Sin(2 * Math.PI * 440 * i / SampleRate) + (rng.NextDouble() - 0.5) * 0.005);
+
+        var anchor = new float[80];
+        var std = new float[80];
+        var invStd = new float[80];
+        for (int b = 0; b < 80; b++)
+        {
+            anchor[b] = -4.5f + b * 0.06f;
+            std[b] = 0.05f + (b % 17) * 0.18f;
+            invStd[b] = 1f / MathF.Max(std[b], 0.1f);
+        }
+
+        var fbank = new StatelessKaldiFbank();
+        int frames = StatelessKaldiFbank.CountFrames(totalSamples);
+        int steps = frames / 2;
+        var actualNorm = new float[frames * 80];
+        var actualNormPre = new float[frames * 80];
+        var actualRms = new float[steps];
+        var actualRmsPre = new float[steps];
+
+        // Act
+        fbank.ComputeNormalizedFrames(pcm, frames, anchor, std, stdFloor: 0.1f, clampVal: 5f, actualNorm, actualRms);
+        fbank.ComputeNormalizedFramesWithInvStd(pcm, frames, anchor, invStd, clampVal: 5f, actualNormPre, actualRmsPre);
+
+        // Reference scalar 512-pt DFT FBank
+        ComputeReferenceNormalizedFbank(pcm, frames, anchor, invStd, clampVal: 5f, out float[] expectedNorm, out float[] expectedRms);
+
+        // Assert: exact parity between overloads and < 1e-4 max diff vs direct reference DFT.
+        for (int i = 0; i < actualNorm.Length; i++)
+        {
+            Assert.Equal(actualNorm[i], actualNormPre[i]);
+            float diff = Math.Abs(actualNorm[i] - expectedNorm[i]);
+            Assert.True(diff < 1e-4f, $"FBank mismatch at [{i}]: actual={actualNorm[i]}, expected={expectedNorm[i]}, diff={diff:E3}");
+        }
+        for (int s = 0; s < steps; s++)
+        {
+            Assert.Equal(actualRms[s], actualRmsPre[s]);
+            Assert.True(Math.Abs(actualRms[s] - expectedRms[s]) < 1e-6f);
+        }
+
+        // Assert: TryAccumulateDeviceResidual with early RMS gate matches reference active count and sum.
+        var actualRes = new double[80];
+        var expectedRes = new double[80];
+        bool ok = fbank.TryAccumulateDeviceResidual(pcm, minFrameRms: 0.02f, actualRes, out int actualActive);
+        int expectedActive = ComputeReferenceDeviceResidual(pcm, frames, minFrameRms: 0.02f, expectedRes);
+        Assert.True(ok);
+        Assert.Equal(expectedActive, actualActive);
+        Assert.True(actualActive < frames, "Silent segment should be gated out.");
+        for (int b = 0; b < 80; b++)
+            Assert.True(Math.Abs(actualRes[b] - expectedRes[b]) < 1e-3, $"Residual mismatch at bin {b}: {actualRes[b]} vs {expectedRes[b]}");
+
+        // Assert: non-finite anchor values sanitize cleanly to 0 without poisoning finite bins.
+        var poisonedAnchor = (float[])anchor.Clone();
+        poisonedAnchor[0] = float.NaN;
+        poisonedAnchor[15] = float.PositiveInfinity;
+        poisonedAnchor[79] = float.NegativeInfinity;
+        var poisonedNorm = new float[frames * 80];
+        fbank.ComputeNormalizedFramesWithInvStd(pcm, frames, poisonedAnchor, invStd, clampVal: 5f, poisonedNorm, Span<float>.Empty);
+        for (int f = 0; f < frames; f++)
+        {
+            Assert.Equal(0f, poisonedNorm[f * 80 + 0]);
+            Assert.Equal(0f, poisonedNorm[f * 80 + 15]);
+            Assert.Equal(0f, poisonedNorm[f * 80 + 79]);
+            Assert.Equal(actualNorm[f * 80 + 1], poisonedNorm[f * 80 + 1]);
+            Assert.Equal(actualNorm[f * 80 + 78], poisonedNorm[f * 80 + 78]);
+        }
+    }
+
+    [Theory]
+    [InlineData(10, 5)]
+    [InlineData(16, 4)]
+    [InlineData(512, 256)]
+    public void StreamingSpeakerHeadProjector_SimdGemvAndMaskedPool_MatchesReferenceAcrossDims(int frameDim, int outDim)
+    {
+        // Arrange
+        const int fbankDim = 80;
+        const int steps = 19;
+        const float uniformFloor = 0.1f;
+        string headPath = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-head-parity-{frameDim}-{outDim}-{Guid.NewGuid():N}.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(headPath)!);
+        try
+        {
+            WriteSyntheticHeadBin(headPath, frameDim * 2, outDim, fbankDim);
+            StreamingSpeakerHeadProjector head = StreamingSpeakerHeadProjector.Load(headPath, frameDim, outDim, fbankDim);
+
+            var rng = new Random(9001 + frameDim);
+            var h = new float[steps * frameDim];
+            var w = new float[steps * frameDim];
+            var mask = new float[steps];
+            for (int i = 0; i < h.Length; i++)
+            {
+                h[i] = (float)(rng.NextDouble() * 4.0 - 2.0);
+                w[i] = MathF.Exp((float)(rng.NextDouble() * 5.0 - 2.5));
+            }
+            for (int t = 0; t < steps; t++)
+                mask[t] = (t % 5) switch { 0 => 0f, 1 => -0.2f, 2 => 1.4f, _ => 0.35f + 0.15f * (t % 4) };
+
+            var actualUnmasked = new float[outDim];
+            var actualMasked = new float[outDim];
+
+            // Act
+            Assert.True(head.PoolAndProject(h, w, steps, ReadOnlySpan<float>.Empty, uniformFloor, actualUnmasked));
+            Assert.True(head.PoolAndProject(h, w, steps, mask, uniformFloor, actualMasked));
+
+            // Reference scalar ASTP + ProjectPooledStats via adapter / scalar formula
+            float[] expectedUnmasked = ComputeReferencePoolAndProject(headPath, frameDim, outDim, h, w, steps, ReadOnlySpan<float>.Empty, uniformFloor);
+            float[] expectedMasked = ComputeReferencePoolAndProject(headPath, frameDim, outDim, h, w, steps, mask, uniformFloor);
+
+            // Assert
+            Assert.True(SpeakerEmbeddingMath.CosineSimilarity(actualUnmasked, expectedUnmasked) > 0.999999f);
+            Assert.True(SpeakerEmbeddingMath.CosineSimilarity(actualMasked, expectedMasked) > 0.999999f);
+            for (int o = 0; o < outDim; o++)
+            {
+                Assert.True(Math.Abs(actualUnmasked[o] - expectedUnmasked[o]) < 1e-5f);
+                Assert.True(Math.Abs(actualMasked[o] - expectedMasked[o]) < 1e-5f);
+            }
+
+            Assert.False(head.PoolAndProject(h, w, int.MaxValue, ReadOnlySpan<float>.Empty, uniformFloor, actualUnmasked));
+
+            // Assert: non-finite mean/std at start, middle, and tail lanes return false cleanly.
+            var validMean = new double[frameDim];
+            var validStd = new double[frameDim];
+            Array.Fill(validStd, 0.5);
+            foreach (int badIdx in new[] { 0, frameDim / 2, frameDim - 1 })
+            {
+                var badMean = (double[])validMean.Clone();
+                badMean[badIdx] = double.NaN;
+                Assert.False(head.ProjectPooledStats(badMean, validStd, actualUnmasked));
+
+                var badStd = (double[])validStd.Clone();
+                badStd[badIdx] = double.PositiveInfinity;
+                Assert.False(head.ProjectPooledStats(validMean, badStd, actualUnmasked));
+            }
+        }
+        finally
+        {
+            try { File.Delete(headPath); }
+            catch { }
+        }
+    }
+
+    [Fact]
+    public void StreamingSpeakerHeadProjector_NonFiniteFloatInBinary_ThrowsInvalidDataWithExactIndex()
+    {
+        // Arrange
+        string path = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-head-nan-{Guid.NewGuid():N}.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        try
+        {
+            WriteSyntheticHeadBin(path, inDim: 32, outDim: 8, fbankDim: 80);
+            byte[] bytes = File.ReadAllBytes(path);
+            int targetIdx = 19; // inside ln_weight [0..31]
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(24 + targetIdx * sizeof(float), 4), BitConverter.SingleToInt32Bits(float.NaN));
+            File.WriteAllBytes(path, bytes);
+
+            // Act & Assert
+            InvalidDataException ex = Assert.Throws<InvalidDataException>(() => StreamingSpeakerHeadProjector.Load(path, 16, 8, 80));
+            Assert.Contains($"[{targetIdx}]", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { File.Delete(path); }
+            catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(15)]
+    [InlineData(16)]
+    [InlineData(256)]
+    public void StreamingSpeakerService_CompareEmbeddings_MatchesScalarDoubleAndValidatesNonFinite(int length)
+    {
+        // Arrange
+        string? modelDir = LocateExportedStreamingSpeakerModelDir();
+        Assert.NotNull(modelDir);
+        using var service = new StreamingSpeakerService(Options.Create(new StreamingSpeakerOptions
+        {
+            ModelDirectory = modelDir,
+            ExecutionProvider = OnnxExecutionProvider.Cpu,
+            ThreadCount = 2,
+        }));
+
+        var rng = new Random(1337 + length);
+        var a = new float[length];
+        var b = new float[length];
+        double dot = 0, n1 = 0, n2 = 0;
+        for (int i = 0; i < length; i++)
+        {
+            a[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
+            b[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
+            dot += (double)a[i] * b[i];
+            n1 += (double)a[i] * a[i];
+            n2 += (double)b[i] * b[i];
+        }
+        float expected = Math.Clamp((float)(dot / (Math.Sqrt(n1) * Math.Sqrt(n2))), -1f, 1f);
+
+        // Act
+        float actual = service.CompareEmbeddings(a, b);
+        float zeroRes = service.CompareEmbeddings(a, new float[length]);
+        var negA = a.Select(static v => -v).ToArray();
+        float opposite = service.CompareEmbeddings(a, negA);
+
+        // Assert
+        Assert.True(Math.Abs(actual - expected) < 1e-6f, $"Cosine mismatch for len={length}: {actual} vs {expected}");
+        Assert.Equal(0f, zeroRes);
+        Assert.True(Math.Abs(opposite + 1f) < 1e-6f);
+
+        var poisoned = (float[])a.Clone();
+        poisoned[length - 1] = float.NaN;
+        Assert.Throws<ArgumentException>(() => service.CompareEmbeddings(poisoned, b));
+        poisoned[length - 1] = float.PositiveInfinity;
+        Assert.Throws<ArgumentException>(() => service.CompareEmbeddings(poisoned, b));
+        Assert.Throws<ArgumentException>(() => service.CompareEmbeddings(a, new float[length + 1]));
+    }
+
+    [Fact]
+    public void StreamingSpeakerService_RealModel_MixedSingleDualLruEvictionDynamicChunksAndZeroStateRepeatability()
+    {
+        // Arrange
+        string? modelDir = LocateExportedStreamingSpeakerModelDir();
+        Assert.NotNull(modelDir);
+        using var service = new StreamingSpeakerService(Options.Create(new StreamingSpeakerOptions
+        {
+            ModelDirectory = modelDir,
+            ExecutionProvider = OnnxExecutionProvider.Cpu,
+            ThreadCount = 2,
+        }));
+
+        const int totalSamples = SampleRate * 2; // 2 seconds
+        float[] pcmA = CreateHarmonicSignal(totalSamples, baseFreqHz: 210f, seed: 11);
+        float[] pcmB = CreateHarmonicSignal(totalSamples, baseFreqHz: 340f, seed: 22);
+        float[] pcmC = CreateHarmonicSignal(totalSamples, baseFreqHz: 470f, seed: 33);
+
+        // Verify zero-state offline repeatability before and after streaming calls.
+        float[] refA1 = service.ExtractUtteranceEmbedding(pcmA);
+        float[] refB = service.ExtractUtteranceEmbedding(pcmB);
+        float[] refC = service.ExtractUtteranceEmbedding(pcmC);
+
+        // Act 1: Interleave single-stream (odd & even swaps), batch=2 dual-stream, and dynamic (>16 frames = 240ms) chunks on the same states.
+        int dim = service.FrameEmbeddingDimension;
+        int maxSteps = totalSamples / service.StepSamples + 4;
+        var hA = new float[maxSteps * dim];
+        var wA = new float[maxSteps * dim];
+        var hB = new float[maxSteps * dim];
+        var wB = new float[maxSteps * dim];
+        var hC = new float[maxSteps * dim];
+        var wC = new float[maxSteps * dim];
+        var qBuf = new float[64];
+        var rmsBuf = new float[64];
+
+        int stepsA = 0, stepsB = 0, stepsC = 0;
+        int[] chunkSchedule = [640, 960, 1280, 3840, 320, 1600, 1920, 2560, 3840]; // 40ms, 60ms, 80ms, 240ms(dyn), 20ms(flush), 100ms, 120ms, 160ms, 240ms(dyn)
+        using (IStreamingSpeakerState sA = service.CreateState())
+        using (IStreamingSpeakerState sB = service.CreateState())
+        using (IStreamingSpeakerState sC = service.CreateState())
+        {
+            int off = 0;
+            int idx = 0;
+            while (off < totalSamples)
+            {
+                int chunkLen = Math.Min(chunkSchedule[idx % chunkSchedule.Length], totalSamples - off);
+                if (idx % 3 == 1)
+                {
+                    // Dual-stream batch=2 on (sA, sB) + solo sC (forces LRU rotation when sA/sB return to single-stream).
+                    int eDual = service.ProcessDualChunk(
+                        pcmA.AsSpan(off, chunkLen),
+                        sA,
+                        pcmB.AsSpan(off, chunkLen),
+                        sB,
+                        new StreamingSpeakerChunkOutput(hA.AsSpan(stepsA * dim), wA.AsSpan(stepsA * dim), qBuf, rmsBuf),
+                        new StreamingSpeakerChunkOutput(hB.AsSpan(stepsB * dim), wB.AsSpan(stepsB * dim), qBuf, rmsBuf));
+                    stepsA += eDual;
+                    stepsB += eDual;
+
+                    int eC = service.ProcessChunk(
+                        pcmC.AsSpan(off, chunkLen),
+                        sC,
+                        new StreamingSpeakerChunkOutput(hC.AsSpan(stepsC * dim), wC.AsSpan(stepsC * dim), qBuf, rmsBuf));
+                    stepsC += eC;
+                }
+                else
+                {
+                    // Single-stream across all 3 states (forces 2-slot LRU eviction and rebinding).
+                    int eA = service.ProcessChunk(
+                        pcmA.AsSpan(off, chunkLen),
+                        sA,
+                        new StreamingSpeakerChunkOutput(hA.AsSpan(stepsA * dim), wA.AsSpan(stepsA * dim), qBuf, rmsBuf));
+                    int eB = service.ProcessChunk(
+                        pcmB.AsSpan(off, chunkLen),
+                        sB,
+                        new StreamingSpeakerChunkOutput(hB.AsSpan(stepsB * dim), wB.AsSpan(stepsB * dim), qBuf, rmsBuf));
+                    int eC = service.ProcessChunk(
+                        pcmC.AsSpan(off, chunkLen),
+                        sC,
+                        new StreamingSpeakerChunkOutput(hC.AsSpan(stepsC * dim), wC.AsSpan(stepsC * dim), qBuf, rmsBuf));
+                    stepsA += eA;
+                    stepsB += eB;
+                    stepsC += eC;
+                }
+
+                off += chunkLen;
+                idx++;
+            }
+
+            // Act 2: Reset sA after odd/arbitrary chunks and re-stream to verify Reset clears ping-pong state cleanly.
+            sA.Reset();
+            int resetSteps = 0;
+            var hReset = new float[maxSteps * dim];
+            var wReset = new float[maxSteps * dim];
+            for (int rOff = 0; rOff < totalSamples; rOff += 1280)
+            {
+                int len = Math.Min(1280, totalSamples - rOff);
+                resetSteps += service.ProcessChunk(
+                    pcmA.AsSpan(rOff, len),
+                    sA,
+                    new StreamingSpeakerChunkOutput(hReset.AsSpan(resetSteps * dim), wReset.AsSpan(resetSteps * dim), qBuf, rmsBuf));
+            }
+            var resetEmb = new float[service.EmbeddingDimension];
+            Assert.True(SpeakerIntervalPooler.PoolAndProject(
+                service,
+                hReset.AsSpan(0, resetSteps * dim),
+                wReset.AsSpan(0, resetSteps * dim),
+                resetSteps,
+                resetEmb));
+            Assert.True(service.CompareEmbeddings(refA1, resetEmb) > 0.99999f);
+        }
+
+        // Assert 1: All 3 interleaved streams match offline zero-state embeddings.
+        var embA = new float[service.EmbeddingDimension];
+        var embB = new float[service.EmbeddingDimension];
+        var embC = new float[service.EmbeddingDimension];
+        Assert.True(SpeakerIntervalPooler.PoolAndProject(service, hA.AsSpan(0, stepsA * dim), wA.AsSpan(0, stepsA * dim), stepsA, embA));
+        Assert.True(SpeakerIntervalPooler.PoolAndProject(service, hB.AsSpan(0, stepsB * dim), wB.AsSpan(0, stepsB * dim), stepsB, embB));
+        Assert.True(SpeakerIntervalPooler.PoolAndProject(service, hC.AsSpan(0, stepsC * dim), wC.AsSpan(0, stepsC * dim), stepsC, embC));
+        Assert.True(service.CompareEmbeddings(refA1, embA) > 0.99999f);
+        Assert.True(service.CompareEmbeddings(refB, embB) > 0.99999f);
+        Assert.True(service.CompareEmbeddings(refC, embC) > 0.99999f);
+
+        // Assert 2: Offline zero-state extraction remains bit-for-bit identical after streaming interleaved runs.
+        float[] refA2 = service.ExtractUtteranceEmbedding(pcmA);
+        Assert.Equal(refA1, refA2);
+
+        // Assert 3: Disposed state fails closed without mutating sibling state in ProcessDualChunk.
+        using IStreamingSpeakerState liveState = service.CreateState();
+        IStreamingSpeakerState disposedState = service.CreateState();
+        disposedState.Dispose();
+        var dummyH = new float[8 * dim];
+        var dummyW = new float[8 * dim];
+        var dummyQ = new float[8];
+        var dummyRms = new float[8];
+        Assert.Throws<ObjectDisposedException>(() => service.ProcessChunk(
+            pcmA.AsSpan(0, 160),
+            disposedState,
+            new StreamingSpeakerChunkOutput(dummyH, dummyW, dummyQ, dummyRms)));
+        Assert.Throws<ObjectDisposedException>(() => service.ProcessChunk(
+            pcmA.AsSpan(0, 1280),
+            disposedState,
+            new StreamingSpeakerChunkOutput(dummyH, dummyW, dummyQ, dummyRms)));
+        Assert.Throws<ObjectDisposedException>(() => service.ProcessDualChunk(
+            pcmA.AsSpan(0, 160),
+            liveState,
+            pcmB.AsSpan(0, 160),
+            disposedState,
+            new StreamingSpeakerChunkOutput(dummyH, dummyW, dummyQ, dummyRms),
+            new StreamingSpeakerChunkOutput(dummyH, dummyW, dummyQ, dummyRms)));
+        Assert.Equal(0, liveState.BufferedSampleCount);
+    }
+
+    [Fact]
+    public void StreamingSpeakerService_NonIoBindingSessionFactory_MatchesOfflineOnSingleAndDualStreams()
+    {
+        // Arrange: custom SessionOptionsFactory exercises the non-IoBinding ping-pong and batch=2 paths.
+        string? modelDir = LocateExportedStreamingSpeakerModelDir();
+        Assert.NotNull(modelDir);
+        using var service = new StreamingSpeakerService(Options.Create(new StreamingSpeakerOptions
+        {
+            ModelDirectory = modelDir,
+            SessionOptionsFactory = static () => OnnxSessionFactory.CreateCpu(2),
+        }));
+
+        const int totalSamples = SampleRate; // 1 second
+        float[] pcmA = CreateHarmonicSignal(totalSamples, baseFreqHz: 250f, seed: 71);
+        float[] pcmB = CreateHarmonicSignal(totalSamples, baseFreqHz: 410f, seed: 82);
+        float[] refA = service.ExtractUtteranceEmbedding(pcmA);
+        float[] refB = service.ExtractUtteranceEmbedding(pcmB);
+
+        int dim = service.FrameEmbeddingDimension;
+        int maxSteps = totalSamples / service.StepSamples + 4;
+        var hSingle = new float[maxSteps * dim];
+        var wSingle = new float[maxSteps * dim];
+        var hDualA = new float[maxSteps * dim];
+        var wDualA = new float[maxSteps * dim];
+        var hDualB = new float[maxSteps * dim];
+        var wDualB = new float[maxSteps * dim];
+        var qBuf = new float[64];
+        var rmsBuf = new float[64];
+
+        // Act: single-stream (exercises InputsA/OutputsB and InputsB/OutputsA alternation) and dual-stream.
+        int singleSteps = 0;
+        int dualSteps = 0;
+        using (IStreamingSpeakerState sSingle = service.CreateState())
+        using (IStreamingSpeakerState sA = service.CreateState())
+        using (IStreamingSpeakerState sB = service.CreateState())
+        {
+            for (int off = 0; off < totalSamples; off += 1280)
+            {
+                int len = Math.Min(1280, totalSamples - off);
+                singleSteps += service.ProcessChunk(
+                    pcmA.AsSpan(off, len),
+                    sSingle,
+                    new StreamingSpeakerChunkOutput(hSingle.AsSpan(singleSteps * dim), wSingle.AsSpan(singleSteps * dim), qBuf, rmsBuf));
+                dualSteps += service.ProcessDualChunk(
+                    pcmA.AsSpan(off, len),
+                    sA,
+                    pcmB.AsSpan(off, len),
+                    sB,
+                    new StreamingSpeakerChunkOutput(hDualA.AsSpan(dualSteps * dim), wDualA.AsSpan(dualSteps * dim), qBuf, rmsBuf),
+                    new StreamingSpeakerChunkOutput(hDualB.AsSpan(dualSteps * dim), wDualB.AsSpan(dualSteps * dim), qBuf, rmsBuf));
+            }
+        }
+
+        // Assert
+        var embSingle = new float[service.EmbeddingDimension];
+        var embDualA = new float[service.EmbeddingDimension];
+        var embDualB = new float[service.EmbeddingDimension];
+        Assert.True(SpeakerIntervalPooler.PoolAndProject(
+            service,
+            hSingle.AsSpan(0, singleSteps * dim),
+            wSingle.AsSpan(0, singleSteps * dim),
+            singleSteps,
+            embSingle));
+        Assert.True(SpeakerIntervalPooler.PoolAndProject(
+            service,
+            hDualA.AsSpan(0, dualSteps * dim),
+            wDualA.AsSpan(0, dualSteps * dim),
+            dualSteps,
+            embDualA));
+        Assert.True(SpeakerIntervalPooler.PoolAndProject(
+            service,
+            hDualB.AsSpan(0, dualSteps * dim),
+            wDualB.AsSpan(0, dualSteps * dim),
+            dualSteps,
+            embDualB));
+        Assert.True(service.CompareEmbeddings(refA, embSingle) > 0.99999f);
+        Assert.True(service.CompareEmbeddings(refA, embDualA) > 0.99999f);
+        Assert.True(service.CompareEmbeddings(refB, embDualB) > 0.99999f);
+    }
+
+    private static float[] CreateHarmonicSignal(int count, float baseFreqHz, int seed)
+    {
+        var rng = new Random(seed);
+        var samples = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            double t = i / (double)SampleRate;
+            samples[i] = (float)(0.20 * Math.Sin(2 * Math.PI * baseFreqHz * t)
+                + 0.11 * Math.Sin(2 * Math.PI * baseFreqHz * 2.1 * t)
+                + 0.05 * Math.Sin(2 * Math.PI * baseFreqHz * 3.7 * t)
+                + (rng.NextDouble() - 0.5) * 0.015);
+        }
+        return samples;
+    }
+
+    private static void ComputeReferenceNormalizedFbank(
+        ReadOnlySpan<float> pcm,
+        int frames,
+        ReadOnlySpan<float> anchor,
+        ReadOnlySpan<float> invStd,
+        float clampVal,
+        out float[] norm,
+        out float[] stepRms)
+    {
+        const int frameLen = 400;
+        const int frameShift = 160;
+        const int fftSize = 512;
+        const int halfFft = fftSize / 2;
+        const int numBins = 80;
+        const float logFloor = 1.1920929e-7f;
+
+        var win = new float[frameLen];
+        double wa = 2.0 * Math.PI / (frameLen - 1);
+        for (int i = 0; i < frameLen; i++)
+            win[i] = (float)Math.Pow(0.5 - 0.5 * Math.Cos(wa * i), 0.85);
+
+        static float Mel(float hz) => 1127f * MathF.Log(1f + hz / 700f);
+        float melLow = Mel(20f);
+        float melHigh = Mel(8000f);
+        float melDelta = (melHigh - melLow) / (numBins + 1);
+        float binWidth = 16000f / fftSize;
+        var melW = new float[numBins, halfFft];
+        for (int b = 0; b < numBins; b++)
+        {
+            float left = melLow + b * melDelta;
+            float center = melLow + (b + 1) * melDelta;
+            float right = melLow + (b + 2) * melDelta;
+            for (int j = 0; j < halfFft; j++)
+            {
+                float m = Mel(binWidth * j);
+                if (m > left && m < right)
+                    melW[b, j] = m <= center ? (m - left) / (center - left) : (right - m) / (right - center);
+            }
+        }
+
+        norm = new float[frames * numBins];
+        stepRms = new float[frames / 2];
+        var x = new float[frameLen];
+        var power = new float[halfFft];
+        var raw = new float[numBins];
+        float prevRmsSq = 0f;
+
+        for (int f = 0; f < frames; f++)
+        {
+            double sumSq = 0, dcSum = 0;
+            for (int j = 0; j < frameLen; j++)
+            {
+                float s = pcm[f * frameShift + j];
+                float v = float.IsFinite(s) ? s : 0f;
+                sumSq += (double)v * v;
+                float sc = v * 32768f;
+                x[j] = sc;
+                dcSum += sc;
+            }
+            float rms = (float)Math.Sqrt(sumSq / frameLen);
+            float dc = (float)(dcSum / frameLen);
+            for (int j = 0; j < frameLen; j++)
+                x[j] -= dc;
+            for (int j = frameLen - 1; j >= 1; j--)
+                x[j] -= 0.97f * x[j - 1];
+            x[0] -= 0.97f * x[0];
+            for (int j = 0; j < frameLen; j++)
+                x[j] *= win[j];
+
+            for (int k = 0; k < halfFft; k++)
+            {
+                double re = 0, im = 0;
+                double ang = -2.0 * Math.PI * k / fftSize;
+                for (int n = 0; n < frameLen; n++)
+                {
+                    re += x[n] * Math.Cos(ang * n);
+                    im += x[n] * Math.Sin(ang * n);
+                }
+                power[k] = (float)(re * re + im * im);
+            }
+
+            float fMean = 0f;
+            for (int b = 0; b < numBins; b++)
+            {
+                float sum = 0f;
+                for (int j = 0; j < halfFft; j++)
+                    sum += melW[b, j] * power[j];
+                raw[b] = MathF.Log(sum > logFloor ? sum : logFloor);
+                fMean += raw[b];
+            }
+            fMean /= numBins;
+
+            for (int b = 0; b < numBins; b++)
+            {
+                float val = (raw[b] - fMean - anchor[b]) * invStd[b];
+                norm[f * numBins + b] = float.IsFinite(val) ? Math.Clamp(val, -clampVal, clampVal) : 0f;
+            }
+
+            if ((f & 1) == 0)
+                prevRmsSq = rms * rms;
+            else
+                stepRms[f >> 1] = MathF.Sqrt(0.5f * (prevRmsSq + rms * rms));
+        }
+    }
+
+    private static int ComputeReferenceDeviceResidual(ReadOnlySpan<float> pcm, int frames, float minFrameRms, Span<double> dstSum)
+    {
+        var fbank = new StatelessKaldiFbank();
+        var raw = new float[80];
+        int active = 0;
+        for (int f = 0; f < frames; f++)
+        {
+            fbank.ComputeRawFrame(pcm.Slice(f * 160, 400), raw, out float rms);
+            if (!float.IsFinite(rms) || rms < minFrameRms)
+                continue;
+            double m = 0;
+            for (int b = 0; b < 80; b++)
+                m += raw[b];
+            m /= 80;
+            for (int b = 0; b < 80; b++)
+                dstSum[b] += raw[b] - m;
+            active++;
+        }
+        return active;
+    }
+
+    private static float[] ComputeReferencePoolAndProject(
+        string headPath,
+        int frameDim,
+        int outDim,
+        ReadOnlySpan<float> h,
+        ReadOnlySpan<float> w,
+        int steps,
+        ReadOnlySpan<float> mask,
+        float uniformFloor)
+    {
+        int inDim = frameDim * 2;
+        byte[] bytes = File.ReadAllBytes(headPath);
+        int pos = 24;
+        float[] ReadArr(int n)
+        {
+            var a = new float[n];
+            for (int i = 0; i < n; i++) { a[i] = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(pos, 4)); pos += 4; }
+            return a;
+        }
+        float[] lnW = ReadArr(inDim);
+        float[] lnB = ReadArr(inDim);
+        float[] projW = ReadArr(outDim * inDim);
+        float[] projB = ReadArr(outDim);
+
+        bool hasMask = !mask.IsEmpty;
+        double mSum = 0;
+        for (int t = 0; t < steps; t++)
+            mSum += hasMask ? Math.Clamp(mask[t], 0.0, 1.0) : 1.0;
+
+        var wMean = new double[frameDim];
+        for (int t = 0; t < steps; t++)
+        {
+            double mt = hasMask ? Math.Clamp(mask[t], 0.0, 1.0) : 1.0;
+            if (mt <= 0)
+                continue;
+            for (int d = 0; d < frameDim; d++)
+                wMean[d] += mt * w[t * frameDim + d];
+        }
+        for (int d = 0; d < frameDim; d++)
+            wMean[d] = Math.Max(1e-6, wMean[d] / mSum);
+
+        double alpha = 1.0 - uniformFloor;
+        var uSum = new double[frameDim];
+        var mean = new double[frameDim];
+        for (int t = 0; t < steps; t++)
+        {
+            double mt = hasMask ? Math.Clamp(mask[t], 0.0, 1.0) : 1.0;
+            if (mt <= 0)
+                continue;
+            for (int d = 0; d < frameDim; d++)
+            {
+                double u = mt * (alpha * (w[t * frameDim + d] / wMean[d]) + uniformFloor);
+                uSum[d] += u;
+                mean[d] += u * h[t * frameDim + d];
+            }
+        }
+        for (int d = 0; d < frameDim; d++)
+        {
+            uSum[d] = Math.Max(1e-6, uSum[d]);
+            mean[d] /= uSum[d];
+        }
+
+        var varAcc = new double[frameDim];
+        for (int t = 0; t < steps; t++)
+        {
+            double mt = hasMask ? Math.Clamp(mask[t], 0.0, 1.0) : 1.0;
+            if (mt <= 0)
+                continue;
+            for (int d = 0; d < frameDim; d++)
+            {
+                double u = mt * (alpha * (w[t * frameDim + d] / wMean[d]) + uniformFloor);
+                double diff = h[t * frameDim + d] - mean[d];
+                varAcc[d] += u * diff * diff;
+            }
+        }
+
+        var x = new float[inDim];
+        double sum = 0;
+        for (int d = 0; d < frameDim; d++)
+        {
+            float mf = (float)mean[d];
+            float sf = (float)Math.Sqrt(Math.Max(0.0, varAcc[d] / uSum[d]) + 1e-6);
+            x[d] = mf;
+            x[frameDim + d] = sf;
+            sum += mf + sf;
+        }
+        double mu = sum / inDim;
+        double varSum = 0;
+        for (int i = 0; i < inDim; i++) { double d = x[i] - mu; varSum += d * d; }
+        double invStd = 1.0 / Math.Sqrt(varSum / inDim + 1e-5);
+        for (int i = 0; i < inDim; i++)
+            x[i] = (float)((x[i] - mu) * invStd) * lnW[i] + lnB[i];
+
+        var emb = new float[outDim];
+        double normSq = 0;
+        for (int o = 0; o < outDim; o++)
+        {
+            float v = projB[o];
+            for (int i = 0; i < inDim; i++)
+                v += projW[o * inDim + i] * x[i];
+            emb[o] = v;
+            normSq += (double)v * v;
+        }
+        float invNorm = (float)(1.0 / Math.Sqrt(normSq));
+        for (int o = 0; o < outDim; o++)
+            emb[o] *= invNorm;
+        return emb;
+    }
+
     private static SpeakerDecisionPolicy.PurposePolicy CreatePurposePolicy()
         => new(
             Threshold: 2.50f,

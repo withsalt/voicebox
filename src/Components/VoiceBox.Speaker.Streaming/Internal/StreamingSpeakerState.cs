@@ -3,13 +3,17 @@ using VoiceBox.Core.Services.SpeakerService;
 namespace VoiceBox.Speaker.Streaming.Internal;
 
 /// <summary>
-/// Per-stream causal state for <see cref="StreamingSpeakerService"/> holding the flat FIR model cache
-/// (90,960 floats) and the sub-step PCM frame tail for exact zero-gap 20ms stepping.
+/// Per-stream causal state for <see cref="StreamingSpeakerService"/> holding the POH-pinned
+/// double-buffered FIR model cache (90,960 floats) and the sub-step PCM frame tail for exact
+/// zero-gap 20ms stepping without per-chunk cache copies.
 /// </summary>
 internal sealed class StreamingSpeakerState : IStreamingSpeakerState
 {
     private const int InitialPcmCapacity = 4096;
 
+    private readonly float[] _cacheA;
+    private float[]? _cacheB;
+    private bool _activeIsA = true;
     private float[] _pcmTail;
     private int _pcmCount;
     private bool _disposed;
@@ -19,7 +23,7 @@ internal sealed class StreamingSpeakerState : IStreamingSpeakerState
         if (cacheFloats <= 0)
             throw new ArgumentOutOfRangeException(nameof(cacheFloats));
         CacheFloatCount = cacheFloats;
-        Cache = new float[cacheFloats];
+        _cacheA = GC.AllocateArray<float>(cacheFloats, pinned: true);
         _pcmTail = new float[InitialPcmCapacity];
     }
 
@@ -27,16 +31,29 @@ internal sealed class StreamingSpeakerState : IStreamingSpeakerState
 
     public int BufferedSampleCount => _pcmCount;
 
-    internal float[] Cache { get; }
+    internal float[] CacheA => _cacheA;
+
+    internal bool ActiveIsA => _activeIsA;
+
+    internal float[] ActiveCache => _activeIsA ? _cacheA : _cacheB!;
+
+    internal float[] InactiveCache => _activeIsA ? EnsureCacheB() : _cacheA;
 
     internal ReadOnlySpan<float> BufferedPcm => _pcmTail.AsSpan(0, _pcmCount);
 
     public void Reset()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        Array.Clear(Cache);
+        Array.Clear(_cacheA);
+        _activeIsA = true;
         _pcmCount = 0;
     }
+
+    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    internal float[] EnsureCacheB() => _cacheB ??= GC.AllocateUninitializedArray<float>(CacheFloatCount, pinned: true);
+
+    internal void SwapCache() => _activeIsA = !_activeIsA;
 
     internal void AppendPcm(ReadOnlySpan<float> samples)
     {
@@ -74,7 +91,7 @@ internal sealed class StreamingSpeakerState : IStreamingSpeakerState
             return;
         }
 
-        Buffer.BlockCopy(_pcmTail, consumed * sizeof(float), _pcmTail, 0, remaining * sizeof(float));
+        _pcmTail.AsSpan(consumed, remaining).CopyTo(_pcmTail);
         _pcmCount = remaining;
     }
 
@@ -83,7 +100,9 @@ internal sealed class StreamingSpeakerState : IStreamingSpeakerState
         if (_disposed)
             return;
         _disposed = true;
-        Array.Clear(Cache);
+        Array.Clear(_cacheA);
+        if (_cacheB is not null)
+            Array.Clear(_cacheB);
         _pcmCount = 0;
     }
 }

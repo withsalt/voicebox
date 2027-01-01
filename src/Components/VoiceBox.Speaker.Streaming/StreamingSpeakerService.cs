@@ -1,5 +1,9 @@
 using System.Buffers;
 using System.Collections.ObjectModel;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,6 +29,8 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
     private const string HeadFileName = "stream_sv_head.bin";
     private const string ConfigFileName = "config.ini";
     private const string CohortFileName = "cohort.bin";
+    private const int MaxStackFbankFloats = 2560; // 10 KB: covers up to 32 single-stream or 16 dual-stream frames.
+    private const int MaxStackStandaloneSteps = 16;
 
     private static readonly IReadOnlyDictionary<string, float> EmptyScores =
         new ReadOnlyDictionary<string, float>(new Dictionary<string, float>(StringComparer.Ordinal));
@@ -35,13 +41,14 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
     private readonly string? _cohortPath;
     private readonly StatelessKaldiFbank _fbank;
     private readonly StreamingSpeakerHeadProjector _head;
+    private readonly float[] _globalFbankInvStd;
     private readonly StreamingSpeakerOnnxRunner _runner;
     private readonly float _threshold;
     private readonly int _chunkSamples;
     private readonly int _playbackChunkSamples;
     private readonly int _minEnrollSamples;
-    private readonly object _onnxLock = new();
-    private readonly object _standaloneLock = new();
+    private readonly Lock _onnxLock = new();
+    private readonly Lock _standaloneLock = new();
     private readonly Dictionary<string, float[]> _profiles = new(StringComparer.Ordinal);
     private readonly StreamingSpeakerState _standaloneState;
     private long _standaloneSamplesFed;
@@ -78,19 +85,24 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         string cohortPath = Path.Combine(modelDir, CohortFileName);
 
         _config = StreamingSpeakerModelConfig.Load(configPath);
-        _head = StreamingSpeakerHeadProjector.Load(headPath, _config.FrameEmbeddingDimension, _config.EmbeddingDimension, _config.FeatureDimension);
-        _fbank = new StatelessKaldiFbank();
+
+        // Overlap SHA-256 hashing of the 41 MB ONNX file with ORT session initialization.
+        Task<string> digestTask = Task.Run(() => ComputeCombinedDigest(encoderPath, headPath, configPath));
         StreamingSpeakerOnnxRunner? runner = null;
         try
         {
+            _head = StreamingSpeakerHeadProjector.Load(headPath, _config.FrameEmbeddingDimension, _config.EmbeddingDimension, _config.FeatureDimension);
+            _globalFbankInvStd = ComputeInverseStd(_head.GlobalFbankStd, _config.CmvnStdFloor);
+            _fbank = new StatelessKaldiFbank();
             runner = new StreamingSpeakerOnnxRunner(encoderPath, opt, _config);
-            _modelDigest = ComputeCombinedDigest(encoderPath, headPath, configPath);
+            _modelDigest = digestTask.GetAwaiter().GetResult();
             _runner = runner;
             runner = null;
         }
         finally
         {
             runner?.Dispose();
+            ObserveDigestTaskOnFailure(digestTask);
         }
         _cohortPath = File.Exists(cohortPath) ? cohortPath : null;
 
@@ -151,6 +163,7 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (state is not StreamingSpeakerState s || s.CacheFloatCount != _config.CacheFloatCount)
             throw new ArgumentException("State must be created by this StreamingSpeakerService instance.", nameof(state));
+        s.ThrowIfDisposed();
 
         ReadOnlySpan<float> anchor = ResolveAnchor(deviceResidualPrior);
         int prevBuffered = s.BufferedSampleCount;
@@ -164,20 +177,21 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         int frames = steps * 2;
         ValidateDestinations(steps, output.FrameEmbeddings, output.AttentionWeights, output.QualityProbabilities, output.StepRms);
 
-        int fbLen = frames * _config.FeatureDimension;
-        float[] fbankBuf = ArrayPool<float>.Shared.Rent(fbLen);
+        int fbLen = checked(frames * _config.FeatureDimension);
+        float[]? rentedFbank = fbLen > MaxStackFbankFloats ? ArrayPool<float>.Shared.Rent(fbLen) : null;
         bool appended = false;
         bool consumed = false;
         try
         {
+            Span<float> fbankSpan = rentedFbank is not null ? rentedFbank.AsSpan(0, fbLen) : stackalloc float[fbLen];
             s.AppendPcm(pcmSamples);
             appended = true;
-            _fbank.ComputeNormalizedFrames(s.BufferedPcm, frames, anchor, _head.GlobalFbankStd, _config.CmvnStdFloor, _config.CmvnClamp, fbankBuf, output.StepRms);
+            _fbank.ComputeNormalizedFramesWithInvStd(s.BufferedPcm, frames, anchor, _globalFbankInvStd, _config.CmvnClamp, fbankSpan, output.StepRms);
 
             lock (_onnxLock)
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-                _runner.RunSingle(fbankBuf.AsSpan(0, fbLen), frames, s.Cache, output.FrameEmbeddings, output.AttentionWeights, output.QualityProbabilities);
+                _runner.RunSingle(fbankSpan, frames, s, output.FrameEmbeddings, output.AttentionWeights, output.QualityProbabilities);
             }
 
             s.ConsumeSteps(steps);
@@ -188,7 +202,8 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         {
             if (appended && !consumed)
                 s.RestoreBufferedSampleCount(prevBuffered);
-            ArrayPool<float>.Shared.Return(fbankBuf);
+            if (rentedFbank is not null)
+                ArrayPool<float>.Shared.Return(rentedFbank);
         }
     }
 
@@ -208,6 +223,8 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
             throw new ArgumentException("secondaryState must be created by this StreamingSpeakerService instance.", nameof(secondaryState));
         if (ReferenceEquals(s0, s1))
             throw new ArgumentException("primaryState and secondaryState must be distinct streaming state instances.", nameof(secondaryState));
+        s0.ThrowIfDisposed();
+        s1.ThrowIfDisposed();
 
         ReadOnlySpan<float> anchor = ResolveAnchor(deviceResidualPrior);
         int prevBuf0 = s0.BufferedSampleCount;
@@ -224,30 +241,49 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
 
         int frames = steps * 2;
         ValidateDestinations(steps, primaryOutput.FrameEmbeddings, primaryOutput.AttentionWeights, primaryOutput.QualityProbabilities, primaryOutput.StepRms);
-        ValidateDestinations(steps, secondaryOutput.FrameEmbeddings, secondaryOutput.AttentionWeights, secondaryOutput.QualityProbabilities, secondaryOutput.StepRms);
+        ValidateDestinations(
+            steps,
+            secondaryOutput.FrameEmbeddings,
+            secondaryOutput.AttentionWeights,
+            secondaryOutput.QualityProbabilities,
+            secondaryOutput.StepRms);
 
-        int fbLen = frames * _config.FeatureDimension;
-        float[] fb0 = ArrayPool<float>.Shared.Rent(fbLen);
-        float[] fb1 = ArrayPool<float>.Shared.Rent(fbLen);
+        int fbLen = checked(frames * _config.FeatureDimension);
+        int totalFbLen = checked(fbLen * 2);
+        float[]? rentedFbank = totalFbLen > MaxStackFbankFloats ? ArrayPool<float>.Shared.Rent(totalFbLen) : null;
         bool appended = false;
         bool consumed = false;
         try
         {
+            Span<float> fbankSpan = rentedFbank is not null ? rentedFbank.AsSpan(0, totalFbLen) : stackalloc float[totalFbLen];
             s0.AppendPcm(primarySamples);
             s1.AppendPcm(secondarySamples);
             appended = true;
-            _fbank.ComputeNormalizedFrames(s0.BufferedPcm, frames, anchor, _head.GlobalFbankStd, _config.CmvnStdFloor, _config.CmvnClamp, fb0, primaryOutput.StepRms);
-            _fbank.ComputeNormalizedFrames(s1.BufferedPcm, frames, anchor, _head.GlobalFbankStd, _config.CmvnStdFloor, _config.CmvnClamp, fb1, secondaryOutput.StepRms);
+            _fbank.ComputeNormalizedFramesWithInvStd(
+                s0.BufferedPcm,
+                frames,
+                anchor,
+                _globalFbankInvStd,
+                _config.CmvnClamp,
+                fbankSpan.Slice(0, fbLen),
+                primaryOutput.StepRms);
+            _fbank.ComputeNormalizedFramesWithInvStd(
+                s1.BufferedPcm,
+                frames,
+                anchor,
+                _globalFbankInvStd,
+                _config.CmvnClamp,
+                fbankSpan.Slice(fbLen, fbLen),
+                secondaryOutput.StepRms);
 
             lock (_onnxLock)
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
                 _runner.RunBatch2(
-                    fb0.AsSpan(0, fbLen),
-                    fb1.AsSpan(0, fbLen),
+                    fbankSpan,
                     frames,
-                    s0.Cache,
-                    s1.Cache,
+                    s0,
+                    s1,
                     primaryOutput.FrameEmbeddings,
                     primaryOutput.AttentionWeights,
                     primaryOutput.QualityProbabilities,
@@ -268,8 +304,8 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
                 s0.RestoreBufferedSampleCount(prevBuf0);
                 s1.RestoreBufferedSampleCount(prevBuf1);
             }
-            ArrayPool<float>.Shared.Return(fb1);
-            ArrayPool<float>.Shared.Return(fb0);
+            if (rentedFbank is not null)
+                ArrayPool<float>.Shared.Return(rentedFbank);
         }
     }
 
@@ -300,16 +336,14 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         float[] hBuf = ArrayPool<float>.Shared.Rent(hwLen);
         float[] wBuf = ArrayPool<float>.Shared.Rent(hwLen);
         float[] qBuf = ArrayPool<float>.Shared.Rent(steps);
-        float[] cacheBuf = ArrayPool<float>.Shared.Rent(_config.CacheFloatCount);
         try
         {
-            cacheBuf.AsSpan(0, _config.CacheFloatCount).Clear();
-            _fbank.ComputeNormalizedFrames(pcmSamples, frames, anchor, _head.GlobalFbankStd, _config.CmvnStdFloor, _config.CmvnClamp, fbBuf, Span<float>.Empty);
+            _fbank.ComputeNormalizedFramesWithInvStd(pcmSamples, frames, anchor, _globalFbankInvStd, _config.CmvnClamp, fbBuf, Span<float>.Empty);
 
             lock (_onnxLock)
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-                _runner.RunSingle(fbBuf.AsSpan(0, fbLen), frames, cacheBuf.AsSpan(0, _config.CacheFloatCount), hBuf, wBuf, qBuf);
+                _runner.RunSingleZeroState(fbBuf, frames, hBuf, wBuf, qBuf);
             }
 
             var embedding = new float[_config.EmbeddingDimension];
@@ -320,7 +354,6 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(cacheBuf);
             ArrayPool<float>.Shared.Return(qBuf);
             ArrayPool<float>.Shared.Return(wBuf);
             ArrayPool<float>.Shared.Return(hBuf);
@@ -338,16 +371,56 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
 
     public float CompareEmbeddings(ReadOnlySpan<float> embedding1, ReadOnlySpan<float> embedding2)
     {
-        if (embedding1.Length == 0 || embedding1.Length != embedding2.Length)
-            throw new ArgumentException($"Embedding dimensions mismatch: {embedding1.Length} vs {embedding2.Length}.");
+        int len = embedding1.Length;
+        if (len == 0 || len != embedding2.Length)
+            throw new ArgumentException($"Embedding dimensions mismatch: {len} vs {embedding2.Length}.");
 
+        ref float ref1 = ref MemoryMarshal.GetReference(embedding1);
+        ref float ref2 = ref MemoryMarshal.GetReference(embedding2);
         double dot = 0;
         double n1 = 0;
         double n2 = 0;
-        for (int i = 0; i < embedding1.Length; i++)
+        int i = 0;
+
+        if (Avx512F.IsSupported && len >= 8)
         {
-            double a = embedding1[i];
-            double b = embedding2[i];
+            Vector512<double> vDot = Vector512<double>.Zero;
+            Vector512<double> vN1 = Vector512<double>.Zero;
+            Vector512<double> vN2 = Vector512<double>.Zero;
+            for (; i + 8 <= len; i += 8)
+            {
+                Vector512<double> a = Avx512F.ConvertToVector512Double(Vector256.LoadUnsafe(ref ref1, (nuint)i));
+                Vector512<double> b = Avx512F.ConvertToVector512Double(Vector256.LoadUnsafe(ref ref2, (nuint)i));
+                vDot = Avx512F.FusedMultiplyAdd(a, b, vDot);
+                vN1 = Avx512F.FusedMultiplyAdd(a, a, vN1);
+                vN2 = Avx512F.FusedMultiplyAdd(b, b, vN2);
+            }
+            dot = Vector512.Sum(vDot);
+            n1 = Vector512.Sum(vN1);
+            n2 = Vector512.Sum(vN2);
+        }
+        else if (Avx2.IsSupported && Fma.IsSupported && len >= 4)
+        {
+            Vector256<double> vDot = Vector256<double>.Zero;
+            Vector256<double> vN1 = Vector256<double>.Zero;
+            Vector256<double> vN2 = Vector256<double>.Zero;
+            for (; i + 4 <= len; i += 4)
+            {
+                Vector256<double> a = Avx.ConvertToVector256Double(Vector128.LoadUnsafe(ref ref1, (nuint)i));
+                Vector256<double> b = Avx.ConvertToVector256Double(Vector128.LoadUnsafe(ref ref2, (nuint)i));
+                vDot = Fma.MultiplyAdd(a, b, vDot);
+                vN1 = Fma.MultiplyAdd(a, a, vN1);
+                vN2 = Fma.MultiplyAdd(b, b, vN2);
+            }
+            dot = Vector256.Sum(vDot);
+            n1 = Vector256.Sum(vN1);
+            n2 = Vector256.Sum(vN2);
+        }
+
+        for (; i < len; i++)
+        {
+            double a = Unsafe.Add(ref ref1, i);
+            double b = Unsafe.Add(ref ref2, i);
             dot += a * b;
             n1 += a * a;
             n2 += b * b;
@@ -395,19 +468,21 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             _standaloneSamplesFed += samples.Length;
-            int maxSteps = StatelessKaldiFbank.CountSteps(_standaloneState.BufferedSampleCount + samples.Length);
+            int maxSteps = StatelessKaldiFbank.CountSteps(checked(_standaloneState.BufferedSampleCount + samples.Length));
             if (maxSteps <= 0)
             {
                 _standaloneState.AppendPcm(samples);
                 return;
             }
 
-            float[] h = ArrayPool<float>.Shared.Rent(maxSteps * _config.FrameEmbeddingDimension);
-            float[] w = ArrayPool<float>.Shared.Rent(maxSteps * _config.FrameEmbeddingDimension);
-            float[] q = ArrayPool<float>.Shared.Rent(maxSteps);
-            float[] rms = ArrayPool<float>.Shared.Rent(maxSteps);
+            float[] h = ArrayPool<float>.Shared.Rent(checked(maxSteps * _config.FrameEmbeddingDimension));
+            float[] w = ArrayPool<float>.Shared.Rent(checked(maxSteps * _config.FrameEmbeddingDimension));
+            float[]? rentedQ = maxSteps > MaxStackStandaloneSteps ? ArrayPool<float>.Shared.Rent(maxSteps) : null;
+            float[]? rentedRms = maxSteps > MaxStackStandaloneSteps ? ArrayPool<float>.Shared.Rent(maxSteps) : null;
             try
             {
+                Span<float> q = rentedQ is not null ? rentedQ.AsSpan(0, maxSteps) : stackalloc float[maxSteps];
+                Span<float> rms = rentedRms is not null ? rentedRms.AsSpan(0, maxSteps) : stackalloc float[maxSteps];
                 var output = new StreamingSpeakerChunkOutput(h, w, q, rms);
                 int emitted = ProcessChunk(samples, _standaloneState, output);
                 if (emitted > 0 && SpeakerVerified is not null)
@@ -438,8 +513,10 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
             }
             finally
             {
-                ArrayPool<float>.Shared.Return(rms);
-                ArrayPool<float>.Shared.Return(q);
+                if (rentedRms is not null)
+                    ArrayPool<float>.Shared.Return(rentedRms);
+                if (rentedQ is not null)
+                    ArrayPool<float>.Shared.Return(rentedQ);
                 ArrayPool<float>.Shared.Return(w);
                 ArrayPool<float>.Shared.Return(h);
             }
@@ -497,6 +574,22 @@ public sealed class StreamingSpeakerService : IStreamingSpeakerService
             throw new ArgumentException($"dstQ length {dstQ.Length} < required {steps}.", nameof(dstQ));
         if (!dstStepRms.IsEmpty && dstStepRms.Length < steps)
             throw new ArgumentException($"dstStepRms length {dstStepRms.Length} < required {steps}.", nameof(dstStepRms));
+    }
+
+    private static float[] ComputeInverseStd(ReadOnlySpan<float> globalStd, float stdFloor)
+    {
+        var inv = new float[globalStd.Length];
+        for (int b = 0; b < globalStd.Length; b++)
+            inv[b] = 1f / MathF.Max(globalStd[b], stdFloor);
+        return inv;
+    }
+
+    private static void ObserveDigestTaskOnFailure(Task<string> digestTask)
+    {
+        if (digestTask.IsCompletedSuccessfully)
+            return;
+        try { digestTask.GetAwaiter().GetResult(); }
+        catch { }
     }
 
     private static string ComputeCombinedDigest(string encoderPath, string headPath, string configPath)
