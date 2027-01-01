@@ -257,6 +257,7 @@ internal sealed class WakeupTurnFlow(TurnCoordinator coordinator, ListeningTurnS
             decision.Wakeup?.Keyword,
             wakeupDuration,
             decision.WakeEndSample,
-            decision.WakeupGeneration);
+            decision.WakeupGeneration,
+            decision.PostWakeGuardEndSample);
     }
 }

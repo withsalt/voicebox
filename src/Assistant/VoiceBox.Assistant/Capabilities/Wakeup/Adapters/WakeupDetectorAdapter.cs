@@ -16,10 +16,13 @@ internal sealed class WakeupDetectorAdapter : IDisposable
     private long _transitionVersion;
     private volatile bool _requestedActive;
     private bool _providerRunning;
+    private long _startedProviderEpoch;
     private volatile bool _disposed;
     private long _gateState;
 
     public WakeupDetectorAdapter(IWakeupService wakeup) => _wakeup = wakeup ?? throw new ArgumentNullException(nameof(wakeup));
+
+    public long StartedEpoch => Volatile.Read(ref _startedProviderEpoch);
 
     public void Subscribe(EventHandler<WakeupEventArgs> handler) => _wakeup.WakeupDetected += handler;
 
@@ -38,12 +41,20 @@ internal sealed class WakeupDetectorAdapter : IDisposable
     {
         if (_disposed || !_requestedActive || !MatchesActiveGate(Volatile.Read(ref _gateState), expectedEpoch))
             return;
+        if (expectedEpoch is long fastEpoch && Volatile.Read(ref _startedProviderEpoch) != fastEpoch)
+            return;
 
         // 单锁串行化非线程安全原生 KWS FeedAudio/Start/Stop（稳态无额外 _stateLock，全链路 2 锁/帧）。
         lock (_providerGate)
         {
-            if (_disposed || !_requestedActive || !_providerRunning || !MatchesActiveGate(Volatile.Read(ref _gateState), expectedEpoch))
+            if (_disposed
+                || !_requestedActive
+                || !_providerRunning
+                || !MatchesActiveGate(Volatile.Read(ref _gateState), expectedEpoch)
+                || (expectedEpoch is long epoch && Volatile.Read(ref _startedProviderEpoch) != epoch))
+            {
                 return;
+            }
 
             _wakeup.FeedAudio(audio);
         }
@@ -66,6 +77,7 @@ internal sealed class WakeupDetectorAdapter : IDisposable
             if (!IsCurrentTransition(version, epoch, active: true, requireGateState: true))
                 return;
 
+            Volatile.Write(ref _startedProviderEpoch, 0);
             _wakeup.Stop();
             _providerRunning = false;
 
@@ -73,6 +85,7 @@ internal sealed class WakeupDetectorAdapter : IDisposable
             {
                 _wakeup.Start();
                 _providerRunning = true;
+                Volatile.Write(ref _startedProviderEpoch, epoch);
             }
         }
     }
@@ -80,6 +93,7 @@ internal sealed class WakeupDetectorAdapter : IDisposable
     public void Dispose()
     {
         Volatile.Write(ref _gateState, 0);
+        Volatile.Write(ref _startedProviderEpoch, 0);
         lock (_stateLock)
         {
             if (_disposed)
@@ -92,6 +106,7 @@ internal sealed class WakeupDetectorAdapter : IDisposable
 
         lock (_providerGate)
         {
+            Volatile.Write(ref _startedProviderEpoch, 0);
             if (_providerRunning)
             {
                 _wakeup.Stop();
@@ -121,6 +136,7 @@ internal sealed class WakeupDetectorAdapter : IDisposable
             {
                 if (stopBeforeStartIfRunning && _providerRunning)
                 {
+                    Volatile.Write(ref _startedProviderEpoch, 0);
                     _wakeup.Stop();
                     _providerRunning = false;
                     if (!IsCurrentTransition(version, epoch, active, requireGateState))
@@ -129,9 +145,11 @@ internal sealed class WakeupDetectorAdapter : IDisposable
 
                 _wakeup.Start();
                 _providerRunning = true;
+                Volatile.Write(ref _startedProviderEpoch, epoch);
             }
             else
             {
+                Volatile.Write(ref _startedProviderEpoch, 0);
                 _wakeup.Stop();
                 _providerRunning = false;
             }

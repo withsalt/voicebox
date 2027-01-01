@@ -14,6 +14,7 @@ internal sealed class BargeInRuntimeOptions
         BargeInTuning tuning,
         int minDurationMs,
         int effectiveMaxCandidateMs,
+        int effectiveRecognitionAudioLimitMs,
         int reservoirMs,
         int reservoirSamples,
         int preRollSamples,
@@ -27,7 +28,7 @@ internal sealed class BargeInRuntimeOptions
         MinRms = options.MinRms;
         ActiveNearEndWindowMs = tuning.ActiveNearEndWindowMs;
         PlaybackMaxCandidateMs = effectiveMaxCandidateMs;
-        PlaybackRecognitionAudioLimitMs = tuning.PlaybackRecognitionAudioLimitMs;
+        PlaybackRecognitionAudioLimitMs = effectiveRecognitionAudioLimitMs;
         ActiveNearEndEndSilenceMs = tuning.ActiveNearEndEndSilenceMs;
         ActiveNearEndCooldownMs = tuning.ActiveNearEndCooldownMs;
         EnableSpeakerSpeculativeDucking = options.EnableSpeculativeDucking;
@@ -95,17 +96,24 @@ internal sealed class BargeInRuntimeOptions
         int effectiveMaxCandidateMs = identityRequired && effectiveTuning.PlaybackMaxCandidateMs > 0
             ? Math.Max(effectiveTuning.PlaybackMaxCandidateMs, minIdentityCandidateMs)
             : effectiveTuning.PlaybackMaxCandidateMs;
-        int timelineAlignedAudioLimitMs = ComputeTimelineAlignedAudioLimitMs(effectiveTuning, identityRequired, effectiveMaxCandidateMs);
+        // 启用声纹时确认窗口由 effectiveMaxCandidateMs 决定，识别前滚上限需同步覆盖候选窗 + 前滚，避免截断打断句开头。
+        int effectiveRecognitionAudioLimitMs = identityRequired && effectiveTuning.PlaybackRecognitionAudioLimitMs > 0
+            ? Math.Max(effectiveTuning.PlaybackRecognitionAudioLimitMs, checked(effectiveMaxCandidateMs + effectiveTuning.ActiveNearEndPreRollMs))
+            : effectiveTuning.PlaybackRecognitionAudioLimitMs;
+        int timelineAlignedAudioLimitMs = ComputeTimelineAlignedAudioLimitMs(
+            effectiveTuning,
+            identityRequired,
+            effectiveMaxCandidateMs,
+            effectiveRecognitionAudioLimitMs);
         int reservoirMs = Math.Max(timelineAlignedAudioLimitMs, effectiveTuning.ActiveNearEndWindowMs);
         long maxCandidateAgeSamples = effectiveMaxCandidateMs > 0 ? format.SamplesFromMilliseconds(effectiveMaxCandidateMs) : long.MaxValue;
-        long recognitionAudioLimitSamples = effectiveTuning.PlaybackRecognitionAudioLimitMs > 0
-            ? format.SamplesFromMilliseconds(effectiveTuning.PlaybackRecognitionAudioLimitMs)
-            : 0;
+        long recognitionAudioLimitSamples = effectiveRecognitionAudioLimitMs > 0 ? format.SamplesFromMilliseconds(effectiveRecognitionAudioLimitMs) : 0;
         return new BargeInRuntimeOptions(
             options,
             effectiveTuning,
             minDurationMs,
             effectiveMaxCandidateMs,
+            effectiveRecognitionAudioLimitMs,
             reservoirMs,
             format.SamplesFromMillisecondsToInt32(reservoirMs),
             format.SamplesFromMillisecondsToInt32(effectiveTuning.ActiveNearEndPreRollMs),
@@ -116,13 +124,17 @@ internal sealed class BargeInRuntimeOptions
             format.SamplesFromMillisecondsToInt32(effectiveTuning.ActiveNearEndAudioDrainTimeoutMs));
     }
 
-    private static int ComputeTimelineAlignedAudioLimitMs(BargeInTuning tuning, bool identityRequired, int effectiveMaxCandidateMs)
+    private static int ComputeTimelineAlignedAudioLimitMs(
+        BargeInTuning tuning,
+        bool identityRequired,
+        int effectiveMaxCandidateMs,
+        int effectiveRecognitionAudioLimitMs)
     {
         int speakerCandidateAudioLimitMs = identityRequired ? checked(tuning.ActiveNearEndPreRollMs + effectiveMaxCandidateMs) : tuning.ActiveNearEndPreRollMs;
         int candidateWindowMs = Math.Max(
             checked(effectiveMaxCandidateMs + tuning.ActiveNearEndPreRollMs),
             checked(tuning.ActiveNearEndWindowMs + tuning.ActiveNearEndPreRollMs));
-        int candidateMs = Math.Max(speakerCandidateAudioLimitMs, Math.Max(candidateWindowMs, tuning.PlaybackRecognitionAudioLimitMs));
+        int candidateMs = Math.Max(speakerCandidateAudioLimitMs, Math.Max(candidateWindowMs, effectiveRecognitionAudioLimitMs));
         return checked(candidateMs + tuning.ActiveNearEndAudioDrainTimeoutMs);
     }
 }

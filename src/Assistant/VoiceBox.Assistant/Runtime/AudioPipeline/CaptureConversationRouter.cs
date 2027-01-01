@@ -89,14 +89,17 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
             // BUG-01: InputGate 初始关闭，在进入 Running 并打开门控前直接拦截唤醒词与 VAD 喂帧。
             bool gateOpen = _runtime.InputGate.IsOpen;
             AssistantSnapshot currentSnapshot = _runtime.State.Current;
+            bool waitingForWakeWord = currentSnapshot.PublicWakeMode == AssistantWakeMode.WaitingForWakeWord
+                || _wakeup?.Mode == AssistantWakeMode.WaitingForWakeWord;
             bool suppressWakeup = _playbackStartupGuard.IsActive
                 || _playback?.IsUnownedPlaybackActive == true
                 || (!gateOpen && currentSnapshot.Phase != LifecyclePhase.Running)
-                || (!gateOpen && currentSnapshot.PublicWakeMode == AssistantWakeMode.WaitingForWakeWord);
+                || (!gateOpen && waitingForWakeWord);
 
+            var live = new VadLiveSegment(written.RetainedSegment, written.TimelineGeneration, hasDiscontinuity);
             if (_wakeup is not null && !suppressWakeup)
             {
-                if (_conversation.IsIdleWithoutCandidate && Volatile.Read(ref _activeWakeupFollowUpId) == 0)
+                if (gateOpen && _conversation.IsIdleWithoutCandidate && Volatile.Read(ref _activeWakeupFollowUpId) == 0)
                 {
                     WakeupTimeoutDecision timeout = _wakeup.CheckIdleTimeout();
                     if (timeout.ModeChanged)
@@ -117,7 +120,7 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
                 WakeupAudioDecision decision = _wakeup.OnAudio(in header, audio);
                 if (decision.TriggerKind == WakeupTriggerKind.InSessionWakeup)
                 {
-                    HandleInSessionWakeupDetected(decision);
+                    HandleInSessionWakeupDetected(decision, in live);
                     return;
                 }
 
@@ -135,16 +138,17 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
 
                 if (decision.TriggerKind == WakeupTriggerKind.InitialWakeup)
                 {
-                    if (!gateOpen)
-                        return;
-
                     WakeupFollowUp followUp = CreateWakeupFollowUp(decision, decision.WakeAnchor, decision.MatchedUserId);
-                    RunOrEnqueueInitialWakeup(decision.ReplaySegment, decision.WakeAnchor, decision.MatchedUserId, followUp);
+                    RunOrEnqueueInitialWakeup(decision.ReplaySegment, decision.WakeAnchor, decision.MatchedUserId, followUp, decision.PostWakeGuardEndSample);
                     return;
                 }
             }
+            else if (_wakeup is not null && waitingForWakeWord && _playback?.IsUnownedPlaybackActive != true)
+            {
+                MarkNonConversationRoute();
+                return;
+            }
 
-            var live = new VadLiveSegment(written.RetainedSegment, written.TimelineGeneration, hasDiscontinuity);
             bool deferred;
             lock (_wakeupSync)
             {
@@ -186,7 +190,8 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
         string? wakeupKeyword = null,
         TimeSpan wakeupDuration = default,
         long wakeEndSample = 0,
-        long wakeupGeneration = 0)
+        long wakeupGeneration = 0,
+        long postWakeGuardEndSample = 0)
     {
         if (wakeupSequence <= 0)
         {
@@ -195,24 +200,20 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
             return;
         }
 
-        VadLiveSegment[] trailing = [];
-        AudioSegment effectiveAnchor;
-        WakeupFollowUp followUp;
         bool releaseMute = false;
-        bool submitReplay = false;
+        bool scheduleBackgroundDrain = false;
+        List<long>? droppedTokens = null;
 
         lock (_wakeupSync)
         {
             if (_pendingInSessionWakeupSeq != wakeupSequence)
             {
                 releaseMute = replayToken != 0;
-                effectiveAnchor = AudioSegment.Empty;
-                followUp = default;
             }
             else
             {
                 _pendingInSessionWakeupSeq = 0;
-                effectiveAnchor = wakeAnchor.IsValid ? wakeAnchor : _pendingWakeupAnchor;
+                AudioSegment effectiveAnchor = wakeAnchor.IsValid ? wakeAnchor : _pendingWakeupAnchor;
                 _pendingWakeupAnchor = AudioSegment.Empty;
 
                 if (_runtime.IsStopping)
@@ -220,18 +221,27 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
                     _deferredAfterWakeup.Clear();
                     _deferredAfterWakeupSamples = 0;
                     releaseMute = replayToken != 0;
-                    followUp = default;
                 }
                 else
                 {
-                    followUp = CreateWakeupFollowUpLocked(wakeupKeyword, wakeupDuration, wakeupUserId, effectiveAnchor, wakeEndSample, wakeupGeneration);
+                    WakeupFollowUp followUp = CreateWakeupFollowUpLocked(
+                        wakeupKeyword,
+                        wakeupDuration,
+                        wakeupUserId,
+                        effectiveAnchor,
+                        wakeEndSample,
+                        wakeupGeneration);
+                    VadLiveSegment[] trailing = [];
                     if (_deferredAfterWakeup.Count > 0)
                     {
                         trailing = _deferredAfterWakeup.ToArray();
                         _deferredAfterWakeup.Clear();
                         _deferredAfterWakeupSamples = 0;
                     }
-                    submitReplay = true;
+
+                    // 在持有 _wakeupSync 期间完成纯内存原子入队，防止解锁后音频回调新帧插队至重放与尾随段之前引发乱序断层。
+                    var request = new VadReplayRequest(replaySegment, effectiveAnchor, replayToken, wakeupUserId, followUp, postWakeGuardEndSample);
+                    _vadExecutor.EnqueueReplayDeferred(in request, trailing, dropStaleQueuedWork: true, out scheduleBackgroundDrain, out droppedTokens);
                 }
             }
         }
@@ -239,11 +249,7 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
         if (releaseMute)
             _vadIngress.ReleaseWakeupReplayMute(replayToken);
 
-        if (submitReplay)
-        {
-            var request = new VadReplayRequest(replaySegment, effectiveAnchor, replayToken, wakeupUserId, followUp);
-            _vadExecutor.SubmitReplay(in request, trailing, runInlineIfIdle: false, dropStaleQueuedWork: false);
-        }
+        _vadExecutor.CompleteDeferredSubmission(scheduleBackgroundDrain, droppedTokens);
     }
 
     public void CancelPendingInSessionWakeup(long wakeupSequence)
@@ -251,7 +257,7 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
         if (wakeupSequence <= 0)
             return;
 
-        VadLiveSegment[] deferred = [];
+        bool scheduleBackgroundDrain = false;
         lock (_wakeupSync)
         {
             if (_pendingInSessionWakeupSeq != wakeupSequence)
@@ -261,14 +267,14 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
             _pendingWakeupAnchor = AudioSegment.Empty;
             if (_deferredAfterWakeup.Count > 0)
             {
-                deferred = _deferredAfterWakeup.ToArray();
+                VadLiveSegment[] deferred = _deferredAfterWakeup.ToArray();
                 _deferredAfterWakeup.Clear();
                 _deferredAfterWakeupSamples = 0;
+                _vadExecutor.EnqueueLiveSegmentsDeferred(deferred, out scheduleBackgroundDrain);
             }
         }
 
-        for (int i = 0; i < deferred.Length; i++)
-            _vadExecutor.SubmitLiveSegment(in deferred[i], ReadOnlySpan<float>.Empty);
+        _vadExecutor.CompleteDeferredSubmission(scheduleBackgroundDrain);
     }
 
     public void ResetState()
@@ -310,7 +316,11 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
         WakeupFollowUp followUp = request.FollowUp;
         if (followUp.IsValid)
         {
-            long replayStartSample = hasReplayAudio ? effectiveReplay.StartSample : (request.WakeAnchor.IsValid ? request.WakeAnchor.EndSampleExclusive : 0);
+            long replayStartSample = hasReplayAudio
+                ? effectiveReplay.StartSample
+                : request.WakeAnchor.IsValid
+                    ? Math.Max(request.WakeAnchor.EndSampleExclusive, request.PostWakeGuardEndSample)
+                    : 0;
             followUp = followUp with { ReplayStartSample = replayStartSample };
         }
 
@@ -371,6 +381,12 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
             return segment.HasDiscontinuity ? VadLiveFeedDirective.SkipAndDiscontinuityReset : VadLiveFeedDirective.SkipAndResetVad;
         }
 
+        if (_wakeup is not null && _wakeup.Mode == AssistantWakeMode.WaitingForWakeWord)
+        {
+            ClearActiveWakeupFollowUp();
+            return segment.HasDiscontinuity ? VadLiveFeedDirective.SkipAndDiscontinuityReset : VadLiveFeedDirective.SkipAndResetVad;
+        }
+
         return VadLiveFeedDirective.Feed;
     }
 
@@ -428,7 +444,7 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
         _vadIngress.ReleaseWakeupReplayMute();
     }
 
-    private void HandleInSessionWakeupDetected(WakeupAudioDecision decision)
+    private void HandleInSessionWakeupDetected(WakeupAudioDecision decision, in VadLiveSegment triggerLive)
     {
         long wakeupSeq;
         lock (_wakeupSync)
@@ -436,11 +452,10 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
             wakeupSeq = ++_nextWakeupSeq;
             _pendingInSessionWakeupSeq = wakeupSeq;
             _pendingWakeupAnchor = decision.WakeAnchor;
-            _deferredAfterWakeup.Clear();
-            _deferredAfterWakeupSamples = 0;
+            // 保留触发帧在暂存队列中：控制面拒收时完整恢复连续流，确认接纳时由 TryClipTrailingSegment 按 wakeAnchor 裁掉。
+            EnqueueDeferredAfterWakeupLocked(in triggerLive);
         }
 
-        _vadExecutor.DropStaleQueuedWork();
         if (!_runtime.Control.TryEnqueueCritical(ControlMessage.WakeupObserved(decision, wakeupSeq)))
             CancelPendingInSessionWakeup(wakeupSeq);
     }
@@ -456,7 +471,12 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
         _vadExecutor.SubmitReset(runInlineIfIdle: true, coalesceDuplicate: true);
     }
 
-    private void RunOrEnqueueInitialWakeup(AudioSegment replaySegment, AudioSegment wakeAnchor, string? wakeupUserId, WakeupFollowUp followUp)
+    private void RunOrEnqueueInitialWakeup(
+        AudioSegment replaySegment,
+        AudioSegment wakeAnchor,
+        string? wakeupUserId,
+        WakeupFollowUp followUp,
+        long postWakeGuardEndSample)
     {
         lock (_wakeupSync)
         {
@@ -466,7 +486,7 @@ internal sealed class CaptureConversationRouter : IVadExecutionObserver
             _deferredAfterWakeupSamples = 0;
         }
 
-        var request = new VadReplayRequest(replaySegment, wakeAnchor, ReplayToken: 0, wakeupUserId, followUp);
+        var request = new VadReplayRequest(replaySegment, wakeAnchor, ReplayToken: 0, wakeupUserId, followUp, postWakeGuardEndSample);
         _vadExecutor.SubmitReplay(in request, trailingSegments: default, runInlineIfIdle: true, dropStaleQueuedWork: true);
     }
 

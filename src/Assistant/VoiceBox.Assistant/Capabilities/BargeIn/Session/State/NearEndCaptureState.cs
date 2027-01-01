@@ -95,6 +95,7 @@ internal sealed class NearEndCaptureState
     private int _feedsInFlight;
     private int _endpointObservationsInFlight;
     private bool _drainForced;
+    private bool _drainNoVadFallback;
     private bool _finalizationClaimed;
     private string _drainReason = "none";
     private long _drainStreamEpoch;
@@ -103,6 +104,7 @@ internal sealed class NearEndCaptureState
     private TimeSpan _drainSpeechDuration;
     private double _speechDurationMs;
     private double _silenceMs;
+    private double _postStopNoVadFallbackMs;
     private string _preRollSource = "none";
     private int _preRollSamples;
 
@@ -154,6 +156,7 @@ internal sealed class NearEndCaptureState
         _directFeedSamples = 0;
         _speechDurationMs = speechDurationMs;
         _silenceMs = 0;
+        _postStopNoVadFallbackMs = 0;
         _preRollSource = preRollSource;
         _preRollSamples = preRollSamples;
     }
@@ -170,6 +173,7 @@ internal sealed class NearEndCaptureState
         _directFeedSamples = 0;
         _speechDurationMs = speechDurationMs;
         _silenceMs = 0;
+        _postStopNoVadFallbackMs = 0;
         _preRollSource = lease.Selection.Source;
         _preRollSamples = lease.Selection.Samples;
     }
@@ -261,6 +265,7 @@ internal sealed class NearEndCaptureState
         _nextSample = firstFeedSample;
         _speechDurationMs = speechDurationMs;
         _silenceMs = 0;
+        _postStopNoVadFallbackMs = 0;
         return true;
     }
 
@@ -275,6 +280,7 @@ internal sealed class NearEndCaptureState
         _directFeedSamples = 0;
         _speechDurationMs = 0;
         _silenceMs = 0;
+        _postStopNoVadFallbackMs = 0;
         _preRollSource = "none";
         _preRollSamples = 0;
         ResetDrainFields();
@@ -391,7 +397,9 @@ internal sealed class NearEndCaptureState
         double frameMs,
         bool latestSpeechActive,
         int endSilenceMs,
-        long timeoutSamples)
+        long timeoutSamples,
+        bool postStopWithoutVad = false,
+        int postStopNoVadFallbackMaxMs = 0)
     {
         if (_activeTurnId != turnId || State is Status.Idle or Status.Pending)
             return Finalization.None;
@@ -404,7 +412,7 @@ internal sealed class NearEndCaptureState
             }
             else
             {
-                if (latestSpeechActive && endSampleExclusive > _drainTargetSample)
+                if (latestSpeechActive && !_drainNoVadFallback && endSampleExclusive > _drainTargetSample)
                     TryResumeFromDrain(streamEpoch);
                 if (State == Status.Draining && endSampleExclusive >= _drainDeadlineSample)
                     ForceEndDrain("drain-timeout");
@@ -415,6 +423,21 @@ internal sealed class NearEndCaptureState
         }
 
         _speechDurationMs += frameMs;
+        if (postStopWithoutVad && postStopNoVadFallbackMaxMs > 0)
+        {
+            _postStopNoVadFallbackMs += frameMs;
+            if (_postStopNoVadFallbackMs >= postStopNoVadFallbackMaxMs)
+            {
+                BeginDrain(streamEpoch, endSampleExclusive, hasDiscontinuity, timeoutSamples);
+                _drainNoVadFallback = State == Status.Draining;
+                return ClaimFinalization(turnId);
+            }
+        }
+        else
+        {
+            _postStopNoVadFallbackMs = 0;
+        }
+
         if (latestSpeechActive)
             _silenceMs = 0;
         else
@@ -436,6 +459,7 @@ internal sealed class NearEndCaptureState
 
         ClearEndDrain();
         _silenceMs = 0;
+        _postStopNoVadFallbackMs = 0;
         return true;
     }
 
@@ -510,6 +534,7 @@ internal sealed class NearEndCaptureState
     private void ResetDrainFields()
     {
         _drainForced = false;
+        _drainNoVadFallback = false;
         _finalizationClaimed = false;
         _drainReason = "none";
         _drainStreamEpoch = 0;

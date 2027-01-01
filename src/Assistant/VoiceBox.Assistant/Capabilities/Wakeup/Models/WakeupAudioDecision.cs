@@ -16,4 +16,5 @@ internal readonly record struct WakeupAudioDecision(
     bool ModeChanged,
     string? MatchedUserId = null,
     long WakeEndSample = 0,
-    long WakeupGeneration = 0);
+    long WakeupGeneration = 0,
+    long PostWakeGuardEndSample = 0);

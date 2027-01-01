@@ -103,6 +103,15 @@ internal sealed class WakeupPreRollTimeline
     public long ComputeWakeEndCaptureSample(long wakeStartSample, WakeupEventArgs wakeup)
         => checked(wakeStartSample + Math.Max(0L, wakeup.DurationMs) * _sampleRate * _channels / 1000);
 
+    public long ComputePostWakeGuardEndSample(WakeupEventArgs wakeup, long captureEndSample)
+    {
+        if (OriginPending || WakeDetectorStreamEpoch <= 0 || captureEndSample <= WakeDetectorStartCaptureSample)
+            return 0;
+
+        long clampedWakeEndSample = ComputeClampedWakeEndCaptureSample(wakeup, captureEndSample);
+        return checked(clampedWakeEndSample + _postWakeTailGuardSamples);
+    }
+
     public long ComputeClampedWakeEndCaptureSample(WakeupEventArgs wakeup, long captureEndSample)
     {
         if (OriginPending || WakeDetectorStreamEpoch <= 0 || captureEndSample <= WakeDetectorStartCaptureSample)

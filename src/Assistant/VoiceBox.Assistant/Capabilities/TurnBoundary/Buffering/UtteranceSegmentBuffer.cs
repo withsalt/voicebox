@@ -5,13 +5,13 @@ using VoiceBox.Core.Models.Buffering;
 namespace VoiceBox.Assistant.Capabilities.TurnBoundary.Buffering;
 
 /// <summary>
-/// 256 槽有界延迟语段环形缓冲与直通汇聚绑定器（零 PCM 堆拷贝）。
+/// 有界延迟语段环形缓冲与直通汇聚绑定器（默认 4096 槽，零 PCM 堆拷贝）。
 /// 在识别会话挂载前缓存预准入语段描述符，挂载时原子排空并切入 <see cref="IAudioSegmentSink"/> 直通写路径。
 /// 调用方通过外部单锁串行访问（或单线程调用），内部无隐式锁嵌套。
 /// </summary>
 internal sealed class UtteranceSegmentBuffer
 {
-    public const int DefaultCapacity = 256;
+    public const int DefaultCapacity = 4096;
 
     private readonly DeferredSpeakingSegment[] _ring;
     private int _head;
@@ -170,9 +170,12 @@ internal sealed class UtteranceSegmentBuffer
     public void ClearAll()
     {
         ClearDirectSink();
-        Array.Clear(_ring, 0, _ring.Length);
-        _head = 0;
-        _count = 0;
+        if (_count > 0)
+        {
+            Array.Clear(_ring, 0, _ring.Length);
+            _head = 0;
+            _count = 0;
+        }
     }
 
     private void Enqueue(in DeferredSpeakingSegment item)

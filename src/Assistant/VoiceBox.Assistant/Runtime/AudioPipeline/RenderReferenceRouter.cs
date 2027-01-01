@@ -24,6 +24,7 @@ internal sealed class RenderReferenceRouter
     private const int StackQualityCapacity = 32;
     private const int StackLinearHopCapacity = 8;
     private const int LinearHopSamples = 320;
+    private const uint LinearAecSampleRate = 16000u;
     private static readonly TimeSpan DiagnosticLogInterval = TimeSpan.FromSeconds(1);
 
     private readonly RuntimeContext _runtime;
@@ -42,6 +43,10 @@ internal sealed class RenderReferenceRouter
     private readonly uint _speakerSampleRate;
     private readonly TimeProvider _timeProvider;
     private readonly Lock _frameLock = new();
+    private long _lastLinearSourceEpoch;
+    private long _lastLinearSourceEnd;
+    private long _lastLinearTargetEnd;
+    private double _lastLinearCoordinateScale;
     private long _lastNearEndDiagnosticTimestamp;
     private int _nearEndDiagnosticLogged;
 
@@ -116,7 +121,10 @@ internal sealed class RenderReferenceRouter
             if (playbackTransportActive)
             {
                 if (frame.HasDiscontinuity)
+                {
                     _aecMetrics.Reset();
+                    ResetLinearCoordinateTrackingLocked();
+                }
                 _aecMetrics.SampleIfDue(frame.TimestampTicks);
 
                 RenderDelayHint? delayHint = null;
@@ -163,6 +171,26 @@ internal sealed class RenderReferenceRouter
                         DrainOverflowQualitiesLocked(ref overflowQualities);
                     if (qualityObservationEnabled && linearCount == StackLinearHopCapacity)
                         DrainOverflowLinearHopsLocked(ref overflowLinearHops);
+
+                    if (batch.StateReset || !qualityObservationEnabled || _speakerSampleRate != LinearAecSampleRate)
+                    {
+                        ResetLinearCoordinateTrackingLocked();
+                    }
+
+                    if (qualityObservationEnabled && _speakerSampleRate == LinearAecSampleRate && linearCount > 0)
+                    {
+                        bool validFormat = frame.SampleRate > 0u && frame.Channels > 0u;
+                        bool scaleLinear = validFormat && (frame.SampleRate != _speakerSampleRate || frame.Channels != 1u);
+                        if (scaleLinear)
+                        {
+                            double linearScale = (double)_speakerSampleRate / ((double)frame.SampleRate * frame.Channels);
+                            MapLinearHopMetadataLocked(stackLinearMeta[..linearCount], overflowLinearHops, linearScale);
+                        }
+                        else
+                        {
+                            ResetLinearCoordinateTrackingLocked();
+                        }
+                    }
                 }
                 catch (ObjectDisposedException ex) when (_runtime.IsStopping)
                 {
@@ -174,22 +202,26 @@ internal sealed class RenderReferenceRouter
                     fatalDetectorException = ex;
                 }
             }
-            else if (needDiagnostics)
+            else
             {
-                try
+                ResetLinearCoordinateTrackingLocked();
+                if (needDiagnostics)
                 {
-                    snapshot = _detector.GetSnapshot();
-                    precomputedDecision = _detector.GetRecentDecision(_activeNearEndWindow, _bargeInMinDurationMs, _bargeInMinRms);
-                    hasPrecomputedDecision = true;
-                }
-                catch (ObjectDisposedException ex) when (_runtime.IsStopping)
-                {
-                    _logger.LogDebug(ex, "Ignoring render-aware DTD snapshot read during shutdown.");
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    fatalDetectorException = ex;
+                    try
+                    {
+                        snapshot = _detector.GetSnapshot();
+                        precomputedDecision = _detector.GetRecentDecision(_activeNearEndWindow, _bargeInMinDurationMs, _bargeInMinRms);
+                        hasPrecomputedDecision = true;
+                    }
+                    catch (ObjectDisposedException ex) when (_runtime.IsStopping)
+                    {
+                        _logger.LogDebug(ex, "Ignoring render-aware DTD snapshot read during shutdown.");
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        fatalDetectorException = ex;
+                    }
                 }
             }
         }
@@ -302,7 +334,8 @@ internal sealed class RenderReferenceRouter
         ReadOnlySpan<float> stackLinearSamples,
         List<(LinearAecHopMetadata Meta, float[] Samples)>? overflowLinearHops)
     {
-        bool scaleQuality = _speakerSampleRate > 0u && (frame.SampleRate != _speakerSampleRate || frame.Channels != 1u);
+        bool validFormat = frame.SampleRate > 0u && frame.Channels > 0u;
+        bool scaleQuality = _speakerSampleRate > 0u && validFormat && (frame.SampleRate != _speakerSampleRate || frame.Channels != 1u);
         double qualityScale = scaleQuality ? (double)_speakerSampleRate / ((double)frame.SampleRate * frame.Channels) : 1.0;
 
         for (int i = 0; i < stackQualities.Length; i++)
@@ -319,6 +352,9 @@ internal sealed class RenderReferenceRouter
                     return;
             }
         }
+
+        if (_speakerSampleRate != LinearAecSampleRate)
+            return;
 
         for (int i = 0; i < stackLinearMeta.Length; i++)
         {
@@ -342,6 +378,55 @@ internal sealed class RenderReferenceRouter
                     return;
             }
         }
+    }
+
+    private void ResetLinearCoordinateTrackingLocked()
+    {
+        _lastLinearSourceEpoch = 0;
+        _lastLinearSourceEnd = 0;
+        _lastLinearTargetEnd = 0;
+        _lastLinearCoordinateScale = 0;
+    }
+
+    private void MapLinearHopMetadataLocked(
+        Span<LinearAecHopMetadata> stackLinearMeta,
+        List<(LinearAecHopMetadata Meta, float[] Samples)>? overflowLinearHops,
+        double coordinateScale)
+    {
+        for (int i = 0; i < stackLinearMeta.Length; i++)
+        {
+            LinearAecHopMetadata meta = stackLinearMeta[i];
+            if (meta.EndSampleExclusive <= meta.StartSample)
+                continue;
+
+            stackLinearMeta[i] = MapSingleLinearHopLocked(meta, LinearHopSamples, coordinateScale);
+        }
+
+        if (overflowLinearHops is not null)
+        {
+            for (int i = 0; i < overflowLinearHops.Count; i++)
+            {
+                (LinearAecHopMetadata meta, float[] samples) = overflowLinearHops[i];
+                if (meta.EndSampleExclusive <= meta.StartSample)
+                    continue;
+
+                overflowLinearHops[i] = (MapSingleLinearHopLocked(meta, samples.Length, coordinateScale), samples);
+            }
+        }
+    }
+
+    private LinearAecHopMetadata MapSingleLinearHopLocked(in LinearAecHopMetadata meta, int targetLength, double coordinateScale)
+    {
+        bool contiguous = _lastLinearSourceEpoch == meta.StreamEpoch
+            && meta.StartSample == _lastLinearSourceEnd
+            && _lastLinearCoordinateScale == coordinateScale;
+        long targetStart = contiguous ? _lastLinearTargetEnd : (long)Math.Round(meta.StartSample * coordinateScale);
+        long targetEnd = targetStart + targetLength;
+        _lastLinearSourceEpoch = meta.StreamEpoch;
+        _lastLinearSourceEnd = meta.EndSampleExclusive;
+        _lastLinearTargetEnd = targetEnd;
+        _lastLinearCoordinateScale = coordinateScale;
+        return meta with { StartSample = targetStart, EndSampleExclusive = targetEnd };
     }
 
     private bool TryForwardSingleQuality(in ResolvedNearEndQuality resolved, bool scaleQuality, double qualityScale)

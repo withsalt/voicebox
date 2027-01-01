@@ -54,6 +54,8 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
     private int _encodedPrimaryGen;
     private int _encodedLinearGen;
     private long _encodedLinearWatermark;
+    private long _linearLastSourceEpoch;
+    private long _linearLastSourceEnd;
 
     // 最低优先级单槽最新覆盖式 TTS 竞争原型作业（受 _stateLock 保护）
     private bool _hasPendingRenderComp;
@@ -359,28 +361,40 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
 
             long sourceSpan = endSampleExclusive - startSample;
             int targetHopSamples = !audio.IsEmpty ? audio.Length : _policy.StepSamples;
-            int copyLen;
+            int copyLen = audio.Length;
             long mappedStart;
             long mappedEnd;
-            if (sourceSpan > targetHopSamples)
+            if (audio.IsEmpty || sourceSpan == targetHopSamples)
             {
-                copyLen = audio.Length;
-                mappedStart = (long)Math.Round(startSample * ((double)targetHopSamples / sourceSpan));
-                if (_linearPcm.Active && _linearPcm.Epoch == streamEpoch && Math.Abs(mappedStart - _linearPcm.RawEnd) <= 1)
-                    mappedStart = _linearPcm.RawEnd;
-                mappedEnd = mappedStart + targetHopSamples;
+                mappedStart = startSample;
+                mappedEnd = !audio.IsEmpty ? mappedStart + copyLen : endSampleExclusive;
             }
             else
             {
-                copyLen = (int)Math.Min(audio.Length, sourceSpan);
-                mappedStart = startSample;
-                mappedEnd = !audio.IsEmpty ? mappedStart + copyLen : endSampleExclusive;
+                bool sourceContiguous = _linearPcm.Active
+                    && _linearPcm.Epoch == streamEpoch
+                    && _linearLastSourceEpoch == streamEpoch
+                    && startSample == _linearLastSourceEnd;
+                if (sourceContiguous)
+                {
+                    mappedStart = _linearPcm.RawEnd;
+                }
+                else
+                {
+                    mappedStart = (long)Math.Round(startSample * ((double)targetHopSamples / sourceSpan));
+                    if (_linearPcm.Active && _linearPcm.Epoch == streamEpoch && Math.Abs(mappedStart - _linearPcm.RawEnd) <= 1)
+                        mappedStart = _linearPcm.RawEnd;
+                }
+
+                mappedEnd = mappedStart + targetHopSamples;
             }
 
             if (!isConverged || audio.IsEmpty)
             {
                 if (_linearPcm.Active)
                     InvalidateLinearLocked(mappedStart);
+                _linearLastSourceEpoch = 0;
+                _linearLastSourceEnd = 0;
                 _qualityRing.StampLinearAec(streamEpoch, mappedStart, mappedEnd, isConverged: false);
                 if (_primaryPcm.Active && _primaryPcm.Epoch == streamEpoch && _primaryPcm.UnpoppedSamples >= _policy.PlaybackChunkSamples)
                     _worker.SignalWake();
@@ -400,6 +414,8 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
             }
 
             _ = _linearPcm.Append(audio.Slice(0, copyLen), mappedStart, writtenEnd, out long writtenStart);
+            _linearLastSourceEpoch = streamEpoch;
+            _linearLastSourceEnd = endSampleExclusive;
             _qualityRing.StampLinearAec(streamEpoch, writtenStart, writtenEnd, isConverged: true);
 
             bool linearReady = _linearPcm.UnpoppedSamples >= _policy.PlaybackChunkSamples;
@@ -855,6 +871,8 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
         _encodedWatermark = startSample;
         _encodedLinearGen = _linearPcm.Generation;
         _encodedLinearWatermark = startSample;
+        _linearLastSourceEpoch = 0;
+        _linearLastSourceEnd = 0;
     }
 
     private void InvalidateLinearLocked(long startSample)
@@ -863,6 +881,8 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
         _linearFrameRing.Clear();
         _encodedLinearGen = _linearPcm.Generation;
         _encodedLinearWatermark = startSample;
+        _linearLastSourceEpoch = 0;
+        _linearLastSourceEnd = 0;
     }
 
     private int CountSteps(int totalSamples)
@@ -907,6 +927,8 @@ internal sealed class StreamingSpeakerLane : ICompetitorExtractionScheduler, IDi
             _encodedPrimaryGen = 0;
             _encodedLinearGen = 0;
             _encodedLinearWatermark = 0;
+            _linearLastSourceEpoch = 0;
+            _linearLastSourceEnd = 0;
         }
 
         if (pendingComp is not null)

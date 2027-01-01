@@ -254,14 +254,17 @@ internal sealed class VadIngressBridge
             }
         }
 
-        if (currentState == AssistantState.Speaking || activeCapture)
+        AssistantSnapshot latest = _stateStore.Current;
+        bool activeCaptureNow = activeCapture || _nearEnd?.HasActiveCapture == true;
+        bool handledByPlaybackBargeIn = activeCaptureNow || latest.ActiveTurn.IsPlaybackBargeIn;
+        if (latest.ConversationState == AssistantState.Speaking || handledByPlaybackBargeIn)
         {
             try { _nearEnd?.ObserveEndpointSpeechStarted(effectiveSpeechSegment); }
             catch { }
         }
 
         _ = _control.TryEnqueueCritical(
-            ControlMessage.SpeechStarted(activeCapture, admissionEpoch, wakeupReplayAuthorized, utteranceId, wakeupReplayUserId, wakeupFollowUp));
+            ControlMessage.SpeechStarted(handledByPlaybackBargeIn, admissionEpoch, wakeupReplayAuthorized, utteranceId, wakeupReplayUserId, wakeupFollowUp));
     }
 
     public void OnSpeaking(object? sender, VadSpeechEventArgs e)
@@ -270,14 +273,16 @@ internal sealed class VadIngressBridge
         if (!segment.IsNonEmpty || _replayGate.IsMuted)
             return;
 
+        AssistantSnapshot snapshot = _stateStore.Current;
+        bool isPlaybackBargeIn = snapshot.ActiveTurn.IsPlaybackBargeIn;
         bool activeNearEndCapture = _nearEnd?.HasActiveCapture == true;
-        if (_stateStore.Current.ConversationState == AssistantState.Speaking || activeNearEndCapture)
+        if (snapshot.ConversationState == AssistantState.Speaking || isPlaybackBargeIn || activeNearEndCapture)
         {
             try { _nearEnd?.ObserveEndpointSpeechSegment(in segment); }
             catch { }
         }
 
-        if (activeNearEndCapture)
+        if (activeNearEndCapture || isPlaybackBargeIn)
             return;
 
         RecognitionSession? directSession = null;

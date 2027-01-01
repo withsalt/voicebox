@@ -17,7 +17,7 @@ namespace VoiceBox.Assistant.Capabilities.Recognition.Controllers;
 /// </summary>
 internal sealed class RecognitionSession : IAudioSegmentSink
 {
-    public const int ChannelCapacity = 256;
+    public const int ChannelCapacity = 4096;
     public const int MaxInitialAudioSamples = 48_000 * 2 * 60;
     private const int FeedScratchSamples = 4096;
 

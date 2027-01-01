@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using VoiceBox.Assistant.Api.Events;
 using VoiceBox.Assistant.Api.Playback;
 using VoiceBox.Assistant.Api.State;
+using VoiceBox.Assistant.Capabilities.Recognition.Controllers;
 using VoiceBox.Assistant.Conversation.Abstractions;
 using VoiceBox.Assistant.Tests.Fakes;
 using VoiceBox.Core.Services.TtsService;
@@ -220,7 +221,7 @@ public sealed class LifecycleAndOrderingTests
         harness.Vad.EmitSpeechStarted();
         await startEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         float[] chunk = [0.2f];
-        for (int i = 0; i < 300; i++)
+        for (int i = 0; i < RecognitionSession.ChannelCapacity + 16; i++)
             harness.Vad.EmitSpeaking(chunk);
 
         await disposeReturned.Task.WaitAsync(TimeSpan.FromSeconds(5));

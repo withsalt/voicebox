@@ -9,4 +9,5 @@ internal readonly record struct VadReplayRequest(
     AudioSegment WakeAnchor,
     long ReplayToken = 0,
     string? WakeupUserId = null,
-    WakeupFollowUp FollowUp = default);
+    WakeupFollowUp FollowUp = default,
+    long PostWakeGuardEndSample = 0);

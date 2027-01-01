@@ -46,6 +46,7 @@ internal sealed class WakeupSessionGate : IDisposable
     private WakeupEventArgs? _pendingWakeup;
     private bool _wakeupClaiming;
     private long _waitingEvaluatedCaptureEnd = -1;
+    private long _pendingPreRollReferenceEndSample = -1;
     private long _detectorEpoch;
     private long _acceptedWakeupGeneration;
     private int _started;
@@ -112,6 +113,7 @@ internal sealed class WakeupSessionGate : IDisposable
             Volatile.Write(ref _started, 1);
             Volatile.Write(ref _pendingWakeup, null);
             _waitingEvaluatedCaptureEnd = -1;
+            _pendingPreRollReferenceEndSample = -1;
             _timeline.ResetOrigin();
             startEpoch = AdvanceDetectorEpochLocked(gateActive: true);
         }
@@ -129,6 +131,7 @@ internal sealed class WakeupSessionGate : IDisposable
             Volatile.Write(ref _started, 0);
             Volatile.Write(ref _pendingWakeup, null);
             _waitingEvaluatedCaptureEnd = -1;
+            _pendingPreRollReferenceEndSample = -1;
             _timeline.ResetOrigin();
             stopEpoch = AdvanceDetectorEpochLocked(gateActive: false);
         }
@@ -227,6 +230,7 @@ internal sealed class WakeupSessionGate : IDisposable
             Volatile.Write(ref _started, 0);
             Volatile.Write(ref _pendingWakeup, null);
             _waitingEvaluatedCaptureEnd = -1;
+            _pendingPreRollReferenceEndSample = -1;
             stopEpoch = AdvanceDetectorEpochLocked(gateActive: false);
         }
 
@@ -255,6 +259,15 @@ internal sealed class WakeupSessionGate : IDisposable
 
             if (_timeline.OriginPending)
             {
+                if (_detector.StartedEpoch != _detectorEpoch)
+                {
+                    AssistantWakeMode modePendingRestart = _modeState.Mode;
+                    WakeupAudioRoute pendingRoute = modePendingRestart == AssistantWakeMode.ContinuousConversation
+                        ? WakeupAudioRoute.Conversation
+                        : WakeupAudioRoute.WakeDetectorOnly;
+                    return CreateNoWakeDecision(pendingRoute, modePendingRestart);
+                }
+
                 _timeline.SetOrigin(in sourceRange);
             }
             else if (hasDiscontinuity
@@ -263,12 +276,13 @@ internal sealed class WakeupSessionGate : IDisposable
             {
                 Volatile.Write(ref _pendingWakeup, null);
                 _waitingEvaluatedCaptureEnd = -1;
+                _pendingPreRollReferenceEndSample = -1;
                 _timeline.ClearForDiscontinuity(in sourceRange);
                 restartForDiscontinuity = true;
                 restartEpoch = AdvanceDetectorEpochLocked(gateActive: true);
             }
 
-            if (_modeState.IsListeningForWakeWordOrInSession && !_wakeupClaiming)
+            if (_modeState.IsListeningForWakeWordOrInSession && !_wakeupClaiming && Volatile.Read(ref _pendingWakeup) is null)
                 _timeline.AdvancePreRollFloor(sourceRange.EndSampleExclusive);
             _timeline.AdvanceObservedEnd(sourceRange.EndSampleExclusive);
 
@@ -323,6 +337,15 @@ internal sealed class WakeupSessionGate : IDisposable
 
             if (_timeline.OriginPending)
             {
+                if (_detector.StartedEpoch != _detectorEpoch)
+                {
+                    AssistantWakeMode modePendingRestart = _modeState.Mode;
+                    WakeupAudioRoute pendingRoute = modePendingRestart == AssistantWakeMode.ContinuousConversation
+                        ? WakeupAudioRoute.Conversation
+                        : WakeupAudioRoute.WakeDetectorOnly;
+                    return CreateNoWakeDecision(pendingRoute, modePendingRestart);
+                }
+
                 _timeline.SetOrigin(in sourceRange);
             }
             else if (hasDiscontinuity
@@ -331,6 +354,7 @@ internal sealed class WakeupSessionGate : IDisposable
             {
                 Volatile.Write(ref _pendingWakeup, null);
                 _waitingEvaluatedCaptureEnd = -1;
+                _pendingPreRollReferenceEndSample = -1;
                 _timeline.ClearForDiscontinuity(in sourceRange);
                 restartForDiscontinuity = true;
                 restartEpoch = AdvanceDetectorEpochLocked(gateActive: true);
@@ -372,7 +396,7 @@ internal sealed class WakeupSessionGate : IDisposable
                 return CreateNoWakeDecision(resetRoute, mode);
             }
 
-            if (_modeState.IsListeningForWakeWordOrInSession && !_wakeupClaiming)
+            if (_modeState.IsListeningForWakeWordOrInSession && !_wakeupClaiming && Volatile.Read(ref _pendingWakeup) is null)
                 _timeline.AdvancePreRollFloor(sourceRange.EndSampleExclusive);
             _timeline.AdvanceObservedEnd(sourceRange.EndSampleExclusive);
 
@@ -555,12 +579,17 @@ internal sealed class WakeupSessionGate : IDisposable
                 WakeupTriggerKind triggerKind = modeAtOutcome == AssistantWakeMode.WaitingForWakeWord
                     ? WakeupTriggerKind.InitialWakeup
                     : WakeupTriggerKind.InSessionWakeup;
-                AudioSegment replaySegment = _timeline.ComputeReplaySegment(preRollReferenceEndSample, captureEndSample, wakeup);
+                long effectivePreRollReference = _pendingPreRollReferenceEndSample >= 0
+                    ? Math.Min(preRollReferenceEndSample, _pendingPreRollReferenceEndSample)
+                    : preRollReferenceEndSample;
+                AudioSegment replaySegment = _timeline.ComputeReplaySegment(effectivePreRollReference, captureEndSample, wakeup);
                 long wakeEndSample = _timeline.ComputeClampedWakeEndCaptureSample(wakeup, captureEndSample);
+                long postWakeGuardEndSample = _timeline.ComputePostWakeGuardEndSample(wakeup, captureEndSample);
                 AudioSegment wakeAnchor = AudioSegment.AnchorAt(_timeline.WakeDetectorStreamEpoch, captureEndSample);
                 long wakeupGeneration = ++_acceptedWakeupGeneration;
 
                 Volatile.Write(ref _pendingWakeup, null);
+                _pendingPreRollReferenceEndSample = -1;
                 AssistantWakeMode oldMode = _modeState.EnterConversation();
                 _timeline.AnchorAt(captureEndSample);
                 _modeState.TouchActivity();
@@ -575,7 +604,8 @@ internal sealed class WakeupSessionGate : IDisposable
                     oldMode != _modeState.Mode,
                     _speakerSession is null ? null : evidence.MatchedUserId,
                     wakeEndSample,
-                    wakeupGeneration);
+                    wakeupGeneration,
+                    postWakeGuardEndSample);
                 resetSpeaker = true;
                 acceptedWakeup = true;
             }
@@ -663,6 +693,7 @@ internal sealed class WakeupSessionGate : IDisposable
     {
         AssistantWakeMode mode = _modeState.Mode;
         Volatile.Write(ref _pendingWakeup, null);
+        _pendingPreRollReferenceEndSample = -1;
         _timeline.AnchorAt(captureEndSample);
         WakeupAudioRoute route = mode == AssistantWakeMode.ContinuousConversation ? WakeupAudioRoute.Conversation : WakeupAudioRoute.WakeDetectorOnly;
         return CreateNoWakeDecision(route, mode);
@@ -672,6 +703,7 @@ internal sealed class WakeupSessionGate : IDisposable
     {
         Volatile.Write(ref _pendingWakeup, null);
         _waitingEvaluatedCaptureEnd = -1;
+        _pendingPreRollReferenceEndSample = -1;
         _timeline.ResetOrigin();
     }
 
@@ -688,6 +720,7 @@ internal sealed class WakeupSessionGate : IDisposable
     private void OnWakeup(object? sender, WakeupEventArgs e)
     {
         long stopEpoch;
+        long triggerObservedEnd;
         AssistantWakeMode mode;
         lock (_lock)
         {
@@ -702,6 +735,7 @@ internal sealed class WakeupSessionGate : IDisposable
             }
 
             _wakeupClaiming = true;
+            triggerObservedEnd = _timeline.ExpectedNextSample;
             stopEpoch = AdvanceDetectorEpochLocked(gateActive: true);
             mode = _modeState.Mode;
         }
@@ -726,6 +760,7 @@ internal sealed class WakeupSessionGate : IDisposable
                 {
                     Volatile.Write(ref _pendingWakeup, e);
                     _waitingEvaluatedCaptureEnd = -1;
+                    _pendingPreRollReferenceEndSample = triggerObservedEnd;
                 }
             }
         }

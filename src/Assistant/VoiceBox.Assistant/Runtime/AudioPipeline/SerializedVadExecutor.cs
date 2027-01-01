@@ -35,6 +35,8 @@ internal sealed class SerializedVadExecutor
     private bool _hasVadTimeline;
     private long _lastVadStreamEpoch;
     private long _lastVadEndSample;
+    private long _postWakeGuardStreamEpoch;
+    private long _postWakeGuardEndSample;
 
     public SerializedVadExecutor(
         AudioBuffer audioBuffer,
@@ -217,6 +219,75 @@ internal sealed class SerializedVadExecutor
         {
             ScheduleBackgroundDrain();
         }
+    }
+
+    /// <summary>仅在队列锁内原子入队重放与尾随实时段，不执行内联 VAD 或外部回调；调用方在释放外层锁后须调用 <see cref="CompleteDeferredSubmission"/>。</summary>
+    public void EnqueueReplayDeferred(
+        in VadReplayRequest request,
+        ReadOnlySpan<VadLiveSegment> trailingSegments,
+        bool dropStaleQueuedWork,
+        out bool scheduleBackgroundDrain,
+        out List<long>? droppedTokens)
+    {
+        scheduleBackgroundDrain = false;
+        droppedTokens = null;
+        if (_context.IsStopping)
+        {
+            if (request.ReplayToken != 0)
+                (droppedTokens = []).Add(request.ReplayToken);
+            return;
+        }
+
+        AudioSegment wakeAnchor = request.WakeAnchor;
+        lock (_stateLock)
+        {
+            if (dropStaleQueuedWork)
+                droppedTokens = DropStaleWorkLocked();
+
+            _coalescedResetQueued = false;
+            _workQueue.Enqueue(VadWorkItem.ForReplay(in request));
+            EnqueueClippedTrailingSegmentsLocked(in wakeAnchor, trailingSegments);
+            if (!_ownerActive)
+            {
+                _ownerActive = true;
+                scheduleBackgroundDrain = true;
+            }
+        }
+    }
+
+    /// <summary>仅在队列锁内原子批量入队实时段，不执行内联 VAD；调用方在释放外层锁后须调用 <see cref="CompleteDeferredSubmission"/>。</summary>
+    public void EnqueueLiveSegmentsDeferred(ReadOnlySpan<VadLiveSegment> segments, out bool scheduleBackgroundDrain)
+    {
+        scheduleBackgroundDrain = false;
+        if (_context.IsStopping || segments.IsEmpty)
+            return;
+
+        lock (_stateLock)
+        {
+            bool enqueuedAny = false;
+            for (int i = 0; i < segments.Length; i++)
+            {
+                if (!segments[i].Segment.IsNonEmpty)
+                    continue;
+
+                EnqueueLiveWorkLocked(in segments[i]);
+                enqueuedAny = true;
+            }
+
+            if (enqueuedAny && !_ownerActive)
+            {
+                _ownerActive = true;
+                scheduleBackgroundDrain = true;
+            }
+        }
+    }
+
+    /// <summary>在调用方释放外部协调锁后完成延迟提交的通知与后台排空调度。</summary>
+    public void CompleteDeferredSubmission(bool scheduleBackgroundDrain, List<long>? droppedTokens = null)
+    {
+        NotifyDroppedTokensSafe(droppedTokens);
+        if (scheduleBackgroundDrain)
+            ScheduleBackgroundDrain();
     }
 
     /// <summary>丢弃队列中过期的实时帧与待执行重放（保留 ResetOnly），用于连发唤醒抢占。</summary>
@@ -507,6 +578,11 @@ internal sealed class SerializedVadExecutor
             _hasVadTimeline = true;
             _lastVadStreamEpoch = request.WakeAnchor.StreamEpoch;
             _lastVadEndSample = request.WakeAnchor.EndSampleExclusive;
+            if (request.PostWakeGuardEndSample > request.WakeAnchor.EndSampleExclusive)
+            {
+                _postWakeGuardStreamEpoch = request.WakeAnchor.StreamEpoch;
+                _postWakeGuardEndSample = request.PostWakeGuardEndSample;
+            }
         }
 
         NotifyReplayCompletedSafe(in request, in effectiveReplay, in boundFollowUp);
@@ -575,11 +651,53 @@ internal sealed class SerializedVadExecutor
         if (discontinuity)
             ResetVadForDiscontinuity();
 
+        VadLiveSegment feedItem = item;
+        ReadOnlySpan<float> feedDirectAudio = directAudio;
+        if (_postWakeGuardEndSample > 0)
+        {
+            if (segment.StreamEpoch != _postWakeGuardStreamEpoch || segment.StartSample >= _postWakeGuardEndSample)
+            {
+                _postWakeGuardStreamEpoch = 0;
+                _postWakeGuardEndSample = 0;
+            }
+            else if (segment.EndSampleExclusive <= _postWakeGuardEndSample)
+            {
+                NotifyBeforeLiveFeedSafe(in item);
+                try
+                {
+                    _hasVadTimeline = true;
+                    _lastVadStreamEpoch = segment.StreamEpoch;
+                    _lastVadEndSample = segment.EndSampleExclusive;
+                    if (segment.EndSampleExclusive == _postWakeGuardEndSample)
+                    {
+                        _postWakeGuardStreamEpoch = 0;
+                        _postWakeGuardEndSample = 0;
+                    }
+                }
+                finally
+                {
+                    NotifyAfterLiveFeedSafe(in item, fed: true);
+                }
+
+                return;
+            }
+            else
+            {
+                AudioSegment clipped = segment.ClampStart(_postWakeGuardEndSample);
+                feedItem = item with { Segment = clipped };
+                feedDirectAudio = directAudio.IsEmpty
+                    ? ReadOnlySpan<float>.Empty
+                    : directAudio.Slice(checked((int)(_postWakeGuardEndSample - segment.StartSample)));
+                _postWakeGuardStreamEpoch = 0;
+                _postWakeGuardEndSample = 0;
+            }
+        }
+
         bool fed = false;
         NotifyBeforeLiveFeedSafe(in item);
         try
         {
-            fed = TryFeedSegment(in item, directAudio);
+            fed = TryFeedSegment(in feedItem, feedDirectAudio);
             if (fed)
             {
                 _hasVadTimeline = true;
@@ -644,6 +762,8 @@ internal sealed class SerializedVadExecutor
         _hasVadTimeline = false;
         _lastVadStreamEpoch = 0;
         _lastVadEndSample = 0;
+        _postWakeGuardStreamEpoch = 0;
+        _postWakeGuardEndSample = 0;
     }
 
     private AudioSegment ResolveEffectiveReplay(AudioSegment replaySegment)

@@ -26,6 +26,9 @@ namespace VoiceBox.Assistant.Capabilities.BargeIn.Session.Controllers;
 /// </summary>
 internal sealed class BargeInSessionCoordinator
 {
+    private const double DefaultPostStopFallbackMinRms = 0.01;
+    private const int MinimumPostStopNoVadFallbackMaxMs = 1500;
+
     private readonly Lock _stateLock = new();
     private readonly Lock _feedGate = new();
 
@@ -45,6 +48,7 @@ internal sealed class BargeInSessionCoordinator
     private readonly ILogger _logger;
     private readonly TimeSpan _cooldownDuration;
     private readonly TimeSpan _activeNearEndWindow;
+    private readonly int _postStopNoVadFallbackMaxMs;
 
     // 受 _stateLock 独占保护的无锁内部协作者
     private readonly NearEndTimeline _timeline;
@@ -90,6 +94,7 @@ internal sealed class BargeInSessionCoordinator
         _logger = logger ?? context.Loggers.CreateLogger<BargeInSessionCoordinator>();
         _cooldownDuration = TimeSpan.FromMilliseconds(Math.Max(0, options.ActiveNearEndCooldownMs));
         _activeNearEndWindow = TimeSpan.FromMilliseconds(options.ActiveNearEndWindowMs);
+        _postStopNoVadFallbackMaxMs = (int)Math.Min(int.MaxValue, Math.Max((long)options.ActiveNearEndEndSilenceMs * 3L, MinimumPostStopNoVadFallbackMaxMs));
 
         bool identityRequired = speakerSession is not null;
         _timeline = new NearEndTimeline(processedTrack);
@@ -326,6 +331,7 @@ internal sealed class BargeInSessionCoordinator
             NearEndCaptureState.Finalization finalization;
             lock (_stateLock)
             {
+                bool postStopWithoutVad = !playbackTransportActive && !_timeline.CaptureObserved;
                 bool latestSpeechActive = _timeline.IsLatestSpeechActive(fallbackSpeechActive);
                 finalization = _capture.ObserveAudioFrame(
                     activeTurnId,
@@ -335,7 +341,9 @@ internal sealed class BargeInSessionCoordinator
                     frameMs,
                     latestSpeechActive,
                     _options.ActiveNearEndEndSilenceMs,
-                    _options.DrainTimeoutSamples);
+                    _options.DrainTimeoutSamples,
+                    postStopWithoutVad,
+                    _postStopNoVadFallbackMaxMs);
             }
 
             CompleteFinalization(in finalization);
@@ -1511,7 +1519,7 @@ internal sealed class BargeInSessionCoordinator
             sumSquares += (double)sample * sample;
         }
 
-        double threshold = configuredMinRms > 0f ? configuredMinRms : 1e-4;
+        double threshold = configuredMinRms > 0f ? configuredMinRms : DefaultPostStopFallbackMinRms;
         return Math.Sqrt(sumSquares / samples.Length) >= threshold;
     }
 
@@ -1752,6 +1760,7 @@ internal sealed class BargeInSessionCoordinator
                     return;
                 if (expired.Plan.PreferEndpointVadStart)
                 {
+                    // 超时后先按回退起点抢救排空已保留音频，再有意跌落至 BeginDrain 立即收尾，防止采集停摆时永久挂起。
                     TryActivatePendingCaptureOrdered(ref pendingEnd, ref activationCleanup, ref dataPlaneFaultDetail, allowVadFallback: true);
                     if (pendingEnd.Claimed)
                         return;

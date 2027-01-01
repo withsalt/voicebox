@@ -194,12 +194,12 @@ internal sealed class CaptureTurnFlow(
         long admissionEpoch,
         long utteranceId)
     {
-        if (endpointObservationApplied || coordinator.NearEnd?.HasActiveCapture == true)
+        TurnState current = coordinator.CurrentState;
+        if (endpointObservationApplied || current.IsPlaybackBargeIn || coordinator.NearEnd?.HasActiveCapture == true)
             return;
         if (IgnoreDuringPlaybackStartupGuard("OnSpeechStarted"))
             return;
 
-        TurnState current = coordinator.CurrentState;
         if (current.WakeMode == AssistantWakeMode.WaitingForWakeWord && !wakeupReplayAuthorized)
             return;
 
@@ -295,7 +295,7 @@ internal sealed class CaptureTurnFlow(
 
     private void HandleSpeakingSegment(in AudioSegment segment)
     {
-        if (!segment.IsNonEmpty || coordinator.NearEnd?.HasActiveCapture == true)
+        if (!segment.IsNonEmpty || coordinator.CurrentState.IsPlaybackBargeIn || coordinator.NearEnd?.HasActiveCapture == true)
             return;
         if (IgnoreDuringPlaybackStartupGuard("OnSpeaking"))
             return;
@@ -540,6 +540,13 @@ internal sealed class CaptureTurnFlow(
         if (coordinator.NearEnd?.HasActiveCapture == true)
         {
             coordinator.NearEnd.ObserveEndpointSpeechEnded(captureCommittedAfterEndpoint: true);
+            coordinator.SpeakerGate.Reset();
+            return;
+        }
+
+        if (coordinator.CurrentState.IsPlaybackBargeIn)
+        {
+            coordinator.NearEnd?.ObserveEndpointSpeechEnded();
             coordinator.SpeakerGate.Reset();
             return;
         }
