@@ -208,12 +208,12 @@ internal static class VoiceAssistantValidator
         IAssistantAudioInput input = audio.Input;
         IAssistantAudioOutput output = audio.Output;
         if (input.SampleRate == 0 || input.ChannelCount == 0 || output.SampleRate == 0 || output.ChannelCount == 0)
-            throw new AssistantCompositionException("VBX-COMP-005", "Audio capture and playback must declare non-zero sample rate and channel count.");
+            throw new AssistantException("Audio capture and playback must declare non-zero sample rate and channel count.");
 
         if (!audio.SupportsSimultaneousCapturePlayback
             && (input.SampleRate != output.SampleRate || input.ChannelCount != output.ChannelCount || input.SampleFormat != output.SampleFormat))
         {
-            throw new AssistantCompositionException("VBX-COMP-006", "Split audio capture and playback formats must match before Runtime startup.");
+            throw new AssistantException("Split audio capture and playback formats must match before Runtime startup.");
         }
     }
 
@@ -234,8 +234,7 @@ internal static class VoiceAssistantValidator
         {
             if (context.ConversationFactory is null || context.Conversation is not null)
             {
-                throw new AssistantCompositionException(
-                    "VBX-COMP-020",
+                throw new AssistantException(
                     "Online multi-user speaker verification requires UseConversation(IConversationSessionFactory) so each enrolled user gets an isolated "
                     + "conversation session; a single shared UseConversation(IConversationSession) instance cannot be used with speaker verification.");
             }
@@ -244,8 +243,7 @@ internal static class VoiceAssistantValidator
 
             if (!audio.SupportsIdentityCaptureTimeline || audio.IdentityCapture is null)
             {
-                throw new AssistantCompositionException(
-                    "VBX-COMP-013",
+                throw new AssistantException(
                     "Online speaker verification requires the identity capture tap (after the capture processor, before any independent DNR) "
                     + "with its own source timeline; the selected audio frontend does not provide it.");
             }
@@ -257,13 +255,11 @@ internal static class VoiceAssistantValidator
         if (context.BargeInEnabled
             && (!audio.SupportsSimultaneousCapturePlayback || !audio.SupportsRenderReference || !audio.SupportsProcessedCaptureTimeline))
         {
-            throw new AssistantCompositionException(
-                "VBX-COMP-008",
-                "Barge-in requires simultaneous capture/playback, render reference, and processed capture timeline.");
+            throw new AssistantException("Barge-in requires simultaneous capture/playback, render reference, and processed capture timeline.");
         }
 
         if (context.WakeupEnabled && !audio.SupportsProcessedCaptureTimeline)
-            throw new AssistantCompositionException("VBX-COMP-009", "Wakeup requires the declared processed capture timeline.");
+            throw new AssistantException("Wakeup requires the declared processed capture timeline.");
     }
 
     private static void ValidateSpeakerGeometry(
@@ -298,8 +294,7 @@ internal static class VoiceAssistantValidator
 
         if (audio.Input.SampleRate != (uint)encoder.SampleRate || audio.Input.ChannelCount != 1u)
         {
-            throw new AssistantCompositionException(
-                "VBX-COMP-013",
+            throw new AssistantException(
                 $"Online speaker verification requires mono capture matching the encoder rate ({encoder.SampleRate}Hz/1ch), "
                 + $"got {audio.Input.SampleRate}Hz/{audio.Input.ChannelCount}ch.");
         }

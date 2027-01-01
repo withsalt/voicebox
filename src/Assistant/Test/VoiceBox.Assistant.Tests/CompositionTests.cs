@@ -21,7 +21,7 @@ namespace VoiceBox.Assistant.Tests;
 public sealed class CompositionTests
 {
     [Fact]
-    public void Build_MissingRequiredRole_ThrowsVbxComp001()
+    public void Build_MissingRequiredRole_ThrowsAssistantException()
     {
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
             .UseVad(new FakeVadService())
@@ -29,21 +29,21 @@ public sealed class CompositionTests
             .UseConversation(new FakeConversationSession())
             .UseTts(new FakeTtsService());
 
-        AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
-        Assert.Equal("VBX-COMP-001", ex.Code);
+        AssistantException ex = Assert.Throws<AssistantException>(() => builder.Build());
+        Assert.Contains("AudioCapture and AudioPlayback", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Build_DuplicateRequiredRole_ThrowsVbxComp002()
+    public void Build_DuplicateRequiredRole_ThrowsAssistantException()
     {
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder().UseVad(new FakeVadService());
 
-        AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.UseVad(new FakeVadService()));
-        Assert.Equal("VBX-COMP-002", ex.Code);
+        AssistantException ex = Assert.Throws<AssistantException>(() => builder.UseVad(new FakeVadService()));
+        Assert.Contains("already been registered", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Build_SplitAudioWithBargeIn_ThrowsVbxComp008()
+    public void Build_SplitAudioWithBargeIn_ThrowsAssistantException()
     {
         VoiceAssistantBuilder builder = VoiceAssistant.CreateBuilder()
             .UseAudio(new FakeAudioRecordService(), new FakeAudioPlayService())
@@ -53,8 +53,8 @@ public sealed class CompositionTests
             .UseTts(new FakeTtsService())
             .AddBargeIn(new FakeDelayEstimatorFactory());
 
-        AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
-        Assert.Equal("VBX-COMP-008", ex.Code);
+        AssistantException ex = Assert.Throws<AssistantException>(() => builder.Build());
+        Assert.Contains("Barge-in requires simultaneous capture/playback", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -86,9 +86,9 @@ public sealed class CompositionTests
     }
 
     [Fact]
-    public async Task Build_BargeInWithSpeakerConfirmationAndMismatchedEncoderContract_ThrowsVbxComp014()
+    public async Task Build_BargeInWithSpeakerConfirmationAndMismatchedEncoderContract_ThrowsAssistantException()
     {
-        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-comp014-{Guid.NewGuid():N}");
+        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"speaker-dtd-mismatch-{Guid.NewGuid():N}");
         try
         {
             var fakeSpeaker = new FakeSpeakerService(embeddingSize: 256) { ModelId = "mismatched-encoder" };
@@ -122,8 +122,8 @@ public sealed class CompositionTests
                 .AddBargeIn(new FakeDelayEstimatorFactory())
                 .UseOptions(o => o.Speaker.RegistryDirectory = registryDir);
 
-            AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
-            Assert.Equal("VBX-COMP-014", ex.Code);
+            AssistantException ex = Assert.Throws<AssistantException>(() => builder.Build());
+            Assert.Contains("Speaker-conditioned DTD expects encoder", ex.Message, StringComparison.Ordinal);
         }
         finally
         {
@@ -158,7 +158,7 @@ public sealed class CompositionTests
     [Fact]
     public async Task UseOptions_AfterOptionalRegistrations_SucceedsAndComposesWithAddBargeIn()
     {
-        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"vbx-comp-compose-{Guid.NewGuid():N}");
+        string registryDir = Path.Combine(AppContext.BaseDirectory, "tmp-tests", $"assistant-compose-{Guid.NewGuid():N}");
         try
         {
             var duplex1 = new FakeAudioDuplexService();
@@ -201,8 +201,8 @@ public sealed class CompositionTests
                 playbackBargeInDetectorFactory: new StubBargeInDetectorFactory());
             Assert.NotNull(bargeInAssistant);
 
-            AssistantCompositionException duplicate = Assert.Throws<AssistantCompositionException>(() => bargeInBuilder.UseOptions(_ => { }));
-            Assert.Equal("VBX-COMP-002", duplicate.Code);
+            AssistantException duplicate = Assert.Throws<AssistantException>(() => bargeInBuilder.UseOptions(_ => { }));
+            Assert.Contains("already been built", duplicate.Message, StringComparison.Ordinal);
         }
         finally
         {
@@ -224,18 +224,18 @@ public sealed class CompositionTests
             .UseTts(new FakeTtsService())
             .AddBargeIn(new FakeDelayEstimatorFactory());
 
-        AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
-        Assert.Equal("VBX-COMP-008", ex.Code);
+        AssistantException ex = Assert.Throws<AssistantException>(() => builder.Build());
+        Assert.Contains("Barge-in requires simultaneous capture/playback", ex.Message, StringComparison.Ordinal);
         Assert.False(record.HasSubscribers);
     }
 
     [Fact]
-    public void Builder_ReentrancyAndOneShotBuildLock_ThrowVbxComp002()
+    public void Builder_ReentrancyAndOneShotBuildLock_ThrowAssistantException()
     {
         VoiceAssistantBuilder reentrant = VoiceAssistant.CreateBuilder();
-        AssistantCompositionException reentrantEx = Assert.Throws<AssistantCompositionException>(
+        AssistantException reentrantEx = Assert.Throws<AssistantException>(
             () => reentrant.UseOptions(_ => reentrant.AddBargeIn(new FakeDelayEstimatorFactory())));
-        Assert.Equal("VBX-COMP-002", reentrantEx.Code);
+        Assert.Contains("re-entered", reentrantEx.Message, StringComparison.Ordinal);
 
         VoiceAssistantBuilder oneShot = VoiceAssistant.CreateBuilder()
             .UseAudio(new FakeAudioRecordService(), new FakeAudioPlayService())
@@ -246,11 +246,17 @@ public sealed class CompositionTests
 
         using VoiceAssistant first = oneShot.Build();
         Assert.NotNull(first);
-        Assert.Equal("VBX-COMP-002", Assert.Throws<AssistantCompositionException>(() => oneShot.Build()).Code);
+        Assert.Contains("already been built", Assert.Throws<AssistantException>(() => oneShot.Build()).Message, StringComparison.Ordinal);
         var benchProbe = new VoiceAssistantBenchmarkProbe();
-        Assert.Equal("VBX-COMP-002", Assert.Throws<AssistantCompositionException>(() => oneShot.BuildForBenchmark(TimeProvider.System, benchProbe)).Code);
-        Assert.Equal("VBX-COMP-002", Assert.Throws<AssistantCompositionException>(() => oneShot.UseOptions(_ => { })).Code);
-        Assert.Equal("VBX-COMP-002", Assert.Throws<AssistantCompositionException>(() => oneShot.AddWakeup(new FakeWakeupService())).Code);
+        Assert.Contains(
+            "already been built",
+            Assert.Throws<AssistantException>(() => oneShot.BuildForBenchmark(TimeProvider.System, benchProbe)).Message,
+            StringComparison.Ordinal);
+        Assert.Contains("already been built", Assert.Throws<AssistantException>(() => oneShot.UseOptions(_ => { })).Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "already been built",
+            Assert.Throws<AssistantException>(() => oneShot.AddWakeup(new FakeWakeupService())).Message,
+            StringComparison.Ordinal);
     }
 
     [Fact]

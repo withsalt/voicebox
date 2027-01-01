@@ -134,7 +134,7 @@ public sealed class VoiceAssistantBuilder
         EnsureMutable();
         ArgumentNullException.ThrowIfNull(wakeup);
         if (_wakeup is not null)
-            throw new AssistantCompositionException("VBX-COMP-002", "WakeupGate has already been registered for this builder.");
+            throw new AssistantException("WakeupGate has already been registered for this builder.");
 
         VoiceAssistantWakeupOptions options = VoiceAssistantOptionsCloner.CloneWakeup(_options.Wakeup);
         if (configure is not null)
@@ -156,7 +156,7 @@ public sealed class VoiceAssistantBuilder
         EnsureMutable();
         ArgumentNullException.ThrowIfNull(speaker);
         if (_speaker is not null)
-            throw new AssistantCompositionException("VBX-COMP-002", "SpeakerEvidence has already been registered for this builder.");
+            throw new AssistantException("SpeakerEvidence has already been registered for this builder.");
 
         VoiceAssistantSpeakerOptions options = VoiceAssistantOptionsCloner.CloneSpeaker(_options.Speaker);
         if (configure is not null)
@@ -264,11 +264,11 @@ public sealed class VoiceAssistantBuilder
         IAssistantAudioFrontend audio = CreateAudioFrontend(effectiveTimeProvider);
         try
         {
-            IVoiceActivityDetectionService turnBoundary = Require(_turnBoundary, "VBX-COMP-001", "TurnBoundary");
-            IStreamingAsrService recognition = Require(_recognition, "VBX-COMP-001", "SpeechRecognition");
+            IVoiceActivityDetectionService turnBoundary = Require(_turnBoundary, "TurnBoundary");
+            IStreamingAsrService recognition = Require(_recognition, "SpeechRecognition");
             if (_conversation is null && _conversationFactory is null)
-                throw new AssistantCompositionException("VBX-COMP-001", "Required role 'Conversation' is missing before Build.");
-            IStreamingTtsService synthesis = Require(_speechSynthesis, "VBX-COMP-001", "SpeechSynthesis");
+                throw new AssistantException("Required role 'Conversation' is missing before Build.");
+            IStreamingTtsService synthesis = Require(_speechSynthesis, "SpeechSynthesis");
             VoiceAssistantOptions options = VoiceAssistantOptionsCloner.Clone(_options);
             ILoggerFactory loggerFactory = _loggerFactory ?? NullLoggerFactory.Instance;
 
@@ -310,59 +310,59 @@ public sealed class VoiceAssistantBuilder
         if (_splitAudio is { } split)
             return new SplitAssistantAudioFrontend(split.Record, split.Playback, timeProvider);
 
-        throw new AssistantCompositionException("VBX-COMP-001", "AudioCapture and AudioPlayback must be registered exactly once before Build.");
+        throw new AssistantException("AudioCapture and AudioPlayback must be registered exactly once before Build.");
     }
 
     private void ClaimBuildOnce()
     {
         if (_configuring)
-            throw new AssistantCompositionException("VBX-COMP-002", "VoiceAssistantBuilder cannot be re-entered while an options callback is executing.");
+            throw new AssistantException("VoiceAssistantBuilder cannot be re-entered while an options callback is executing.");
         if (Interlocked.Exchange(ref _buildClaimed, 1) != 0)
-            throw new AssistantCompositionException("VBX-COMP-002", "VoiceAssistantBuilder has already been built and cannot be reused or modified.");
+            throw new AssistantException("VoiceAssistantBuilder has already been built and cannot be reused or modified.");
     }
 
     private void EnsureMutable()
     {
         if (Volatile.Read(ref _buildClaimed) != 0)
-            throw new AssistantCompositionException("VBX-COMP-002", "VoiceAssistantBuilder has already been built and cannot be reused or modified.");
+            throw new AssistantException("VoiceAssistantBuilder has already been built and cannot be reused or modified.");
         if (_configuring)
-            throw new AssistantCompositionException("VBX-COMP-002", "VoiceAssistantBuilder cannot be re-entered while an options callback is executing.");
+            throw new AssistantException("VoiceAssistantBuilder cannot be re-entered while an options callback is executing.");
     }
 
     private void EnsureAudioUnset()
     {
         if (_duplexAudio is not null || _splitAudio is not null)
-            throw new AssistantCompositionException("VBX-COMP-002", "Audio endpoint has already been registered for this builder.");
+            throw new AssistantException("Audio endpoint has already been registered for this builder.");
     }
 
     private void EnsureConversationUnset()
     {
         if (_conversation is not null || _conversationFactory is not null)
-            throw new AssistantCompositionException("VBX-COMP-002", "Conversation has already been registered for this builder.");
+            throw new AssistantException("Conversation has already been registered for this builder.");
     }
 
     private void EnsureOptionsUnset()
     {
         if (_optionsSpecified)
-            throw new AssistantCompositionException("VBX-COMP-002", "VoiceAssistantOptions has already been registered for this builder.");
+            throw new AssistantException("VoiceAssistantOptions has already been registered for this builder.");
     }
 
     private void EnsureBargeInUnset()
     {
         if (_bargeInSpecified)
-            throw new AssistantCompositionException("VBX-COMP-002", "BargeIn has already been registered for this builder.");
+            throw new AssistantException("BargeIn has already been registered for this builder.");
     }
 
     private static T SetOnce<T>(T? existing, T value, string role) where T : class
     {
         ArgumentNullException.ThrowIfNull(value);
         if (existing is not null)
-            throw new AssistantCompositionException("VBX-COMP-002", $"{role} has already been registered for this builder.");
+            throw new AssistantException($"{role} has already been registered for this builder.");
         return value;
     }
 
-    private static T Require<T>(T? value, string code, string role) where T : class
-        => value ?? throw new AssistantCompositionException(code, $"Required role '{role}' is missing before Build.");
+    private static T Require<T>(T? value, string role) where T : class
+        => value ?? throw new AssistantException($"Required role '{role}' is missing before Build.");
 
     private readonly record struct SplitAudioRegistration(IAudioRecordService Record, IAudioPlayService Playback);
 }

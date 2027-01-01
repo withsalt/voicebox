@@ -286,15 +286,13 @@ public sealed class VoiceAssistantOptionsValidationTests
     }
 
     [Fact]
-    public void AssistantCompositionException_PreservesCodeAndRejectsBlankCode()
+    public void AssistantException_PreservesMessage()
     {
         // Arrange & Act
-        var ex = new AssistantCompositionException("VBX-COMP-002", "Duplicate registration.");
+        var ex = new AssistantException("Duplicate registration.");
 
         // Assert
-        Assert.Equal("VBX-COMP-002", ex.Code);
         Assert.Equal("Duplicate registration.", ex.Message);
-        Assert.Throws<ArgumentException>(() => new AssistantCompositionException(" ", "msg"));
     }
 
     [Theory]

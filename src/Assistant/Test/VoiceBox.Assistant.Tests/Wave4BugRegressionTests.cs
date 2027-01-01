@@ -572,13 +572,16 @@ public sealed class Wave4BugRegressionTests
     [Fact]
     public async Task Bug12_VoiceAssistantBuilder_FailedBuildAndConcurrentBuild_EnforceAtomicOneShotGuard()
     {
-        // 1. Failed Build() still claims builder so subsequent Build() / mutation throws VBX-COMP-002.
+        // 1. Failed Build() still claims builder so subsequent Build() / mutation throws already-built AssistantException.
         VoiceAssistantBuilder incomplete = VoiceAssistant.CreateBuilder();
-        Assert.Equal("VBX-COMP-001", Assert.Throws<AssistantCompositionException>(() => incomplete.Build()).Code);
-        Assert.Equal("VBX-COMP-002", Assert.Throws<AssistantCompositionException>(() => incomplete.Build()).Code);
-        Assert.Equal("VBX-COMP-002", Assert.Throws<AssistantCompositionException>(() => incomplete.AddWakeup(new FakeWakeupService())).Code);
+        Assert.Contains("AudioCapture and AudioPlayback", Assert.Throws<AssistantException>(() => incomplete.Build()).Message, StringComparison.Ordinal);
+        Assert.Contains("already been built", Assert.Throws<AssistantException>(() => incomplete.Build()).Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "already been built",
+            Assert.Throws<AssistantException>(() => incomplete.AddWakeup(new FakeWakeupService())).Message,
+            StringComparison.Ordinal);
 
-        // 2. Concurrent Build() across 8 threads allows strictly 1 winner and rejects the other 7 with VBX-COMP-002.
+        // 2. Concurrent Build() across 8 threads allows strictly 1 winner and rejects the other 7 with already-built AssistantException.
         VoiceAssistantBuilder racing = VoiceAssistant.CreateBuilder()
             .UseAudio(new FakeAudioRecordService(), new FakeAudioPlayService())
             .UseVad(new FakeVadService())
@@ -588,7 +591,7 @@ public sealed class Wave4BugRegressionTests
 
         using var barrier = new Barrier(8);
         int wins = 0;
-        int comp002 = 0;
+        int rejected = 0;
         VoiceAssistant? built = null;
         Task[] tasks = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
         {
@@ -599,16 +602,16 @@ public sealed class Wave4BugRegressionTests
                 Interlocked.Increment(ref wins);
                 Volatile.Write(ref built, a);
             }
-            catch (AssistantCompositionException ex) when (ex.Code == "VBX-COMP-002")
+            catch (AssistantException ex) when (ex.Message.Contains("already been built", StringComparison.Ordinal))
             {
-                Interlocked.Increment(ref comp002);
+                Interlocked.Increment(ref rejected);
             }
         })).ToArray();
 
         await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(5));
         built?.Dispose();
         Assert.Equal(1, wins);
-        Assert.Equal(7, comp002);
+        Assert.Equal(7, rejected);
     }
 
     [Fact]
@@ -744,13 +747,18 @@ public sealed class Wave4BugRegressionTests
 
         using VoiceAssistant first = builder.Build();
         Assert.NotNull(first);
-        Assert.Equal("VBX-COMP-002", Assert.Throws<AssistantCompositionException>(() => builder.Build()).Code);
+        Assert.Contains("already been built", Assert.Throws<AssistantException>(() => builder.Build()).Message, StringComparison.Ordinal);
         var benchProbe = new VoiceAssistantBenchmarkProbe();
-        Assert.Equal("VBX-COMP-002", Assert.Throws<AssistantCompositionException>(() => builder.BuildForBenchmark(TimeProvider.System, benchProbe)).Code);
-        AssistantCompositionException useOptsEx = Assert.Throws<AssistantCompositionException>(
-            () => builder.UseOptions(o => o.ListeningMinDuration = TimeSpan.FromMilliseconds(50)));
-        Assert.Equal("VBX-COMP-002", useOptsEx.Code);
-        Assert.Equal("VBX-COMP-002", Assert.Throws<AssistantCompositionException>(() => builder.AddWakeup(new FakeWakeupService())).Code);
+        Assert.Contains(
+            "already been built",
+            Assert.Throws<AssistantException>(() => builder.BuildForBenchmark(TimeProvider.System, benchProbe)).Message,
+            StringComparison.Ordinal);
+        AssistantException useOptsEx = Assert.Throws<AssistantException>(() => builder.UseOptions(o => o.ListeningMinDuration = TimeSpan.FromMilliseconds(50)));
+        Assert.Contains("already been built", useOptsEx.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "already been built",
+            Assert.Throws<AssistantException>(() => builder.AddWakeup(new FakeWakeupService())).Message,
+            StringComparison.Ordinal);
     }
 
     [Fact]

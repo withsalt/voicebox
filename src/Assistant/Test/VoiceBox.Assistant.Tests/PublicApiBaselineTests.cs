@@ -47,7 +47,7 @@ public sealed class PublicApiBaselineTests
         "VoiceBox.Assistant.Api.Users.AssistantUserProfile",
         "VoiceBox.Assistant.Api.Users.SpeakerRejectionReason",
         "VoiceBox.Assistant.Api.Users.SpeakerRejectionStage",
-        "VoiceBox.Assistant.AssistantCompositionException",
+        "VoiceBox.Assistant.AssistantException",
         "VoiceBox.Assistant.VoiceAssistant",
         "VoiceBox.Assistant.VoiceAssistantBuilder",
     ];
@@ -69,12 +69,11 @@ public sealed class PublicApiBaselineTests
         // Arrange
         Type thresholdsType = typeof(VoiceAssistantSpeakerThresholds);
         Type optionsType = typeof(VoiceAssistantOptions);
-        Type exceptionType = typeof(AssistantCompositionException);
+        Type exceptionType = typeof(AssistantException);
 
         // Act
         MethodInfo? printMembers = thresholdsType.GetMethod("PrintMembers", BindingFlags.Instance | BindingFlags.NonPublic, [typeof(StringBuilder)]);
         PropertyInfo reasonProp = typeof(BargeInStateChangedEventArgs).GetProperty(nameof(BargeInStateChangedEventArgs.Reason))!;
-        PropertyInfo codeProp = exceptionType.GetProperty(nameof(AssistantCompositionException.Code))!;
 
         // Assert: VoiceAssistantSpeakerThresholds is a readonly record struct with init-only properties.
         Assert.True(thresholdsType.IsValueType);
@@ -110,12 +109,11 @@ public sealed class PublicApiBaselineTests
         Assert.Equal(3, (int)ActiveUserChangeReason.BargeIn);
         Assert.Equal(5, (int)ActiveUserChangeReason.IdleReset);
 
-        // AssistantCompositionException is sealed InvalidOperationException in root namespace with read-only Code; AssistantWakeMode in Api.State.
+        // AssistantException is sealed InvalidOperationException in root namespace without Code; AssistantWakeMode in Api.State.
         Assert.True(exceptionType.IsSealed);
         Assert.Equal(typeof(InvalidOperationException), exceptionType.BaseType);
         Assert.Equal("VoiceBox.Assistant", exceptionType.Namespace);
-        Assert.Equal(typeof(string), codeProp.PropertyType);
-        Assert.False(codeProp.CanWrite);
+        Assert.Null(exceptionType.GetProperty("Code"));
         Assert.Equal("VoiceBox.Assistant.Api.State", typeof(AssistantWakeMode).Namespace);
         Assert.Equal(3, Enum.GetValues<AssistantWakeMode>().Length);
         Assert.Equal(0, (int)AssistantWakeMode.Disabled);

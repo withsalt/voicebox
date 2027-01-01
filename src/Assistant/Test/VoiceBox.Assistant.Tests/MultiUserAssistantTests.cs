@@ -132,9 +132,9 @@ public sealed class MultiUserAssistantTests
     }
 
     [Fact]
-    public async Task Build_VoiceprintEnabledWithSingleConversationSession_ThrowsVbxComp020()
+    public async Task Build_VoiceprintEnabledWithSingleConversationSession_ThrowsAssistantException()
     {
-        string registryDir = CreateTempDirectory("comp020");
+        string registryDir = CreateTempDirectory("single-conversation");
         try
         {
             using var speaker = new FakeSpeakerService();
@@ -149,8 +149,8 @@ public sealed class MultiUserAssistantTests
                 .UseTts(new FakeTtsService())
                 .AddSpeakerVerification(speaker, s => s.RegistryDirectory = registryDir);
 
-            AssistantCompositionException ex = Assert.Throws<AssistantCompositionException>(() => builder.Build());
-            Assert.Equal("VBX-COMP-020", ex.Code);
+            AssistantException ex = Assert.Throws<AssistantException>(() => builder.Build());
+            Assert.Contains("UseConversation(IConversationSessionFactory)", ex.Message, StringComparison.Ordinal);
         }
         finally
         {

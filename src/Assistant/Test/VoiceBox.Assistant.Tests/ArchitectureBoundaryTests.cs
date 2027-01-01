@@ -357,7 +357,7 @@ public sealed class ArchitectureBoundaryTests
                 !n.StartsWith("VoiceBox.Assistant.Api.", StringComparison.Ordinal)
                 && n is not ("VoiceBox.Assistant.VoiceAssistant"
                     or "VoiceBox.Assistant.VoiceAssistantBuilder"
-                    or "VoiceBox.Assistant.AssistantCompositionException"))
+                    or "VoiceBox.Assistant.AssistantException"))
             .ToArray();
 
         Assert.Empty(leaked);
@@ -432,10 +432,10 @@ public sealed class ArchitectureBoundaryTests
         if (string.IsNullOrEmpty(ns))
             return "Unclassified";
 
-        // AssistantCompositionException is a pure Layer 1a public exception contract; VoiceAssistant and Builder belong to Layer 4 Composition.
+        // AssistantException is a pure Layer 1a public exception contract; VoiceAssistant and Builder belong to Layer 4 Composition.
         if (ns == "VoiceBox.Assistant")
         {
-            return owner.Name == nameof(AssistantCompositionException)
+            return owner.Name == nameof(AssistantException)
                 ? "Api"
                 : owner.Name is "VoiceAssistant" or "VoiceAssistantBuilder" ? "Composition" : "Unclassified";
         }

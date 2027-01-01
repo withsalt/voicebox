@@ -147,8 +147,7 @@ internal static class AssistantAssembler
         if (!string.IsNullOrWhiteSpace(detector.ExpectedSpeakerEncoderId)
             && !string.Equals(speaker.ConditioningModelId, detector.ExpectedSpeakerEncoderId, StringComparison.OrdinalIgnoreCase))
         {
-            throw new AssistantCompositionException(
-                "VBX-COMP-014",
+            throw new AssistantException(
                 $"Speaker-conditioned DTD expects encoder '{detector.ExpectedSpeakerEncoderId}', "
                 + $"but active speaker service reports '{speaker.ConditioningModelId ?? "unknown"}'.");
         }
@@ -156,8 +155,7 @@ internal static class AssistantAssembler
         if (!string.IsNullOrWhiteSpace(detector.ExpectedSpeakerEncoderSha256)
             && !string.Equals(speaker.ConditioningModelDigest, detector.ExpectedSpeakerEncoderSha256, StringComparison.OrdinalIgnoreCase))
         {
-            throw new AssistantCompositionException(
-                "VBX-COMP-014",
+            throw new AssistantException(
                 $"Speaker-conditioned DTD expects encoder SHA-256 '{detector.ExpectedSpeakerEncoderSha256}', "
                 + $"but active speaker service reports '{speaker.ConditioningModelDigest ?? "unknown"}'.");
         }
@@ -167,24 +165,19 @@ internal static class AssistantAssembler
         {
             if (!speaker.TryGetConditioningEmbedding(user.UserId, out ReadOnlyMemory<float> embedding) || embedding.IsEmpty)
             {
-                throw new AssistantCompositionException(
-                    "VBX-COMP-014",
-                    $"Speaker-conditioned DTD is enabled, but enrolled user '{user.UserId}' has no usable conditioning embedding.");
+                throw new AssistantException($"Speaker-conditioned DTD is enabled, but enrolled user '{user.UserId}' has no usable conditioning embedding.");
             }
 
             if (embedding.Length != detector.SpeakerEmbeddingDimension)
             {
-                throw new AssistantCompositionException(
-                    "VBX-COMP-014",
+                throw new AssistantException(
                     $"Speaker-conditioned DTD expects {detector.SpeakerEmbeddingDimension}-dim speaker embeddings, "
                     + $"but user '{user.UserId}' provides {embedding.Length}-dim embeddings.");
             }
 
             if (!SpeakerEmbeddingMath.IsFiniteNonZero(embedding.Span))
             {
-                throw new AssistantCompositionException(
-                    "VBX-COMP-014",
-                    $"Speaker-conditioned DTD conditioning embedding for user '{user.UserId}' is zero or contains non-finite values.");
+                throw new AssistantException($"Speaker-conditioned DTD conditioning embedding for user '{user.UserId}' is zero or contains non-finite values.");
             }
 
             if (initialEmbedding.IsEmpty)
